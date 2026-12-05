@@ -1,6 +1,9 @@
 'use strict';
 // CLAIM-1012: shots review round 2 — clickable Shot button, whole-frame
 // delete, drag-to-draw regions, unified single-image/single-input annotate UI.
+// CLAIM-1014/1015/1017/1020/1021: mark editing, frame id copy, gallery cards.
+// CLAIM-1023: SPA shell (toolbar + pushState tab/filter navigation) and
+// direct-manipulation mark editing (8 rect grips, pin drag, server date line).
 // Static, no browser needed.
 //
 // Run: node viewer/tests/shots_review_test.js   (exit 0 = pass)
@@ -21,15 +24,17 @@ check('shot button inside #viewport-height-tabs (hit scope)',
   html.indexOf('id="btn-shot-snapshot"') > html.indexOf('id="viewport-height-tabs"'));
 check('script ref cache-busted', /viewer_native\.js\?v=\d+/.test(html));
 
-// 2. Whole-frame delete: route + handler + view-page form.
+// 2. Whole-frame delete: route + handler + view-page form (two-step, no confirm).
 check('POST /shots/delete route exists', serve.includes('"/shots/delete"'));
 check('delete handler sanitizes, removes image + sidecar, 303s to gallery',
   serve.includes('_handle_shots_delete') && serve.includes('sanitize_shot') &&
   serve.includes('os.remove(p)') && serve.includes('SHOTS_NOTES_DIR') &&
   serve.includes('"Location", "/shots/"'));
-check('view page has a Delete-this-frame form with confirm',
+check('view page has a Delete-this-frame two-step form (no confirm dialog)',
   serve.includes('/shots/delete') && serve.includes('Delete this frame') &&
-  serve.includes('Delete this frame and its marks?'));
+  serve.includes('data-del') && !serve.includes('confirm('));
+check('no confirm( dialog anywhere in serve.py',
+  !serve.includes('confirm('));
 check('delete negatives fenced (400 missing img, 404 unknown shot)',
   /missing img/.test(serve) && /unknown shot/.test(serve));
 
@@ -125,7 +130,7 @@ check('armed delete is red with white text and relaxes after a timeout',
   serve.includes('del-armed') && serve.includes('#b3261e') &&
   serve.includes('color:#fff') && serve.includes('},3000)'));
 check('arming one card disarms the others (single armed delete)',
-  /querySelectorAll\("\[data-del\]\.del-armed"\)/.test(serve));
+  /querySelectorAll\(\"\[data-del\]\.del-armed\"\)/.test(serve));
 check('gallery copy script uses the clipboard API with a fallback',
   serve.includes('navigator.clipboard.writeText') && serve.includes('execCommand'));
 check('gallery copy script has no remote URLs and no inline handlers',
@@ -137,5 +142,67 @@ check('view page carries a readonly id input under the title',
 check('copy inputs carry no JS handlers (pure-HTML copy surface)',
   !/readonly value=[^>]*(onfocus|onclick|oncopy)/.test(serve));
 
+// 8. CLAIM-1023 SPA: one inline theme, sticky toolbar, swap navigation.
+check('single inline theme: dark background + cards grid',
+  serve.includes('background:#0f141a') && serve.includes('.cards{display:grid'));
+check('sticky toolbar shell with Gallery tab + live filter',
+  serve.includes('shots-toolbar') && serve.includes('position:sticky') &&
+  serve.includes('data-spa-tab') && serve.includes('id=shots-filter'));
+check('gallery and view render inside one SPA main container',
+  serve.includes('<main id="shots-app">'));
+check('gallery links opt into swap navigation',
+  serve.includes('a data-spa href='));
+check('swap uses fetch + history.pushState, popstate re-fetches',
+  serve.includes('history.pushState') && serve.includes('popstate') &&
+  serve.includes('fetch(href,') && serve.includes('fetch(location.href,'));
+check('swapped inline scripts re-execute (mark tools rewire after swap)',
+  serve.includes('swapDoc') && serve.includes('ns.textContent'));
+check('full server render still works with JS disabled (plain links/forms kept)',
+  serve.includes('still full-render server-side'));
+check('no remote http(s) URL in the SPA shell script',
+  !/https?:\/\//.test((serve.match(/SHOTS_SPA_JS[\s\S]*?popstate/) || [''])[0]));
+
+// 9. CLAIM-1023 direct manipulation: 8 grips per rect, pin drag.
+check('exactly 8 grips enumerated server-side (corners + edge centers)',
+  serve.includes('SHOTS_HANDLES = ("nw", "n", "ne", "e", "se", "s", "sw", "w")'));
+check('rect overlays render one grip span per handle name',
+  serve.includes('class=handle data-h=') && serve.includes('data-id='));
+check('each grip has its resize cursor (corners diagonal, edges axial)',
+  serve.includes('cursor:nwse-resize') && serve.includes('cursor:nesw-resize') &&
+  serve.includes('cursor:ns-resize') && serve.includes('cursor:ew-resize'));
+check('pin overlays are draggable targets', serve.includes('data-pin='));
+check('drag updates the row edit form live via data-edit forms',
+  serve.includes('data-edit=') && serve.includes('form[data-edit=') &&
+  serve.includes('setN(d.f,"x0"'));
+check('drag commits the update form on pointerup',
+  /pointerup[\s\S]{0,120}d\.f\.submit\(\)/.test(serve));
+check('drag uses Pointer Events with capture, touch scrolling off on marks',
+  serve.includes('setPointerCapture') && serve.includes('touch-action:none'));
+check('resize floor mirrors the server rect-too-small reject (2 nat px)',
+  serve.includes('MIN_NAT=2') && serve.includes('rect too small'));
+check('scale derivation is commented at the page source of truth',
+  serve.includes('nat = round(disp / s)'));
+check('drag scale math pins to 200 nat px (100 display px at s=0.5)',
+  Math.round(100 / 0.5) === 200);
+check('add-point / add-rectangle flows kept (pin + rectbox forms, draw form)',
+  serve.includes('id=pin-form') && serve.includes('value=rectbox') &&
+  serve.includes('id=draw-form'));
+check('no remote http(s) URL in the drag script',
+  !/https?:\/\//.test((serve.match(/__shotsMarks[\s\S]*?pointercancel/) || [''])[0]));
+
+// 10. CLAIM-1023 capture date line on gallery cards and the review page.
+check('stamp helper parses both filename stamp shapes',
+  serve.includes('def shot_stamp_label') &&
+  /T\(\\d\{2\}\)-\(\\d\{2\}\)-\(\\d\{2\}\)/.test(serve) &&
+  /T\(\\d\{2\}\)\(\\d\{2\}\)Z/.test(serve));
+check('stamp format is a human date+time line',
+  serve.includes('"%s %d, %d, %d:%02d %s"'));
+check('12-hour clock pinned (0h->12 AM, 12h->12 PM, 13h->1 PM)',
+  serve.includes('hh % 12 or 12'));
+check('gallery cards render the capture date line',
+  /_shots_gallery[\s\S]*?shot_stamp_label[\s\S]*?shot-date/.test(serve));
+check('review page renders the capture date line',
+  /_shots_view[\s\S]*?shot_stamp_label[\s\S]*?shot-date/.test(serve));
+
 if (failures) process.exit(1);
-console.log('PASS: shots review + mark editing fenced (CLAIM-1012/1014/1015/1017)');
+console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

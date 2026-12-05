@@ -72,6 +72,11 @@ SHOTS_IMG_DIR = os.path.join(SHOTS_DIR, "img")
 SHOTS_NOTES_DIR = os.path.join(SHOTS_DIR, "notes")
 SHOTS_MAX_UPLOAD = 32 * 1024 * 1024
 SHOTS_DISPLAY_W = 960  # CSS px wide the /shots/view page renders each frame
+# CLAIM-1023: the 8 direct-manipulation grips per rect: 4 corners + 4 edge
+# centers. Order is fixed (clockwise from NW) so the view page and the
+# test fence enumerate the same set; the drag script maps each name to the
+# corners it pulls (w->x0, e->x1, n->y0, s->y1, corners pull both axes).
+SHOTS_HANDLES = ("nw", "n", "ne", "e", "se", "s", "sw", "w")
 SHOT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpg|jpeg)$", re.IGNORECASE)
 
 BENCHMARK_MODELS_DIR = os.path.join(REPO, "tests", "fixtures", "benchmark_models")
@@ -715,6 +720,39 @@ def sanitize_shot(name):
     return name
 
 
+# CLAIM-1023: human-readable capture line. Filenames carry a UTC stamp in
+# one of two shapes, e.g. banding-before-2026-12-04T2357Z.png (compact) or
+# viewer-snapshot-2026-12-05T02-34-44-028Z-page.png (dashed + millis).
+# Parsed server-side so the line renders with JS disabled; files without a
+# stamp fall back to the file mtime. Format: "Dec 4, 2026, 9:35 PM".
+SHOT_STAMP_RES = (
+    re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-\d+Z"),
+    re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})Z"),
+)
+_SHOT_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
+                "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def shot_stamp_label(fn, mtime=None):
+    y = mo = d = hh = mm = None
+    for rx in SHOT_STAMP_RES:
+        m = rx.search(fn or "")
+        if m:
+            y, mo, d, hh, mm = (int(m.group(1)), int(m.group(2)),
+                                int(m.group(3)), int(m.group(4)), int(m.group(5)))
+            break
+    if y is None:
+        if mtime is None:
+            return ""
+        t = time.gmtime(mtime)
+        y, mo, d, hh, mm = t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min
+    if not (1 <= mo <= 12 and 1 <= d <= 31 and hh < 24 and mm < 60):
+        return ""
+    ap = "AM" if hh < 12 else "PM"
+    h12 = hh % 12 or 12  # 0 -> 12 AM, 12 -> 12 PM, 13 -> 1 PM
+    return "%s %d, %d, %d:%02d %s" % (_SHOT_MONTHS[mo - 1], d, y, h12, mm, ap)
+
+
 def image_dims(path):
     """Natural (w, h) of a PNG/JPEG via magic bytes + header parse, stdlib only."""
     try:
@@ -1196,28 +1234,101 @@ class Handler(SimpleHTTPRequestHandler):
             if not streaming and tmpdir is not None:
                 shutil.rmtree(tmpdir, ignore_errors=True)
 
-    # ---- Shots review (CLAIM-1008): pure HTML, zero JS. Marks are CSS ----
-    # overlays positioned from the sidecar; originals are never modified.
+    # ---- Shots review (CLAIM-1008 marks; CLAIM-1023 SPA theme) ----
+    # Single inline theme: dark cards, sticky toolbar, consistent spacing.
+    # Older selectors (.thumb/.frame/.pin/.rect/.lbl/del-armed/touch-action)
+    # are kept so earlier fences still match; each .handle grip is a 10px
+    # box + 2px border = 14px span, so margin -7px centers it on its edge.
     SHOTS_CSS = ("body{font-family:system-ui,sans-serif;max-width:1040px;"
-                 "margin:2em auto;padding:0 1em;color:#111}"
-                 " .thumb{display:inline-block;margin:0 1em 1em 0;text-align:center}"
-                 " .frame{position:relative;line-height:0}"
-                 " .pin{position:absolute;width:14px;height:14px;margin:-7px;"
-                 "border:2px solid #f00;border-radius:50%;background:rgba(255,0,0,.25)}"
-                 " .rect{position:absolute;border:2px solid #f00;background:rgba(255,0,0,.08)}"
+                 "margin:2em auto;padding:0 1em;color:#e8edf2;background:#0f141a}"
+                 " a{color:#8ab4ff}"
+                 " .shots-toolbar{position:sticky;top:0;z-index:50;display:flex;"
+                 "gap:.8em;align-items:center;background:#161d26;"
+                 "border:1px solid #2a3542;border-radius:10px;padding:.6em .9em;margin:0 0 1em}"
+                 " .shots-toolbar .shots-title{font-weight:700}"
+                 " .shots-toolbar input[type=search]{margin-left:auto;background:#0f141a;"
+                 "color:#e8edf2;border:1px solid #2a3542;border-radius:6px;padding:.3em .6em}"
+                 " .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}"
+                 " .thumb{background:#161d26;border:1px solid #2a3542;border-radius:10px;"
+                 "padding:10px;text-align:center}"
+                 " .thumb img{max-width:100%;height:auto;border-radius:6px}"
+                 " .shot-date{color:#9aa7b4;font-size:12px}"
+                 " .frame{position:relative;line-height:0;background:#000;"
+                 "border:1px solid #2a3542;border-radius:8px;overflow:hidden;max-width:100%}"
+                 " .frame img{max-width:100%;height:auto}"
+                 " .pin{position:absolute;width:14px;height:14px;margin:-7px;z-index:3;"
+                 "border:2px solid #f00;border-radius:50%;background:rgba(255,0,0,.25);"
+                 "cursor:move;touch-action:none}"
+                 " .rect{position:absolute;border:2px solid #f00;background:rgba(255,0,0,.08);"
+                 "z-index:2;touch-action:none}"
+                 " .rect[data-id]{cursor:move}"
+                 " .handle{position:absolute;width:10px;height:10px;margin:-7px;background:#fff;"
+                 "border:2px solid #f00;border-radius:50%;touch-action:none;z-index:4}"
+                 " .handle[data-h=nw]{left:0;top:0;cursor:nwse-resize}"
+                 " .handle[data-h=n]{left:50%;top:0;cursor:ns-resize}"
+                 " .handle[data-h=ne]{left:100%;top:0;cursor:nesw-resize}"
+                 " .handle[data-h=e]{left:100%;top:50%;cursor:ew-resize}"
+                 " .handle[data-h=se]{left:100%;top:100%;cursor:nwse-resize}"
+                 " .handle[data-h=s]{left:50%;top:100%;cursor:ns-resize}"
+                 " .handle[data-h=sw]{left:0;top:100%;cursor:nesw-resize}"
+                 " .handle[data-h=w]{left:0;top:50%;cursor:ew-resize}"
                  " .lbl{position:absolute;font-size:12px;line-height:1.2;background:#f00;"
-                 "color:#fff;padding:0 4px;border-radius:3px;white-space:nowrap}"
+                 "color:#fff;padding:0 4px;border-radius:3px;white-space:nowrap;z-index:3}"
                  " form{margin:1em 0;line-height:1.6}"
                  " table{border-collapse:collapse;line-height:1.4}"
-                 " td,th{border:1px solid #999;padding:2px 8px;text-align:left}"
+                 " td,th{border:1px solid #2a3542;padding:2px 8px;text-align:left}"
                   " #shot-frame.draw-armed img{touch-action:none;cursor:crosshair}"
                  " button.del-armed{background:#b3261e!important;color:#fff!important;"
                  "border-color:#7a1a14!important;font-weight:700}")
 
+    # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
+    # a delegated navigator. Same-server /shots links swap only
+    # <main id=shots-app> via fetch, history.pushState keeps the URL, and
+    # popstate re-fetches. Swapped inline scripts are re-executed so mark
+    # tools rewire after a swap; with JS disabled the plain links and forms
+    # still full-render server-side. No remote URLs anywhere here.
+    SHOTS_SPA_JS = ('<script>(function(){'
+                    'var app=document.getElementById("shots-app");if(!app)return;'
+                    'function wireFilter(){var f=document.getElementById("shots-filter");'
+                    'if(!f||f.__wired)return;f.__wired=1;'
+                    'f.addEventListener("input",function(){'
+                    'var q=(f.value||"").toLowerCase();'
+                    'var cards=document.querySelectorAll("#shots-app .thumb");'
+                    'for(var i=0;i<cards.length;i++){'
+                    'cards[i].style.display=cards[i].textContent.toLowerCase().indexOf(q)>=0?"":"none";}});}'
+                    'wireFilter();'
+                    'function swapDoc(t){'
+                    'var m=t.match(/<main id="shots-app">([\\s\\S]*)<\\/main>/);'
+                    'if(!m)return false;app.innerHTML=m[1];wireFilter();'
+                    'var sc=app.querySelectorAll("script");'
+                    'for(var k=0;k<sc.length;k++){var ns=document.createElement("script");'
+                    'ns.textContent=sc[k].textContent;document.body.appendChild(ns);'
+                    'ns.parentNode.removeChild(ns);}return true;}'
+                    'document.addEventListener("click",function(e){'
+                    'if(e.metaKey||e.ctrlKey||e.shiftKey)return;'
+                    'var a=e.target&&e.target.closest?e.target.closest("a[data-spa]"):null;'
+                    'if(!a)return;var href=a.getAttribute("href");'
+                    'if(!href||href.indexOf("/shots")!==0)return;'
+                    'e.preventDefault();'
+                    'fetch(href,{headers:{"X-SPA":"1"}}).then(function(r){return r.text();})'
+                    '.then(function(t){if(swapDoc(t)){history.pushState({spa:1},"",href);}else{location.href=href;}})'
+                    '.catch(function(){location.href=href;});});'
+                    'window.addEventListener("popstate",function(){'
+                    'fetch(location.href,{headers:{"X-SPA":"1"}}).then(function(r){return r.text();})'
+                    '.then(function(t){if(!swapDoc(t))location.reload();})'
+                    '.catch(function(){location.reload();});});'
+                    '})();</script>')
+
     def _shots_page(self, title, body):
+        shell = ("<header class=shots-toolbar>"
+                 '<a data-spa data-spa-tab href="/shots/">Frames</a>'
+                 '<span class=shots-title>%s</span>'
+                 '<input id=shots-filter type=search placeholder="filter frames...">'
+                 '<a href="/api/shots">JSON</a></header>'
+                 '<main id="shots-app">%s</main>') % (html.escape(title), body)
         doc = ("<!DOCTYPE html><html><head><meta charset=utf-8><title>%s</title>"
-               "<style>%s</style></head><body>%s</body></html>") % (
-                   html.escape(title), self.SHOTS_CSS, body)
+               "<style>%s</style></head><body>%s%s</body></html>") % (
+                   html.escape(title), self.SHOTS_CSS, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1232,37 +1343,42 @@ class Handler(SimpleHTTPRequestHandler):
             # CLAIM-1020: the readonly id input is gone — a Copy id button
             # (clipboard API + textarea fallback, one delegated listener at
             # the bottom of the page) plus a per-card Delete form reusing
-            # POST /shots/delete with the same confirm as the view page.
+            # POST /shots/delete with the same two-step arm as the view page.
+            # CLAIM-1023: cards carry a server-rendered capture date line
+            # (shot_stamp_label) and data-spa links for swap navigation.
+            stamp = shot_stamp_label(it["img"], os.path.getmtime(
+                os.path.join(SHOTS_IMG_DIR, it["img"])))
             cards.append(
-                '<div class=thumb><a href="/shots/view?img=%s">'
+                '<div class=thumb><a data-spa href="/shots/view?img=%s">'
                 '<img src="/tools/shots/img/%s" width="320" alt="%s"></a><br>'
-                '<a href="/shots/view?img=%s">%s</a><br>'
+                '<a data-spa href="/shots/view?img=%s">%s</a><br>'
+                '<span class=shot-date>%s</span><br>'
                 '<button type=button data-copy="%s">Copy id</button> '
                 '<form action="/shots/delete" method="post" '
                 'style="display:inline">'
                 '<input type=hidden name=img value="%s">'
             # CLAIM-1021: two-step delete — first tap arms the button
-            # ("Sure?" on red), second tap submits. No native confirm()
+            # ("Sure?" on red), second tap submits. No native confirm
             # dialog (blocked/awkward in phone webviews); arming one card
             # disarms the others, and an unconfirmed arm relaxes after 3s.
                 '<button type=button data-del>Delete</button></form><br>'
                 '%dx%d px, %d notes</div>' % (
                     html.escape(it["img"], quote=True), html.escape(it["img"], quote=True),
                     html.escape(it["img"]), html.escape(it["img"], quote=True),
+                    html.escape(it["img"]), html.escape(stamp),
                     html.escape(it["img"]), html.escape(it["img"], quote=True),
-                    html.escape(it["img"], quote=True),
                     it["w"], it["h"], it["notes"]))
         body = ("<h1>Render review frames</h1>"
                 "<p>%d frames. Click a frame to comment on it and draw regions on it. "
                 "Your marks are stored as pixel coordinates in a sidecar file next to "
                 "the image — the image itself is never modified. "
                 'JSON: <a href="/api/shots">/api/shots</a></p>'
-                "%s"
                 "<h2>Upload a frame</h2>"
                 '<form action="/shots/upload" method="post" enctype="multipart/form-data">'
                 '<input type=file name=shot accept="image/png,image/jpeg"> '
                 '<input type=submit value=Upload></form>'
-                '<script>(function(){'
+                '<div class=cards>"%s"</div>'
+                '<script>(function(){if(window.__shotsDel)return;window.__shotsDel=1;'
                 'document.addEventListener("click",function(e){'
                 'var d=e.target&&e.target.closest?e.target.closest("[data-del]"):null;'
                 'if(d){if(d.classList.contains("del-armed")){'
@@ -1294,16 +1410,19 @@ class Handler(SimpleHTTPRequestHandler):
         if w <= 0:
             return self._json(500, {"error": "unreadable image"})
         dw = min(w, SHOTS_DISPLAY_W)
-        s = dw / w
+        s = dw / w  # display px per natural px (e.g. w=1920, dw=960 -> s=0.5);
+        # drag math inverts it: nat = round(disp / s), clamped to the frame
+        # (e.g. a 100 display-px drag at s=0.5 -> round(100/0.5) = 200 nat px).
+        # Rects smaller than 2 natural px are rejected server-side.
         notes = read_shot_notes(img)
         overlay, rows, pins = [], [], []
         for n in notes:
             txt = html.escape(str(n.get("text", "")))
             if n.get("kind") == "pin":
                 x, y = n["x"] * s, n["y"] * s
-                overlay.append('<div class=pin style="left:%.1fpx;top:%.1fpx"></div>'
+                overlay.append('<div class=pin data-pin="%d" style="left:%.1fpx;top:%.1fpx"></div>'
                                '<div class=lbl style="left:%.1fpx;top:%.1fpx">#%d</div>' % (
-                                   x, y, x + 9, y - 8, n.get("id", 0)))
+                                   n.get("id", 0), x, y, x + 9, y - 8, n.get("id", 0)))
                 rows.append("<tr><td>#%d pin</td><td>(%d, %d) px</td><td>%s</td>"
                             "<td>%s%s</td></tr>" % (
                                 n.get("id", 0), n["x"], n["y"], txt,
@@ -1312,9 +1431,14 @@ class Handler(SimpleHTTPRequestHandler):
             elif n.get("kind") == "rect":
                 x0, y0 = n["x0"] * s, n["y0"] * s
                 rw, rh = max(1, (n["x1"] - n["x0"]) * s), max(1, (n["y1"] - n["y0"]) * s)
-                overlay.append('<div class=rect style="left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx"></div>'
+                # CLAIM-1023: the rect body drag-moves; one grip per entry in
+                # SHOTS_HANDLES drag-reshapes (corners pull two axes).
+                grips = "".join(
+                    '<span class=handle data-h="%s" data-id="%d"></span>' % (hd, n.get("id", 0))
+                    for hd in SHOTS_HANDLES)
+                overlay.append('<div class=rect data-id="%d" style="left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx">%s</div>'
                                '<div class=lbl style="left:%.1fpx;top:%.1fpx">#%d</div>' % (
-                                   x0, y0, rw, rh, x0, y0 - 20, n.get("id", 0)))
+                                   n.get("id", 0), x0, y0, rw, rh, grips, x0, y0 - 20, n.get("id", 0)))
                 rows.append("<tr><td>#%d rect</td><td>(%d,%d)-(%d,%d) px</td><td>%s</td>"
                             "<td>%s%s</td></tr>" % (
                                 n.get("id", 0), n["x0"], n["y0"], n["x1"], n["y1"], txt,
@@ -1322,17 +1446,19 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 rows.append("<tr><td>#%d note</td><td>—</td><td>%s</td><td>%s%s</td></tr>" % (
                     n.get("id", 0), txt, self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
-        body = ('<p><a href="/shots">&larr; all frames</a></p><h1>%s</h1>'
+        # CLAIM-1023: server-rendered capture date (works with JS disabled).
+        stamp = shot_stamp_label(img, os.path.getmtime(p))
+        body = ('<p><a data-spa href="/shots/">&larr; all frames</a></p><h1>%s</h1>'
                 '<p>id: <input readonly value="%s" size=44 style="max-width:90%%"></p>'
+                '<p class=shot-date>%s</p>'
                 '<form action="/shots/delete" method="post" '
-                'onsubmit="return confirm(\'Delete this frame and its marks?\')" '
                 'style="margin:0 0 1em">'
                 '<input type=hidden name=img value="%s">'
-                '<input type=submit value="Delete this frame"></form>'
+                '<button type=button data-del>Delete this frame</button></form>'
                 '<p>natural %dx%d px, shown %d px wide (scale %.4f). '
                 'Pin/region coordinates below are natural pixels. '
                 'JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>'
-                '<div class=frame id="shot-frame" data-s="%.4f" style="width:%dpx">'
+                '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '<h2>Add a mark</h2>'
                 '<p><label><input type=radio name=mode value=pin id=mode-pin checked> pin</label> '
@@ -1342,7 +1468,9 @@ class Handler(SimpleHTTPRequestHandler):
                 '<button type=button id=cmt-save>Save note</button><br>'
                 '<i>pin: tap the spot on the picture. region: drag corner to corner. '
                 'note: just type and Save. Edit any mark below (text and numbers, then save); '
-                'a pin row has a move button for tap-to-place.</i></p>'
+                'a pin row has a move button for tap-to-place. Drag a pin to move it; '
+                'drag a region body to move it or its 8 edge and corner grips to reshape; '
+                'changes save on release.</i></p>'
                 '<form id=pin-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=pin>'
@@ -1453,10 +1581,79 @@ class Handler(SimpleHTTPRequestHandler):
                 'pic.addEventListener("pointerup",up);'
                 'pic.addEventListener("pointercancel",up);'
                 '});})();</script>'
+                '<script>(function(){'
+                'if(window.__shotsDel)return;window.__shotsDel=1;'
+                'document.addEventListener("click",function(e){'
+                'var d=e.target&&e.target.closest?e.target.closest("[data-del]"):null;'
+                'if(!d)return;'
+                'if(d.classList.contains("del-armed")){'
+                'var f=d.closest?d.closest("form"):null;if(f)f.submit();}else{'
+                'var o=document.querySelectorAll("[data-del].del-armed");'
+                'for(var k=0;k<o.length;k++){var t=o[k].getAttribute("data-t")||"Delete";'
+                'o[k].classList.remove("del-armed");o[k].textContent=t;}'
+                'if(!d.getAttribute("data-t"))d.setAttribute("data-t",d.textContent);'
+                'd.classList.add("del-armed");d.textContent="Sure?";'
+                'setTimeout(function(){d.classList.remove("del-armed");'
+                'd.textContent=d.getAttribute("data-t")||"Delete";},3000);}});'
+                '})();</script>'
+                '<script>(function(){'
+                'if(window.__shotsMarks)return;window.__shotsMarks=1;'
+                'var MIN_NAT=2;'
+                'function frm(){return document.getElementById("shot-frame");}'
+                'function natD(d,sc,vmax){return Math.max(0,Math.min(vmax,Math.round(d/sc)));}'
+                'function editForm(id){return document.querySelector("form[data-edit="+id+"]");}'
+                'function setN(f,n,v){if(!f)return;var el=f.querySelector("input[name="+n+"]");if(el)el.value=v;}'
+                'function getN(f,n){var el=f.querySelector("input[name="+n+"]");return el?parseInt(el.value,10)||0:0;}'
+                'function fpt(e){var fr=frm();var r=fr.getBoundingClientRect();'
+                'var t=(e.touches&&e.touches[0])?e.touches[0]:e;return [t.clientX-r.left,t.clientY-r.top];}'
+                'var drag=null;'
+                'document.addEventListener("pointerdown",function(e){'
+                'var fr=frm();if(!fr||!fr.contains(e.target))return;'
+                'var h=e.target&&e.target.closest?e.target.closest(".handle[data-h]"):null;'
+                'var pin=e.target&&e.target.closest?e.target.closest(".pin[data-pin]"):null;'
+                'var rc=e.target&&e.target.closest?e.target.closest(".rect[data-id]"):null;'
+                'if(!h&&!pin&&!rc)return;'
+                'var sc=parseFloat(fr.getAttribute("data-s"))||1;'
+                'var W=parseInt(fr.getAttribute("data-w"),10)||0,Hg=parseInt(fr.getAttribute("data-h"),10)||0;'
+                'var q=fpt(e),id,f;'
+                'if(pin){id=pin.getAttribute("data-pin");f=editForm(id);if(!f)return;'
+                'drag={kind:"pin",id:id,sc:sc,W:W,H:Hg,f:f};}'
+                'else{var src=h?h:rc;id=src.getAttribute("data-id");f=editForm(id);if(!f)return;'
+                'drag={kind:h?"rs":"mv",id:id,dir:h?h.getAttribute("data-h"):null,'
+                'sc:sc,W:W,H:Hg,f:f,px:q[0],py:q[1],'
+                'g:{x0:getN(f,"x0"),y0:getN(f,"y0"),x1:getN(f,"x1"),y1:getN(f,"y1")}};}'
+                'e.preventDefault();'
+                'try{if(e.pointerId!==undefined&&e.target.setPointerCapture)'
+                'e.target.setPointerCapture(e.pointerId);}catch(_){}});'
+                'document.addEventListener("pointermove",function(e){'
+                'if(!drag)return;var fr=frm();if(!fr)return;var q=fpt(e),d=drag;'
+                'if(d.kind==="pin"){var nx=natD(q[0],d.sc,d.W),ny=natD(q[1],d.sc,d.H);'
+                'setN(d.f,"x",nx);setN(d.f,"y",ny);'
+                'var pel=fr.querySelector(".pin[data-pin="+d.id+"]");'
+                'if(pel){pel.style.left=(nx*d.sc)+"px";pel.style.top=(ny*d.sc)+"px";}return;}'
+                'var g={x0:d.g.x0,y0:d.g.y0,x1:d.g.x1,y1:d.g.y1};'
+                'if(d.kind==="mv"){var dxn=Math.round((q[0]-d.px)/d.sc),dyn=Math.round((q[1]-d.py)/d.sc);'
+                'var wdt=g.x1-g.x0,hgt=g.y1-g.y0;'
+                'g.x0=Math.max(0,Math.min(d.W-wdt,g.x0+dxn));g.y0=Math.max(0,Math.min(d.H-hgt,g.y0+dyn));'
+                'g.x1=g.x0+wdt;g.y1=g.y0+hgt;}'
+                'else{var mx=natD(q[0],d.sc,d.W),my=natD(q[1],d.sc,d.H);'
+                'if(d.dir.indexOf("w")>=0)g.x0=Math.min(mx,g.x1-MIN_NAT);'
+                'if(d.dir.indexOf("e")>=0)g.x1=Math.max(mx,g.x0+MIN_NAT);'
+                'if(d.dir.indexOf("n")>=0)g.y0=Math.min(my,g.y1-MIN_NAT);'
+                'if(d.dir.indexOf("s")>=0)g.y1=Math.max(my,g.y0+MIN_NAT);}'
+                'setN(d.f,"x0",g.x0);setN(d.f,"y0",g.y0);setN(d.f,"x1",g.x1);setN(d.f,"y1",g.y1);'
+                'var rel=fr.querySelector(".rect[data-id="+d.id+"]");'
+                'if(rel){rel.style.left=(g.x0*d.sc)+"px";rel.style.top=(g.y0*d.sc)+"px";'
+                'rel.style.width=Math.max(1,(g.x1-g.x0)*d.sc)+"px";'
+                'rel.style.height=Math.max(1,(g.y1-g.y0)*d.sc)+"px";}});'
+                'document.addEventListener("pointerup",function(){'
+                'if(!drag)return;var d=drag;drag=null;if(d.f)d.f.submit();});'
+                'document.addEventListener("pointercancel",function(){drag=null;});'
+                '})();</script>'
                 '<h2>Marks (%d)</h2><table><tr><th>mark</th><th>pixels</th>'
                 '<th>text</th><th></th></tr>%s</table>') % (
-                    html.escape(img), html.escape(img, quote=True), html.escape(img, quote=True), w, h, dw, s,
-                    html.escape(img, quote=True), s, dw,
+                    html.escape(img), html.escape(img, quote=True), html.escape(stamp), html.escape(img, quote=True), w, h, dw, s,
+                    html.escape(img, quote=True), s, w, h, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
                     html.escape(img, quote=True),
@@ -1494,12 +1691,12 @@ class Handler(SimpleHTTPRequestHandler):
                     'y1<input type=number name=y1 value="%d" min=0 style="width:4.5em"> ') % (
                         n.get("x0", 0), n.get("y0", 0), n.get("x1", 0), n.get("y1", 0))
         move = (' <button type=button data-move="%d">move</button>' % nid) if kind == "pin" else ""
-        return ('<form action="/shots/annotate" method="post" style="margin:0 0 .3em">'
+        return ('<form action="/shots/annotate" method="post" data-edit="%d" style="margin:0 0 .3em">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=update>'
                 '<input type=hidden name=id value="%d">'
                 '<input type=text name=text value="%s" size=18> %s'
-                '<input type=submit value=save>%s</form>') % (esc, nid, cur, geom, move)
+                '<input type=submit value=save>%s</form>') % (nid, esc, nid, cur, geom, move)
 
     def _shots_redirect(self, img):
         doc = ("<!DOCTYPE html><html><head><meta http-equiv=refresh content=\"0;url="
