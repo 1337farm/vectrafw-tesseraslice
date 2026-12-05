@@ -3263,4 +3263,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1030 on 2026-12-04
+**Note**: pageComposite clone now also clears #viewport-container background to transparent: the canvas fills the container 100% and its opaque #090b10 buried the 3D bitmap under a near-black rect even with the canvas hidden (black 3D area). DOM-over-canvas order kept so overlays stay on top; hole is now transparent so the 3D shows through. Live :8123 check done for sibling review change; snapshot path is static-fenced (headless smoke host-blocked on this Mac). | Gate: [node viewer/tests/snapshot_hook_test.js] -> exit 0 (PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017))
+**Verified-against**: origin/main (7710047)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
