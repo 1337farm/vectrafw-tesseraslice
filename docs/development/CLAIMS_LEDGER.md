@@ -3174,4 +3174,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/snapshot_hook_test.js
 
+### VERIFICATION: CLAIM-1022 on 2026-12-04
+**Note**: line 1301 toast.querySelector -> shotToastEl().querySelector; telemetry already shows the ReferenceError. Gate: node viewer/tests/snapshot_hook_test.js PASS incl 3 new scope checks | Gate: [node viewer/tests/snapshot_hook_test.js] -> exit 0 (PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017))
+**Verified-against**: origin/main (2134c8e)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
