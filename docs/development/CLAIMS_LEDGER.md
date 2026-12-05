@@ -3245,4 +3245,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (e68f078)
 **Verified**: true
 
+### CLAIM-1029: Hybrid viewer: WebGL fallback when WebGPU cannot boot (no more black viewport)
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/hybrid_fallback_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
