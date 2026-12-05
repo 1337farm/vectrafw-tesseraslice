@@ -573,5 +573,16 @@ check('CSS9 ships dialog plus backdrop plus phone tightening and joins the conca
   serve.includes('max-width:min(92vw,26rem)') &&
   serve.includes('.shots-hint'));
 
+// CLAIM-1048 copy-id usefulness: visible id plus how-to-read titles.
+check('review shows the frame id next to Copy id with a how-to-read title',
+  viewSlice.includes('<code class=shot-id') &&
+  viewSlice.includes('frame id = image filename') &&
+  viewSlice.includes('?img= links'));
+check('copy buttons carry explanatory titles',
+  serve.includes('title="copies the frame id below"') &&
+  serve.includes('title="copies the frame filename id"'));
+check('help dialog explains the frame id',
+  viewSlice.includes('The frame id is the image filename'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

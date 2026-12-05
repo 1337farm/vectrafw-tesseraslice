@@ -1598,7 +1598,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<span class=shot-date>%s</span> '
                 '<span class=shot-dims>%dx%d px, %d notes</span></div>'
                 '<div class=card-actions>'
-                '<button type=button data-copy="%s">Copy id</button> '
+                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> '
                 '<form action="/shots/delete" method="post" '
                 'style="display:inline;margin:0">'
                 '<input type=hidden name=img value="%s">'
@@ -1765,7 +1765,8 @@ class Handler(SimpleHTTPRequestHandler):
         stamp = shot_stamp_label(img, os.path.getmtime(p))
         body = ('<p><a data-spa href="/shots/">&larr; all frames</a></p>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
-                '<p><button type=button data-copy="%s">Copy id</button> '
+                '<p><button type=button data-copy="%s" title="copies the frame id below">Copy id</button> '
+                '<code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
                 '<form action="/shots/delete" method="post" '
                 'style="display:inline;margin:0">'
                 '<input type=hidden name=img value="%s">'
@@ -1779,7 +1780,8 @@ class Handler(SimpleHTTPRequestHandler):
                 '<p>Type a note, then drag a rectangle around the spot on the picture; '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
                 'changes save on release, instantly, with no page reload. '
-                'Tap &times; twice on a rectangle to delete it.</p>'
+                'Tap &times; twice on a rectangle to delete it. '
+                'The frame id is the image filename shown beside Copy id — use it in ?img= links.</p>'
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
@@ -2256,7 +2258,8 @@ class Handler(SimpleHTTPRequestHandler):
                 '})();</script>'
                 '<h2>Marks (%d)</h2><div class=table-wrap><table><tr><th>mark</th><th>pixels</th>'
                 '<th>edit</th></tr>%s</table></div></section></div>') % (
-                    html.escape(img), html.escape(img, quote=True), html.escape(img, quote=True), html.escape(stamp), w, h, dw, s,
+                    html.escape(img), html.escape(img, quote=True), html.escape(img),
+                    html.escape(img, quote=True), html.escape(stamp), w, h, dw, s,
                     html.escape(img, quote=True), s, w, h, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
