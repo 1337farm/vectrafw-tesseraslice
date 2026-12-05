@@ -3391,4 +3391,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_noscroll_test.js
 
+### VERIFICATION: CLAIM-1044 on 2026-12-05
+**Note**: VERIFIED commit 64d0224 on origin/main. Gallery locked, cards inner-scroll vertical-only, editor viewport-fit zero page scroll, grips z6>x z5, minmax columns. Also green: shots_drag_ctl/actions/review/live_flow suites, node --check 2+6 served blocks, py_compile. | Gate: [node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044))
+**Verified-against**: origin/main (64d0224)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
