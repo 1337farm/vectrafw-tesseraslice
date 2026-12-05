@@ -3185,4 +3185,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### CLAIM-1024: Review render perf: fast rotate/scale on phone (measure + fix)
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/lib.rs,crates/tessera-render/src/lib.rs,crates/tessera-render/src/slicer_pbr.wgsl
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
