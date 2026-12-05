@@ -63,26 +63,32 @@ check('no second picture copy (input type=image gone)', !serve.includes('type=im
 check('no two-pin corner selects (from-two-pins form gone)', !serve.includes('Draw a region from two pins'));
 check('no separate draw-arm checkbox or draw-label box',
   !serve.includes('id=draw-arm') && !serve.includes('id=draw-label'));
-check('single comment box + Save-note button', serve.includes('id=cmt-text') && serve.includes('id=cmt-save'));
-check('pin/region/note mode radios present',
-  serve.includes('id=mode-pin') && serve.includes('id=mode-region') && serve.includes('id=mode-note'));
-check('hidden pin + rectbox + note forms carry the single text',
-  serve.includes('id=pin-form') && serve.includes('id=note-form') &&
-  serve.includes('pin-text') && serve.includes('note-text'));
-check('tap in pin mode posts display px, drag in region mode posts natural px',
-  serve.includes('id=pin-x') && serve.includes('Math.round(q[0])') &&
-  serve.includes('Math.round(Math.min(sx,q[0])/s)'));
-check('pin tap resolves on pointerup, not click (compat-mouse independent)',
-  serve.includes('pointerup",pup') && !serve.includes('pic.addEventListener("click"'));
-check('pin pointerdown does not preventDefault (no suppressed tap)',
-  !/mode\(\)!=="region"\)\{[\s\S]{0,60}e\.preventDefault/.test(serve));
-check('note mode ignores picture clicks', /mode\(\)==="note"\)return/.test(serve));
+check('single comment box, no Save-note button (text attaches to the rect)',
+  serve.includes('id=cmt-text') && !serve.includes('id=cmt-save'));
+check('rectangle-only: no pin/region/note mode radios',
+  !serve.includes('id=mode-pin') && !serve.includes('id=mode-region') &&
+  !serve.includes('id=mode-note'));
+check('pin + note creation forms gone; rectbox draw + legacy move forms kept',
+  !serve.includes('id=pin-form') && !serve.includes('id=note-form') &&
+  serve.includes('id=draw-form') && serve.includes('id=move-form') &&
+  serve.includes('draw-text') && !serve.includes('pin-text') &&
+  !serve.includes('note-text'));
+check('drag posts natural-px rect corners with the attached text',
+  serve.includes('id=draw-x0') &&
+  serve.includes('Math.round(Math.min(sx,q[0])/s)') &&
+  serve.includes("getElementById(\"draw-text\").value=(cmt&&cmt.value)"));
+check('rect draw resolves on pointerup via up, not click',
+  serve.includes('pic.addEventListener("pointerup",up)') && !serve.includes('pic.addEventListener("click"'));
+check('rect pointerdown draws immediately (no pin-tap branch)',
+  !serve.includes('pinAt(q)') && !serve.includes('function pinAt'));
+check('no note mode to ignore picture clicks',
+  !serve.includes('mode-note') && !serve.includes('mode()==="note"'));
 
 // 5. No remote URLs anywhere in the added shots surface.
 check('no remote http(s) URL in shots handlers or annotate script',
   !/https?:\/\//.test(
     (serve.match(/_handle_shots_delete[\s\S]*?self\.wfile\.write\(raw\)/) || [''])[0] +
-    (serve.match(/Add a mark[\s\S]*?note-form.*?submit\(\);\}'/) || [''])[0]));
+    (serve.match(/Add a mark[\s\S]*?draw-form.*?submit\(\);\}'/) || [''])[0]));
 
 // 6. Post-save editing: text edit + geometry move/reshape (CLAIM-1014/1015).
 check('update helper exists, atomic tmp+replace, image bytes untouched',
@@ -189,9 +195,13 @@ check('scale derivation is commented at the page source of truth',
   serve.includes('nat = round(disp / s)'));
 check('drag scale math pins to 200 nat px (100 display px at s=0.5)',
   Math.round(100 / 0.5) === 200);
-check('add-point / add-rectangle flows kept (pin + rectbox forms, draw form)',
-  serve.includes('id=pin-form') && serve.includes('value=rectbox') &&
+check('add-rectangle flow kept (rectbox + draw form); add-point retired',
+  !serve.includes('id=pin-form') && serve.includes('value=rectbox') &&
   serve.includes('id=draw-form'));
+check('server rejects new pins and plain comments, keeps legacy update/move',
+  serve.includes('pins retired; drag a rectangle') &&
+  serve.includes('plain notes retired; drag a rectangle') &&
+  serve.includes('kind == "update"') && serve.includes('kind == "move"'));
 check('no remote http(s) URL in the drag script',
   !/https?:\/\//.test((serve.match(/__shotsMarks[\s\S]*?pointercancel/) || [''])[0]));
 

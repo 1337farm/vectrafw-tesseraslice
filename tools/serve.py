@@ -1545,30 +1545,19 @@ class Handler(SimpleHTTPRequestHandler):
                 '<button type=button data-del>Delete this frame</button></form><br>'
                 '<span class=shot-date>%s</span></p>'
                 '<p>natural %dx%d px, shown %d px wide (scale %.4f). '
-                'Pin/region coordinates below are natural pixels. '
+                'Rectangle coordinates below are natural pixels. '
                 'JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>'
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '</section><section class=review-side>'
                 '<h2>Add a mark</h2>'
-                '<p><label><input type=radio name=mode value=pin id=mode-pin checked> pin</label> '
-                '<label><input type=radio name=mode value=region id=mode-region> region</label> '
-                '<label><input type=radio name=mode value=note id=mode-note> note</label><br>'
-                '<input type=text id=cmt-text size=60 placeholder="what do you see here?"> '
-                '<button type=button id=cmt-save>Save note</button><br>'
-                '<i>pin: tap the spot on the picture. region: drag corner to corner. '
-                'note: just type and Save. Edit any mark below (text and numbers, then save); '
-                'a pin row has a move button for tap-to-place. Drag a pin to move it; '
-                'drag a region body to move it or its 8 edge and corner grips to reshape; '
-                'changes save on release.</i></p>'
-                '<form id=pin-form action="/shots/annotate" method="post">'
-                '<input type=hidden name=img value="%s">'
-                '<input type=hidden name=kind value=pin>'
-                '<input type=hidden name=pos.x id=pin-x>'
-                '<input type=hidden name=pos.y id=pin-y>'
-                '<input type=hidden name=text id=pin-text>'
-                '</form>'
+                '<p><input type=text id=cmt-text size=60 placeholder="what do you see here? (optional)"> '
+                '<i>type a note, then drag a rectangle around the spot on the picture — '
+                'the note attaches to the rectangle. Every mark needs a rectangle; '
+                'plain notes are retired. Drag a rectangle body to move it or its '
+                '8 edge and corner grips to reshape; changes save on release. '
+                'Older pin marks below still drag, move, and edit.</i></p>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=rectbox>'
@@ -1577,11 +1566,6 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=hidden name=x1 id=draw-x1>'
                 '<input type=hidden name=y1 id=draw-y1>'
                 '<input type=hidden name=text id=draw-text>'
-                '</form>'
-                '<form id=note-form action="/shots/annotate" method="post">'
-                '<input type=hidden name=img value="%s">'
-                '<input type=hidden name=kind value=comment>'
-                '<input type=hidden name=text id=note-text>'
                 '</form>'
                 '<form id=move-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
@@ -1595,17 +1579,7 @@ class Handler(SimpleHTTPRequestHandler):
                 'var pic=document.getElementById("shot-img");if(!pic)return;'
                 'var s=parseFloat(frame.getAttribute("data-s"))||1;'
                 'var cmt=document.getElementById("cmt-text");'
-                'function mode(){var r=document.getElementById("mode-region");'
-                'if(r&&r.checked)return "region";'
-                'var n=document.getElementById("mode-note");'
-                'if(n&&n.checked)return "note";return "pin";}'
-                'function arm(){frame.classList.toggle("draw-armed",mode()==="region");}'
-                'var m1=document.getElementById("mode-pin");'
-                'var m2=document.getElementById("mode-region");'
-                'var m3=document.getElementById("mode-note");'
-                'if(m1)m1.addEventListener("change",arm);'
-                'if(m2)m2.addEventListener("change",arm);'
-                'if(m3)m3.addEventListener("change",arm);arm();'
+                'frame.classList.add("draw-armed");'
                 'var mvb=document.querySelectorAll("[data-move]");'
                 'for(var i=0;i<mvb.length;i++)(function(b){'
                 'var t=b.textContent;'
@@ -1615,37 +1589,17 @@ class Handler(SimpleHTTPRequestHandler):
                 'window.__moveId=id;'
                 'for(var j=0;j<mvb.length;j++)mvb[j].textContent="move";'
                 'b.textContent="tap picture...";});})(mvb[i]);'
-                'var sv=document.getElementById("cmt-save");'
-                'if(sv)sv.addEventListener("click",function(){'
-                'document.getElementById("note-text").value=(cmt&&cmt.value)||"";'
-                'document.getElementById("note-form").submit();});'
                 'var ghost=null,sx=0,sy=0;'
                 'function pt(e){var r=pic.getBoundingClientRect();'
                 'var t=(e.touches&&e.touches[0])?e.touches[0]:e;'
                 'return [t.clientX-r.left,t.clientY-r.top];}'
-                'function pinAt(q){'
-                'var pend=window.__moveId||0;'
-                'if(pend){document.getElementById("move-id").value=pend;'
-                'document.getElementById("move-x").value=Math.round(q[0]);'
-                'document.getElementById("move-y").value=Math.round(q[1]);'
-                'window.__moveId=0;document.getElementById("move-form").submit();return;}'
-                'document.getElementById("pin-x").value=Math.round(q[0]);'
-                'document.getElementById("pin-y").value=Math.round(q[1]);'
-                'document.getElementById("pin-text").value=(cmt&&cmt.value)||"";'
-                'document.getElementById("pin-form").submit();}'
                 'pic.addEventListener("pointerdown",function(e){'
-                'if(mode()==="note")return;'
+                'var pend=window.__moveId||0;'
+                'if(pend){var q0=pt(e);document.getElementById("move-id").value=pend;'
+                'document.getElementById("move-x").value=Math.round(q0[0]);'
+                'document.getElementById("move-y").value=Math.round(q0[1]);'
+                'window.__moveId=0;document.getElementById("move-form").submit();return;}'
                 'var p=pt(e);sx=p[0];sy=p[1];'
-                'if(mode()!=="region"){'
-                'function pup(ev){'
-                'pic.removeEventListener("pointerup",pup);'
-                'pic.removeEventListener("pointercancel",pup);'
-                'if(ev&&ev.cancelable)ev.preventDefault();'
-                'var q=pt(ev);'
-                'if(Math.abs(q[0]-sx)<10&&Math.abs(q[1]-sy)<10)pinAt(q);}'
-                'pic.addEventListener("pointerup",pup);'
-                'pic.addEventListener("pointercancel",pup);'
-                'return;}'
                 'e.preventDefault();'
                 'ghost=document.createElement("div");ghost.className="rect";'
                 'ghost.style.left=sx+"px";ghost.style.top=sy+"px";'
@@ -1789,8 +1743,6 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(img, quote=True), s, w, h, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
-                    html.escape(img, quote=True),
-                    html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     len(notes),
@@ -2005,19 +1957,10 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(400, {"error": why})
             return self._shots_redirect(img)
         if kind == "pin":
-            px = (f.get("pos.x") or [None])[0]
-            py = (f.get("pos.y") or [None])[0]
-            if px is None or py is None:  # "Comment without pin" button
-                if not text:
-                    return self._shots_redirect(img)
-                append_shot_note(img, {"kind": "comment", "text": text})
-                return self._shots_redirect(img)
-            nx, ny = disp(px, w), disp(py, h)
-            if nx is None or ny is None:
-                return self._json(400, {"error": "bad pin coords"})
-            append_shot_note(img, {"kind": "pin", "x": nx, "y": ny,
-                                   "text": text})
-            return self._shots_redirect(img)
+            # CLAIM-1031: pin + plain-comment creation retired — every new
+            # mark needs a rectangle (kind=rectbox). Legacy pin/comment
+            # marks still render, drag, move, update, and delete below.
+            return self._json(400, {"error": "pins retired; drag a rectangle"})
         if kind == "rect":
             notes = {n.get("id"): n for n in read_shot_notes(img)}
             try:
@@ -2051,8 +1994,10 @@ class Handler(SimpleHTTPRequestHandler):
             append_shot_note(img, {"kind": "rect", "x0": x0, "y0": y0,
                                    "x1": x1, "y1": y1, "text": text})
             return self._shots_redirect(img)
-        append_shot_note(img, {"kind": "comment", "text": text})
-        self._shots_redirect(img)
+        # CLAIM-1031: plain notes retired — every new mark needs a rectangle.
+        if kind == "comment":
+            return self._json(400, {"error": "plain notes retired; drag a rectangle"})
+        return self._json(400, {"error": "unknown kind"})
 
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
