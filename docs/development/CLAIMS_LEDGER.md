@@ -3218,4 +3218,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1026 on 2026-12-04
+**Note**: SPA revamp live on :8081 (aspect-ratio + shots-swap confirmed in served HTML): tokens/transitions/focus+title sync, inline tap-to-rename via kind=update, streamlined gallery (aspect thumbs, action rows, 480/700/720 breakpoints), review grid stacking, dedupe (readonly id input gone, one text host per mark, no JSON dumps). Gates exit 0 (95 checks). | Gate: [sh -c 'node viewer/tests/shots_review_test.js && python3 -m py_compile tools/serve.py'] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (8e6011a)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
