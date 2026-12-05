@@ -3369,4 +3369,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_scripts_parse_test.js
 
+### VERIFICATION: CLAIM-1042 on 2026-12-05
+**Note**: VERIFIED: ee725c0 on origin/main. Two dead script elements repaired (del-view IIFE closer restored; extra } removed in SPA wireFilter; extra } removed in view del-block). Served pages node --check 2/2 gallery + 6/6 view BAD=0. Sibling suites (review/drag/live_flow) green. Pre-push validate ALL GREEN (pins 12/12, docs 7/17, catalog 12/12). :8081 restarted, gallery+view+api 200. | Gate: [node viewer/tests/shots_actions_test.js] -> exit 0 (PASS: shots delete + inline edit flow live (CLAIM-1042))
+**Verified-against**: origin/main (ee725c0)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
