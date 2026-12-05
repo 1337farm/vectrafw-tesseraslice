@@ -649,10 +649,13 @@
     // reallocates depth + rebuilds panels. Never send identical dims twice
     // (Rust also early-outs, this avoids the wasm round-trip entirely).
     var sz = function () {
+      // CLAIM-1019: sendViewportSize owns the dedup AND only stamps
+      // lastSentW/H on a successful viz_resize. The old path stamped
+      // BEFORE the wasm call inside a swallowed try/catch, so one
+      // transient viz_resize throw shadowed the new box forever and
+      // full->split wedged at the stale surface size.
       var s = sizeCanvas();
-      if (s.w === lastSentW && s.h === lastSentH) return;
-      lastSentW = s.w; lastSentH = s.h;
-      if (W && ready) { try { W.viz_resize(s.w, s.h); renderNow(); } catch (_) {} }
+      sendViewportSize(s);
     };
     window.addEventListener('resize', sz);
     window.addEventListener('orientationchange', function () { setTimeout(sz, 200); });
@@ -975,7 +978,22 @@
   }
 
   function sendViewportSize(s) {
-    if (W && ready) { try { W.viz_resize(s.w, s.h); renderNow(); } catch (_) {} }
+    if (!W || !ready) return;
+    // CLAIM-1019: dedup lives here (single owner) and lastSentW/H
+    // advance ONLY on success. A viz_resize throw used to be swallowed
+    // AFTER the stamp, so the new box read "already sent" on every
+    // later path (converge, RO, late timer) and the WASM surface stayed
+    // at the old size with the mode button showing the new mode — the
+    // reported full->split wedge. Now the stamp follows success and the
+    // failure is telemetered, so the next poll retries the live box.
+    if (s.w === lastSentW && s.h === lastSentH) return;
+    try {
+      W.viz_resize(s.w, s.h);
+      lastSentW = s.w; lastSentH = s.h;
+      renderNow();
+    } catch (err) {
+      try { TelemetryLog('error', 'viz_resize failed: ' + ((err && err.message) || err)); } catch (_) {}
+    }
   }
 
   // CLAIM-1009: converge the WASM surface by polling the live box until it
@@ -1002,10 +1020,8 @@
       // per transition; on phones that storm wedged full->split at a stale
       // size, and sizeCanvas no longer clears the buffer when unchanged, so
       // unchanged steps owe no repaint. The rAF tick repaints anyway.
-      if (s.w !== lastSentW || s.h !== lastSentH) {
-        lastSentW = s.w; lastSentH = s.h;
-        sendViewportSize(s);
-      }
+      // (CLAIM-1019: sendViewportSize dedups + stamps on success itself.)
+      sendViewportSize(s);
       guard += 1;
       if (stable < 2 && guard < 15) { vpConvergeTimer = setTimeout(step, 80); }
       else { vpConvergeTimer = 0; }
@@ -1046,11 +1062,10 @@
     vpLateTimer = setTimeout(function () {
       vpLateTimer = 0;
       try {
+        // CLAIM-1019: sendViewportSize dedups + stamps on success itself;
+        // a failed viz_resize stays unstamped so a later path retries.
         var s = sizeCanvas();
-        if (s.w !== lastSentW || s.h !== lastSentH) {
-          lastSentW = s.w; lastSentH = s.h;
-          sendViewportSize(s);
-        }
+        sendViewportSize(s);
       } catch (_) {}
     }, 1200);
   }

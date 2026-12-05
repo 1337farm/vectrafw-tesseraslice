@@ -62,8 +62,9 @@ check('no lone 60ms mid-transition sync remains', !/},\s*60\)/.test(native));
 // Fix = write/send only on change + cover URL-bar dvh drift afterwards.
 check('sizeCanvas only rewrites the backing store when the box changed',
   /canvas\.width !== w \|\| canvas\.height !== h/.test(native));
-check('converge sends only on change (no repaint-every-step storm)',
-  /s\.w !== lastSentW \|\| s\.h !== lastSentH/.test(native));
+check('converge routes every step through the deduped send (no repaint storm)',
+  /sendViewportSize\(s\);/.test(native)
+  && /s\.w === lastSentW && s\.h === lastSentH\) return/.test(native));
 check('no unconditional sendViewportSize in the converge step',
   !/stable \+= 1;\s*\}\s*sendViewportSize\(s\);/.test(native));
 check('URL-bar dvh drift re-syncs via visualViewport',
@@ -71,5 +72,24 @@ check('URL-bar dvh drift re-syncs via visualViewport',
 check('mode switch schedules one guaranteed late sync past URL-bar settle',
   /vpLateTimer = setTimeout/.test(native) && /, 1200\)/.test(native));
 
+// 6. CLAIM-1019: full->split STILL wedged with the button showing the new
+// mode. Root cause: every send path stamped lastSentW/H BEFORE the wasm
+// viz_resize call inside a swallowed try/catch, so one transient throw
+// shadowed the new box on all later paths forever (surface kept the old
+// size while the button showed split). Fix: sendViewportSize owns the
+// dedup and stamps ONLY on success; failures are telemetered so the next
+// converge poll / RO fire / late timer retries the live box.
+check('sendViewportSize dedups itself against lastSentW/H',
+  /function sendViewportSize[\s\S]*?s\.w === lastSentW && s\.h === lastSentH\) return/.test(native));
+check('sendViewportSize stamps lastSentW/H only after viz_resize succeeds',
+  /W\.viz_resize\(s\.w, s\.h\);\s*\n\s*lastSentW = s\.w; lastSentH = s\.h;/.test(native));
+check('sendViewportSize telemeters viz_resize failures (no silent swallow)',
+  native.includes('viz_resize failed'));
+check('no send path stamps lastSent before the wasm call (wedge pattern gone)',
+  !/lastSentW = s\.w; lastSentH = s\.h;\s*\n\s*sendViewportSize\(s\);/.test(native));
+check('RO observer delegates to sendViewportSize (single resize owner)',
+  /var sz = function \(\) \{\s*\n(?:.*\n)*?.*sendViewportSize\(s\);\s*\n\s*\};/.test(native)
+  && !/var sz = function[\s\S]{0,400}W\.viz_resize/.test(native));
+
 if (failures) process.exit(1);
-console.log('PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009/1013)');
+console.log('PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009/1013/1019)');
