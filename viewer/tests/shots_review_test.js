@@ -584,5 +584,28 @@ check('copy buttons carry explanatory titles',
 check('help dialog explains the frame id',
   viewSlice.includes('The frame id is the image filename'));
 
+// CLAIM-1049 review repair: autosave, quoted selectors, fit repaint, caption.
+const bs1049 = String.fromCharCode(92);
+check('numeric-id selectors are quoted (no live querySelector SyntaxError)',
+  !serve.includes('="+id+"]') &&
+  serve.includes('form[data-edit="' + bs1049 + '\'+id+' + bs1049 + '\'"]') &&
+  serve.includes('.rect[data-id="' + bs1049 + '\'+id+' + bs1049 + '\'"]') &&
+  serve.includes('.lbl[data-lbl="' + bs1049 + '\'+id+' + bs1049 + '\'"]'));
+check('fit repaints overlays after resize',
+  (() => { const a = serve.indexOf('__shotsFit=function');
+    const b = serve.indexOf("'return w;};'", a);
+    return a >= 0 && b > a && serve.slice(a, b).includes('__shotsRepaintAll'); })());
+check('shown-size wording is honest',
+  serve.includes('shown up to') && !serve.includes('shown %d px wide'));
+check('row text inputs autosave on input plus blur, Save stays as fallback',
+  serve.includes('__shotsAutoText') && serve.includes('__shotsAutosave') &&
+  serve.includes('form[data-edit]') && serve.includes('value=save'));
+check('live echo skips the focused input while typing',
+  serve.includes('document.activeElement!==ti'));
+check('frame caption field autosaves to a text sidecar',
+  viewSlice.includes('id=frame-caption') && viewSlice.includes('id=caption-form') &&
+  serve.includes('kind == "caption"') && serve.includes('def read_shot_caption') &&
+  serve.includes('.caption.txt'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

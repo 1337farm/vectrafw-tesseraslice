@@ -849,6 +849,22 @@ def update_shot_note(img, nid, text=None, geom=None):
     return True, ""
 
 
+def read_shot_caption(img):
+    try:
+        with open(os.path.join(SHOTS_NOTES_DIR, img + ".caption.txt"), "r", encoding="utf-8") as fh:
+            return fh.read()[:2000]
+    except OSError:
+        return ""
+
+
+def write_shot_caption(img, text):
+    os.makedirs(SHOTS_NOTES_DIR, exist_ok=True)
+    tmp = os.path.join(SHOTS_NOTES_DIR, img + ".caption.txt.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write((text or "")[:2000])
+    os.replace(tmp, os.path.join(SHOTS_NOTES_DIR, img + ".caption.txt"))
+
+
 def shots_list():
     out = []
     if not os.path.isdir(SHOTS_IMG_DIR):
@@ -1763,6 +1779,7 @@ class Handler(SimpleHTTPRequestHandler):
                     n.get("id", 0), self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
         # CLAIM-1023: server-rendered capture date (works with JS disabled).
         stamp = shot_stamp_label(img, os.path.getmtime(p))
+        cap = read_shot_caption(img)
         body = ('<p><a data-spa href="/shots/">&larr; all frames</a></p>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
                 '<p><button type=button data-copy="%s" title="copies the frame id below">Copy id</button> '
@@ -1772,22 +1789,27 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=hidden name=img value="%s">'
                 '<button type=button data-del>Delete this frame</button></form><br>'
                 '<span class=shot-date>%s</span></p>'
-                '<p class=shots-hint>Type a note, drag a rectangle on the picture; tap ? for help.</p>'
+                '<p class=shots-hint>Text saves as you type. Drag a rectangle on the picture; tap ? for help.</p>'
                 '<dialog id=shots-help-dlg><h2>Frame help</h2>'
-                '<p>natural %dx%d px, shown %d px wide (scale %.4f). '
+                '<p>natural %dx%d px, shown up to %d px wide (fits screen; scale %.4f). '
                 'Rectangle coordinates below are natural pixels. '
                 'JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>'
                 '<p>Type a note, then drag a rectangle around the spot on the picture; '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
                 'changes save on release, instantly, with no page reload. '
                 'Tap &times; twice on a rectangle to delete it. '
-                'The frame id is the image filename shown beside Copy id — use it in ?img= links.</p>'
+                'The frame id is the image filename shown beside Copy id — use it in ?img= links. Text in boxes and the frame caption saves as you type.</p>'
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '</section><section class=review-side>'
-                '<h2>Add a mark</h2>'
+                '<h2>Frame notes</h2>'
+                 '<form id=caption-form action="/shots/annotate" method="post">'
+                 '<input type=hidden name=img value="'+html.escape(img, quote=True)+'">'
+                 '<input type=hidden name=kind value=caption>'
+                 '<textarea id=frame-caption name=text rows=2 maxlength=2000 placeholder="describe this frame (optional); saves as you type">'+html.escape(cap, quote=True)+'</textarea></form>'
+                 '<h2>Add a mark</h2>'
                 '<p><textarea id=cmt-text rows=3 placeholder="what do you see here? (optional)"></textarea></p>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
@@ -1922,7 +1944,7 @@ class Handler(SimpleHTTPRequestHandler):
 'if(rect)__shotsOverlay(img,n);'
 '__shotsAddRow(img,rec);}'
 '__shotsCount();}).catch(function(){var fr=frm();if(fr)fr.setAttribute("data-sync","stale");});};'
-'function editF(id){return document.querySelector("form[data-edit="+id+"]");}'
+'function editF(id){return document.querySelector(\'form[data-edit="\'+id+\'"]\');}'
 'window.__shotsUpsertOne=function(img,d){'
 'var id=d.id;var g=(d.geom!==undefined&&d.geom!==null)?d.geom:null;'
 'var gx=g?g.x0:((d.x0!==undefined)?d.x0:0);'
@@ -1933,19 +1955,19 @@ class Handler(SimpleHTTPRequestHandler):
 'var rect=(g!==null)||(d.x0!==undefined);'
 'var fr=frm();var sc=scale();'
 'if(rect&&fr){'
-'var ex=fr.querySelector(".rect[data-id="+id+"]");'
+'var ex=fr.querySelector(\'.rect[data-id="\'+id+\'"]\');'
 'if(ex){ex.style.left=(gx*sc)+"px";ex.style.top=(gy*sc)+"px";'
 'ex.style.width=Math.max(1,(gx1-gx)*sc)+"px";'
 'ex.style.height=Math.max(1,(gy1-gy)*sc)+"px";}'
 'else{__shotsOverlay(img,{id:id,kind:"rect",x0:gx,y0:gy,x1:gx1,y1:gy1});}'
-'var lb=fr.querySelector(".lbl[data-lbl="+id+"]");'
+'var lb=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');'
 'if(lb){lb.style.left=(gx*sc)+"px";lb.style.top=(gy*sc-20)+"px";}'
 'var xfs=fr.querySelectorAll("form.mark-x");'
 'for(var xi=0;xi<xfs.length;xi++){var xq=xfs[xi].querySelector("input[name=id]");'
 'if(xq&&String(xq.value)===String(id)){xfs[xi].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-48)+"px";'
 'xfs[xi].style.top=(gy*sc+2)+"px";}}}'
 'var f=editF(id);'
-'if(f){var ti=f.querySelector("input[name=text]");if(ti)ti.value=txt;'
+'if(f){var ti=f.querySelector("input[name=text]");if(ti&&document.activeElement!==ti)ti.value=txt;'
 'var qx=function(n){return f.querySelector("input[name="+n+"]");};'
 'var ax=qx("x0");if(ax&&rect)ax.value=gx;'
 'var ay=qx("y0");if(ay&&rect)ay.value=gy;'
@@ -1959,8 +1981,8 @@ class Handler(SimpleHTTPRequestHandler):
 '__shotsCount();};'
 'window.__shotsDropOne=function(id){'
 'var fr=frm();var parts=[];'
-'if(fr){var r=fr.querySelector(".rect[data-id="+id+"]");if(r)parts.push(r);'
-'var lb=fr.querySelector(".lbl[data-lbl="+id+"]");if(lb)parts.push(lb);'
+'if(fr){var r=fr.querySelector(\'.rect[data-id="\'+id+\'"]\');if(r)parts.push(r);'
+'var lb=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');if(lb)parts.push(lb);'
 'var xfs=fr.querySelectorAll("form.mark-x");'
 'for(var k=0;k<xfs.length;k++){var q=xfs[k].querySelector("input[name=id]");'
 'if(q&&String(q.value)===String(id))parts.push(xfs[k]);}}'
@@ -2016,6 +2038,41 @@ class Handler(SimpleHTTPRequestHandler):
 'if(kind==="delete"&&idEl){e.preventDefault();window.__shotsLiveDel(f);return;}'
 'if(kind==="rectbox"){e.preventDefault();window.__shotsLiveCreate();return;}});'
 '})();</script>'
+
+                 '<script>(function(){'
+                 'if(window.__shotsAutoText)return;window.__shotsAutoText=1;'
+                 'window.__shotsAutosave=function(f){'
+                 'if(window.__shotsLiveSave)window.__shotsLiveSave(f);else f.submit();};'
+                 'window.__shotsCaptionSave=function(){'
+                 'var c=document.getElementById("frame-caption");if(!c)return;'
+                 'var im=document.querySelector("#caption-form input[name=img]");'
+                 'var img=im?im.value:"";c.setAttribute("data-sync","saving");'
+                 'var fd=new FormData();fd.append("img",img);'
+                 'fd.append("kind","caption");fd.append("text",c.value);'
+                 'fetch("/shots/annotate",{method:"POST",body:fd,'
+                 'headers:{"X-Requested-With":"fetch"}})'
+                 '.then(function(r){return r.json();})'
+                 '.then(function(d){c.setAttribute("data-sync",(d&&d.ok)?"saved":"error");})'
+                 '.catch(function(){c.setAttribute("data-sync","error");});};'
+                 'document.addEventListener("input",function(e){'
+                 'var t=e.target;if(!t||!t.tagName)return;'
+                 'if(t.id==="frame-caption"){'
+                 'if(window.__capT)clearTimeout(window.__capT);'
+                 't.setAttribute("data-sync","saving");'
+                 'window.__capT=setTimeout(function(){window.__shotsCaptionSave();},800);return;}'
+                 'if(t.tagName!=="INPUT"||t.getAttribute("name")!=="text")return;'
+                 'var f=t.closest?t.closest("form[data-edit]"):null;if(!f)return;'
+                 'if(f.__autoT)clearTimeout(f.__autoT);'
+                 't.setAttribute("data-sync","saving");'
+                 'f.__autoT=setTimeout(function(){f.__autoT=null;window.__shotsAutosave(f);},700);});'
+                 'document.addEventListener("change",function(e){'
+                 'var t=e.target;if(!t||!t.tagName)return;'
+                 'if(t.id==="frame-caption"){window.__shotsCaptionSave();return;}'
+                 'if(t.tagName!=="INPUT"||t.getAttribute("name")!=="text")return;'
+                 'var f=t.closest?t.closest("form[data-edit]"):null;if(!f)return;'
+                 'if(f.__autoT){clearTimeout(f.__autoT);f.__autoT=null;}'
+                 'window.__shotsAutosave(f);});'
+                 '})();</script>'
                  '<script>(function(){'
                  'if(window.__shotsMarks){if(window.__shotsBindFrame)window.__shotsBindFrame();if(window.__shotsFit)window.__shotsFit();return;}'
                   'window.__shotsMarks=1;'
@@ -2043,6 +2100,7 @@ class Handler(SimpleHTTPRequestHandler):
                   'if(side){var sr=(side.getBoundingClientRect&&side.getBoundingClientRect())||null;'
                   'var st=sr?sr.top:0;'
                   'side.style.maxHeight=Math.max(120,window.innerHeight-st-10)+"px";}'
+                  'if(window.__shotsRepaintAll)window.__shotsRepaintAll();'
                   'return w;};'
                   'window.__shotsRepaintAll=function(){'
                   'var fr=document.getElementById("shot-frame");if(!fr)return;'
@@ -2056,11 +2114,11 @@ class Handler(SimpleHTTPRequestHandler):
                   'var e1=f.querySelector("input[name=y0]");var y0=e1?parseInt(e1.value,10)||0:0;'
                   'var e2=f.querySelector("input[name=x1]");var x1=e2?parseInt(e2.value,10)||0:0;'
                   'var e3=f.querySelector("input[name=y1]");var y1=e3?parseInt(e3.value,10)||0:0;'
-                  'var rel=fr.querySelector(".rect[data-id="+id+"]");'
+                  'var rel=fr.querySelector(\'.rect[data-id="\'+id+\'"]\');'
                   'if(rel){rel.style.left=(x0*sc)+"px";rel.style.top=(y0*sc)+"px";'
                   'rel.style.width=Math.max(1,(x1-x0)*sc)+"px";'
                   'rel.style.height=Math.max(1,(y1-y0)*sc)+"px";}'
-                  'var lb=fr.querySelector(".lbl[data-lbl="+id+"]");'
+                  'var lb=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');'
                   'if(lb){lb.style.left=(x0*sc)+"px";lb.style.top=(y0*sc-20)+"px";}'
                   'var xfs=fr.querySelectorAll("form.mark-x");'
                   'for(var j=0;j<xfs.length;j++){var q=xfs[j].querySelector("input[name=id]");'
@@ -2077,7 +2135,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'if(r&&r.width&&W>0)return r.width/W;'
                  'return parseFloat(fr.getAttribute("data-s"))||1;}'
                  'function natD(d,sc,vmax){return Math.max(0,Math.min(vmax,Math.round(d/sc)));}'
-                 'function editForm(id){return document.querySelector("form[data-edit="+id+"]");}'
+                 'function editForm(id){return document.querySelector(\'form[data-edit="\'+id+\'"]\');}'
                  'function setN(f,n,v){if(!f)return;var el=f.querySelector("input[name="+n+"]");if(el)el.value=v;}'
                  'function getN(f,n){var el=f.querySelector("input[name="+n+"]");return el?parseInt(el.value,10)||0:0;}'
                  'function rowGeom(id,g){var f=editForm(id);if(!f)return;'
@@ -2091,11 +2149,11 @@ class Handler(SimpleHTTPRequestHandler):
                  'x0:natD(ax,d.sc,d.W),y0:natD(ay,d.sc,d.H),'
                  'x1:natD(Math.max(d.sx,q[0]),d.sc,d.W),y1:natD(Math.max(d.sy,q[1]),d.sc,d.H)};}'
                  'function paintMark(fr,id,g){var sc=liveSc(fr);'
-                 'var rel=fr.querySelector(".rect[data-id="+id+"]");'
+                 'var rel=fr.querySelector(\'.rect[data-id="\'+id+\'"]\');'
                  'if(rel){rel.style.left=(g.x0*sc)+"px";rel.style.top=(g.y0*sc)+"px";'
                  'rel.style.width=Math.max(1,(g.x1-g.x0)*sc)+"px";'
                  'rel.style.height=Math.max(1,(g.y1-g.y0)*sc)+"px";}'
-                 'var lb=fr.querySelector(".lbl[data-lbl="+id+"]");'
+                 'var lb=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');'
                  'if(lb){lb.style.left=(g.x0*sc)+"px";lb.style.top=(g.y0*sc-20)+"px";}'
                  'var xfs=fr.querySelectorAll("form.mark-x");'
                  'for(var k=0;k<xfs.length;k++){var q=xfs[k].querySelector("input[name=id]");'
@@ -2208,7 +2266,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '})();</script>'
                 '<script>(function(){'
                 'if(window.__shotsInline)return;window.__shotsInline=1;'
-                'function editForm(id){return document.querySelector("form[data-edit="+id+"]");}'
+                'function editForm(id){return document.querySelector(\'form[data-edit="\'+id+\'"]\');}'
                 'function rowText(id){var f=editForm(id);'
                 'if(!f)return "";var el=f.querySelector("input[name=text]");return el?el.value:"";}'
                 'function openEditor(lbl,id){'
@@ -2253,8 +2311,8 @@ class Handler(SimpleHTTPRequestHandler):
                 'var was=t.classList.contains("selected");clearSel();'
                 'if(was)return;'
                 'var fr=document.getElementById("shot-frame");if(!fr)return;'
-                'var o=fr.querySelector(".rect[data-id="+id+"]");if(o)o.classList.add("selected");'
-                'var l=fr.querySelector(".lbl[data-lbl="+id+"]");if(l)l.classList.add("selected");});'
+                'var o=fr.querySelector(\'.rect[data-id="\'+id+\'"]\');if(o)o.classList.add("selected");'
+                'var l=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');if(l)l.classList.add("selected");});'
                 '})();</script>'
                 '<h2>Marks (%d)</h2><div class=table-wrap><table><tr><th>mark</th><th>pixels</th>'
                 '<th>edit</th></tr>%s</table></div></section></div>') % (
@@ -2406,6 +2464,13 @@ class Handler(SimpleHTTPRequestHandler):
         text = (f.get("text") or [""])[0].strip()[:2000]
         w, h = image_dims(os.path.join(SHOTS_IMG_DIR, img))
 
+        if kind == "caption":
+            # CLAIM-1049: frame-level caption, autosaved from the review page.
+            # Text-only sidecar next to the notes JSON; image bytes untouched.
+            write_shot_caption(img, text)
+            if self._shots_wants_json():
+                return self._json(200, {"ok": True, "caption": read_shot_caption(img)})
+            return self._shots_redirect(img)
         if kind == "delete":
             try:
                 nid = int((f.get("id") or ["0"])[0])

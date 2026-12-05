@@ -208,8 +208,8 @@ async function main() {
     var frameB = mkEl({ 'data-w': '960', 'data-h': '540', 'data-s': '0.5' });
     frameB.getBoundingClientRect = function () { return { top: 0, left: 0, width: 480, height: 270 }; };
     frameB.querySelector = function (sel) {
-      if (sel === '.rect[data-id=3]') return r2;
-      if (sel === '.lbl[data-lbl=3]') return l2;
+      if (sel === '.rect[data-id=3]' || sel === '.rect[data-id="3"]' || sel === ".rect[data-id='3']") return r2;
+      if (sel === '.lbl[data-lbl=3]' || sel === '.lbl[data-lbl="3"]' || sel === ".lbl[data-lbl='3']") return l2;
       return null;
     };
     frameB.querySelectorAll = function (sel) { return sel === 'form.mark-x' ? [xf] : []; };

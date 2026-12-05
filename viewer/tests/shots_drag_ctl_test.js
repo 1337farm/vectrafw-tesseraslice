@@ -39,7 +39,7 @@ function matchSimple(el, sel) {
     } else {
       var v = (el.attrs || {})[m[3]];
       if (v === undefined) return false;
-      if (m[4] !== undefined && String(v) !== m[4]) return false;
+      if (m[4] !== undefined) { var want = m[4]; if (want.length >= 2 && ((want[0] === '"' && want[want.length-1] === '"') || (want[0] === "'" && want[want.length-1] === "'"))) want = want.slice(1, -1); if (String(v) !== want) return false; }
     }
   }
   return true;
