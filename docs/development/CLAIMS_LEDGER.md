@@ -3136,4 +3136,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/viewport_modes_test.js
 
+### VERIFICATION: CLAIM-1018 on 2026-12-04
+**Note**: grid fix live in viz.rs plate_instances: dark row-15 lines emit first, green center cross (row 17) emits last at +0.02mm lift; depth Less + first-drawn-wins => green unbroken. Gate: cargo test -p vectra-layer-viz -> 80+15+8 passed, 0 failed; headless before/after frames grid-before/grid-after-2026-12-04T1927Z.png in /shots/ | Gate: [cargo test -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (f0af692)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
