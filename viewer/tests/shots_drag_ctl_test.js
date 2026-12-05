@@ -389,6 +389,54 @@ async function main() {
 
     check('no full-page reload happened during any gesture', reloads === 0);
     check('page never navigated away', sandbox.location.href === '');
+
+    // ---- leg 7 (CLAIM-1043): SPA swap replaces the frame node; the
+    // controller must rebind to the live node instead of holding the
+    // detached one. Re-running the served block models swapDoc's
+    // script re-execution. Touch sends no button prop at all. ----
+    body.removeChild(frame);
+    var frame2 = El('div');
+    frame2.setAttribute('id', 'shot-frame');
+    frame2.setAttribute('data-s', '0.5');
+    frame2.setAttribute('data-w', '200');
+    frame2.setAttribute('data-h', '100');
+    var box2 = { left: 0, top: 0, width: 100, height: 50 };
+    frame2.getBoundingClientRect = function () { return box2; };
+    body.appendChild(frame2);
+    var grip2 = El('span'); grip2.className = 'handle';
+    grip2.setAttribute('data-h', 'se'); grip2.setAttribute('data-id', '1');
+    frame2.appendChild(grip2);
+    vm.runInContext(ctl, sandbox, { filename: 'shots-ctl-reswap.js' });
+    var s0 = cur();
+    nPost = posts.length;
+    fire(frame2, 'pointerdown', { target: grip2, clientX: 60, clientY: 40, pointerId: 7 });
+    fire('doc', 'pointermove', { target: frame2, clientX: 66, clientY: 44 });
+    var s1 = cur();
+    check('post-swap grip resize updates geometry live (no button prop = touch)',
+      s1.x1 === 132 && s1.y1 === 88 && s1.x0 === s0.x0 && s1.y0 === s0.y0);
+    fire('doc', 'pointerup', { target: frame2, clientX: 66, clientY: 44 });
+    await tick(); await tick();
+    check('post-swap resize POSTs the update on release',
+      posts.length === nPost + 1 && posts[posts.length - 1].kind === 'update' &&
+      +posts[posts.length - 1].f.x1 === 132);
+    // ---- leg 8 (CLAIM-1043): non-primary buttons still start nothing ----
+    // stylus/touch contact reports button -1: it must start a drag.
+    fire(frame2, 'pointerdown', { target: grip2, clientX: 60, clientY: 40, button: -1, pointerId: 8 });
+    fire('doc', 'pointermove', { target: frame2, clientX: 62, clientY: 42 });
+    var s2 = cur();
+    check('touch resize (button -1) starts the drag',
+      s2.x1 === 124 && s2.y1 === 84);
+    fire('doc', 'pointerup', { target: frame2, clientX: 62, clientY: 42 });
+    await tick(); await tick();
+    // right/middle button must never start a gesture.
+    var s3 = cur();
+    fire(frame2, 'pointerdown', { target: grip2, clientX: 60, clientY: 40, button: 2, pointerId: 9 });
+    fire('doc', 'pointermove', { target: frame2, clientX: 90, clientY: 90 });
+    fire('doc', 'pointerup', { target: frame2, clientX: 90, clientY: 90 });
+    await tick();
+    var s4 = cur();
+    check('right-button press starts no gesture',
+      s4.x1 === s3.x1 && s4.y1 === s3.y1 && posts.length === nPost + 2);
   } finally {
     proc.kill();
   }
