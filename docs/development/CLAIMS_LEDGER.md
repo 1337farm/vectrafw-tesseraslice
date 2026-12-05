@@ -3301,4 +3301,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (8f1fbdb)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1034 on 2026-12-05
+**Note**: No-reload review: annotate answers fetch-POSTs with JSON (delete/update/rectbox + tiny ok:false); plain POSTs keep 303. One inline __shotsLive block: draw-create builds DOM from reply, drag pointerup live-saves + refreshes row pixels, x/row delete removes DOM, row Save + rename patch in place; submits only no-fetch fallbacks. Gates: shots_review_test PASS, full viewer suite green, py_compile ok; live JSON probe all five paths + pristine artifact comparison; pushed 36e1eca. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (88114d0)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
