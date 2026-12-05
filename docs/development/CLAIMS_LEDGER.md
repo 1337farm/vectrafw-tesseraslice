@@ -3257,4 +3257,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/web.rs,viewer/viewer_native.js,viewer/tests/snapshot_hook_test.js
 
+### CLAIM-1031: Shots review rectangle-only: remove pin and plain comment modes
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
