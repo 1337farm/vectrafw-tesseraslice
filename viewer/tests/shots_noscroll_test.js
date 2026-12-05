@@ -29,7 +29,7 @@ function httpGet(p) {
     http.get({ host: '127.0.0.1', port: PORT, path: p }, function (r) {
       var b = '';
       r.on('data', function (c) { b += c; });
-      r.on('end', function () { resolve({ status: r.statusCode, text: b }); });
+      r.on('end', function () { resolve({ status: r.statusCode, text: b, headers: r.headers }); });
     }).on('error', reject);
   });
 }
@@ -96,6 +96,16 @@ async function main() {
     check('resize listener registered once',
       view.text.indexOf('__shotsFitResize') >= 0 &&
       view.text.indexOf('addEventListener("resize"') >= 0);
+    check('resize handler debounced (120ms trailing, no scroll-storm thrash)',
+      view.text.indexOf('clearTimeout(window.__shotsFitT)') >= 0 &&
+      view.text.indexOf('},120);') >= 0);
+    var img = await httpGet('/tools/shots/img/' + IMG);
+    check('frame PNG served 200', img.status === 200 && img.text.length > 10000);
+    check('frame PNG cacheable for a minute (no refetch per hop)',
+      (img.headers['cache-control'] || '').indexOf('max-age=60') >= 0 &&
+      (img.headers['cache-control'] || '').indexOf('private') >= 0);
+    check('gallery HTML stays no-store (marks never stale)',
+      (gal.headers['cache-control'] || '').indexOf('no-store') >= 0);
 
     // ---- grips paint above the x button (corner grabs win ties) ----
     function z(sel) {

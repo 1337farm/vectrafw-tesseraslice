@@ -931,7 +931,14 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept-Encoding, Range")
-        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        # CLAIM-1045: frame PNGs are re-fetched per screen without this — over
+        # tailscale that is ~1.4MB per gallery<->review hop. Cache them privately
+        # for 60s (same-name overwrites surface within a minute). Everything
+        # dynamic (HTML/JSON/API) stays no-store so marks never go stale.
+        if self.path.split("?", 1)[0].startswith("/tools/shots/img/"):
+            self.send_header("Cache-Control", "private, max-age=60")
+        else:
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
         self.send_header("Accept-Ranges", "bytes")
         super().end_headers()
 
@@ -2048,7 +2055,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'document.addEventListener("pointercancel",function(){'
                  'if(!drag)return;var d=drag;drag=null;'
                  'if(d.kind==="new"){if(d.ghost&&d.ghost.parentNode)d.ghost.parentNode.removeChild(d.ghost);return;}'
-                 'if(d.moved&&d.f&&window.__shotsLiveSave)window.__shotsLiveSave(d.f);});' 'if(!window.__shotsFitResize&&window.addEventListener){window.__shotsFitResize=1;window.addEventListener("resize",function(){if(window.__shotsFit)window.__shotsFit();if(window.__shotsRepaintAll)window.__shotsRepaintAll();});}'
+                 'if(d.moved&&d.f&&window.__shotsLiveSave)window.__shotsLiveSave(d.f);});' 'if(!window.__shotsFitResize&&window.addEventListener){window.__shotsFitResize=1;window.__shotsFitT=null;window.addEventListener("resize",function(){if(window.__shotsFitT)clearTimeout(window.__shotsFitT);window.__shotsFitT=setTimeout(function(){window.__shotsFitT=null;if(window.__shotsFit)window.__shotsFit();if(window.__shotsRepaintAll)window.__shotsRepaintAll();},120);});}'
                  'window.__shotsReconcile=function(){var fr=frm();if(!fr)return;'
                  'var nom=parseFloat(fr.getAttribute("data-s"))||1;'
                  'if(Math.abs(liveSc(fr)-nom)<1e-6)return;'
