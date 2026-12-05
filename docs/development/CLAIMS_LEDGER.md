@@ -3296,4 +3296,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (36e1eca)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1033 on 2026-12-05
+**Note**: Resize is touch-drag only (row geometry now hidden inputs; drag+grips+update unchanged); each rect carries inline x delete form (.mark-x 30px/44px coarse, kind=delete own id) + help line. Follow-up fix: rect drag SyntaxError from orphaned else-closer removed (marks script parses; node --check MARKS-JS-OK), x is type=button data-del two-step confirm. Gates green; live probe review 200, rectbox/update/delete 303; fixtures restored; :8081 on fixed code. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (8f1fbdb)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
