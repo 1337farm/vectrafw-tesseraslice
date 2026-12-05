@@ -3207,4 +3207,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/snapshot_hook_test.js,tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1025 on 2026-12-04
+**Note**: Same-task renderNow before drawImage(canvas) and before fallback toBlob (fixes black WebGPU rect); shots mobile CSS: viewport meta, 640px toolbar/cards wrap, 44px buttons + 16px inputs, coarse-pointer 18px grips/20px pins. Live :8081 serves viewport + both media blocks. | Gate: [sh -c 'node viewer/tests/snapshot_hook_test.js && node viewer/tests/shots_review_test.js && python3 -m py_compile tools/serve.py'] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (fec7642)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
