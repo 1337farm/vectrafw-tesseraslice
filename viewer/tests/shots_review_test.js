@@ -546,5 +546,32 @@ check('review CSS8 viewport-fit joins the concat',
   serve.includes('SHOTS_CSS8') &&
   serve.includes('self.SHOTS_CSS7 + self.SHOTS_CSS8'));
 
+// CLAIM-1047 mobile condense: help overlay per page, phone-size CSS9.
+check('toolbar carries a help button with dialog semantics',
+  serve.includes('id=shots-help') && serve.includes('aria-haspopup=dialog') &&
+  serve.includes('data-spa-tab') && serve.includes('id=shots-filter'));
+check('each shots page ships its own help dialog with a Close button',
+  (serve.split('id=shots-help-dlg').length - 1) === 2 &&
+  (serve.split('id=shots-help-close').length - 1) === 2);
+check('help wiring uses showModal with open-attribute fallback and backdrop click',
+  serve.includes('showModal') && serve.includes('setAttribute(') &&
+  serve.includes('target===dlg') && serve.includes('addEventListener('));
+check('gallery keeps slim bar plus count plus cards, help lives in the dialog',
+  gallerySlice.includes('<div class=shots-bar>') &&
+  gallerySlice.includes('<p class=shots-count>') &&
+  gallerySlice.includes('<div class=cards>%s</div>') &&
+  gallerySlice.includes('id=shots-help-dlg'));
+check('review compresses help to one hint line, full text in dialog',
+  viewSlice.includes('shots-hint') &&
+  viewSlice.includes('Tap &times; twice on a rectangle') &&
+  viewSlice.includes('with no page reload') &&
+  !viewSlice.includes('<i>type a note'));
+check('CSS9 ships dialog plus backdrop plus phone tightening and joins the concat',
+  serve.includes('SHOTS_CSS9') &&
+  serve.includes('self.SHOTS_CSS8 + self.SHOTS_CSS9') &&
+  serve.includes('#shots-help-dlg::backdrop') &&
+  serve.includes('max-width:min(92vw,26rem)') &&
+  serve.includes('.shots-hint'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

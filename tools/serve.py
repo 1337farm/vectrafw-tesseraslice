@@ -1487,6 +1487,23 @@ class Handler(SimpleHTTPRequestHandler):
                   " @media(max-width:720px){body.shots-view .review-grid{display:block;overflow-y:auto}}"
                   " @media(max-width:720px){body.shots-view .review-frame{margin-bottom:12px}}")
 
+    # CLAIM-1047 mobile condense: phone-size tightening for the shared toolbar
+    # shell, the gallery slim bar, and the per-page help dialogs. Appended
+    # after SHOTS_CSS8 so every earlier fence still matches verbatim.
+    # Dependency-free inline CSS only, system-ui stack, no remote URLs.
+    SHOTS_CSS9 = (" dialog#shots-help-dlg{border:1px solid #2a3542;border-radius:10px;"
+                  "background:#161d26;color:#e8edf2;max-width:min(92vw,26rem);"
+                  "margin:auto;padding:1em 1.2em;line-height:1.5}"
+                  " dialog#shots-help-dlg::backdrop{background:rgba(0,0,0,.6)}"
+                  " dialog#shots-help-dlg h2{margin-top:0}"
+                  " dialog#shots-help-dlg button{min-height:44px;min-width:44px}"
+                  " .shots-hint{color:#9aa7b4;font-size:13px;margin:.4em 0}"
+                  " #shots-help{min-height:44px;min-width:44px}"
+                  " @media(max-width:640px){.shots-toolbar{gap:.4em;padding:.4em .6em}"
+                  " .shots-bar{gap:.3em .6em;padding:.4em .6em;margin-bottom:.4em}"
+                  " dialog#shots-help-dlg{padding:.9em 1em}"
+                  " .shots-hint{font-size:12px}}")
+
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1547,13 +1564,13 @@ class Handler(SimpleHTTPRequestHandler):
                  '<a data-spa data-spa-tab href="/shots/">Frames</a>'
                  '<span class=shots-title>%s</span>'
                  '<input id=shots-filter type=search placeholder="filter frames...">'
-                 '<a href="/api/shots">JSON</a></header>'
+                 '<a href="/api/shots">JSON</a><button type=button id=shots-help aria-haspopup=dialog>?</button></header>'
                  '<main id="shots-app">%s</main>') % (html.escape(crumb if crumb is not None else title), body)
         doc = ("<!DOCTYPE html><html><head><meta charset=utf-8>"
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1606,6 +1623,26 @@ class Handler(SimpleHTTPRequestHandler):
                 '</div>'
                 '<div class=cards>%s</div>'
                 '<p class=shots-empty id=shots-nomatch hidden>no frames match this filter</p>'
+                '<dialog id=shots-help-dlg><h2>Frames help</h2>'
+                '<p>A frame is one captured picture. Tap a frame to open it, add a note, and draw rectangles.</p>'
+                '<p>Marks store sidecar pixel coordinates in natural pixels. The frame list is JSON at <a href="/api/shots">/api/shots</a>.</p>'
+                '<p>The Columns per row slider sets how many cards fit across the grid.</p>'
+                '<button type=button id=shots-help-close>Close</button></dialog>'
+                '<script>(function(){'
+                'var btn=document.getElementById("shots-help");'
+                'if(btn&&!btn.__helpWired){btn.__helpWired=1;'
+                'btn.addEventListener("click",function(){'
+                'var d0=document.getElementById("shots-help-dlg");if(!d0)return;'
+                'if(d0.showModal){try{d0.showModal();}catch(_){d0.setAttribute("open","");}}'
+                'else{d0.setAttribute("open","");}});}'
+                'var dlg=document.getElementById("shots-help-dlg");'
+                'if(dlg&&!dlg.__wired){dlg.__wired=1;'
+                'var c=dlg.querySelector("#shots-help-close");'
+                'if(c){c.addEventListener("click",function(){'
+                'if(dlg.close)dlg.close();else dlg.removeAttribute("open");});}'
+                'dlg.addEventListener("click",function(e){'
+                'if(e.target===dlg){if(dlg.close)dlg.close();else dlg.removeAttribute("open");}});}'
+                '})();</script>'
                 '<script>(function(){if(window.__shotsDel)return;window.__shotsDel=1;'
                 'document.addEventListener("click",function(e){'
                 'var d=e.target&&e.target.closest?e.target.closest("[data-del]"):null;'
@@ -1734,19 +1771,22 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=hidden name=img value="%s">'
                 '<button type=button data-del>Delete this frame</button></form><br>'
                 '<span class=shot-date>%s</span></p>'
+                '<p class=shots-hint>Type a note, drag a rectangle on the picture; tap ? for help.</p>'
+                '<dialog id=shots-help-dlg><h2>Frame help</h2>'
                 '<p>natural %dx%d px, shown %d px wide (scale %.4f). '
                 'Rectangle coordinates below are natural pixels. '
                 'JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>'
+                '<p>Type a note, then drag a rectangle around the spot on the picture; '
+                'drag a body to move it or its 8 edge and corner grips to reshape; '
+                'changes save on release, instantly, with no page reload. '
+                'Tap &times; twice on a rectangle to delete it.</p>'
+                '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '</section><section class=review-side>'
                 '<h2>Add a mark</h2>'
-                '<p><textarea id=cmt-text rows=3 placeholder="what do you see here? (optional)"></textarea> '
-                '<i>type a note, then drag a rectangle around the spot on the picture — '
-                'the note attaches to the rectangle. Every mark is a rectangle; '
-                'drag a body to move it or its 8 edge and corner grips to reshape; '
-                'changes save on release, instantly, with no page reload. Tap &times; twice on a rectangle to delete it.</i></p>'
+                '<p><textarea id=cmt-text rows=3 placeholder="what do you see here? (optional)"></textarea></p>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=rectbox>'
@@ -1756,6 +1796,21 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=hidden name=y1 id=draw-y1>'
                 '<input type=hidden name=text id=draw-text>'
                 '</form>'
+                '<script>(function(){'
+                'var btn=document.getElementById("shots-help");'
+                'if(btn&&!btn.__helpWired){btn.__helpWired=1;'
+                'btn.addEventListener("click",function(){'
+                'var d0=document.getElementById("shots-help-dlg");if(!d0)return;'
+                'if(d0.showModal){try{d0.showModal();}catch(_){d0.setAttribute("open","");}}'
+                'else{d0.setAttribute("open","");}});}'
+                'var dlg=document.getElementById("shots-help-dlg");'
+                'if(dlg&&!dlg.__wired){dlg.__wired=1;'
+                'var c=dlg.querySelector("#shots-help-close");'
+                'if(c){c.addEventListener("click",function(){'
+                'if(dlg.close)dlg.close();else dlg.removeAttribute("open");});}'
+                'dlg.addEventListener("click",function(e){'
+                'if(e.target===dlg){if(dlg.close)dlg.close();else dlg.removeAttribute("open");}});}'
+                '})();</script>'
                 '<script>(function(){'
 'if(window.__shotsErrLog)return;window.__shotsErrLog=1;'
 'window.addEventListener("error",function(e){'
