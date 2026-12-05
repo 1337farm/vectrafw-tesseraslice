@@ -1458,7 +1458,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<form action="/shots/upload" method="post" enctype="multipart/form-data">'
                 '<input type=file name=shot accept="image/png,image/jpeg"> '
                 '<input type=submit value=Upload></form>'
-                '<div class=cards>"%s"</div>'
+                '<div class=cards>%s</div>'
                 '<p class=shots-empty id=shots-nomatch hidden>no frames match this filter</p>'
                 '<script>(function(){if(window.__shotsDel)return;window.__shotsDel=1;'
                 'document.addEventListener("click",function(e){'

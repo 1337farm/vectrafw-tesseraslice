@@ -278,5 +278,11 @@ check('review copy button uses clipboard with fallback, no inline handlers',
   /_shots_view[\s\S]*?execCommand/.test(serve) &&
   !/data-copy=[^>]*(onclick|onfocus)/.test(serve));
 
+// 12. CLAIM-1027: no literal quotes wrapping injected markup (they render
+// as rogue " characters around the grid).
+check('cards container interpolates markup with no surrounding quotes',
+  serve.includes('<div class=cards>%s</div>') &&
+  !serve.includes('<div class=cards>"%s"</div>'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');
