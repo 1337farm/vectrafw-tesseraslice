@@ -4,7 +4,7 @@
 // delete SPA-navigates via window.__shotsGo. Zero full-page navigations.
 //
 // Executes the served __shotsLive block in vm against a stub DOM and drives
-// create -> save -> delete -> frame-delete against a real server on a temp
+// create -> save -> delete -> frame-delete -> gallery-delete against a real
 // port. Backs up benchy_default.png.json and restores it afterwards; the
 // frame-delete leg runs on a scratch copy so no fixture is harmed.
 //
@@ -119,6 +119,31 @@ function El(tag) {
       set: function (v) { cur = String(v); el.attrs[k] = String(v); }
     });
   });
+  // CLAIM-1036: gallery delete arms buttons and animates cards via classList.
+  el.classList = {
+    add: function () {
+      el._addedClasses = el._addedClasses || [];
+      for (var i = 0; i < arguments.length; i++) {
+        var cc = String(arguments[i]);
+        el._addedClasses.push(cc);
+        if (!hasClass(el, cc)) el.className = el.className ? el.className + ' ' + cc : cc;
+      }
+    },
+    remove: function () {
+      var drop = {};
+      for (var i = 0; i < arguments.length; i++) drop[String(arguments[i])] = 1;
+      var parts = (el.className || '').split(' '), out = [];
+      for (var j = 0; j < parts.length; j++) {
+        if (parts[j] && !drop[parts[j]]) out.push(parts[j]);
+      }
+      el.className = out.join(' ');
+    },
+    contains: function (c) { return hasClass(el, String(c)); },
+    toggle: function (c) {
+      if (hasClass(el, String(c))) { this.remove(c); return false; }
+      this.add(c); return true;
+    }
+  };
   return el;
 }
 function FakeFormData(form) {
@@ -414,13 +439,118 @@ async function main() {
     check('frame delete answers JSON and SPA-goes to /shots/ (no 303 ride)',
       went.length === 1 && went[0] === '/shots/');
     check('no full-page reload happened during any flow', reloads === 0);
+    // ---- CLAIM-1036 gallery leg: two-tap card delete animates the card away
+    // in place (leaving class, no reload); count + empty state update. ----
+    var GALA = 'scratch_galA.png', GALB = 'scratch_galB.png';
+    fs.copyFileSync(path.join(IMG_DIR, IMG), path.join(IMG_DIR, GALA));
+    fs.copyFileSync(path.join(IMG_DIR, IMG), path.join(IMG_DIR, GALB));
+    var gal = await httpGet('/shots/');
+    check('gallery lists both scratch frames', gal.status === 200 &&
+      gal.text.indexOf(GALA) >= 0 && gal.text.indexOf(GALB) >= 0);
+    var gblocks = [], gp = 0;
+    while (true) {
+      var ga = gal.text.indexOf('<script>', gp);
+      if (ga < 0) break;
+      var gb = gal.text.indexOf('</script>', ga);
+      if (gb < 0) break;
+      gblocks.push(gal.text.slice(ga + 8, gb));
+      gp = gb + 9;
+    }
+    var gcode = null;
+    for (var gi = 0; gi < gblocks.length; gi++) {
+      if (gblocks[gi].indexOf('__shotsCardGone=function') >= 0) gcode = gblocks[gi];
+    }
+    check('gallery ships the card-gone block', gcode !== null);
+    var gbody = El('body');
+    var app = El('div'); app.setAttribute('id', 'shots-app'); gbody.appendChild(app);
+    var gcount = El('p');
+    gcount.textContent = '2 frames. Click a frame to comment.';
+    app.appendChild(gcount);
+    var cards = El('div'); cards.className = 'cards'; app.appendChild(cards);
+    function galCard(name) {
+      var card = El('div'); card.className = 'thumb';
+      card.offsetHeight = 120; card.offsetWidth = 200;
+      var df = El('form'); df.action = '/shots/delete'; df.method = 'post';
+      df.appendChild(makeInput('img', name));
+      var db = El('button'); db.setAttribute('data-del', '');
+      db.textContent = 'Delete'; df.appendChild(db);
+      card.appendChild(df); cards.appendChild(card);
+      return { card: card, form: df, btn: db };
+    }
+    var gA = galCard(GALA), gB = galCard(GALB);
+    var gclicks = {};
+    var gdoc = {
+      createElement: El,
+      createTextNode: function (t) { var e = El('span'); e.textContent = String(t); return e; },
+      getElementById: function () { return null; },
+      querySelector: function (sel) { return queryAllFrom(gbody, sel, true)[0] || null; },
+      querySelectorAll: function (sel) { return queryAllFrom(gbody, sel, false); },
+      addEventListener: function (t, fn) { gclicks[t] = fn; },
+      body: gbody
+    };
+    var gsandbox = {
+      document: gdoc,
+      fetch: makeFetch(),
+      FormData: FakeFormData,
+      location: { href: '', reload: function () { reloads++; } },
+      navigator: {},
+      matchMedia: function () { return { matches: false }; },
+      setTimeout: setTimeout,
+      clearTimeout: clearTimeout,
+      console: console,
+      URL: URL
+    };
+    gsandbox.window = gsandbox;
+    vm.createContext(gsandbox);
+    var gthrew = null;
+    try { vm.runInContext(gcode, gsandbox, { filename: 'shots-gallery.js' }); }
+    catch (e) { gthrew = e; }
+    check('gallery block runs in vm without throwing', gthrew === null);
+    if (gthrew) throw gthrew;
+    check('gallery block installed a document click handler', typeof gclicks.click === 'function');
+    function gclick(btn) { gclicks.click({ target: btn, preventDefault: function () {} }); }
+    gclick(gA.btn);
+    check('first tap arms card A (Sure?) and leaves B alone',
+      hasClass(gA.btn, 'del-armed') && gA.btn.textContent === 'Sure?' &&
+      !hasClass(gB.btn, 'del-armed') && gB.btn.textContent === 'Delete');
+    gclick(gA.btn);
+    await waitFor(function () {
+      if (gA.card.parentNode !== null) return null;
+      if (gdoc.querySelectorAll('.thumb').length !== 1) return null;
+      if (gcount.textContent.indexOf('1 frames') !== 0) return null;
+      return true;
+    }, 'card A animates away');
+    check('second tap removes card A in place via the leaving animation',
+      gA.card.parentNode === null &&
+      (gA.card._addedClasses || []).indexOf('leaving') >= 0);
+    check('count drops to 1 frames with no reload and no fallback submit',
+      gcount.textContent.indexOf('1 frames') === 0 && reloads === 0 &&
+      !gA.form._submitCalled);
+    check('frame A file is gone, B survives',
+      !fs.existsSync(path.join(IMG_DIR, GALA)) &&
+      fs.existsSync(path.join(IMG_DIR, GALB)));
+    gclick(gB.btn); gclick(gB.btn);
+    await waitFor(function () {
+      if (gdoc.querySelectorAll('.thumb').length !== 0) return null;
+      if (gcount.textContent.indexOf('0 frames') !== 0) return null;
+      var ems = gdoc.querySelectorAll('p.shots-empty');
+      if (ems.length !== 1) return null;
+      if ((ems[0].textContent || '').indexOf('no frames yet') < 0) return null;
+      return true;
+    }, 'last card empties the grid');
+    check('last delete zeroes the count and inserts the empty state', true);
+    check('frame B file is gone with no reload',
+      !fs.existsSync(path.join(IMG_DIR, GALB)) && reloads === 0);
   } finally {
     try { proc.kill(); } catch (e) { /* already dead */ }
     try {
-      if (fs.existsSync(path.join(IMG_DIR, SCRATCH))) fs.unlinkSync(path.join(IMG_DIR, SCRATCH));
-      if (fs.existsSync(path.join(NOTES_DIR, SCRATCH + '.json'))) {
-        fs.unlinkSync(path.join(NOTES_DIR, SCRATCH + '.json'));
-      }
+      var allScratch = [SCRATCH].concat(typeof GALA === 'string' ? [GALA, GALB] : []);
+      allScratch.forEach(function (sx) {
+        if (fs.existsSync(path.join(IMG_DIR, sx))) fs.unlinkSync(path.join(IMG_DIR, sx));
+        if (fs.existsSync(path.join(NOTES_DIR, sx + '.json'))) {
+          fs.unlinkSync(path.join(NOTES_DIR, sx + '.json'));
+        }
+      });
     } catch (e) { /* best effort */ }
     try {
       var bak = sidecar + '.bak1035';
@@ -433,7 +563,7 @@ async function main() {
 
 main().then(function () {
   if (failures) process.exit(1);
-  console.log('PASS: shots live flow create/save/delete/frame-delete truth-rendered (CLAIM-1035)');
+  console.log('PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036)');
 }, function (err) {
   console.error('FAIL - harness error: ' + (err && err.stack || err));
   process.exit(1);

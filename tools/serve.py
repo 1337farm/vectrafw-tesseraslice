@@ -1365,6 +1365,18 @@ class Handler(SimpleHTTPRequestHandler):
                   " .mark-x button.del-armed{width:auto;height:30px;min-height:0;border-radius:999px;"
                   "font-size:12px;padding:0 .9em}"
                   " @media(pointer:coarse){.mark-x button.del-armed{height:44px;font-size:14px}}")
+    # CLAIM-1036: card exit animation — the leaving card fades and
+    # collapses over 180ms so grid siblings glide up instead of snapping
+    # (no scroll jump). Reduced motion removes the transition entirely.
+    SHOTS_CSS4 = (" .thumb{transition:opacity .18s ease,transform .18s ease,"
+                  "max-height .18s ease,margin-top .18s ease,margin-bottom .18s ease,"
+                  "padding-top .18s ease,padding-bottom .18s ease}"
+                  " .thumb.leaving{opacity:0;transform:scale(.96);overflow:hidden;"
+                  "max-height:0!important;margin-top:0!important;margin-bottom:0!important;"
+                  "padding-top:0!important;padding-bottom:0!important}"
+                  " @media(prefers-reduced-motion:reduce){"
+                  ".thumb{transition:none}.thumb.leaving{transition:none}}")
+
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1431,7 +1443,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                "<style>%s</style></head><body>%s%s</body></html>") % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1489,7 +1501,14 @@ class Handler(SimpleHTTPRequestHandler):
                 'document.addEventListener("click",function(e){'
                 'var d=e.target&&e.target.closest?e.target.closest("[data-del]"):null;'
                 'if(d){if(d.classList.contains("del-armed")){'
-                'var f=d.closest?d.closest("form"):null;if(f)f.submit();}else{'
+'var f=d.closest?d.closest("form"):null;'
+'if(f&&window.fetch&&window.FormData){'
+'fetch(f.action,{method:"POST",body:new FormData(f),'
+'headers:{"X-Requested-With":"fetch"}})'
+'.then(function(r){return r.json();}).then(function(del){'
+'if(del&&del.ok)__shotsCardGone(f);else f.submit();})'
+'.catch(function(){f.submit();});}'
+'else if(f)f.submit();}else{'
                 'var o=document.querySelectorAll("[data-del].del-armed");'
                 'for(var k=0;k<o.length;k++){o[k].classList.remove("del-armed");o[k].textContent="Delete";}'
                 'd.classList.add("del-armed");d.textContent="Sure?";'
@@ -1505,7 +1524,41 @@ class Handler(SimpleHTTPRequestHandler):
                 'if(ta.parentNode)ta.parentNode.removeChild(ta);}'
                 'if(navigator.clipboard&&navigator.clipboard.writeText){'
                 'navigator.clipboard.writeText(t).then(done,function(){fb();});}'
-                'else{fb();}});})();</script>') % (
+                'else{fb();}});'
+'window.__shotsCardGone=function(f){'
+'var card=f.closest?f.closest(".thumb"):null;'
+'if(!card){location.reload();return;}'
+'var rm=function(){'
+'var cards=card.parentNode;'
+'if(card.parentNode)card.parentNode.removeChild(card);'
+'if(cards){var left=cards.querySelectorAll(\".thumb\").length;'
+'var ps=document.querySelectorAll(\"#shots-app p\");'
+'for(var k=0;k<ps.length;k++){var t=ps[k].textContent||\"\";'
+'if(/^\\d+ frames/.test(t))'
+'ps[k].textContent=t.replace(/^\\d+/,String(left));}'
+'if(left===0){var em=document.createElement(\"p\");'
+'em.className=\"shots-empty\";'
+'em.textContent=\"no frames yet \u2014 upload a frame above\";'
+'cards.parentNode.appendChild(em);}}};'
+'var reduce=window.matchMedia&&window.matchMedia(\"(prefers-reduced-motion: reduce)\").matches;'
+'var h=card.offsetHeight||0;'
+'if(reduce||!h||!window.setTimeout){rm();return;}'
+'card.style.maxHeight=h+\"px\";'
+'void card.offsetWidth;'
+'card.classList.add(\"leaving\");'
+'window.setTimeout(rm,200);};'
+'var up=document.querySelector(\"form[action=\\\"/shots/upload\\\"]\");'
+'if(up&&!up.__wired){up.__wired=1;'
+'up.addEventListener(\"submit\",function(ev){'
+'if(!window.fetch||!window.FormData)return;'
+'ev.preventDefault();'
+'fetch(up.action,{method:\"POST\",body:new FormData(up),'
+'headers:{\"Accept\":\"application/json\"}})'
+'.then(function(r){return r.json();}).then(function(d){'
+'if(d&&d.img){var href=\"/shots/view?img=\"+encodeURIComponent(d.img);'
+'if(window.__shotsGo)window.__shotsGo(href);else location.href=href;}'
+'else up.submit();}).catch(function(){up.submit();});});}'
+                '})();</script>') % (
                     len(items), "\n".join(cards) if cards else "<p class=shots-empty><i>no frames yet — upload a frame above</i></p>")
         self._shots_page("shots", body)
 

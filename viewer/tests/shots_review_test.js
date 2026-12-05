@@ -405,5 +405,29 @@ check('show-all re-renders overlay + rows from notes truth (CLAIM-1035)',
 check('no remote http(s) URL in the truth-render block (CLAIM-1035)',
   !/https?:\/\//.test((serve.match(/__shotsShowAll[\s\S]{0,900}/) || [''])[0]));
 
+
+// 16. CLAIM-1036: gallery no-reload — card delete POSTs by fetch and the
+// card animates away (.leaving collapse, siblings glide, no scroll jump);
+// upload POSTs by fetch and SPA-navigates to the new frame. Zero full-page
+// reloads in the gallery; plain submits survive only as no-fetch fallbacks.
+check('gallery second tap deletes by fetch, card removed in place (CLAIM-1036)',
+  serve.includes('__shotsCardGone(f)') && serve.includes('new FormData(f)') &&
+  serve.includes('f.submit()'));
+check('leaving card fades and collapses, reduced motion removes it (CLAIM-1036)',
+  serve.includes('.thumb.leaving') && serve.includes('prefers-reduced-motion') &&
+  serve.includes('transition:none'));
+check('count line and empty state update in place (CLAIM-1036)',
+  serve.includes('d+ frames') && serve.includes('String(left)') &&
+  serve.includes('no frames yet'));
+check('upload posts by fetch and SPA-goes to the new frame (CLAIM-1036)',
+  serve.includes('/shots/upload') && serve.includes('application/json') &&
+  serve.includes('__shotsGo(href)'));
+check('no remote http(s) URL in the gallery additions (CLAIM-1036)',
+  (function () {
+    var i = serve.indexOf('__shotsCardGone');
+    var slice = serve.slice(i, i + 2400);
+    return slice.indexOf('https://') < 0 && slice.indexOf('http://') < 0;
+  })());
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');
