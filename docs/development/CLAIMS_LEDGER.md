@@ -3312,4 +3312,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_live_flow_test.js
 
+### VERIFICATION: CLAIM-1035 on 2026-12-05
+**Note**: Truth-rendered review SPA live on origin/main (c041a48): every mark mutation POSTs by fetch and re-renders overlay + rows from GET /api/shots/notes truth through one render path (__shotsShowAll via __shotsClearMarks/__shotsOverlay/__shotsAddRow); frame delete answers fetch-JSON and SPA-navigates via window.__shotsGo; zero full-page navigations. Fixes the cannot-add-rectangle NotFoundError (empty-state row removed through its own tr). Live probes: rect create/update/delete + frame-delete JSON ok + plain-POST 303 preserved + tiny ok:false. :8081 restarted on new code, served page carries __shotsShowAll/__shotsFrameDel/__shotsGo. | Gate: [node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete truth-rendered (CLAIM-1035)) | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (c041a48)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
