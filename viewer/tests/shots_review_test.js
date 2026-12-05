@@ -75,10 +75,11 @@ check('pin + note + move creation forms gone; rectbox draw form only (CLAIM-1032
   !serve.includes('note-text'));
 check('drag posts natural-px rect corners with the attached text',
   serve.includes('id=draw-x0') &&
-  serve.includes('Math.round(Math.min(sx,q[0])/s)') &&
-  serve.includes("getElementById(\"draw-text\").value=(cmt&&cmt.value)"));
-check('rect draw resolves on pointerup via up, not click',
-  serve.includes('pic.addEventListener("pointerup",up)') && !serve.includes('pic.addEventListener("click"'));
+  serve.includes('Math.round(Math.min(sx,q[0])/sc2)') &&
+  serve.includes('getElementById(\"draw-text\").value=(cmt()&&cmt().value)'));
+check('rect draw resolves on pointerup via unified controller, not click',
+  serve.includes('kind===\"new\"') && serve.includes('pointerup') &&
+  !serve.includes('pic.addEventListener(\"click\"'));
 check('rect pointerdown draws immediately (no pin-tap branch)',
   !serve.includes('pinAt(q)') && !serve.includes('function pinAt'));
 check('no note mode to ignore picture clicks',
@@ -495,6 +496,27 @@ check('no remote http(s) URL in the columns block (CLAIM-1039)',
     var slice = serve.slice(i, i + 1200);
     return slice.indexOf('https://') < 0 && slice.indexOf('http://') < 0;
   })());
+
+// 20. CLAIM-1041: unified review pointer controller — one frame-level
+// gesture handler (draw + move + 8-grip resize), live overlay + live row
+// pixels during the drag, single save POST on release, zero reloads.
+check('exactly one unified controller, old split draw/drag blocks gone (CLAIM-1041)',
+  (serve.split('__shotsMarks').length - 1) === 2 &&
+  serve.includes('drag={kind:kind,id:id') &&
+  serve.includes('kind===\"new\"') &&
+  serve.indexOf('h?"rs":"mv"') < 0);
+check('drag repaints overlay + hidden geometry + row pixels live (CLAIM-1041)',
+  serve.includes('paintMark(fr,d.id,g)') && serve.includes('rowGeom(d.id,g)') &&
+  serve.includes('setN(d.f,\"x0\",g.x0)'));
+check('save repositions the delete-x from truth geometry (CLAIM-1041)',
+  serve.includes('form.mark-x') && serve.includes('xfs[xi].style.left'));
+check('frame scale is measured live, reconcile skipped when nominal (CLAIM-1041)',
+  serve.includes('liveSc(fr)') && serve.includes('r.width/W') &&
+  serve.includes('1e-6'));
+check('gesture paths never reload; show-all reconciles, stale-flagged (CLAIM-1041)',
+  (viewSlice.split('location.reload').length - 1) === 1 &&
+  viewSlice.includes('__shotsShowAll(') && viewSlice.includes('data-sync') &&
+  viewSlice.includes('stale'));
 
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');
