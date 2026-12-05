@@ -126,9 +126,15 @@ check('only one toast local exists (the pageComposite capture-hide)',
 // capture site must re-render in the SAME task as the readback — else the
 // 3D rect uploads black.
 check('page composite re-renders same-task before drawImage(canvas)',
-  /g\.drawImage\(img[\s\S]{0,600}renderNow\(\)[\s\S]{0,400}drawImage\(canvas/.test(native));
+  /renderNow\(\)[\s\S]{0,400}drawImage\(canvas/.test(native));
 check('canvas-only fallback re-renders same-task before toBlob',
   /canvas-only fallback[\s\S]{0,400}renderNow\(\)[\s\S]{0,200}canvas\.toBlob/.test(native));
+
+// 10. CLAIM-1028: overlays above the 3D surface were missing from snapshots.
+check('composite clone hides its webgl canvas (transparent hole for 3D)',
+  /clone\.querySelector\('#webgl-canvas'\)[\s\S]{0,200}visibility/.test(native));
+check('composite paints the canvas bitmap before the DOM raster (overlays on top)',
+  /drawImage\(canvas[\s\S]{0,200}g\.drawImage\(img/.test(native));
 
 if (failures) process.exit(1);
 console.log('PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017)');

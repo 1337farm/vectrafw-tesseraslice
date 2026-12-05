@@ -1213,6 +1213,10 @@
       // .value property does not serialize).
       var live = doc.querySelectorAll('input[type=text], textarea');
       var clone = doc.cloneNode(true);
+      // CLAIM-1028: hide the live canvas inside the serialization clone so the
+      // DOM raster has a transparent hole where the 3D surface sits (overlays
+      // above it still rasterize). visibility:hidden preserves layout.
+      try { var cc = clone.querySelector('#webgl-canvas'); if (cc) cc.style.visibility = 'hidden'; } catch (_) {}
       var cfields = clone.querySelectorAll('input[type=text], textarea');
       for (var k = 0; k < live.length && k < cfields.length; k++) {
         cfields[k].setAttribute('value', live[k].value);
@@ -1232,7 +1236,9 @@
           var g = c.getContext('2d');
           if (!g) { restore(); cb(null); return; }
           g.scale(dpr, dpr);
-          g.drawImage(img, 0, 0, W, H);
+          // CLAIM-1028: paint the 3D bitmap FIRST, then the DOM raster (which
+          // carries the HUD/topbar overlays) over it. Previous order buried
+          // overlays inside the canvas rect under the opaque canvas bitmap.
           // CLAIM-1025: the WebGPU drawing buffer is only valid until the
           // compositing task yields, and img.onload runs tasks after the
           // click-task renderNow — so a same-task re-render here is what
@@ -1242,6 +1248,7 @@
           var sx = window.scrollX || window.pageXOffset || 0;
           var sy = window.scrollY || window.pageYOffset || 0;
           try { g.drawImage(canvas, r.left + sx, r.top + sy, r.width, r.height); } catch (_) {}
+          g.drawImage(img, 0, 0, W, H);
           restore();
           if (typeof c.toBlob !== 'function') { cb(null); return; }
           c.toBlob(function (b) { cb(b); }, 'image/png');
