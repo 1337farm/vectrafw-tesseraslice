@@ -283,7 +283,7 @@ check('no readonly id inputs anywhere (heading + Copy-id is the single source)',
 check('gallery shows the frame name once as visible link text',
   (gallerySlice.match(/>%s<\/a>/g) || []).length === 1);
 check('review toolbar crumb does not repeat the filename (h1 is the source)',
-  serve.includes('_shots_page(img, body, "review")'));
+  serve.includes('_shots_page(img, body, "review", cls="shots-view")'));
 check('mark rows carry no separate display-text cell (editor input is the host)',
   !serve.includes('px</td><td>%s</td>') && !serve.includes('<td>—</td><td>%s</td>'));
 check('no raw JSON dumps inside the shots pages (link out instead)',

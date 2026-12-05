@@ -1294,7 +1294,7 @@ class Handler(SimpleHTTPRequestHandler):
                  "z-index:2;touch-action:none}"
                  " .rect[data-id]{cursor:move}"
                  " .handle{position:absolute;width:10px;height:10px;margin:-7px;background:#fff;"
-                 "border:2px solid #f00;border-radius:50%;touch-action:none;z-index:4}"
+                 "border:2px solid #f00;border-radius:50%;touch-action:none;z-index:6}"
                  " .handle[data-h=nw]{left:0;top:0;cursor:nwse-resize}"
                  " .handle[data-h=n]{left:50%;top:0;cursor:ns-resize}"
                  " .handle[data-h=ne]{left:100%;top:0;cursor:nesw-resize}"
@@ -1418,6 +1418,21 @@ class Handler(SimpleHTTPRequestHandler):
                   " tr.leaving{opacity:0;transition:opacity .18s ease}"
                   " @media(prefers-reduced-motion:reduce){"
                   ".rect.leaving,.lbl.leaving,tr.leaving{transition:none;opacity:0}}")
+    # CLAIM-1044: no-scroll layouts (gallery page locked, cards grid
+    # inner-scrolls vertically only; editor viewport-fits with zero page
+    # scroll). Appended after SHOTS_CSS5 so every earlier fence still
+    # matches verbatim.
+    SHOTS_CSS6 = (" body.shots-gallery{height:100vh;height:100dvh;overflow:hidden;display:flex;flex-direction:column}"
+                  " body.shots-gallery .shots-toolbar{flex:0 0 auto}"
+                  " body.shots-gallery #shots-app{flex:1 1 auto;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}"
+                  " #shots-app>.cards{flex:1 1 auto;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;max-width:100%}"
+                  " body.shots-gallery .thumb{min-width:0;overflow:hidden}"
+                  " body.shots-gallery .shot-meta{min-width:0}"
+                  " body.shots-gallery .card-actions{min-width:0}"
+                  " body.shots-view{height:100vh;height:100dvh;overflow:hidden}"
+                  " body.shots-view #shots-app{min-height:0;min-width:0}"
+                  " body.shots-view .review-side{overflow-y:auto;min-height:0;min-width:0}"
+                  " body.shots-view .review-frame .frame{margin:0 auto}")
 
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
@@ -1442,7 +1457,7 @@ class Handler(SimpleHTTPRequestHandler):
                     'wireFilter();'
                     'function swapDoc(t){'
                     'var m=t.match(/<main id="shots-app">([\\s\\S]*)<\\/main>/);'
-                    'if(!m)return false;app.innerHTML=m[1];wireFilter();'
+                    'if(!m)return false;app.innerHTML=m[1];wireFilter();' 'var bm=t.match(/<body class="([^"]*)">/);if(bm&&bm[1])document.body.className=bm[1];'
                     'var sc=app.querySelectorAll("script");'
                     'for(var k=0;k<sc.length;k++){var ns=document.createElement("script");'
                     'ns.textContent=sc[k].textContent;document.body.appendChild(ns);'
@@ -1474,7 +1489,7 @@ class Handler(SimpleHTTPRequestHandler):
                     '.catch(function(){location.reload();});});'
                     '})();</script>')
 
-    def _shots_page(self, title, body, crumb=None):
+    def _shots_page(self, title, body, crumb=None, cls=""):
         shell = ("<header class=shots-toolbar>"
                  '<a data-spa data-spa-tab href="/shots/">Frames</a>'
                  '<span class=shots-title>%s</span>'
@@ -1484,8 +1499,8 @@ class Handler(SimpleHTTPRequestHandler):
         doc = ("<!DOCTYPE html><html><head><meta charset=utf-8>"
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
-               "<style>%s</style></head><body>%s%s</body></html>") % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5, shell, self.SHOTS_SPA_JS)
+               '<style>%s</style></head><body class="%s">%s%s</body></html>') % (
+                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1604,7 +1619,7 @@ class Handler(SimpleHTTPRequestHandler):
  'var cg=document.querySelector(\"div.cards\");var cs=document.getElementById?document.getElementById(\"shots-cols\"):null;'
                  'var cn=document.getElementById?document.getElementById(\"shots-cols-n\"):null;'
                  'function colsApply(v){v=Math.max(1,Math.min(4,parseInt(v,10)||1));'
-                 'if(cg)cg.style.gridTemplateColumns=\"repeat(\"+v+\",1fr)\";'
+                 'if(cg)cg.style.gridTemplateColumns=\"repeat(\"+v+\",minmax(0,1fr))\";'
                  'if(cs)cs.value=v;if(cn)cn.textContent=v;'
                  'try{if(window.localStorage)window.localStorage.setItem(\"__shotsCols\",String(v));}catch(_){}return v;}'
                  'var cv=1;try{if(window.localStorage)cv=parseInt(window.localStorage.getItem(\"__shotsCols\"),10)||1;}catch(_){cv=1;}'
@@ -1612,7 +1627,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'if(cs&&cs.addEventListener)cs.addEventListener(\"input\",function(){colsApply(cs.value);});'
                  '})();</script>') % (
                     len(items), "\n".join(cards) if cards else "<p class=shots-empty><i>no frames yet — upload a frame above</i></p>")
-        self._shots_page("shots", body)
+        self._shots_page("shots", body, cls="shots-gallery")
 
     def _shots_view(self, img):
         p = os.path.join(SHOTS_IMG_DIR, img)
@@ -1883,8 +1898,57 @@ class Handler(SimpleHTTPRequestHandler):
 'if(kind==="rectbox"){e.preventDefault();window.__shotsLiveCreate();return;}});'
 '})();</script>'
                  '<script>(function(){'
-                 'if(window.__shotsMarks){if(window.__shotsBindFrame)window.__shotsBindFrame();return;}'
+                 'if(window.__shotsMarks){if(window.__shotsBindFrame)window.__shotsBindFrame();if(window.__shotsFit)window.__shotsFit();return;}'
                   'window.__shotsMarks=1;'
+                  '/*__FIT_BEGIN__*/'
+                  'window.__shotsFitSize=function(dw,dh,aw,ah){'
+                  'if(!(aw>0)||!(ah>0))return dw;'
+                  'var sc=Math.min(aw/dw,ah/dh);'
+                  'if(!(sc>0))return dw;'
+                  'var w=Math.floor(dw*sc);'
+                  'if(w<120)w=120;'
+                  'if(w>dw)w=dw;'
+                  'return w;};'
+                  'window.__shotsFit=function(){'
+                  'var fr=document.getElementById("shot-frame");if(!fr)return 0;'
+                  'var dw=parseInt(fr.getAttribute("data-w"),10)||0;'
+                  'var dh=parseInt(fr.getAttribute("data-h"),10)||0;'
+                  'if(dw<=0||dh<=0)return 0;'
+                  'var pw=(fr.parentNode&&fr.parentNode.clientWidth)||0;'
+                  'var r=(fr.getBoundingClientRect&&fr.getBoundingClientRect())||null;'
+                  'var top=r?r.top:0;'
+                  'var w=window.__shotsFitSize(dw,dh,pw||dw,window.innerHeight-top-12);'
+                  'fr.style.width=w+"px";'
+                  'fr.style.height=Math.max(1,Math.round(w*dh/dw))+"px";'
+                  'var side=(document.querySelector&&document.querySelector(".review-side"))||null;'
+                  'if(side){var sr=(side.getBoundingClientRect&&side.getBoundingClientRect())||null;'
+                  'var st=sr?sr.top:0;'
+                  'side.style.maxHeight=Math.max(120,window.innerHeight-st-10)+"px";}'
+                  'return w;};'
+                  'window.__shotsRepaintAll=function(){'
+                  'var fr=document.getElementById("shot-frame");if(!fr)return;'
+                  'var W=parseInt(fr.getAttribute("data-w"),10)||0;'
+                  'var r=(fr.getBoundingClientRect&&fr.getBoundingClientRect())||null;'
+                  'var sc=(r&&r.width&&W>0)?r.width/W:(parseFloat(fr.getAttribute("data-s"))||1);'
+                  'var forms=(document.querySelectorAll&&document.querySelectorAll("form[data-edit]"))||[];'
+                  'for(var k=0;k<forms.length;k++){var f=forms[k];'
+                  'var q0=f.querySelector("input[name=id]");var id=q0?q0.value:"";'
+                  'var e0=f.querySelector("input[name=x0]");var x0=e0?parseInt(e0.value,10)||0:0;'
+                  'var e1=f.querySelector("input[name=y0]");var y0=e1?parseInt(e1.value,10)||0:0;'
+                  'var e2=f.querySelector("input[name=x1]");var x1=e2?parseInt(e2.value,10)||0:0;'
+                  'var e3=f.querySelector("input[name=y1]");var y1=e3?parseInt(e3.value,10)||0:0;'
+                  'var rel=fr.querySelector(".rect[data-id="+id+"]");'
+                  'if(rel){rel.style.left=(x0*sc)+"px";rel.style.top=(y0*sc)+"px";'
+                  'rel.style.width=Math.max(1,(x1-x0)*sc)+"px";'
+                  'rel.style.height=Math.max(1,(y1-y0)*sc)+"px";}'
+                  'var lb=fr.querySelector(".lbl[data-lbl="+id+"]");'
+                  'if(lb){lb.style.left=(x0*sc)+"px";lb.style.top=(y0*sc-20)+"px";}'
+                  'var xfs=fr.querySelectorAll("form.mark-x");'
+                  'for(var j=0;j<xfs.length;j++){var q=xfs[j].querySelector("input[name=id]");'
+                  'if(q&&String(q.value)===String(id)){'
+                  'xfs[j].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-48)+"px";'
+                  'xfs[j].style.top=(y0*sc+2)+"px";}}}};'
+                  '/*__FIT_END__*/'
                  'var MIN_NAT=2;'
                  'function frm(){return document.getElementById("shot-frame");}'
                  'function pic(){return document.getElementById("shot-img");}'
@@ -1948,7 +2012,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'e.preventDefault();'
                  'try{if(e.pointerId!==undefined&&fr.setPointerCapture)fr.setPointerCapture(e.pointerId);}catch(_){}});};'
                   'if(window.__shotsReconcile)window.__shotsReconcile();'
-                  'window.__shotsBindFrame();'
+                  'window.__shotsBindFrame();' 'if(window.__shotsFit)window.__shotsFit();'
                  'document.addEventListener("pointermove",function(e){'
                  'if(!drag)return;var fr=frm();if(!fr)return;var q=fpt(e,fr),d=drag;'
                  'if(d.kind==="new"){var gg=ghostGeom(d,q);'
@@ -1984,7 +2048,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'document.addEventListener("pointercancel",function(){'
                  'if(!drag)return;var d=drag;drag=null;'
                  'if(d.kind==="new"){if(d.ghost&&d.ghost.parentNode)d.ghost.parentNode.removeChild(d.ghost);return;}'
-                 'if(d.moved&&d.f&&window.__shotsLiveSave)window.__shotsLiveSave(d.f);});'
+                 'if(d.moved&&d.f&&window.__shotsLiveSave)window.__shotsLiveSave(d.f);});' 'if(!window.__shotsFitResize&&window.addEventListener){window.__shotsFitResize=1;window.addEventListener("resize",function(){if(window.__shotsFit)window.__shotsFit();if(window.__shotsRepaintAll)window.__shotsRepaintAll();});}'
                  'window.__shotsReconcile=function(){var fr=frm();if(!fr)return;'
                  'var nom=parseFloat(fr.getAttribute("data-s"))||1;'
                  'if(Math.abs(liveSc(fr)-nom)<1e-6)return;'
@@ -2082,7 +2146,7 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(img, quote=True),
                     len(notes),
                     "\n".join(rows) if rows else "<tr><td colspan=3 class=shots-empty><i>none yet</i></td></tr>")
-        self._shots_page(img, body, "review")
+        self._shots_page(img, body, "review", cls="shots-view")
 
     def _shots_del(self, img, nid):
         return ('<form action="/shots/annotate" method="post" style="margin:0">'
