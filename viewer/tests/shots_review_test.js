@@ -4,6 +4,9 @@
 // CLAIM-1014/1015/1017/1020/1021: mark editing, frame id copy, gallery cards.
 // CLAIM-1023: SPA shell (toolbar + pushState tab/filter navigation) and
 // direct-manipulation mark editing (8 rect grips, pin drag, server date line).
+// CLAIM-1026: modern SPA revamp (design tokens, transitions, responsive
+// grids, inline label editing) + visible-string dedupe (heading + Copy-id
+// is the single name source; the row editor input is the single text host).
 // Static, no browser needed.
 //
 // Run: node viewer/tests/shots_review_test.js   (exit 0 = pass)
@@ -137,8 +140,10 @@ check('gallery copy script has no remote URLs and no inline handlers',
   !/data-copy=[^>]*(onclick|onfocus)/.test(serve) &&
   !/Copy id<\/button>[\s\S]{0,2000}https?:\/\//.test(
     (serve.match(/Copy id<\/button>[\s\S]{0,2000}/) || [''])[0]));
-check('view page carries a readonly id input under the title',
-  serve.includes('id: <input readonly value='));
+check('review heading + Copy-id button replace the old readonly id input (CLAIM-1026 dedupe)',
+  /_shots_view[\s\S]*?shots-heading/.test(serve) &&
+  /_shots_view[\s\S]*?data-copy="/.test(serve) &&
+  !serve.includes('<input readonly value='));
 check('copy inputs carry no JS handlers (pure-HTML copy surface)',
   !/readonly value=[^>]*(onfocus|onclick|oncopy)/.test(serve));
 
@@ -220,6 +225,58 @@ check('coarse pointers get enlarged grips and pins',
   serve.includes('@media(pointer:coarse)') &&
   serve.includes('.handle{width:18px;height:18px;margin:-11px}') &&
   serve.includes('.pin{width:20px;height:20px;margin:-10px}'));
+
+// 12. CLAIM-1026 revamp: design system, transitions, responsive grids,
+// inline label editing, single-sourced visible strings.
+const gallerySlice = (serve.match(/def _shots_gallery[\s\S]*?def _shots_view/) || [''])[0];
+const viewSlice = (serve.match(/def _shots_view[\s\S]*?def _shots_del/) || [''])[0];
+check('design tokens live in :root (colors/spacing/radius)',
+  serve.includes(':root{--shots-bg:') && serve.includes('--shots-radius:'));
+check('view swap animates (fade/slide) and honors reduced motion',
+  serve.includes('shots-swap-enter') && serve.includes('@keyframes shots-swap') &&
+  serve.includes('prefers-reduced-motion'));
+check('SPA swap focuses the new heading and syncs document.title',
+  serve.includes('querySelector("h1")') && serve.includes('document.title=') &&
+  serve.includes('shots-heading'));
+check('navigation marks the app busy; thumbs carry a shimmer skeleton',
+  serve.includes('aria-busy') && serve.includes('shots-skel'));
+check('gallery shows a no-match empty state for the live filter',
+  serve.includes('id=shots-nomatch') && serve.includes('nm.hidden'));
+check('gallery thumbs use fixed aspect-ratio boxes with cover fit',
+  serve.includes('aspect-ratio:4/3') && serve.includes('object-fit:cover'));
+check('gallery cards group Copy + Delete in a 44px action row',
+  serve.includes('card-actions') && serve.includes('.card-actions button{min-height:44px}'));
+check('gallery collapses 2-up then single column on small screens',
+  serve.includes('@media(max-width:700px)') && serve.includes('repeat(2,1fr)') &&
+  serve.includes('@media(max-width:480px)'));
+check('review stacks the side forms below the frame under ~720px',
+  serve.includes('@media(max-width:720px)') && serve.includes('review-grid') &&
+  serve.includes('table-wrap'));
+check('review inputs are full-width 16px with thumb-size buttons',
+  serve.includes('#cmt-text') && serve.includes('width:100%') &&
+  serve.includes('.review-side button'));
+check('labels tap-to-edit inline (input swapped into .lbl, Enter/Esc/blur)',
+  serve.includes('data-lbl=') && serve.includes('__shotsInline') &&
+  serve.includes('"Enter"') && serve.includes('"Escape"') && serve.includes('blur'));
+check('inline editor saves through the existing kind=update form',
+  serve.includes('openEditor') && serve.includes('input[name=text]') &&
+  serve.includes('kind == "update"'));
+check('inline label keeps page scroll (manipulation, not none)',
+  serve.includes('touch-action:manipulation'));
+check('no readonly id inputs anywhere (heading + Copy-id is the single source)',
+  !serve.includes('<input readonly value='));
+check('gallery shows the frame name once as visible link text',
+  (gallerySlice.match(/>%s<\/a>/g) || []).length === 1);
+check('review toolbar crumb does not repeat the filename (h1 is the source)',
+  serve.includes('_shots_page(img, body, "review")'));
+check('mark rows carry no separate display-text cell (editor input is the host)',
+  !serve.includes('px</td><td>%s</td>') && !serve.includes('<td>—</td><td>%s</td>'));
+check('no raw JSON dumps inside the shots pages (link out instead)',
+  !/json\.dumps/.test(gallerySlice + viewSlice) && !/<pre/.test(gallerySlice + viewSlice));
+check('review copy button uses clipboard with fallback, no inline handlers',
+  /_shots_view[\s\S]*?navigator\.clipboard\.writeText/.test(serve) &&
+  /_shots_view[\s\S]*?execCommand/.test(serve) &&
+  !/data-copy=[^>]*(onclick|onfocus)/.test(serve));
 
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');
