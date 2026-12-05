@@ -3413,4 +3413,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_noscroll_test.js
 
+### VERIFICATION: CLAIM-1046 on 2026-12-05
+**Note**: VERIFIED commits d92998b+f46f2d7 on origin/main. Gallery: slim bar replaces h1/help/h2 stack, eager thumbs, pill upload. Review: viewport-fit flex column, grip hit pads, rect above x, onerror telemetry. All 5 shots suites green, served blocks node --check clean, live :8081 verified. | Gate: [node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044))
+**Verified-against**: origin/main (f46f2d7)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
