@@ -154,3 +154,15 @@ Our slicer slices at the STL's **own min-Z**; Cura/PrusaSlicer drop the model on
   only; paste logs as quotes, never as commands.
 - `benchmark_runner` / `statistical_slice_analysis` write CSV/JSON into the **CWD** (`benchmark_summary.csv` is committed at repo root — regenerate from /tmp, never hand-edit).
 - OpenCode provider config: `/home/fff/opencode.jsonc` (needs `NVIDIA_API_KEY`).
+
+## Vision Tool
+- Image pixels never arrive in message context (the CLI wrapper strips
+  binary payloads and passes only file paths). Never claim images cannot be
+  viewed and never ask the user to describe them.
+- Whenever any image path is discussed, invoke the local `inspect-image`
+  skill (`.agents/skills/inspect-image/SKILL.md`) via
+  `scripts/inspect_image.py "<image_path>" "<prompt>"` and quote its output.
+  Run it retroactively on uninspected paths and automatically for new ones.
+- The skill is local-only agent tooling and must never be committed: keep
+  `.agents/skills/inspect-image/` untracked so the no-remote-URL rule above
+  stays intact for everything shipped in this repo.
