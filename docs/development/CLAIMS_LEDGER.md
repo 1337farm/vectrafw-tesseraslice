@@ -3380,4 +3380,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_drag_ctl_test.js
 
+### VERIFICATION: CLAIM-1043 on 2026-12-05
+**Note**: VERIFIED: 20a321b on origin/main (remote head confirmed). Frame gestures rebound after SPA swaps via __shotsBindFrame + __markBound guard; touch/stylus button gate relaxed to e.button>0; reconcile folded into rebind. Proof: drag suite 24 checks incl post-swap resize+POST, button -1 starts, button 2 rejected; actions/review/live_flow green; served pages 2/2+6/6 parse BAD=0; :8081 restarted, fix live in served HTML. | Gate: [node viewer/tests/shots_drag_ctl_test.js] -> exit 0 (PASS: shots unified drag controller (CLAIM-1041))
+**Verified-against**: origin/main (20a321b)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
