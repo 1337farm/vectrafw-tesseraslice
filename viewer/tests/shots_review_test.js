@@ -469,5 +469,32 @@ check('review leaving fade + selected outline fenced (CLAIM-1038)',
   serve.includes('.rect.leaving') && serve.includes('.lbl.selected') &&
   serve.includes('prefers-reduced-motion'));
 
+// 19. CLAIM-1039: gallery columns-per-row slider (slicer), default one.
+// The grid keeps its auto-fill CSS (no-JS fallback + small screens); moving
+// the slider sets an explicit repeat(N,1fr) inline style (beats the media
+// queries) and persists the choice. Everything is guarded so the gallery
+// block still runs where the slider is absent (vm harness).
+check('gallery ships a columns slider defaulting to one per row (CLAIM-1039)',
+  gallerySlice.includes('id=shots-cols') &&
+  gallerySlice.includes('type=range') &&
+  gallerySlice.includes('min=1 max=4 step=1 value=1') &&
+  gallerySlice.includes('Columns per row') &&
+  gallerySlice.includes('id=shots-cols-n'));
+check('slider drives the grid with an explicit repeat(N,1fr) (CLAIM-1039)',
+  serve.includes('colsApply') && serve.includes('gridTemplateColumns=') &&
+  serve.includes('repeat(') &&
+  serve.includes('Math.max(1,Math.min(4'));
+check('column choice persists and restores across visits (CLAIM-1039)',
+  serve.includes('__shotsCols') && serve.includes('localStorage') &&
+  serve.includes('getItem(') && serve.includes('setItem('));
+check('slider is optional: grid code guards missing nodes (CLAIM-1039)',
+  serve.includes('if(cg)') && serve.includes('if(cs'));
+check('no remote http(s) URL in the columns block (CLAIM-1039)',
+  (function () {
+    var i = serve.indexOf('colsApply');
+    var slice = serve.slice(i, i + 1200);
+    return slice.indexOf('https://') < 0 && slice.indexOf('http://') < 0;
+  })());
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

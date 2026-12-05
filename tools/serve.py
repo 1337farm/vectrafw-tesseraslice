@@ -1280,6 +1280,8 @@ class Handler(SimpleHTTPRequestHandler):
                  " .shots-toolbar input[type=search]{margin-left:auto;background:#0f141a;"
                  "color:#e8edf2;border:1px solid #2a3542;border-radius:6px;padding:.3em .6em}"
                  " .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}"
+                 " .cols-ctl{display:inline-flex;align-items:center;gap:.5em;margin:.2em 0 .8em;font-size:14px}"
+                 " .cols-ctl input[type=range]{width:140px;accent-color:#4da3ff}"
                  " .thumb{background:#161d26;border:1px solid #2a3542;border-radius:10px;"
                  "padding:10px;text-align:center}"
                  " .thumb img{max-width:100%;height:auto;border-radius:6px}"
@@ -1534,6 +1536,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<form action="/shots/upload" method="post" enctype="multipart/form-data">'
                 '<input type=file name=shot accept="image/png,image/jpeg"> '
                 '<input type=submit value=Upload></form>'
+                 '<label class=cols-ctl>Columns per row <input type=range id=shots-cols min=1 max=4 step=1 value=1> <output id=shots-cols-n>1</output></label>'
                 '<div class=cards>%s</div>'
                 '<p class=shots-empty id=shots-nomatch hidden>no frames match this filter</p>'
                 '<script>(function(){if(window.__shotsDel)return;window.__shotsDel=1;'
@@ -1597,7 +1600,16 @@ class Handler(SimpleHTTPRequestHandler):
 'if(d&&d.img){var href=\"/shots/view?img=\"+encodeURIComponent(d.img);'
 'if(window.__shotsGo)window.__shotsGo(href);else location.href=href;}'
 'else up.submit();}).catch(function(){up.submit();});});}'
-                '})();</script>') % (
+ 'var cg=document.querySelector(\"div.cards\");var cs=document.getElementById?document.getElementById(\"shots-cols\"):null;'
+                 'var cn=document.getElementById?document.getElementById(\"shots-cols-n\"):null;'
+                 'function colsApply(v){v=Math.max(1,Math.min(4,parseInt(v,10)||1));'
+                 'if(cg)cg.style.gridTemplateColumns=\"repeat(\"+v+\",1fr)\";'
+                 'if(cs)cs.value=v;if(cn)cn.textContent=v;'
+                 'try{if(window.localStorage)window.localStorage.setItem(\"__shotsCols\",String(v));}catch(_){}return v;}'
+                 'var cv=1;try{if(window.localStorage)cv=parseInt(window.localStorage.getItem(\"__shotsCols\"),10)||1;}catch(_){cv=1;}'
+                 'colsApply(cv);'
+                 'if(cs&&cs.addEventListener)cs.addEventListener(\"input\",function(){colsApply(cs.value);});'
+                 '})();</script>') % (
                     len(items), "\n".join(cards) if cards else "<p class=shots-empty><i>no frames yet — upload a frame above</i></p>")
         self._shots_page("shots", body)
 
