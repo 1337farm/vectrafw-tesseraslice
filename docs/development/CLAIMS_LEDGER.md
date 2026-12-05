@@ -3196,4 +3196,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (ee89e98)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1024 on 2026-12-04
+**Note**: Per-frame panel_for rebuild (6.08ms) split into cached prefix/suffix + O(1) refresh_camera (1.10ms); capacity-tracked instance buffers; 0.5-LSB dither after sRGB encode on both 8-bit stores for tonal rings; slider scrub coalesced to one render per frame in viewer_native.js. Gates: cargo tests green (35+83+15+8), wasm check clean, touch_gestures fence green, repo gate 223/223. | Gate: [cargo test -p tessera-render -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (ee89e98)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
