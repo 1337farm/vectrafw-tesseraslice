@@ -497,6 +497,26 @@ check('no remote http(s) URL in the columns block (CLAIM-1039)',
     return slice.indexOf('https://') < 0 && slice.indexOf('http://') < 0;
   })());
 
+// 19b. CLAIM-1046: condensed gallery — slim bar replaces the h1/help/h2 stack,
+// eager thumbs, styled upload, CSS7.
+check('gallery ships the slim bar, not the h1/help/h2 stack (CLAIM-1046)',
+  gallerySlice.includes('<div class=shots-bar>') &&
+  gallerySlice.includes('<p class=shots-count>') &&
+  !gallerySlice.includes('Render review frames') &&
+  !gallerySlice.includes('Upload a frame'));
+check('gallery thumbs load eager for reliable paint (CLAIM-1046)',
+  gallerySlice.includes('loading="eager"') &&
+  gallerySlice.includes('decoding="async"') &&
+  !gallerySlice.includes('loading="lazy"'));
+check('slim-bar CSS7 ships and joins the concat (CLAIM-1046)',
+  serve.includes('SHOTS_CSS7') && serve.includes('.shots-bar{') &&
+  serve.includes('self.SHOTS_CSS6 + self.SHOTS_CSS7') &&
+  serve.includes('overscroll-behavior:contain'));
+check('styled upload keeps action+enctype+accept (CLAIM-1046)',
+  gallerySlice.includes('action="/shots/upload"') &&
+  gallerySlice.includes('name=shot accept=') &&
+  gallerySlice.includes('shots-pick') && gallerySlice.includes('shots-file'));
+
 // 20. CLAIM-1041: unified review pointer controller — one frame-level
 // gesture handler (draw + move + 8-grip resize), live overlay + live row
 // pixels during the drag, single save POST on release, zero reloads.

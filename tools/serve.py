@@ -1441,6 +1441,27 @@ class Handler(SimpleHTTPRequestHandler):
                   " body.shots-view .review-side{overflow-y:auto;min-height:0;min-width:0}"
                   " body.shots-view .review-frame .frame{margin:0 auto}")
 
+    # CLAIM-1046 gallery slim bar: one compact row (count + inline
+    # upload + cols slider) replacing the old h1/help/h2/form stack.
+    # Appended after SHOTS_CSS6 so every earlier fence still matches verbatim.
+    SHOTS_CSS7 = (" .shots-bar{display:flex;flex-wrap:wrap;align-items:center;"
+                  "gap:.35em .9em;margin:0 0 .5em;padding:.45em .7em;"
+                  "background:#161d26;border:1px solid #2a3542;border-radius:10px}"
+                  " .shots-count{font-size:13px;color:#9aa7b4;margin:0}"
+                  " .shots-bar form{margin:0;display:inline-flex;align-items:center;"
+                  "gap:.4em;flex-wrap:wrap;min-width:0}"
+                  " .shots-pick{display:inline-block;border:1px solid #35465a;"
+                  "border-radius:999px;padding:.45em 1.1em;cursor:pointer;"
+                  "background:linear-gradient(180deg,#2a3542,#202b38);color:#e8edf2}"
+                  " .shots-pick:hover{filter:brightness(1.15)}"
+                  " .shots-pick input[type=file]{display:none}"
+                  " .shots-file{font-size:13px;color:#9aa7b4;max-width:20ch;"
+                  "white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+                  " .shots-bar .cols-ctl{margin:0}"
+                  " #shots-app>.cards{overscroll-behavior:contain}"
+                  " body.shots-gallery .shot-meta{white-space:nowrap;overflow:hidden;"
+                  "text-overflow:ellipsis;font-size:13px}")
+
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1507,7 +1528,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1530,9 +1551,9 @@ class Handler(SimpleHTTPRequestHandler):
             cards.append(
                 '<div class=thumb><a data-spa class=shot-link href="/shots/view?img=%s">'
                 '<span class=shot-thumb>'
-                '<img src="/tools/shots/img/%s" width="320" alt="%s" loading="lazy"></span></a>'
-                '<div class=shot-meta><a data-spa href="/shots/view?img=%s">%s</a><br>'
-                '<span class=shot-date>%s</span><br>'
+                '<img src="/tools/shots/img/%s" width="320" alt="%s" loading="eager" decoding="async"></span></a>'
+                '<div class=shot-meta><a data-spa href="/shots/view?img=%s">%s</a> '
+                '<span class=shot-date>%s</span> '
                 '<span class=shot-dims>%dx%d px, %d notes</span></div>'
                 '<div class=card-actions>'
                 '<button type=button data-copy="%s">Copy id</button> '
@@ -1550,16 +1571,14 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(it["img"]), html.escape(stamp),
                     it["w"], it["h"], it["notes"],
                     html.escape(it["img"]), html.escape(it["img"], quote=True)))
-        body = ("<h1 tabindex=-1 id=shots-heading>Render review frames</h1>"
-                "<p>%d frames. Click a frame to comment on it and draw regions on it. "
-                "Your marks are stored as pixel coordinates in a sidecar file next to "
-                "the image — the image itself is never modified. "
-                'JSON: <a href="/api/shots">/api/shots</a></p>'
-                "<h2>Upload a frame</h2>"
-                '<form action="/shots/upload" method="post" enctype="multipart/form-data">'
-                '<input type=file name=shot accept="image/png,image/jpeg"> '
+        body = ("<div class=shots-bar>"
+                "<p class=shots-count>%d frames · tap one to comment</p>"
+                                '<form action="/shots/upload" method="post" enctype="multipart/form-data">'
+                '<label class=shots-pick>Choose frame<input type=file name=shot accept="image/png,image/jpeg" hidden onchange="this.files[0]&&(shotsfile.textContent=this.files[0].name)"></label> '
+                '<span class=shots-file id=shotsfile>no file chosen</span> '
                 '<input type=submit value=Upload></form>'
                  '<label class=cols-ctl>Columns per row <input type=range id=shots-cols min=1 max=4 step=1 value=1> <output id=shots-cols-n>1</output></label>'
+                '</div>'
                 '<div class=cards>%s</div>'
                 '<p class=shots-empty id=shots-nomatch hidden>no frames match this filter</p>'
                 '<script>(function(){if(window.__shotsDel)return;window.__shotsDel=1;'
