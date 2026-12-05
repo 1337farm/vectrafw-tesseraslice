@@ -3273,4 +3273,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (7710047)
 **Verified**: true
 
+### CLAIM-1032: Shots gallery+review: remove point leftovers, multiline note box, beautiful buttons
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
