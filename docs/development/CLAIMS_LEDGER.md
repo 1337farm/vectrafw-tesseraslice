@@ -3163,4 +3163,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1021 on 2026-12-04
+**Note**: gallery delete is two-step: first tap arms to Sure? (red bg #b3261e, white text, single-armed, 3s relax), second tap submits POST /shots/delete; native confirm() removed from gallery. Gate: node viewer/tests/shots_review_test.js PASS + offline render per-card Copy+Delete consistent, no confirm | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing fenced (CLAIM-1012/1014/1015/1017))
+**Verified-against**: origin/main (1741a0f)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
