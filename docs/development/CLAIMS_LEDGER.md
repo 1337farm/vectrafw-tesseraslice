@@ -3340,4 +3340,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (c39de21)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1038 on 2026-12-05
+**Note**: pushed c39de21 to origin/main; fetch-JSON API plus targeted DOM callbacks chosen over websockets per user directive; select toggles highlight with zero POSTs; save/delete/create patch single mark in place, no reload on success paths; review section 18 fences green. | Gate: [node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037))
+**Verified-against**: origin/main (0df168e)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
