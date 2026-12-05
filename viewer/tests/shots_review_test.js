@@ -449,5 +449,25 @@ check('no remote http(s) URL in the form parser (CLAIM-1037)',
     return slice.indexOf('https://') < 0 && slice.indexOf('http://') < 0;
   })());
 
+// 18. CLAIM-1038: proper API + callback in the review (no websockets) —
+// save/delete/create POST by fetch and patch the single mark in place via
+// __shotsUpsertOne/__shotsDropOne (overlay + row + count, scroll kept);
+// selecting a rect/label only toggles .selected, never POSTs; the rename
+// editor skips the POST when the text is unchanged. No reloads on success.
+check('live save patches the single mark from JSON truth (CLAIM-1038)',
+  serve.includes('__shotsUpsertOne(img,rec)') &&
+  serve.includes('__shotsUpsertOne(img,d)'));
+check('live delete animates the single mark away, no rebuild (CLAIM-1038)',
+  serve.includes('__shotsDropOne(fid)') &&
+  serve.includes('setTimeout(done,180)'));
+check('selecting a mark highlights without saving (CLAIM-1038)',
+  serve.includes('__shotsSelect') && serve.includes('.rect.selected') &&
+  serve.includes('clearSel'));
+check('unchanged rename skips the POST (CLAIM-1038)',
+  serve.includes('if(same)return;'));
+check('review leaving fade + selected outline fenced (CLAIM-1038)',
+  serve.includes('.rect.leaving') && serve.includes('.lbl.selected') &&
+  serve.includes('prefers-reduced-motion'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

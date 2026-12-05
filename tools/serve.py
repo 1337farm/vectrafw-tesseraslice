@@ -1406,6 +1406,15 @@ class Handler(SimpleHTTPRequestHandler):
                   "padding-top:0!important;padding-bottom:0!important}"
                   " @media(prefers-reduced-motion:reduce){"
                   ".thumb{transition:none}.thumb.leaving{transition:none}}")
+    # CLAIM-1038: review in-place callbacks — selected marks
+    # highlight without a POST; deleted marks fade over 180ms
+    # (reduced motion removes the transition). No reloads.
+    SHOTS_CSS5 = (" .rect.selected{outline:2px solid #6cf;outline-offset:1px}"
+                  " .lbl.selected{background:#12324a;border-radius:4px}"
+                  " .rect.leaving,.lbl.leaving{opacity:0;transition:opacity .18s ease}"
+                  " tr.leaving{opacity:0;transition:opacity .18s ease}"
+                  " @media(prefers-reduced-motion:reduce){"
+                  ".rect.leaving,.lbl.leaving,tr.leaving{transition:none;opacity:0}}")
 
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
@@ -1473,7 +1482,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                "<style>%s</style></head><body>%s%s</body></html>") % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1761,14 +1770,74 @@ class Handler(SimpleHTTPRequestHandler):
 'if(rect)__shotsOverlay(img,n);'
 '__shotsAddRow(img,rec);}'
 '__shotsCount();}).catch(function(){location.reload();});};'
+'function editF(id){return document.querySelector("form[data-edit="+id+"]");}'
+'window.__shotsUpsertOne=function(img,d){'
+'var id=d.id;var g=(d.geom!==undefined&&d.geom!==null)?d.geom:null;'
+'var gx=g?g.x0:((d.x0!==undefined)?d.x0:0);'
+'var gy=g?g.y0:((d.y0!==undefined)?d.y0:0);'
+'var gx1=g?g.x1:((d.x1!==undefined)?d.x1:0);'
+'var gy1=g?g.y1:((d.y1!==undefined)?d.y1:0);'
+'var txt=(d.text!==undefined&&d.text!==null)?d.text:"";'
+'var rect=(g!==null)||(d.x0!==undefined);'
+'var fr=frm();var sc=scale();'
+'if(rect&&fr){'
+'var ex=fr.querySelector(".rect[data-id="+id+"]");'
+'if(ex){ex.style.left=(gx*sc)+"px";ex.style.top=(gy*sc)+"px";'
+'ex.style.width=Math.max(1,(gx1-gx)*sc)+"px";'
+'ex.style.height=Math.max(1,(gy1-gy)*sc)+"px";}'
+'else{__shotsOverlay(img,{id:id,kind:"rect",x0:gx,y0:gy,x1:gx1,y1:gy1});}'
+'var lb=fr.querySelector(".lbl[data-lbl="+id+"]");'
+'if(lb){lb.style.left=(gx*sc)+"px";lb.style.top=(gy*sc-20)+"px";}}'
+'var f=editF(id);'
+'if(f){var ti=f.querySelector("input[name=text]");if(ti)ti.value=txt;'
+'var qx=function(n){return f.querySelector("input[name="+n+"]");};'
+'var ax=qx("x0");if(ax&&rect)ax.value=gx;'
+'var ay=qx("y0");if(ay&&rect)ay.value=gy;'
+'var bx=qx("x1");if(bx&&rect)bx.value=gx1;'
+'var by=qx("y1");if(by&&rect)by.value=gy1;'
+'var tr=f.closest?f.closest("tr"):null;'
+'if(tr&&rect){var tds=tr.querySelectorAll("td");'
+'if(tds.length>1)tds[1].textContent="("+gx+","+gy+")-("+gx1+","+gy1+") px";}}'
+'else{var rec={id:id,kind:rect?"rect":"note",'
+'x0:gx,y0:gy,x1:gx1,y1:gy1,text:txt};__shotsAddRow(img,rec);}'
+'__shotsCount();};'
+'window.__shotsDropOne=function(id){'
+'var fr=frm();var parts=[];'
+'if(fr){var r=fr.querySelector(".rect[data-id="+id+"]");if(r)parts.push(r);'
+'var lb=fr.querySelector(".lbl[data-lbl="+id+"]");if(lb)parts.push(lb);'
+'var xfs=fr.querySelectorAll("form.mark-x");'
+'for(var k=0;k<xfs.length;k++){var q=xfs[k].querySelector("input[name=id]");'
+'if(q&&String(q.value)===String(id))parts.push(xfs[k]);}}'
+'var f=editF(id);var tr=(f&&f.closest)?f.closest("tr"):null;'
+'if(tr)parts.push(tr);else if(f)parts.push(f);'
+'var red=window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;'
+'var done=function(){for(var i=0;i<parts.length;i++){var n=parts[i];'
+'if(n.parentNode)n.parentNode.removeChild(n);}__shotsCount();'
+'var tw=document.querySelector(".table-wrap table");'
+'if(tw&&!document.querySelector("form[data-edit]")){'
+'var er=document.createElement("tr");var td=el("td");'
+'td.setAttribute("colspan","3");td.className="shots-empty";'
+'td.appendChild(el("i",null,"none yet"));er.appendChild(td);tw.appendChild(er);}};'
+'if(red){done();return;}'
+'for(var j=0;j<parts.length;j++){if(parts[j].classList)parts[j].classList.add("leaving");}'
+'setTimeout(done,180);};'
 'window.__shotsLiveSave=function(f){'
 'var im=f.querySelector("input[name=img]");var img=im?im.value:"";'
+'var ie=f.querySelector("input[name=id]");var fid=ie?ie.value:"";'
 'postLive(f,function(d){'
-'if(d&&d.ok)__shotsShowAll(img);else location.reload();});};'
+'if(d&&d.ok){var g=d.geom||null;'
+'var rec={id:(d.id!==undefined?d.id:fid)};'
+'if(g){rec.geom=g;rec.x0=g.x0;rec.y0=g.y0;rec.x1=g.x1;rec.y1=g.y1;'
+'rec.text=(d.text!==undefined?d.text:"");}'
+'else{var ti=f.querySelector("input[name=text]");'
+'rec.text=(d.text!==undefined?d.text:(ti?ti.value:""));}'
+'__shotsUpsertOne(img,rec);}else if(d&&d.ok===false){}'
+'else{__shotsShowAll(img);}});};'
 'window.__shotsLiveDel=function(f){'
 'var im=f.querySelector("input[name=img]");var img=im?im.value:"";'
+'var ie=f.querySelector("input[name=id]");var fid=ie?ie.value:"";'
 'postLive(f,function(d){'
-'if(d&&d.ok)__shotsShowAll(img);else location.reload();});};'
+'if(d&&d.ok)__shotsDropOne(fid);else __shotsShowAll(img);});};'
 'window.__shotsFrameDel=function(f){'
 'postLive(f,function(d){'
 'if(d&&d.ok){if(window.__shotsGo)window.__shotsGo("/shots/");'
@@ -1778,8 +1847,8 @@ class Handler(SimpleHTTPRequestHandler):
 'var im=f.querySelector("input[name=img]");var img=im?im.value:"";'
 'postLive(f,function(d){'
 'var cmt=document.getElementById("cmt-text");'
-'if(d&&d.ok){__shotsShowAll(img);if(cmt)cmt.value="";}'
-'else if(!d||d.ok!==false)location.reload();});};'
+'if(d&&d.ok&&d.id!==undefined){__shotsUpsertOne(img,d);if(cmt)cmt.value="";}'
+'else if(!d||d.ok!==false)__shotsShowAll(img);});};'
 'document.addEventListener("submit",function(e){'
 'var f=e.target;if(!f||f.tagName!=="FORM")return;'
 'var a=f.getAttribute("action")||"";'
@@ -1922,7 +1991,8 @@ class Handler(SimpleHTTPRequestHandler):
                 'try{inp.focus();}catch(_){}inp.select();'
                 'var done=false;'
                 'function commit(){if(done)return;done=true;'
-                'var f=editForm(id);lbl.textContent="#"+id;'
+                'var f=editForm(id);var same=(inp.value===cur);lbl.textContent="#"+id;'
+'if(same)return;'
                 'if(f){var el=f.querySelector("input[name=text]");if(el)el.value=inp.value;'
                 'if(window.__shotsLiveSave)window.__shotsLiveSave(f);else f.submit();}}'
                 'function cancel(){done=true;lbl.textContent="#"+id;}'
@@ -1939,6 +2009,23 @@ class Handler(SimpleHTTPRequestHandler):
                 'if(e.key!=="Enter"&&e.key!==" ")return;'
                 'var kb=e.target&&e.target.closest?e.target.closest(".lbl[data-lbl]"):null;'
                 'if(kb&&e.target===kb){e.preventDefault();openEditor(kb,kb.getAttribute("data-lbl"));}});'
+                '})();</script>'
+                '<script>(function(){'
+                'if(window.__shotsSelect)return;window.__shotsSelect=1;'
+                'function clearSel(){var ss=document.querySelectorAll(".rect.selected,.lbl.selected");'
+                'for(var k=0;k<ss.length;k++)ss[k].classList.remove("selected");}'
+                'document.addEventListener("click",function(e){'
+                'if(e.target&&e.target.closest&&e.target.closest(".handle[data-h]"))return;'
+                'if(e.target&&e.target.closest&&e.target.closest("input"))return;'
+                'var rc=e.target&&e.target.closest?e.target.closest(".rect[data-id]"):null;'
+                'var lb=e.target&&e.target.closest?e.target.closest(".lbl[data-lbl]"):null;'
+                'var t=rc||lb;if(!t)return;'
+                'var id=t.getAttribute("data-id")||t.getAttribute("data-lbl");'
+                'var was=t.classList.contains("selected");clearSel();'
+                'if(was)return;'
+                'var fr=document.getElementById("shot-frame");if(!fr)return;'
+                'var o=fr.querySelector(".rect[data-id="+id+"]");if(o)o.classList.add("selected");'
+                'var l=fr.querySelector(".lbl[data-lbl="+id+"]");if(l)l.classList.add("selected");});'
                 '})();</script>'
                 '<h2>Marks (%d)</h2><div class=table-wrap><table><tr><th>mark</th><th>pixels</th>'
                 '<th>edit</th></tr>%s</table></div></section></div>') % (
