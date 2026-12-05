@@ -355,8 +355,10 @@ check('cards container interpolates markup with no surrounding quotes',
   !serve.includes('<div class=cards>"%s"</div>'));
 
 
-// 15. CLAIM-1034: no-reload review — every mutation posts by fetch and the
-// page patches its own DOM (add/move/resize/delete/update), zero reloads.
+// 15. CLAIM-1035: truth-rendered SPA — every mutation POSTs by fetch and the
+// page re-renders overlay + rows from GET /api/shots/notes truth through one
+// render path (kills the optimistic-markup drift class); frame delete
+// SPA-navigates via window.__shotsGo. Zero full-page navigations in review.
 // Plain submits survive only as no-fetch fallbacks.
 //
 check('fetch-POST detector answers JSON instead of 303 (CLAIM-1034)',
@@ -368,11 +370,14 @@ check('delete/update/rectbox have fetch-JSON answers (CLAIM-1034)',
   serve.includes('{"ok": True, "id": note["id"]'));
 check('tiny fetch rects answer ok:false instead of redirecting (CLAIM-1034)',
   serve.includes('{"ok": False'));
-check('live block ships all four flows: create/save/delete/count (CLAIM-1034)',
+check('live block ships all four flows: create/save/delete/count (CLAIM-1035)',
   serve.includes('__shotsLiveCreate') && serve.includes('__shotsLiveSave') &&
-  serve.includes('__shotsLiveDel') && serve.includes('__shotsAddMark') &&
-  serve.includes('__shotsRemoveMark') && serve.includes('__shotsPatchMark') &&
-  serve.includes('__shotsCount'));
+  serve.includes('__shotsLiveDel') && serve.includes('__shotsOverlay') &&
+  serve.includes('__shotsAddRow') && serve.includes('__shotsClearMarks') &&
+  serve.includes('__shotsShowAll') && serve.includes('__shotsFrameDel') &&
+  serve.includes('__shotsCount') &&
+  !serve.includes('__shotsAddMark') && !serve.includes('__shotsRemoveMark') &&
+  !serve.includes('__shotsPatchMark'));
 check('mutations go by fetch+FormData with fallback submits only (CLAIM-1034)',
   serve.includes('new FormData(form)') &&
   serve.includes('if(!window.fetch){form.submit();return;}') &&
@@ -386,6 +391,19 @@ check('help line promises instant no-reload saves (CLAIM-1034)',
   serve.includes('with no page reload'));
 check('no remote http(s) URL in the live flows (CLAIM-1034)',
   !/https?:\/\//.test((serve.match(/__shotsLiveSave[\s\S]{0,300}/) || [''])[0]));
+check('frame delete answers fetch-JSON ok (CLAIM-1035)',
+  serve.includes('{"ok": True}') && serve.includes('_shots_wants_json') &&
+  /shot deleted/.test(serve));
+check('SPA shell exposes window.__shotsGo for frame-delete navigation (CLAIM-1035)',
+  serve.includes('window.__shotsGo=function(href)') &&
+  serve.includes('window.__shotsGo(href)') &&
+  serve.includes('window.__shotsGo("/shots/")'));
+check('show-all re-renders overlay + rows from notes truth (CLAIM-1035)',
+  serve.includes('/api/shots/notes?img=') &&
+  serve.includes('__shotsOverlay(img,n)') &&
+  serve.includes('__shotsAddRow(img,rec)'));
+check('no remote http(s) URL in the truth-render block (CLAIM-1035)',
+  !/https?:\/\//.test((serve.match(/__shotsShowAll[\s\S]{0,900}/) || [''])[0]));
 
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

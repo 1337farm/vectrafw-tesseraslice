@@ -1,0 +1,440 @@
+'use strict';
+// CLAIM-1035: truth-rendered review SPA — every mark mutation POSTs by fetch
+// and re-renders overlay + rows from GET /api/shots/notes truth; frame
+// delete SPA-navigates via window.__shotsGo. Zero full-page navigations.
+//
+// Executes the served __shotsLive block in vm against a stub DOM and drives
+// create -> save -> delete -> frame-delete against a real server on a temp
+// port. Backs up benchy_default.png.json and restores it afterwards; the
+// frame-delete leg runs on a scratch copy so no fixture is harmed.
+//
+// Run: node viewer/tests/shots_live_flow_test.js   (exit 0 = pass)
+var http = require('http');
+var fs = require('fs');
+var path = require('path');
+var cp = require('child_process');
+var vm = require('vm');
+
+var REPO = path.join(__dirname, '..', '..');
+var SERVE = path.join(REPO, 'tools', 'serve.py');
+var IMG_DIR = path.join(REPO, 'tools', 'shots', 'img');
+var NOTES_DIR = path.join(REPO, 'tools', 'shots', 'notes');
+var IMG = 'benchy_default.png';
+var SCRATCH = 'scratch_flow.png';
+var PORT = 18233;
+
+var failures = 0;
+function check(name, cond) {
+  if (cond) console.log('ok   - ' + name);
+  else { console.error('FAIL - ' + name); failures++; }
+}
+
+// ---------- tiny stub DOM (only what the live block touches) ----------
+function hasClass(el, c) {
+  return (' ' + (el.className || '') + ' ').indexOf(' ' + c + ' ') >= 0;
+}
+function matchSimple(el, sel) {
+  var tagMatch = sel.match(/^([a-zA-Z][a-zA-Z0-9]*)/);
+  if (tagMatch && el.tagName !== tagMatch[1].toUpperCase()) return false;
+  var re = /([#.])([A-Za-z0-9_-]+)|\[([A-Za-z0-9_-]+)(?:=([^\]]*))?\]/g, m;
+  while ((m = re.exec(sel))) {
+    if (m[1] === '#') { if ((el.attrs || {}).id !== m[2]) return false; }
+    else if (m[1] === '.') { if (!hasClass(el, m[2])) return false; }
+    else {
+      var v = (el.attrs || {})[m[3]];
+      if (v === undefined) return false;
+      if (m[4] !== undefined && String(v) !== m[4]) return false;
+    }
+  }
+  return true;
+}
+function descWalk(el, sel, out, first) {
+  var kids = el.children || [];
+  for (var i = 0; i < kids.length; i++) {
+    if (matchSimple(kids[i], sel)) {
+      out.push(kids[i]);
+      if (first) return true;
+    }
+    if (descWalk(kids[i], sel, out, first) && first) return true;
+  }
+  return false;
+}
+function queryAllFrom(root, sel, first) {
+  var space = sel.indexOf(' ');
+  if (space > 0) {
+    var anc = sel.slice(0, space), desc = sel.slice(space + 1);
+    var cands = [];
+    if (matchSimple(root, desc)) cands.push(root);
+    descWalk(root, desc, cands, false);
+    var out = [];
+    for (var i = 0; i < cands.length; i++) {
+      var n = cands[i].parentNode;
+      while (n) {
+        if (matchSimple(n, anc)) { out.push(cands[i]); if (first) return out; break; }
+        n = n.parentNode;
+      }
+    }
+    return out;
+  }
+  var res = [];
+  if (matchSimple(root, sel)) res.push(root);
+  descWalk(root, sel, res, first);
+  return res;
+}
+function El(tag) {
+  var el = {
+    tagName: String(tag).toUpperCase(), attrs: {}, children: [],
+    parentNode: null, style: {}, className: '', textContent: '',
+    value: '', name: '', type: '', size: 0, action: '', method: '',
+    _submitCalled: false,
+    setAttribute: function (k, v) { this.attrs[String(k)] = String(v); },
+    getAttribute: function (k) {
+      var v = this.attrs[String(k)];
+      return v === undefined ? null : v;
+    },
+    appendChild: function (c) { c.parentNode = this; this.children.push(c); return c; },
+    removeChild: function (c) {
+      var i = this.children.indexOf(c);
+      if (i < 0) throw new Error('not a child');
+      this.children.splice(i, 1); c.parentNode = null; return c;
+    },
+    querySelector: function (sel) { return queryAllFrom(this, sel, true)[0] || null; },
+    querySelectorAll: function (sel) { return queryAllFrom(this, sel, false); },
+    closest: function (sel) {
+      var n = this;
+      while (n) { if (matchSimple(n, sel)) return n; n = n.parentNode; }
+      return null;
+    },
+    submit: function () { this._submitCalled = true; },
+    addEventListener: function () {}
+  };
+  // reflect name/type/id writes to attributes (browsers do this for inputs,
+  // and the live block sets ti.name/ti.type as properties, not attributes).
+  ['name', 'type', 'id'].forEach(function (k) {
+    var cur = el[k];
+    delete el[k];
+    Object.defineProperty(el, k, {
+      enumerable: true, configurable: true,
+      get: function () { return cur; },
+      set: function (v) { cur = String(v); el.attrs[k] = String(v); }
+    });
+  });
+  return el;
+}
+function FakeFormData(form) {
+  this.__pairs = [];
+  var self = this;
+  (function walk(n) {
+    if (!n) return;
+    var t = (n.tagName || '').toLowerCase();
+    if ((t === 'input' || t === 'textarea') && n.name &&
+        n.type !== 'submit' && n.type !== 'button') {
+      self.__pairs.push([n.name, n.value]);
+    }
+    var kids = n.children || [];
+    for (var i = 0; i < kids.length; i++) walk(kids[i]);
+  })(form);
+}
+function makeInput(name, value, type) {
+  var i = El('input');
+  i.name = name; i.value = value; i.type = type || 'hidden';
+  i.setAttribute('name', name);
+  return i;
+}
+function stubForm(img, kind, id) {
+  var f = El('form');
+  f.action = '/shots/annotate'; f.method = 'post';
+  f.appendChild(makeInput('img', img));
+  f.appendChild(makeInput('kind', kind));
+  if (id !== undefined && id !== null) f.appendChild(makeInput('id', String(id)));
+  return f;
+}
+
+// ---------- http helpers ----------
+function httpGet(pathname) {
+  return new Promise(function (resolve, reject) {
+    http.get({ host: '127.0.0.1', port: PORT, path: pathname }, function (res) {
+      var chunks = [];
+      res.on('data', function (c) { chunks.push(c); });
+      res.on('end', function () {
+        resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') });
+      });
+    }).on('error', reject);
+  });
+}
+function makeFetch() {
+  return function (url, opts) {
+    return new Promise(function (resolve, reject) {
+      opts = opts || {};
+      var full = String(url);
+      if (full.charAt(0) === '/') full = 'http://127.0.0.1:' + PORT + full;
+      var u = new URL(full);
+      var method = (opts.method || 'GET').toUpperCase();
+      var body = '';
+      if (opts.body && opts.body.__pairs) {
+        body = opts.body.__pairs.map(function (p) {
+          return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]);
+        }).join('&');
+      }
+      var headers = {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': Buffer.byteLength(body)
+      };
+      if (opts.headers && opts.headers['X-Requested-With']) {
+        headers['X-Requested-With'] = opts.headers['X-Requested-With'];
+      }
+      var req = http.request({
+        host: '127.0.0.1', port: PORT, path: u.pathname + u.search,
+        method: method, headers: headers
+      }, function (res) {
+        var chunks = [];
+        res.on('data', function (c) { chunks.push(c); });
+        res.on('end', function () {
+          var text = Buffer.concat(chunks).toString('utf8');
+          resolve({
+            status: res.statusCode,
+            json: function () { return Promise.resolve(JSON.parse(text)); },
+            text: function () { return Promise.resolve(text); }
+          });
+        });
+      });
+      req.on('error', reject);
+      if (body) req.write(body);
+      req.end();
+    });
+  };
+}
+function waitFor(fn, label) {
+  var t0 = Date.now();
+  return new Promise(function (resolve, reject) {
+    (function poll() {
+      var v = null;
+      try { v = fn(); } catch (e) { reject(e); return; }
+      if (v) { resolve(v); return; }
+      if (Date.now() - t0 > 8000) { reject(new Error('timeout: ' + label)); return; }
+      setTimeout(poll, 60);
+    })();
+  });
+}
+function truth(img) {
+  return httpGet('/api/shots/notes?img=' + encodeURIComponent(img)).then(function (r) {
+    return JSON.parse(r.text);
+  });
+}
+function waitTruth(pred, label) {
+  var t0 = Date.now();
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function poll() {
+    while (Date.now() - t0 < 8000) {
+      var t = await truth(IMG);
+      if (pred(t)) return t;
+      await sleep(100);
+    }
+    throw new Error('timeout: ' + label);
+  }
+  return poll();
+}
+
+async function main() {
+  var sidecar = path.join(NOTES_DIR, IMG + '.json');
+  var backup = null;
+  if (fs.existsSync(sidecar)) {
+    backup = fs.readFileSync(sidecar, 'utf8');
+    fs.writeFileSync(sidecar + '.bak1035', backup);
+  }
+  var proc = cp.spawn('python3', [SERVE, '--port', String(PORT)], { cwd: REPO });
+  var ready = false;
+  try {
+    // poll the gallery until the server answers
+    var t0 = Date.now();
+    while (Date.now() - t0 < 15000) {
+      try {
+        var h = await httpGet('/shots/');
+        if (h.status === 200) { ready = true; break; }
+      } catch (e) { /* not up yet */ }
+      await new Promise(function (r) { setTimeout(r, 200); });
+    }
+    check('review server answers on temp port', ready);
+    if (!ready) throw new Error('server never came up');
+
+    var view = await httpGet('/shots/view?img=' + encodeURIComponent(IMG));
+    check('review page 200', view.status === 200);
+    // extract the __shotsLive block (the one with the four fetch flows)
+    var blocks = [];
+    var pos = 0;
+    while (true) {
+      var a = view.text.indexOf('<script>', pos);
+      if (a < 0) break;
+      var b = view.text.indexOf('</script>', a);
+      if (b < 0) break;
+      blocks.push(view.text.slice(a + 8, b));
+      pos = b + 9;
+    }
+    var live = null;
+    for (var i = 0; i < blocks.length; i++) {
+      if (blocks[i].indexOf('__shotsLiveCreate=function') >= 0) live = blocks[i];
+    }
+    check('served page ships exactly one __shotsLive block', live !== null);
+
+    // ---- stub DOM: empty-state review (frame + draw form + empty table) ----
+    var body = El('body');
+    var frame = El('div');
+    frame.setAttribute('id', 'shot-frame');
+    frame.setAttribute('data-s', '1');
+    body.appendChild(frame);
+    var h2 = El('h2'); h2.textContent = 'Marks (0)'; body.appendChild(h2);
+    var wrap = El('div'); wrap.className = 'table-wrap'; body.appendChild(wrap);
+    var table = El('table'); wrap.appendChild(table);
+    var erow = El('tr'); table.appendChild(erow);
+    var ecell = El('td');
+    ecell.setAttribute('colspan', '3'); ecell.className = 'shots-empty';
+    var none = El('i'); none.textContent = 'none yet'; ecell.appendChild(none);
+    erow.appendChild(ecell);
+    var cmt = El('textarea');
+    cmt.setAttribute('id', 'cmt-text'); cmt.value = 'probe note here';
+    body.appendChild(cmt);
+    var draw = El('form');
+    draw.setAttribute('id', 'draw-form');
+    draw.action = '/shots/annotate'; draw.method = 'post';
+    draw.appendChild(makeInput('img', IMG));
+    draw.appendChild(makeInput('kind', 'rectbox'));
+    var dx0 = makeInput('x0', '10'); dx0.setAttribute('id', 'draw-x0'); draw.appendChild(dx0);
+    var dy0 = makeInput('y0', '20'); dy0.setAttribute('id', 'draw-y0'); draw.appendChild(dy0);
+    var dx1 = makeInput('x1', '60'); dx1.setAttribute('id', 'draw-x1'); draw.appendChild(dx1);
+    var dy1 = makeInput('y1', '80'); dy1.setAttribute('id', 'draw-y1'); draw.appendChild(dy1);
+    var dtx = makeInput('text', 'probe note here'); dtx.setAttribute('id', 'draw-text'); draw.appendChild(dtx);
+    body.appendChild(draw);
+    // id index for getElementById
+    function byId(id) {
+      var found = null;
+      (function walk(n) {
+        if ((n.attrs || {}).id === id) { found = n; return; }
+        for (var k = 0; k < (n.children || []).length && !found; k++) walk(n.children[k]);
+      })(body);
+      return found;
+    }
+    var doc = {
+      createElement: El,
+      createTextNode: function (t) { var e = El('span'); e.textContent = String(t); return e; },
+      getElementById: byId,
+      querySelector: function (sel) { return queryAllFrom(body, sel, true)[0] || null; },
+      querySelectorAll: function (sel) { return queryAllFrom(body, sel, false); },
+      addEventListener: function () {},
+      body: body
+    };
+    var reloads = 0;
+    var sandbox = {
+      document: doc,
+      fetch: makeFetch(),
+      FormData: FakeFormData,
+      location: { href: '', reload: function () { reloads++; } },
+      console: console,
+      setTimeout: setTimeout,
+      clearTimeout: clearTimeout,
+      URL: URL
+    };
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    var threw = null;
+    try { vm.runInContext(live, sandbox, { filename: 'shots-live.js' }); }
+    catch (e) { threw = e; }
+    check('live block runs in vm without throwing', threw === null);
+    if (threw) throw threw;
+    check('live flows are functions on window',
+      typeof sandbox.__shotsLiveCreate === 'function' &&
+      typeof sandbox.__shotsLiveSave === 'function' &&
+      typeof sandbox.__shotsLiveDel === 'function' &&
+      typeof sandbox.__shotsFrameDel === 'function' &&
+      typeof sandbox.__shotsShowAll === 'function');
+
+    // ---- create: truth-rendered rect, no optimistic markup ----
+    sandbox.__shotsLiveCreate();
+    var created = await waitFor(function () {
+      var rs = frame.querySelectorAll('.rect[data-id]');
+      if (rs.length !== 1) return null;
+      var hs = doc.querySelectorAll('h2');
+      if (hs.length !== 1 || hs[0].textContent !== 'Marks (1)') return null;
+      if (cmt.value !== '') return null;
+      return rs[0];
+    }, 'create renders truth');
+    check('create renders one rect from server truth', !!created);
+    var grips = frame.querySelectorAll('[data-h]');
+    check('rendered rect carries 8 grips', grips.length === 8);
+    var edits = doc.querySelectorAll('form[data-edit]');
+    check('rendered row carries one edit form', edits.length === 1);
+    check('empty-state row is gone after create',
+      table.querySelector('td.shots-empty') === null);
+    var t1 = await truth(IMG);
+    check('truth holds the new rect with drawn coords + comment',
+      t1.notes.length === 1 && t1.notes[0].kind === 'rect' &&
+      t1.notes[0].x0 === 10 && t1.notes[0].y0 === 20 &&
+      t1.notes[0].x1 === 60 && t1.notes[0].y1 === 80 &&
+      t1.notes[0].text === 'probe note here');
+    var nid = t1.notes[0].id;
+
+    // ---- save: edit the row text, live-save re-renders from truth ----
+    var ti = edits[0].querySelector('input[name=text]');
+    ti.value = 'renamed-by-save';
+    sandbox.__shotsLiveSave(edits[0]);
+    var t2 = await waitTruth(function (t) {
+      return t.notes.length === 1 && t.notes[0].text === 'renamed-by-save';
+    }, 'save persists');
+    check('save persists the renamed text to truth',
+      t2.notes.length === 1 && t2.notes[0].text === 'renamed-by-save');
+
+    // ---- delete: row delete form removes overlay + row, restores empty ----
+    var delForm = stubForm(IMG, 'delete', nid);
+    sandbox.__shotsLiveDel(delForm);
+    await waitFor(function () {
+      if (frame.querySelectorAll('.rect[data-id]').length !== 0) return null;
+      if (doc.querySelectorAll('form[data-edit]').length !== 0) return null;
+      var hs = doc.querySelectorAll('h2');
+      if (hs.length !== 1 || hs[0].textContent !== 'Marks (0)') return null;
+      if (!table.querySelector('td.shots-empty')) return null;
+      return true;
+    }, 'delete clears to empty-state');
+    check('delete returns the review to empty-state (overlay+rows gone, count 0)', true);
+    var t3 = await truth(IMG);
+    check('truth is empty after delete', t3.notes.length === 0);
+
+    // ---- frame delete: scratch copy, SPA-navigates via __shotsGo ----
+    fs.copyFileSync(path.join(IMG_DIR, IMG), path.join(IMG_DIR, SCRATCH));
+    var went = [];
+    sandbox.__shotsGo = function (href) { went.push(href); };
+    var fform = stubForm(SCRATCH, null, null);
+    // frame form carries img only (no id/kind inputs) and posts to /shots/delete
+    fform.children = fform.children.slice(0, 1);
+    fform.action = '/shots/delete';
+    sandbox.__shotsFrameDel(fform);
+    await waitFor(function () {
+      if (went.length !== 1) return null;
+      if (fs.existsSync(path.join(IMG_DIR, SCRATCH))) return null;
+      return true;
+    }, 'frame delete SPA-navigates');
+    check('frame delete answers JSON and SPA-goes to /shots/ (no 303 ride)',
+      went.length === 1 && went[0] === '/shots/');
+    check('no full-page reload happened during any flow', reloads === 0);
+  } finally {
+    try { proc.kill(); } catch (e) { /* already dead */ }
+    try {
+      if (fs.existsSync(path.join(IMG_DIR, SCRATCH))) fs.unlinkSync(path.join(IMG_DIR, SCRATCH));
+      if (fs.existsSync(path.join(NOTES_DIR, SCRATCH + '.json'))) {
+        fs.unlinkSync(path.join(NOTES_DIR, SCRATCH + '.json'));
+      }
+    } catch (e) { /* best effort */ }
+    try {
+      var bak = sidecar + '.bak1035';
+      if (backup !== null) fs.writeFileSync(sidecar, backup);
+      else if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+      if (fs.existsSync(bak)) fs.unlinkSync(bak);
+    } catch (e) { console.error('restore failed: ' + e.message); failures++; }
+  }
+}
+
+main().then(function () {
+  if (failures) process.exit(1);
+  console.log('PASS: shots live flow create/save/delete/frame-delete truth-rendered (CLAIM-1035)');
+}, function (err) {
+  console.error('FAIL - harness error: ' + (err && err.stack || err));
+  process.exit(1);
+});
