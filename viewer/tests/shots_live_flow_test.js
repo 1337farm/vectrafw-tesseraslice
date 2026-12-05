@@ -22,6 +22,10 @@ var IMG_DIR = path.join(REPO, 'tools', 'shots', 'img');
 var NOTES_DIR = path.join(REPO, 'tools', 'shots', 'notes');
 var IMG = 'benchy_default.png';
 var SCRATCH = 'scratch_flow.png';
+// CLAIM-1040: create/save/delete legs run on a scratch copy, never on a
+// fixture image — the owner live-tests on this repo, so ambient sidecars
+// must not shift truth assertions or be clobbered by gate cleanup.
+var WORK = 'scratch_flow_work.png';
 var PORT = 18233;
 
 var failures = 0;
@@ -252,12 +256,12 @@ function truth(img) {
     return JSON.parse(r.text);
   });
 }
-function waitTruth(pred, label) {
+function waitTruth(pred, label, img) {
   var t0 = Date.now();
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   async function poll() {
     while (Date.now() - t0 < 8000) {
-      var t = await truth(IMG);
+      var t = await truth(img);
       if (pred(t)) return t;
       await sleep(100);
     }
@@ -273,6 +277,7 @@ async function main() {
     backup = fs.readFileSync(sidecar, 'utf8');
     fs.writeFileSync(sidecar + '.bak1035', backup);
   }
+  fs.copyFileSync(path.join(IMG_DIR, IMG), path.join(IMG_DIR, WORK));
   var proc = cp.spawn('python3', [SERVE, '--port', String(PORT)], { cwd: REPO });
   var ready = false;
   try {
@@ -327,7 +332,7 @@ async function main() {
     var draw = El('form');
     draw.setAttribute('id', 'draw-form');
     draw.action = '/shots/annotate'; draw.method = 'post';
-    draw.appendChild(makeInput('img', IMG));
+    draw.appendChild(makeInput('img', WORK));
     draw.appendChild(makeInput('kind', 'rectbox'));
     var dx0 = makeInput('x0', '10'); dx0.setAttribute('id', 'draw-x0'); draw.appendChild(dx0);
     var dy0 = makeInput('y0', '20'); dy0.setAttribute('id', 'draw-y0'); draw.appendChild(dy0);
@@ -395,7 +400,7 @@ async function main() {
     check('rendered row carries one edit form', edits.length === 1);
     check('empty-state row is gone after create',
       table.querySelector('td.shots-empty') === null);
-    var t1 = await truth(IMG);
+    var t1 = await truth(WORK);
     check('truth holds the new rect with drawn coords + comment',
       t1.notes.length === 1 && t1.notes[0].kind === 'rect' &&
       t1.notes[0].x0 === 10 && t1.notes[0].y0 === 20 &&
@@ -409,12 +414,12 @@ async function main() {
     sandbox.__shotsLiveSave(edits[0]);
     var t2 = await waitTruth(function (t) {
       return t.notes.length === 1 && t.notes[0].text === 'renamed-by-save';
-    }, 'save persists');
+    }, 'save persists', WORK);
     check('save persists the renamed text to truth',
       t2.notes.length === 1 && t2.notes[0].text === 'renamed-by-save');
 
     // ---- delete: row delete form removes overlay + row, restores empty ----
-    var delForm = stubForm(IMG, 'delete', nid);
+    var delForm = stubForm(WORK, 'delete', nid);
     sandbox.__shotsLiveDel(delForm);
     await waitFor(function () {
       if (frame.querySelectorAll('.rect[data-id]').length !== 0) return null;
@@ -425,7 +430,7 @@ async function main() {
       return true;
     }, 'delete clears to empty-state');
     check('delete returns the review to empty-state (overlay+rows gone, count 0)', true);
-    var t3 = await truth(IMG);
+    var t3 = await truth(WORK);
     check('truth is empty after delete', t3.notes.length === 0);
 
     // ---- frame delete: scratch copy, SPA-navigates via __shotsGo ----
@@ -550,7 +555,7 @@ async function main() {
   } finally {
     try { proc.kill(); } catch (e) { /* already dead */ }
     try {
-      var allScratch = [SCRATCH].concat(typeof GALA === 'string' ? [GALA, GALB] : []);
+      var allScratch = [SCRATCH, WORK].concat(typeof GALA === 'string' ? [GALA, GALB] : []);
       allScratch.forEach(function (sx) {
         if (fs.existsSync(path.join(IMG_DIR, sx))) fs.unlinkSync(path.join(IMG_DIR, sx));
         if (fs.existsSync(path.join(NOTES_DIR, sx + '.json'))) {
