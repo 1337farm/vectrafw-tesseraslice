@@ -188,8 +188,9 @@ check('no pin overlays left; rect overlays carry the grips (CLAIM-1032)',
 check('drag updates the row edit form live via data-edit forms',
   serve.includes('data-edit=') && serve.includes('form[data-edit=') &&
   serve.includes('setN(d.f,"x0"'));
-check('drag commits the update form on pointerup',
-  /pointerup[\s\S]{0,120}d\.f\.submit\(\)/.test(serve));
+check('drag commits the update form on pointerup (live-save, submit fallback, CLAIM-1034)',
+  serve.includes('window.__shotsLiveSave(d.f)') &&
+  /pointerup[\s\S]{0,300}d\.f\.submit\(\)/.test(serve));
 check('drag uses Pointer Events with capture, touch scrolling off on marks',
   serve.includes('setPointerCapture') && serve.includes('touch-action:none'));
 check('resize floor mirrors the server rect-too-small reject (2 nat px)',
@@ -352,6 +353,39 @@ check('no remote http(s) URL in the new theme or textarea markup (CLAIM-1032)',
 check('cards container interpolates markup with no surrounding quotes',
   serve.includes('<div class=cards>%s</div>') &&
   !serve.includes('<div class=cards>"%s"</div>'));
+
+
+// 15. CLAIM-1034: no-reload review — every mutation posts by fetch and the
+// page patches its own DOM (add/move/resize/delete/update), zero reloads.
+// Plain submits survive only as no-fetch fallbacks.
+//
+check('fetch-POST detector answers JSON instead of 303 (CLAIM-1034)',
+  serve.includes('_shots_wants_json') &&
+  serve.includes('X-Requested-With":"fetch'));
+check('delete/update/rectbox have fetch-JSON answers (CLAIM-1034)',
+  serve.includes('{"ok": True, "id": nid}') &&
+  serve.includes('"geom": {k: cur.get(k)') &&
+  serve.includes('{"ok": True, "id": note["id"]'));
+check('tiny fetch rects answer ok:false instead of redirecting (CLAIM-1034)',
+  serve.includes('{"ok": False'));
+check('live block ships all four flows: create/save/delete/count (CLAIM-1034)',
+  serve.includes('__shotsLiveCreate') && serve.includes('__shotsLiveSave') &&
+  serve.includes('__shotsLiveDel') && serve.includes('__shotsAddMark') &&
+  serve.includes('__shotsRemoveMark') && serve.includes('__shotsPatchMark') &&
+  serve.includes('__shotsCount'));
+check('mutations go by fetch+FormData with fallback submits only (CLAIM-1034)',
+  serve.includes('new FormData(form)') &&
+  serve.includes('if(!window.fetch){form.submit();return;}') &&
+  serve.includes('addEventListener("submit"'));
+check('draw/drag/delete/label-edit all route through the live flows (CLAIM-1034)',
+  serve.includes('window.__shotsLiveCreate') &&
+  serve.includes('window.__shotsLiveSave(d.f)') &&
+  serve.includes('window.__shotsLiveDel(f)') &&
+  serve.includes('window.__shotsLiveSave(f)'));
+check('help line promises instant no-reload saves (CLAIM-1034)',
+  serve.includes('with no page reload'));
+check('no remote http(s) URL in the live flows (CLAIM-1034)',
+  !/https?:\/\//.test((serve.match(/__shotsLiveSave[\s\S]{0,300}/) || [''])[0]));
 
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

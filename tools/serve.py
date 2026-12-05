@@ -1575,7 +1575,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<i>type a note, then drag a rectangle around the spot on the picture — '
                 'the note attaches to the rectangle. Every mark is a rectangle; '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
-                'changes save on release. Tap &times; twice on a rectangle to delete it.</i></p>'
+                'changes save on release, instantly, with no page reload. Tap &times; twice on a rectangle to delete it.</i></p>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=rectbox>'
@@ -1586,6 +1586,138 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=hidden name=text id=draw-text>'
                 '</form>'
                 '<script>(function(){'
+'if(window.__shotsLive)return;window.__shotsLive=1;'
+'function frm(){return document.getElementById("shot-frame");}'
+'function scale(){var fr=frm();return fr?parseFloat(fr.getAttribute("data-s"))||1:1;}'
+'function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;'
+'if(txt!==undefined&&txt!==null)e.textContent=txt;return e;}'
+'function hidden(f,n,v){var i=document.createElement("input");i.type="hidden";'
+'i.name=n;i.value=v;f.appendChild(i);return i;}'
+'function postLive(form,ok){'
+'if(!window.fetch){form.submit();return;}'
+'fetch(form.action,{method:"POST",body:new FormData(form),'
+'headers:{"X-Requested-With":"fetch"}})'
+'.then(function(r){return r.json();}).then(function(d){ok(d);})'
+'.catch(function(){form.submit();});}'
+'function shotsH(){var hs=document.querySelectorAll("h2");'
+'for(var k=0;k<hs.length;k++){var t=hs[k].textContent||"";'
+'if(t.indexOf("Marks (")===0)return hs[k];}return null;}'
+'window.__shotsCount=function(){var h=shotsH();if(!h)return;'
+'var n=document.querySelectorAll("form[data-edit]").length;'
+'h.textContent="Marks ("+n+")";'
+'var tw=document.querySelector(".table-wrap table");if(!tw)return;'
+'var emp=tw.querySelector("td.shots-empty");'
+'if(n===0&&!emp){var tr=document.createElement("tr");var td=el("td");'
+'td.setAttribute("colspan","3");td.className="shots-empty";'
+'td.appendChild(el("i",null,"none yet"));tr.appendChild(td);tw.appendChild(tr);}};'
+'window.__shotsAddMark=function(img,d){'
+'var fr=frm();if(!fr)return;var s=scale();'
+'var x0=d.x0*s,y0=d.y0*s,rw=Math.max(1,(d.x1-d.x0)*s),rh=Math.max(1,(d.y1-d.y0)*s);'
+'var rc=el("div","rect");rc.setAttribute("data-id",d.id);'
+'rc.style.left=x0+"px";rc.style.top=y0+"px";'
+'rc.style.width=rw+"px";rc.style.height=rh+"px";'
+'var hs=["nw","n","ne","e","se","s","sw","w"];'
+'for(var k=0;k<hs.length;k++){var g=el("span","handle");'
+'g.setAttribute("data-h",hs[k]);g.setAttribute("data-id",d.id);rc.appendChild(g);}'
+'var lb=el("div","lbl","#"+d.id);lb.setAttribute("data-lbl",d.id);'
+'lb.setAttribute("tabindex","0");lb.setAttribute("role","button");'
+'lb.setAttribute("title","tap to rename");'
+'lb.style.left=x0+"px";lb.style.top=(y0-20)+"px";'
+'var xf=document.createElement("form");xf.className="mark-x";'
+'xf.action="/shots/annotate";xf.method="post";'
+'xf.style.left=Math.max(0,x0+rw-48)+"px";xf.style.top=(y0+2)+"px";'
+'hidden(xf,"img",img);hidden(xf,"kind","delete");hidden(xf,"id",d.id);'
+'var xb=document.createElement("button");xb.type="button";'
+'xb.setAttribute("data-del","");xb.setAttribute("aria-label","delete mark #"+d.id);'
+'xb.textContent="\u00d7";xf.appendChild(xb);'
+'fr.appendChild(rc);fr.appendChild(lb);fr.appendChild(xf);'
+'var tw=document.querySelector(".table-wrap table");'
+'if(tw){var emp=tw.querySelector("td.shots-empty");'
+'if(emp&&emp.closest)emp.parentNode.removeChild(emp.closest("tr"));'
+'var tr=document.createElement("tr");'
+'tr.appendChild(el("td",null,"#"+d.id+" rect"));'
+'tr.appendChild(el("td",null,"("+d.x0+","+d.y0+")-("+d.x1+","+d.y1+") px"));'
+'var c2=document.createElement("td");'
+'var ef=document.createElement("form");ef.className="mark-edit";'
+'ef.action="/shots/annotate";ef.method="post";ef.setAttribute("data-edit",d.id);'
+'ef.style.margin="0 0 .3em";'
+'hidden(ef,"img",img);hidden(ef,"kind","update");hidden(ef,"id",d.id);'
+'var ti=document.createElement("input");ti.type="text";ti.name="text";ti.size=18;'
+'ti.value=d.text||"";ef.appendChild(ti);'
+'ef.appendChild(document.createTextNode(" "));'
+'hidden(ef,"x0",d.x0);hidden(ef,"y0",d.y0);hidden(ef,"x1",d.x1);hidden(ef,"y1",d.y1);'
+'var sv=document.createElement("input");sv.type="submit";sv.value="save";'
+'ef.appendChild(sv);c2.appendChild(ef);'
+'var df=document.createElement("form");df.action="/shots/annotate";'
+'df.method="post";df.style.margin="0";'
+'hidden(df,"img",img);hidden(df,"kind","delete");hidden(df,"id",d.id);'
+'var dl=document.createElement("input");dl.type="submit";dl.value="delete";'
+'df.appendChild(dl);c2.appendChild(df);tr.appendChild(c2);tw.appendChild(tr);}'
+'__shotsCount();};'
+'window.__shotsRemoveMark=function(id){'
+'var fr=frm();'
+'if(fr){var rc=fr.querySelector(".rect[data-id="+id+"]");'
+'if(rc)rc.parentNode.removeChild(rc);'
+'var lb=fr.querySelector(".lbl[data-lbl="+id+"]");'
+'if(lb)lb.parentNode.removeChild(lb);'
+'var xs=fr.querySelectorAll("form.mark-x");'
+'for(var k=xs.length-1;k>=0;k--){var h=xs[k].querySelector("input[name=id]");'
+'if(h&&h.value==String(id))xs[k].parentNode.removeChild(xs[k]);}}'
+'var ef=document.querySelector("form[data-edit="+id+"]");'
+'if(ef){var tr=ef.closest?ef.closest("tr"):null;'
+'if(tr)tr.parentNode.removeChild(tr);}'
+'__shotsCount();};'
+'window.__shotsPatchMark=function(id,text,geom){'
+'var ef=document.querySelector("form[data-edit="+id+"]");if(!ef)return;'
+'var ti=ef.querySelector("input[name=text]");'
+'if(ti&&text!==undefined&&text!==null)ti.value=text;'
+'var fr=frm(),s=scale();'
+'if(geom){var up=function(n,v){var e=ef.querySelector("input[name="+n+"]");'
+'if(e)e.value=v;};'
+'up("x0",geom.x0);up("y0",geom.y0);up("x1",geom.x1);up("y1",geom.y1);'
+'if(fr){var rc=fr.querySelector(".rect[data-id="+id+"]");'
+'if(rc){rc.style.left=(geom.x0*s)+"px";rc.style.top=(geom.y0*s)+"px";'
+'rc.style.width=Math.max(1,(geom.x1-geom.x0)*s)+"px";'
+'rc.style.height=Math.max(1,(geom.y1-geom.y0)*s)+"px";}}}'
+'var tr=ef.closest?ef.closest("tr"):null;'
+'if(tr&&tr.cells&&tr.cells.length>1&&ef.querySelector("input[name=x0]")){'
+'var g=geom||{x0:0,y0:0,x1:0,y1:0};'
+'if(!geom){var gn=function(n){var e=ef.querySelector("input[name="+n+"]");'
+'return e?parseInt(e.value,10)||0:0;};'
+'g={x0:gn("x0"),y0:gn("y0"),x1:gn("x1"),y1:gn("y1")};}'
+'tr.cells[1].textContent="("+g.x0+","+g.y0+")-("+g.x1+","+g.y1+") px";}};'
+'window.__shotsLiveSave=function(f){'
+'postLive(f,function(d){'
+'if(d&&d.ok){var idEl=f.querySelector("input[name=id]");'
+'var id=idEl?idEl.value:"";'
+'var tEl=f.querySelector("input[name=text]");'
+'__shotsPatchMark(id,tEl?tEl.value:"",d.geom||null);}'
+'else location.reload();});};'
+'window.__shotsLiveDel=function(f){'
+'var idEl=f.querySelector("input[name=id]");var id=idEl?idEl.value:"";'
+'postLive(f,function(d){'
+'if(d&&d.ok)__shotsRemoveMark(id);else location.reload();});};'
+'window.__shotsLiveCreate=function(){'
+'var f=document.getElementById("draw-form");if(!f)return;'
+'var gv=function(n){var e=f.querySelector("input[name="+n+"]");'
+'return e?e.value:"";};'
+'postLive(f,function(d){'
+'var cmt=document.getElementById("cmt-text");'
+'if(d&&d.ok&&d.id){__shotsAddMark(gv("img"),'
+'{id:d.id,x0:d.x0,y0:d.y0,x1:d.x1,y1:d.y1,text:d.text||""});'
+'if(cmt)cmt.value="";}'
+'else if(!(d&&d.ok))location.reload();});};'
+'document.addEventListener("submit",function(e){'
+'var f=e.target;if(!f||f.tagName!=="FORM")return;'
+'var a=f.getAttribute("action")||"";'
+'if(a.indexOf("/shots/annotate")<0)return;'
+'var k=f.querySelector("input[name=kind]");var kind=k?k.value:"";'
+'var idEl=f.querySelector("input[name=id]");'
+'if(kind==="update"&&idEl){e.preventDefault();window.__shotsLiveSave(f);return;}'
+'if(kind==="delete"&&idEl){e.preventDefault();window.__shotsLiveDel(f);return;}'
+'if(kind==="rectbox"){e.preventDefault();window.__shotsLiveCreate();return;}});'
+'})();</script>'
+'<script>(function(){'
                 'var frame=document.getElementById("shot-frame");if(!frame)return;'
                 'var pic=document.getElementById("shot-img");if(!pic)return;'
                 'var s=parseFloat(frame.getAttribute("data-s"))||1;'
@@ -1618,7 +1750,8 @@ class Handler(SimpleHTTPRequestHandler):
                 'document.getElementById("draw-y1").value=Math.round(Math.max(sy,q[1])/s);'
                 'document.getElementById("draw-text").value=(cmt&&cmt.value)||"";'
                 'if(g&&g.parentNode)g.parentNode.removeChild(g);'
-                'document.getElementById("draw-form").submit();}'
+                'if(window.__shotsLiveCreate)window.__shotsLiveCreate();'
+                'else document.getElementById("draw-form").submit();}'
                 'pic.addEventListener("pointermove",mv);'
                 'pic.addEventListener("pointerup",up);'
                 'pic.addEventListener("pointercancel",up);'
@@ -1640,7 +1773,9 @@ class Handler(SimpleHTTPRequestHandler):
                 'var d=e.target&&e.target.closest?e.target.closest("[data-del]"):null;'
                 'if(!d)return;'
                 'if(d.classList.contains("del-armed")){'
-                'var f=d.closest?d.closest("form"):null;if(f)f.submit();}else{'
+                'var f=d.closest?d.closest("form"):null;'
+                'if(f){if(window.__shotsLiveDel&&f.querySelector("input[name=id]"))'
+                'window.__shotsLiveDel(f);else f.submit();}}else{'
                 'var o=document.querySelectorAll("[data-del].del-armed");'
                 'for(var k=0;k<o.length;k++){var t=o[k].getAttribute("data-t")||"Delete";'
                 'o[k].classList.remove("del-armed");o[k].textContent=t;}'
@@ -1693,7 +1828,9 @@ class Handler(SimpleHTTPRequestHandler):
                 'rel.style.width=Math.max(1,(g.x1-g.x0)*d.sc)+"px";'
                 'rel.style.height=Math.max(1,(g.y1-g.y0)*d.sc)+"px";}});'
                 'document.addEventListener("pointerup",function(){'
-                'if(!drag)return;var d=drag;drag=null;if(d.f)d.f.submit();});'
+                'if(!drag)return;var d=drag;drag=null;'
+                'if(d.f){if(window.__shotsLiveSave)window.__shotsLiveSave(d.f);'
+                'else d.f.submit();}});'
                 'document.addEventListener("pointercancel",function(){drag=null;});'
                 '})();</script>'
                 '<script>(function(){'
@@ -1710,8 +1847,9 @@ class Handler(SimpleHTTPRequestHandler):
                 'try{inp.focus();}catch(_){}inp.select();'
                 'var done=false;'
                 'function commit(){if(done)return;done=true;'
-                'var f=editForm(id);'
-                'if(f){var el=f.querySelector("input[name=text]");if(el)el.value=inp.value;f.submit();}}'
+                'var f=editForm(id);lbl.textContent="#"+id;'
+                'if(f){var el=f.querySelector("input[name=text]");if(el)el.value=inp.value;'
+                'if(window.__shotsLiveSave)window.__shotsLiveSave(f);else f.submit();}}'
                 'function cancel(){done=true;lbl.textContent="#"+id;}'
                 'inp.addEventListener("keydown",function(ev){'
                 'if(ev.key==="Enter"){ev.preventDefault();commit();}'
@@ -1851,6 +1989,11 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _shots_wants_json(self):
+        # CLAIM-1034: no-reload review posts fetch with
+        # X-Requested-With so the server answers JSON instead of 303.
+        return (self.headers.get("X-Requested-With") or "") == "fetch"
+
     def _handle_shots_annotate(self):
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -1875,6 +2018,8 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError:
                 nid = 0
             delete_shot_note(img, nid)
+            if self._shots_wants_json():
+                return self._json(200, {"ok": True, "id": nid})
             return self._shots_redirect(img)
         if kind == "update":
             # CLAIM-1014/1015: edit one mark's text and/or geometry in
@@ -1911,6 +2056,12 @@ class Handler(SimpleHTTPRequestHandler):
             ok, why = update_shot_note(img, nid, text, geom)
             if not ok:
                 return self._json(400, {"error": why})
+            if self._shots_wants_json():
+                cur = {m.get("id"): m for m in read_shot_notes(img)}.get(nid, {})
+                return self._json(200, {"ok": True, "id": nid,
+                                        "text": cur.get("text", ""),
+                                        "geom": {k: cur.get(k) for k in ("x0", "y0", "x1", "y1")}
+                                        if cur.get("kind") == "rect" else None})
             return self._shots_redirect(img)
         if kind == "pin":
             # CLAIM-1031/1032: pin + plain-comment creation retired — every
@@ -1930,9 +2081,15 @@ class Handler(SimpleHTTPRequestHandler):
             x0, x1 = min(x0, x1), max(x0, x1)
             y0, y1 = min(y0, y1), max(y0, y1)
             if x1 - x0 < 2 or y1 - y0 < 2:
+                if self._shots_wants_json():
+                    return self._json(200, {"ok": False, "error": "rect too small"})
                 return self._shots_redirect(img)
-            append_shot_note(img, {"kind": "rect", "x0": x0, "y0": y0,
-                                   "x1": x1, "y1": y1, "text": text})
+            note = append_shot_note(img, {"kind": "rect", "x0": x0, "y0": y0,
+                                          "x1": x1, "y1": y1, "text": text})
+            if self._shots_wants_json():
+                return self._json(200, {"ok": True, "id": note["id"],
+                                        "x0": x0, "y0": y0,
+                                        "x1": x1, "y1": y1, "text": text})
             return self._shots_redirect(img)
         # CLAIM-1031: plain notes retired — every new mark needs a rectangle.
         if kind == "comment":
