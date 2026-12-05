@@ -1210,7 +1210,9 @@ class Handler(SimpleHTTPRequestHandler):
                  " form{margin:1em 0;line-height:1.6}"
                  " table{border-collapse:collapse;line-height:1.4}"
                  " td,th{border:1px solid #999;padding:2px 8px;text-align:left}"
-                  " #shot-frame.draw-armed img{touch-action:none;cursor:crosshair}")
+                  " #shot-frame.draw-armed img{touch-action:none;cursor:crosshair}"
+                 " button.del-armed{background:#b3261e!important;color:#fff!important;"
+                 "border-color:#7a1a14!important;font-weight:700}")
 
     def _shots_page(self, title, body):
         doc = ("<!DOCTYPE html><html><head><meta charset=utf-8><title>%s</title>"
@@ -1237,10 +1239,13 @@ class Handler(SimpleHTTPRequestHandler):
                 '<a href="/shots/view?img=%s">%s</a><br>'
                 '<button type=button data-copy="%s">Copy id</button> '
                 '<form action="/shots/delete" method="post" '
-                'onsubmit="return confirm(\'Delete this frame and its marks?\')" '
                 'style="display:inline">'
                 '<input type=hidden name=img value="%s">'
-                '<input type=submit value="Delete"></form><br>'
+            # CLAIM-1021: two-step delete — first tap arms the button
+            # ("Sure?" on red), second tap submits. No native confirm()
+            # dialog (blocked/awkward in phone webviews); arming one card
+            # disarms the others, and an unconfirmed arm relaxes after 3s.
+                '<button type=button data-del>Delete</button></form><br>'
                 '%dx%d px, %d notes</div>' % (
                     html.escape(it["img"], quote=True), html.escape(it["img"], quote=True),
                     html.escape(it["img"]), html.escape(it["img"], quote=True),
@@ -1259,6 +1264,14 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=submit value=Upload></form>'
                 '<script>(function(){'
                 'document.addEventListener("click",function(e){'
+                'var d=e.target&&e.target.closest?e.target.closest("[data-del]"):null;'
+                'if(d){if(d.classList.contains("del-armed")){'
+                'var f=d.closest?d.closest("form"):null;if(f)f.submit();}else{'
+                'var o=document.querySelectorAll("[data-del].del-armed");'
+                'for(var k=0;k<o.length;k++){o[k].classList.remove("del-armed");o[k].textContent="Delete";}'
+                'd.classList.add("del-armed");d.textContent="Sure?";'
+                'setTimeout(function(){d.classList.remove("del-armed");d.textContent="Delete";},3000);}'
+                'return;}'
                 'var b=e.target&&e.target.closest?e.target.closest("[data-copy]"):null;'
                 'if(!b)return;var t=b.getAttribute("data-copy");'
                 'function done(){b.textContent="Copied";'

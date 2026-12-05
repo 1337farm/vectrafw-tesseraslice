@@ -114,8 +114,18 @@ check('gallery cards carry a Copy id button with the frame id',
 check('gallery has no readonly id input (button replaced it)',
   !/_shots_gallery[\s\S]*?<input readonly value=/.test(
     (serve.match(/def _shots_gallery[\s\S]*?def _shots_view/) || [''])[0]));
-check('gallery cards carry a per-card Delete form with confirm',
-  /_shots_gallery[\s\S]*?action=\"\/shots\/delete\"[\s\S]*?Delete this frame and its marks\?/.test(serve));
+check('gallery cards carry a per-card Delete form posting to /shots/delete',
+  /_shots_gallery[\s\S]*?action=\"\/shots\/delete\"[\s\S]*?data-del/.test(serve));
+check('gallery delete is two-step: first tap arms to Sure?, second submits',
+  serve.includes('textContent="Sure?"') && serve.includes('f.submit()'));
+check('gallery delete form carries no onsubmit confirm() dialog',
+  !/action=\"\/shots\/delete\"[^>]*onsubmit/.test(
+    (serve.match(/def _shots_gallery[\s\S]*?def _shots_view/) || [''])[0]));
+check('armed delete is red with white text and relaxes after a timeout',
+  serve.includes('del-armed') && serve.includes('#b3261e') &&
+  serve.includes('color:#fff') && serve.includes('},3000)'));
+check('arming one card disarms the others (single armed delete)',
+  /querySelectorAll\("\[data-del\]\.del-armed"\)/.test(serve));
 check('gallery copy script uses the clipboard API with a fallback',
   serve.includes('navigator.clipboard.writeText') && serve.includes('execCommand'));
 check('gallery copy script has no remote URLs and no inline handlers',
