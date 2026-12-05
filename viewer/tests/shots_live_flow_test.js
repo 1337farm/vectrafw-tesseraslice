@@ -4,7 +4,8 @@
 // delete SPA-navigates via window.__shotsGo. Zero full-page navigations.
 //
 // Executes the served __shotsLive block in vm against a stub DOM and drives
-// create -> save -> delete -> frame-delete -> gallery-delete against a real
+// create -> save -> delete -> frame-delete -> gallery-delete (multipart fetch)
+// against a real
 // port. Backs up benchy_default.png.json and restores it afterwards; the
 // frame-delete leg runs on a scratch copy so no fixture is harmed.
 //
@@ -195,14 +196,19 @@ function makeFetch() {
       if (full.charAt(0) === '/') full = 'http://127.0.0.1:' + PORT + full;
       var u = new URL(full);
       var method = (opts.method || 'GET').toUpperCase();
+      // CLAIM-1037: browsers send FormData as multipart, not urlencoded —
+      // the polyfill encodes multipart so every leg exercises the real path.
+      var boundary = 'shotsbound1037';
       var body = '';
       if (opts.body && opts.body.__pairs) {
         body = opts.body.__pairs.map(function (p) {
-          return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]);
-        }).join('&');
+          return '--' + boundary + '\r\n' +
+            'Content-Disposition: form-data; name="' + p[0] + '"\r\n\r\n' +
+            p[1] + '\r\n';
+        }).join('') + '--' + boundary + '--\r\n';
       }
       var headers = {
-        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Type': 'multipart/form-data; boundary=' + boundary,
         'Content-Length': Buffer.byteLength(body)
       };
       if (opts.headers && opts.headers['X-Requested-With']) {
@@ -563,7 +569,7 @@ async function main() {
 
 main().then(function () {
   if (failures) process.exit(1);
-  console.log('PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036)');
+  console.log('PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037)');
 }, function (err) {
   console.error('FAIL - harness error: ' + (err && err.stack || err));
   process.exit(1);

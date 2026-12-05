@@ -885,6 +885,36 @@ def parse_multipart_file(body, ctype):
     return None, None
 
 
+def parse_form_fields(body, ctype):
+    # CLAIM-1037: browser fetch posts FormData as multipart/form-data while
+    # plain HTML forms post urlencoded. parse_qs alone reads a multipart blob
+    # as one garbage key, so every fetch mutation missed `img` and the page
+    # "saved" into a 404 + location.reload(). Accept both encodings and
+    # return {name: [values]} exactly like parse_qs, so call sites stay put.
+    ct = (ctype or "").split(";")[0].strip().lower()
+    if ct != "multipart/form-data":
+        return parse_qs(body.decode("utf-8", "replace"))
+    m = re.search(r"boundary=([^;]+)", ctype or "")
+    if not m:
+        return {}
+    boundary = ("--" + m.group(1).strip().strip('"')).encode("ascii", "replace")
+    out = {}
+    for part in body.split(boundary)[1:]:
+        if part.startswith(b"--"):
+            continue
+        head, sep, payload = part.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        nm = re.search(rb'name="([^"]*)"', head)
+        if not nm or b'filename="' in head:
+            continue
+        if payload.endswith(b"\r\n"):
+            payload = payload[:-2]
+        out.setdefault(nm.group(1).decode("utf-8", "replace"), []).append(
+            payload.decode("utf-8", "replace"))
+    return out
+
+
 def shot_ext_for(data):
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         return ".png"
@@ -2011,7 +2041,7 @@ class Handler(SimpleHTTPRequestHandler):
         body = self.rfile.read(length)
         if len(body) != length:
             return self._json(400, {"error": "truncated body"})
-        f = parse_qs(body.decode("utf-8", "replace"))
+        f = parse_form_fields(body, self.headers.get("Content-Type"))
         img = sanitize_shot((f.get("img") or [None])[0])
         if img is None:
             return self._json(400, {"error": "missing img"})
@@ -2051,7 +2081,7 @@ class Handler(SimpleHTTPRequestHandler):
         body = self.rfile.read(length)
         if len(body) != length:
             return self._json(400, {"error": "truncated body"})
-        f = parse_qs(body.decode("utf-8", "replace"))
+        f = parse_form_fields(body, self.headers.get("Content-Type"))
         img = sanitize_shot((f.get("img") or [None])[0])
         if img is None or not os.path.isfile(os.path.join(SHOTS_IMG_DIR, img)):
             return self._json(404, {"error": "unknown shot"})

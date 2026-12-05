@@ -429,5 +429,25 @@ check('no remote http(s) URL in the gallery additions (CLAIM-1036)',
     return slice.indexOf('https://') < 0 && slice.indexOf('http://') < 0;
   })());
 
+
+// 17. CLAIM-1037: browser fetch posts FormData as multipart — the server
+// parses both multipart and urlencoded into parse_qs-shaped field dicts,
+// so every fetch mutation (create/save/delete, gallery card delete) lands
+// instead of 404ing into a reload. Plain forms keep working unchanged.
+check('annotate + delete parse urlencoded or multipart into fields (CLAIM-1037)',
+  serve.includes('parse_form_fields') && serve.includes('multipart/form-data') &&
+  serve.includes('parse_qs(body.decode'));
+check('both mutation endpoints read fields through the dual parser (CLAIM-1037)',
+  serve.indexOf('parse_form_fields(body') >= 0 &&
+  serve.indexOf('parse_form_fields(body') !== serve.lastIndexOf('parse_form_fields(body'));
+check('file parts are skipped, values stay parse_qs-shaped (CLAIM-1037)',
+  serve.includes('filename="') && serve.includes('setdefault(nm'));
+check('no remote http(s) URL in the form parser (CLAIM-1037)',
+  (function () {
+    var i = serve.indexOf('parse_form_fields');
+    var slice = serve.slice(i, i + 1600);
+    return slice.indexOf('https://') < 0 && slice.indexOf('http://') < 0;
+  })());
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');
