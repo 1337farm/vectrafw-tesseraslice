@@ -204,5 +204,22 @@ check('gallery cards render the capture date line',
 check('review page renders the capture date line',
   /_shots_view[\s\S]*?shot_stamp_label[\s\S]*?shot-date/.test(serve));
 
+// 11. CLAIM-1025 mobile layout: viewport meta, small-screen toolbar/cards,
+// 44px touch targets + 16px inputs (no iOS focus zoom), coarse-pointer
+// grips so rect/point editing is tappable on the phone.
+check('shots pages carry a mobile viewport meta',
+  serve.includes('name=viewport') && serve.includes('width=device-width'));
+check('small screens wrap the toolbar and shrink the card grid',
+  serve.includes('@media(max-width:640px)') &&
+  serve.includes('.shots-toolbar{flex-wrap:wrap') &&
+  serve.includes('minmax(150px,1fr)'));
+check('touch targets are 44px with 16px inputs on small screens',
+  serve.includes('button{min-height:44px}') &&
+  serve.includes('font-size:16px'));
+check('coarse pointers get enlarged grips and pins',
+  serve.includes('@media(pointer:coarse)') &&
+  serve.includes('.handle{width:18px;height:18px;margin:-11px}') &&
+  serve.includes('.pin{width:20px;height:20px;margin:-10px}'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

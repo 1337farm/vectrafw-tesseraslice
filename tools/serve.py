@@ -1239,6 +1239,7 @@ class Handler(SimpleHTTPRequestHandler):
     # Older selectors (.thumb/.frame/.pin/.rect/.lbl/del-armed/touch-action)
     # are kept so earlier fences still match; each .handle grip is a 10px
     # box + 2px border = 14px span, so margin -7px centers it on its edge.
+    # Coarse pointers override to an 18px box / -11px margin (touch target).
     SHOTS_CSS = ("body{font-family:system-ui,sans-serif;max-width:1040px;"
                  "margin:2em auto;padding:0 1em;color:#e8edf2;background:#0f141a}"
                  " a{color:#8ab4ff}"
@@ -1279,7 +1280,18 @@ class Handler(SimpleHTTPRequestHandler):
                  " td,th{border:1px solid #2a3542;padding:2px 8px;text-align:left}"
                   " #shot-frame.draw-armed img{touch-action:none;cursor:crosshair}"
                  " button.del-armed{background:#b3261e!important;color:#fff!important;"
-                 "border-color:#7a1a14!important;font-weight:700}")
+                 "border-color:#7a1a14!important;font-weight:700}"
+                 " @media(max-width:640px){body{margin:0 auto;padding:0 .6em}"
+                 " .shots-toolbar{flex-wrap:wrap;gap:.5em;padding:.5em .6em}"
+                 " .shots-toolbar input[type=search]{margin-left:0;flex:1 1 140px;"
+                 "min-height:44px;font-size:16px}"
+                 " .cards{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}"
+                 " .thumb{padding:8px}"
+                 " button{min-height:44px}"
+                 " .frame{border-radius:6px}"
+                 " form input[type=text],form input[type=number]{max-width:100%;font-size:16px}}"
+                 " @media(pointer:coarse){.handle{width:18px;height:18px;margin:-11px}"
+                 " .pin{width:20px;height:20px;margin:-10px}}")
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1326,7 +1338,9 @@ class Handler(SimpleHTTPRequestHandler):
                  '<input id=shots-filter type=search placeholder="filter frames...">'
                  '<a href="/api/shots">JSON</a></header>'
                  '<main id="shots-app">%s</main>') % (html.escape(title), body)
-        doc = ("<!DOCTYPE html><html><head><meta charset=utf-8><title>%s</title>"
+        doc = ("<!DOCTYPE html><html><head><meta charset=utf-8>"
+               "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
+               "<title>%s</title>"
                "<style>%s</style></head><body>%s%s</body></html>") % (
                    html.escape(title), self.SHOTS_CSS, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()

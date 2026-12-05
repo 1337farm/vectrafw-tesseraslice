@@ -1233,6 +1233,11 @@
           if (!g) { restore(); cb(null); return; }
           g.scale(dpr, dpr);
           g.drawImage(img, 0, 0, W, H);
+          // CLAIM-1025: the WebGPU drawing buffer is only valid until the
+          // compositing task yields, and img.onload runs tasks after the
+          // click-task renderNow — so a same-task re-render here is what
+          // keeps drawImage(canvas) from reading back a black surface.
+          try { renderNow(); } catch (_) {}
           var r = canvas.getBoundingClientRect();
           var sx = window.scrollX || window.pageXOffset || 0;
           var sy = window.scrollY || window.pageYOffset || 0;
@@ -1350,6 +1355,9 @@
         pageComposite(function (pageBlob) {
           if (pageBlob) { doUpload(pageBlob, '-page'); return; }
           TelemetryLog('warn', 'snapshot: page composite failed, canvas-only fallback');
+          // CLAIM-1025: same-task re-render before toBlob — the click-task
+          // frame has composited away by now (black WebGPU readback).
+          try { renderNow(); } catch (_) {}
           canvas.toBlob(function (blob) { doUpload(blob, ''); }, 'image/png');
         });
       } catch (e) {

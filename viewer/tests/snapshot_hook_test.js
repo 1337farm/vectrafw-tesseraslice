@@ -121,5 +121,14 @@ check('copy-button wiring uses the toast element getter',
 check('only one toast local exists (the pageComposite capture-hide)',
   (native.match(/var toast = /g) || []).length === 1);
 
+// 9. CLAIM-1025: WebGPU drawing-buffer capture. The click-task renderNow
+// has composited away by the time img.onload / the fallback runs, so each
+// capture site must re-render in the SAME task as the readback — else the
+// 3D rect uploads black.
+check('page composite re-renders same-task before drawImage(canvas)',
+  /g\.drawImage\(img[\s\S]{0,600}renderNow\(\)[\s\S]{0,400}drawImage\(canvas/.test(native));
+check('canvas-only fallback re-renders same-task before toBlob',
+  /canvas-only fallback[\s\S]{0,400}renderNow\(\)[\s\S]{0,200}canvas\.toBlob/.test(native));
+
 if (failures) process.exit(1);
 console.log('PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017)');
