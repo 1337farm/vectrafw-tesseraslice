@@ -3357,4 +3357,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/tests/shots_live_flow_test.js
 
+### CLAIM-1041: review preview rewrite: single live controller, fixed resize, zero reloads
+**Status**: CLAIMED
+**Date**: 2026-12-05
+**Author**: AUTO
+**Files**: tools/serve.py
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
