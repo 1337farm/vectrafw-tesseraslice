@@ -92,6 +92,12 @@ async function main() {
       /body\.shots-view \.review-side\{[^}]*overflow-y:auto[^}]*\}/.test(css));
     check('fit frame centers in its column',
       /body\.shots-view \.review-frame \.frame\{[^}]*margin:0 auto[^}]*\}/.test(css));
+    check('review app is a locked flex column',
+      /body\.shots-view #shots-app\{[^}]*display:flex[^}]*overflow:hidden/.test(css));
+    check('grips carry a hit pad and rect paints above x',
+      css.indexOf('.handle::before') >= 0 &&
+      css.indexOf('.review-frame .rect{z-index:8}') >= 0 &&
+      css.indexOf('.review-frame form.mark-x{z-index:7}') >= 0);
     check('fit hook runs on every frame bind', view.text.indexOf('__shotsFit') >= 0);
     check('resize listener registered once',
       view.text.indexOf('__shotsFitResize') >= 0 &&

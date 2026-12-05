@@ -538,5 +538,13 @@ check('gesture paths never reload; show-all reconciles, stale-flagged (CLAIM-104
   viewSlice.includes('__shotsShowAll(') && viewSlice.includes('data-sync') &&
   viewSlice.includes('stale'));
 
+// 20b. CLAIM-1046: review error telemetry + viewport-fit CSS8.
+check('err hook posts client errors (no flying blind)',
+  serve.includes('__shotsErrLog') && serve.includes('/api/log') &&
+  serve.includes('page:"shots-view"'));
+check('review CSS8 viewport-fit joins the concat',
+  serve.includes('SHOTS_CSS8') &&
+  serve.includes('self.SHOTS_CSS7 + self.SHOTS_CSS8'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

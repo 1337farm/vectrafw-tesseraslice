@@ -1462,6 +1462,31 @@ class Handler(SimpleHTTPRequestHandler):
                   " body.shots-gallery .shot-meta{white-space:nowrap;overflow:hidden;"
                   "text-overflow:ellipsis;font-size:13px}")
 
+    # CLAIM-1046 review editor viewport-fit + grip reachability (review owns
+    # SHOTS_CSS8; gallery owns SHOTS_CSS7, no overlap). body.shots-view already
+    # locks the page (CSS6); this makes #shots-app a flex column that fills the
+    # viewport so the grid can never push content below the fold: the frame
+    # column inner-scrolls with the fitted frame centered, the side panel
+    # inner-scrolls. Grips keep their 18px look but gain a 44px+ hit area via
+    # an invisible ::before pad (fingers hit resize, not the x). The rect (a
+    # z-index:2 stacking context) is lifted above the sibling mark-x form so
+    # corner/edge grips paint -- and hit-test -- above the x button. Mobile
+    # stacks frame over side inside the same locked viewport (grid
+    # inner-scrolls, the page itself never does). Dependency-free inline CSS.
+    SHOTS_CSS8 = (" body.shots-view{display:flex;flex-direction:column}"
+                  " body.shots-view .shots-toolbar{flex:0 0 auto}"
+                  " body.shots-view #shots-app{flex:1 1 auto;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}"
+                  " body.shots-view .review-grid{flex:1 1 auto;min-height:0;min-width:0;overflow:hidden}"
+                  " body.shots-view .review-frame{min-height:0;min-width:0;overflow:auto;display:flex;background:#0b0f14;border:1px solid #2a3542;border-radius:10px;padding:8px}"
+                  " body.shots-view .review-frame .frame{margin:auto}"
+                  " body.shots-view .review-side{overflow-y:auto;min-height:0;min-width:0;max-height:100%;background:#161d26;border:1px solid #2a3542;border-radius:10px;padding:.8em 1em}"
+                  " .review-frame .rect{z-index:8}"
+                  " .review-frame form.mark-x{z-index:7}"
+                  " .handle::before{content:"";position:absolute;top:-14px;right:-14px;bottom:-14px;left:-14px}"
+                  " @media(pointer:coarse){.handle::before{top:-16px;right:-16px;bottom:-16px;left:-16px}}"
+                  " @media(max-width:720px){body.shots-view .review-grid{display:block;overflow-y:auto}}"
+                  " @media(max-width:720px){body.shots-view .review-frame{margin-bottom:12px}}")
+
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1528,7 +1553,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1732,6 +1757,17 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=hidden name=text id=draw-text>'
                 '</form>'
                 '<script>(function(){'
+'if(window.__shotsErrLog)return;window.__shotsErrLog=1;'
+'window.addEventListener("error",function(e){'
+'try{var o={page:"shots-view",'
+'msg:String((e&&e.message)||((e&&e.error&&e.error.message)||"err")).slice(0,300),'
+'file:String((e&&e.filename)||"").slice(-160),'
+'line:(e&&e.lineno)||0,col:(e&&e.colno)||0};'
+'if(window.fetch)fetch("/api/log",{method:"POST",'
+'headers:{"Content-Type":"application/json"},body:JSON.stringify(o)});'
+'}catch(_){}});'
+'})();</script>'
+'<script>(function(){'
 'if(window.__shotsLive)return;window.__shotsLive=1;'
 'function frm(){return document.getElementById("shot-frame");}'
 'function scale(){var fr=frm();if(!fr)return 1;'
