@@ -3335,4 +3335,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1037 on 2026-12-05
+**Note**: pushed c39de21 to origin/main; pre-push validate ALL GREEN pins 12/12 docs 7/17; live_flow PASS zero reloads; live multipart matrix all 200 JSON. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (c39de21)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
