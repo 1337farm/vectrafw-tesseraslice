@@ -3424,4 +3424,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_noscroll_test.js
 
+### VERIFICATION: CLAIM-1047 on 2026-12-05
+**Note**: 63e694e on origin/main, push-gate validate ALL GREEN. Per-page help dialog (? toolbar button, showModal plus open fallback, backdrop click), review one-line hint, SHOTS_CSS9 phone tightening. 6 new checks in shots_review_test.js. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_noscroll_test.js && node viewer/tests/shots_drag_ctl_test.js && node viewer/tests/shots_actions_test.js && node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037))
+**Verified-against**: origin/main (63e694e)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
