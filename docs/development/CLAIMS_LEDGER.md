@@ -3152,4 +3152,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1020 on 2026-12-04
+**Note**: gallery cards: Copy id button (clipboard API + execCommand fallback, one delegated listener) + per-card Delete form to POST /shots/delete with confirm; readonly input removed from gallery only. Gate: node viewer/tests/shots_review_test.js PASS + py_compile + offline render: 10 cards, 10 copy buttons, 10 delete forms, 0 readonly inputs | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing fenced (CLAIM-1012/1014/1015/1017))
+**Verified-against**: origin/main (f0af692)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
