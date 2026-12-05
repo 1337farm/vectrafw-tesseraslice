@@ -3130,4 +3130,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/viz.rs
 
+### CLAIM-1019: Split-view wedge: retry viz_resize on failure instead of shadowing the new box
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/viewport_modes_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
