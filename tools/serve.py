@@ -1236,7 +1236,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     # ---- Shots review (CLAIM-1008 marks; CLAIM-1023 SPA theme) ----
     # Single inline theme: dark cards, sticky toolbar, consistent spacing.
-    # Older selectors (.thumb/.frame/.pin/.rect/.lbl/del-armed/touch-action)
+    # Older selectors (.thumb/.frame/.rect/.lbl/del-armed/touch-action)
     # are kept so earlier fences still match; each .handle grip is a 10px
     # box + 2px border = 14px span, so margin -7px centers it on its edge.
     # Coarse pointers override to an 18px box / -11px margin (touch target).
@@ -1257,9 +1257,6 @@ class Handler(SimpleHTTPRequestHandler):
                  " .frame{position:relative;line-height:0;background:#000;"
                  "border:1px solid #2a3542;border-radius:8px;overflow:hidden;max-width:100%}"
                  " .frame img{max-width:100%;height:auto}"
-                 " .pin{position:absolute;width:14px;height:14px;margin:-7px;z-index:3;"
-                 "border:2px solid #f00;border-radius:50%;background:rgba(255,0,0,.25);"
-                 "cursor:move;touch-action:none}"
                  " .rect{position:absolute;border:2px solid #f00;background:rgba(255,0,0,.08);"
                  "z-index:2;touch-action:none}"
                  " .rect[data-id]{cursor:move}"
@@ -1290,8 +1287,7 @@ class Handler(SimpleHTTPRequestHandler):
                  " button{min-height:44px}"
                  " .frame{border-radius:6px}"
                  " form input[type=text],form input[type=number]{max-width:100%;font-size:16px}}"
-                 " @media(pointer:coarse){.handle{width:18px;height:18px;margin:-11px}"
-                 " .pin{width:20px;height:20px;margin:-10px}}")
+                 " @media(pointer:coarse){.handle{width:18px;height:18px;margin:-11px}}")
 
     # CLAIM-1026 revamp: design tokens, transitions, responsive grids, inline
     # label editing. Appended after SHOTS_CSS so every earlier fence still
@@ -1340,6 +1336,27 @@ class Handler(SimpleHTTPRequestHandler):
                   " @media(max-width:720px){.review-grid{grid-template-columns:1fr}}"
                   " @media(max-width:700px){.cards{grid-template-columns:repeat(2,1fr)}}"
                   " @media(max-width:480px){.cards{grid-template-columns:1fr}}")
+
+    # CLAIM-1032: button theme + multiline note box. Appended after
+    # SHOTS_CSS2 so every earlier fence still matches verbatim.
+    # Dependency-free inline CSS only, system-ui stack, no remote URLs.
+    SHOTS_CSS3 = (" button,[type=submit],[type=button]{font:inherit;cursor:pointer;"
+                  "border:1px solid #35465a;border-radius:999px;padding:.45em 1.1em;"
+                  "background:linear-gradient(180deg,#2a3542,#202b38);color:#e8edf2}"
+                  " button:hover,[type=submit]:hover,[type=button]:hover{filter:brightness(1.15)}"
+                  " button:active,[type=submit]:active{transform:translateY(1px)}"
+                  " input[value=save]{background:linear-gradient(180deg,#3b6fd4,#2c55a5);"
+                  "border-color:#24447f;color:#fff;font-weight:700}"
+                  " button[data-copy]{border-color:#3b6fd4;color:#cfe0ff}"
+                  " input[value=delete],button[data-del]{background:transparent;"
+                  "border-color:#b3261e;color:#ff9d94}"
+                  " button[data-del].del-armed{background:#b3261e!important;color:#fff!important}"
+                  " #cmt-text{width:100%;box-sizing:border-box;min-height:88px;resize:vertical;"
+                  "background:#0f141a;color:#e8edf2;border:1px solid #2a3542;border-radius:8px;"
+                  "padding:.5em .7em;font:inherit;font-size:16px;line-height:1.5}"
+                  " .mark-edit{display:flex;flex-wrap:wrap;gap:.4em;align-items:center}"
+                  " .mark-edit input[name=text]{flex:1 1 160px;min-height:44px;background:#0f141a;"
+                  "color:#e8edf2;border:1px solid #2a3542;border-radius:6px;padding:.3em .6em}")
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1406,7 +1423,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                "<style>%s</style></head><body>%s%s</body></html>") % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1497,23 +1514,9 @@ class Handler(SimpleHTTPRequestHandler):
         # (e.g. a 100 display-px drag at s=0.5 -> round(100/0.5) = 200 nat px).
         # Rects smaller than 2 natural px are rejected server-side.
         notes = read_shot_notes(img)
-        overlay, rows, pins = [], [], []
+        overlay, rows = [], []
         for n in notes:
-            txt = html.escape(str(n.get("text", "")))
-            if n.get("kind") == "pin":
-                x, y = n["x"] * s, n["y"] * s
-                overlay.append('<div class=pin data-pin="%d" style="left:%.1fpx;top:%.1fpx"></div>'
-                               '<div class=lbl data-lbl="%d" tabindex="0" role="button"'
-                               ' title="tap to rename"'
-                               ' style="left:%.1fpx;top:%.1fpx">#%d</div>' % (
-                                   n.get("id", 0), n.get("id", 0), x, y, x + 9, y - 8,
-                                   n.get("id", 0)))
-                rows.append("<tr><td>#%d pin</td><td>(%d, %d) px</td>"
-                            "<td>%s%s</td></tr>" % (
-                                n.get("id", 0), n["x"], n["y"],
-                                self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
-                pins.append(n)
-            elif n.get("kind") == "rect":
+            if n.get("kind") == "rect":
                 x0, y0 = n["x0"] * s, n["y0"] * s
                 rw, rh = max(1, (n["x1"] - n["x0"]) * s), max(1, (n["y1"] - n["y0"]) * s)
                 # CLAIM-1023: the rect body drag-moves; one grip per entry in
@@ -1552,12 +1555,11 @@ class Handler(SimpleHTTPRequestHandler):
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '</section><section class=review-side>'
                 '<h2>Add a mark</h2>'
-                '<p><input type=text id=cmt-text size=60 placeholder="what do you see here? (optional)"> '
+                '<p><textarea id=cmt-text rows=3 placeholder="what do you see here? (optional)"></textarea> '
                 '<i>type a note, then drag a rectangle around the spot on the picture — '
-                'the note attaches to the rectangle. Every mark needs a rectangle; '
-                'plain notes are retired. Drag a rectangle body to move it or its '
-                '8 edge and corner grips to reshape; changes save on release. '
-                'Older pin marks below still drag, move, and edit.</i></p>'
+                'the note attaches to the rectangle. Every mark is a rectangle; '
+                'drag a body to move it or its 8 edge and corner grips to reshape; '
+                'changes save on release.</i></p>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=rectbox>'
@@ -1567,38 +1569,17 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=hidden name=y1 id=draw-y1>'
                 '<input type=hidden name=text id=draw-text>'
                 '</form>'
-                '<form id=move-form action="/shots/annotate" method="post">'
-                '<input type=hidden name=img value="%s">'
-                '<input type=hidden name=kind value=move>'
-                '<input type=hidden name=id id=move-id>'
-                '<input type=hidden name=pos.x id=move-x>'
-                '<input type=hidden name=pos.y id=move-y>'
-                '</form>'
                 '<script>(function(){'
                 'var frame=document.getElementById("shot-frame");if(!frame)return;'
                 'var pic=document.getElementById("shot-img");if(!pic)return;'
                 'var s=parseFloat(frame.getAttribute("data-s"))||1;'
                 'var cmt=document.getElementById("cmt-text");'
                 'frame.classList.add("draw-armed");'
-                'var mvb=document.querySelectorAll("[data-move]");'
-                'for(var i=0;i<mvb.length;i++)(function(b){'
-                'var t=b.textContent;'
-                'b.addEventListener("click",function(){'
-                'var cur=window.__moveId||0;var id=b.getAttribute("data-move");'
-                'if(String(cur)===String(id)){window.__moveId=0;b.textContent=t;return;}'
-                'window.__moveId=id;'
-                'for(var j=0;j<mvb.length;j++)mvb[j].textContent="move";'
-                'b.textContent="tap picture...";});})(mvb[i]);'
                 'var ghost=null,sx=0,sy=0;'
                 'function pt(e){var r=pic.getBoundingClientRect();'
                 'var t=(e.touches&&e.touches[0])?e.touches[0]:e;'
                 'return [t.clientX-r.left,t.clientY-r.top];}'
                 'pic.addEventListener("pointerdown",function(e){'
-                'var pend=window.__moveId||0;'
-                'if(pend){var q0=pt(e);document.getElementById("move-id").value=pend;'
-                'document.getElementById("move-x").value=Math.round(q0[0]);'
-                'document.getElementById("move-y").value=Math.round(q0[1]);'
-                'window.__moveId=0;document.getElementById("move-form").submit();return;}'
                 'var p=pt(e);sx=p[0];sy=p[1];'
                 'e.preventDefault();'
                 'ghost=document.createElement("div");ghost.className="rect";'
@@ -1666,15 +1647,12 @@ class Handler(SimpleHTTPRequestHandler):
                 'document.addEventListener("pointerdown",function(e){'
                 'var fr=frm();if(!fr||!fr.contains(e.target))return;'
                 'var h=e.target&&e.target.closest?e.target.closest(".handle[data-h]"):null;'
-                'var pin=e.target&&e.target.closest?e.target.closest(".pin[data-pin]"):null;'
-                'var rc=e.target&&e.target.closest?e.target.closest(".rect[data-id]"):null;'
-                'if(!h&&!pin&&!rc)return;'
+                                'var rc=e.target&&e.target.closest?e.target.closest(".rect[data-id]"):null;'
+                'if(!h&&!rc)return;'
                 'var sc=parseFloat(fr.getAttribute("data-s"))||1;'
                 'var W=parseInt(fr.getAttribute("data-w"),10)||0,Hg=parseInt(fr.getAttribute("data-h"),10)||0;'
                 'var q=fpt(e),id,f;'
-                'if(pin){id=pin.getAttribute("data-pin");f=editForm(id);if(!f)return;'
-                'drag={kind:"pin",id:id,sc:sc,W:W,H:Hg,f:f};}'
-                'else{var src=h?h:rc;id=src.getAttribute("data-id");f=editForm(id);if(!f)return;'
+                'var src=h?h:rc;id=src.getAttribute("data-id");f=editForm(id);if(!f)return;'
                 'drag={kind:h?"rs":"mv",id:id,dir:h?h.getAttribute("data-h"):null,'
                 'sc:sc,W:W,H:Hg,f:f,px:q[0],py:q[1],'
                 'g:{x0:getN(f,"x0"),y0:getN(f,"y0"),x1:getN(f,"x1"),y1:getN(f,"y1")}};}'
@@ -1683,10 +1661,6 @@ class Handler(SimpleHTTPRequestHandler):
                 'e.target.setPointerCapture(e.pointerId);}catch(_){}});'
                 'document.addEventListener("pointermove",function(e){'
                 'if(!drag)return;var fr=frm();if(!fr)return;var q=fpt(e),d=drag;'
-                'if(d.kind==="pin"){var nx=natD(q[0],d.sc,d.W),ny=natD(q[1],d.sc,d.H);'
-                'setN(d.f,"x",nx);setN(d.f,"y",ny);'
-                'var pel=fr.querySelector(".pin[data-pin="+d.id+"]");'
-                'if(pel){pel.style.left=(nx*d.sc)+"px";pel.style.top=(ny*d.sc)+"px";}return;}'
                 'var g={x0:d.g.x0,y0:d.g.y0,x1:d.g.x1,y1:d.g.y1};'
                 'if(d.kind==="mv"){var dxn=Math.round((q[0]-d.px)/d.sc),dyn=Math.round((q[1]-d.py)/d.sc);'
                 'var wdt=g.x1-g.x0,hgt=g.y1-g.y0;'
@@ -1744,7 +1718,6 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
                     html.escape(img, quote=True),
-                    html.escape(img, quote=True),
                     len(notes),
                     "\n".join(rows) if rows else "<tr><td colspan=3 class=shots-empty><i>none yet</i></td></tr>")
         self._shots_page(img, body, "review")
@@ -1758,30 +1731,25 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(img, quote=True), nid)
 
     def _shots_edit(self, img, n):
-        # CLAIM-1014/1015: per-mark edit form — text plus geometry in
-        # natural px, one Save posts kind=update. Pins also get a
-        # tap-to-move button (see the move-form + script below).
+        # CLAIM-1014/1015/1032: per-mark edit form — text plus geometry in
+        # natural px, one Save posts kind=update. Rect-only: every mark is
+        # a rectangle; legacy note rows render a text-only form.
         nid, kind = n.get("id", 0), n.get("kind", "comment")
         cur = html.escape(str(n.get("text", "")), quote=True)
         esc = html.escape(img, quote=True)
         geom = ""
-        if kind == "pin":
-            geom = ('x<input type=number name=x value="%d" min=0 style="width:4.5em"> '
-                    'y<input type=number name=y value="%d" min=0 style="width:4.5em"> ') % (
-                        n.get("x", 0), n.get("y", 0))
-        elif kind == "rect":
+        if kind == "rect":
             geom = ('x0<input type=number name=x0 value="%d" min=0 style="width:4.5em"> '
                     'y0<input type=number name=y0 value="%d" min=0 style="width:4.5em"> '
                     'x1<input type=number name=x1 value="%d" min=0 style="width:4.5em"> '
                     'y1<input type=number name=y1 value="%d" min=0 style="width:4.5em"> ') % (
                         n.get("x0", 0), n.get("y0", 0), n.get("x1", 0), n.get("y1", 0))
-        move = (' <button type=button data-move="%d">move</button>' % nid) if kind == "pin" else ""
         return ('<form class=mark-edit action="/shots/annotate" method="post" data-edit="%d" style="margin:0 0 .3em">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=update>'
                 '<input type=hidden name=id value="%d">'
                 '<input type=text name=text value="%s" size=18> %s'
-                '<input type=submit value=save>%s</form>') % (nid, esc, nid, cur, geom, move)
+                '<input type=submit value=save></form>') % (nid, esc, nid, cur, geom)
 
     def _shots_redirect(self, img):
         doc = ("<!DOCTYPE html><html><head><meta http-equiv=refresh content=\"0;url="
@@ -1883,14 +1851,6 @@ class Handler(SimpleHTTPRequestHandler):
         kind = (f.get("kind") or ["comment"])[0]
         text = (f.get("text") or [""])[0].strip()[:2000]
         w, h = image_dims(os.path.join(SHOTS_IMG_DIR, img))
-        dw = min(w, SHOTS_DISPLAY_W) if w > 0 else SHOTS_DISPLAY_W
-        s = dw / w if w > 0 else 1.0
-
-        def disp(v, vmax):
-            try:
-                return max(0, min(vmax, int(round(float(v) / s))))
-            except (ValueError, TypeError):
-                return None
 
         if kind == "delete":
             try:
@@ -1919,13 +1879,7 @@ class Handler(SimpleHTTPRequestHandler):
                     return None
 
             geom = None
-            if cur.get("kind") == "pin" and (
-                    f.get("x") is not None or f.get("y") is not None):
-                nx, ny = nat((f.get("x") or [None])[0], w), nat((f.get("y") or [None])[0], h)
-                if nx is None or ny is None:
-                    return self._json(400, {"error": "bad pin coords"})
-                geom = {"x": nx, "y": ny}
-            elif cur.get("kind") == "rect" and (
+            if cur.get("kind") == "rect" and (
                     f.get("x0") is not None or f.get("y0") is not None
                     or f.get("x1") is not None or f.get("y1") is not None):
                 qx = [nat((f.get(k) or [None])[0], vmax)
@@ -1941,42 +1895,11 @@ class Handler(SimpleHTTPRequestHandler):
             if not ok:
                 return self._json(400, {"error": why})
             return self._shots_redirect(img)
-        if kind == "move":
-            # CLAIM-1015: tap-to-move for pins — display-px tap point,
-            # converted with the same disp() helper as pin creation.
-            try:
-                nid = int((f.get("id") or ["0"])[0])
-            except ValueError:
-                return self._json(400, {"error": "bad id"})
-            nx = disp((f.get("pos.x") or [None])[0], w)
-            ny = disp((f.get("pos.y") or [None])[0], h)
-            if nx is None or ny is None:
-                return self._json(400, {"error": "bad move coords"})
-            ok, why = update_shot_note(img, nid, None, {"x": nx, "y": ny})
-            if not ok:
-                return self._json(400, {"error": why})
-            return self._shots_redirect(img)
         if kind == "pin":
-            # CLAIM-1031: pin + plain-comment creation retired — every new
-            # mark needs a rectangle (kind=rectbox). Legacy pin/comment
-            # marks still render, drag, move, update, and delete below.
+            # CLAIM-1031/1032: pin + plain-comment creation retired — every
+            # new mark needs a rectangle (kind=rectbox). Legacy note rows
+            # below still update and delete.
             return self._json(400, {"error": "pins retired; drag a rectangle"})
-        if kind == "rect":
-            notes = {n.get("id"): n for n in read_shot_notes(img)}
-            try:
-                a, b = int((f.get("a") or ["0"])[0]), int((f.get("b") or ["0"])[0])
-            except ValueError:
-                return self._json(400, {"error": "bad pin ids"})
-            if a not in notes or b not in notes or notes[a].get("kind") != "pin" \
-                    or notes[b].get("kind") != "pin":
-                return self._json(400, {"error": "rect needs two pins"})
-            append_shot_note(img, {"kind": "rect",
-                                   "x0": min(notes[a]["x"], notes[b]["x"]),
-                                   "y0": min(notes[a]["y"], notes[b]["y"]),
-                                   "x1": max(notes[a]["x"], notes[b]["x"]),
-                                   "y1": max(notes[a]["y"], notes[b]["y"]),
-                                   "text": text})
-            return self._shots_redirect(img)
         if kind == "rectbox":
             # CLAIM-1012: drag-to-draw posts natural-px corners directly
             # (draw mode divides display px by the page scale first).

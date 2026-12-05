@@ -68,9 +68,9 @@ check('single comment box, no Save-note button (text attaches to the rect)',
 check('rectangle-only: no pin/region/note mode radios',
   !serve.includes('id=mode-pin') && !serve.includes('id=mode-region') &&
   !serve.includes('id=mode-note'));
-check('pin + note creation forms gone; rectbox draw + legacy move forms kept',
+check('pin + note + move creation forms gone; rectbox draw form only (CLAIM-1032)',
   !serve.includes('id=pin-form') && !serve.includes('id=note-form') &&
-  serve.includes('id=draw-form') && serve.includes('id=move-form') &&
+  !serve.includes('id=move-form') && serve.includes('id=draw-form') &&
   serve.includes('draw-text') && !serve.includes('pin-text') &&
   !serve.includes('note-text'));
 check('drag posts natural-px rect corners with the attached text',
@@ -94,25 +94,24 @@ check('no remote http(s) URL in shots handlers or annotate script',
 check('update helper exists, atomic tmp+replace, image bytes untouched',
   serve.includes('def update_shot_note') && serve.includes('os.replace(tmp') &&
   /image bytes are never touched/.test(serve));
-check('annotate handles kind=update (text+geometry) and kind=move (tap-to-move)',
-  serve.includes('kind == "update"') && serve.includes('kind == "move"'));
+check('annotate handles kind=update (text+geometry); kind=move retired (CLAIM-1032)',
+  serve.includes('kind == "update"') && !serve.includes('kind == "move"'));
 check('update rejects unknown ids loudly instead of forking state',
   serve.includes('unknown id'));
-check('update validates pin coords, rect coords, rect size, kind mismatch',
-  serve.includes('bad pin coords') && serve.includes('bad rect coords') &&
-  serve.includes('rect too small') && serve.includes('geometry does not match mark kind'));
-check('move converts display px with the same disp() helper as pin creation',
-  /kind == "move"[\s\S]{0,800}disp\(\(f\.get\("pos\.x"\)/.test(serve));
+check('update validates rect coords and rect size (pin paths retired, CLAIM-1032)',
+  !serve.includes('bad pin coords') && serve.includes('bad rect coords') &&
+  serve.includes('rect too small'));
+check('no tap-to-move path left (no move kind, no disp helper, CLAIM-1032)',
+  !serve.includes('kind == "move"') && !serve.includes('def disp(') &&
+  !serve.includes('bad move coords'));
 check('update orders + clamps rect corners to the frame',
   /x0, x1, y0, y1 = min\(x0, x1\), max\(x0, x1\), min\(y0, y1\), max\(y0, y1\)/.test(serve));
 check('every mark row carries an edit form (text + natural-px numbers + save)',
   serve.includes('_shots_edit') && serve.includes('name=text') &&
   serve.includes('value=save') && serve.includes('name=x0'));
-check('pin rows have a tap-to-move button backed by a hidden move form',
-  serve.includes('data-move') && serve.includes('id=move-form') &&
-  serve.includes('__moveId'));
-check('move button toggles tap-to-place with cancel on second tap',
-  serve.includes('tap picture...'));
+check('no tap-to-move leftovers: no move buttons, form, or arming state (CLAIM-1032)',
+  !serve.includes('data-move') && !serve.includes('id=move-form') &&
+  !serve.includes('__moveId') && !serve.includes('tap picture...'));
 check('no remote http(s) URL in the edit/move code or forms',
   !/https?:\/\//.test(
     (serve.match(/def update_shot_note[\s\S]*?def shots_list/) || [''])[0] +
@@ -181,7 +180,9 @@ check('rect overlays render one grip span per handle name',
 check('each grip has its resize cursor (corners diagonal, edges axial)',
   serve.includes('cursor:nwse-resize') && serve.includes('cursor:nesw-resize') &&
   serve.includes('cursor:ns-resize') && serve.includes('cursor:ew-resize'));
-check('pin overlays are draggable targets', serve.includes('data-pin='));
+check('no pin overlays left; rect overlays carry the grips (CLAIM-1032)',
+  !serve.includes('data-pin=') && serve.includes('class=rect data-id=') &&
+  serve.includes('class=handle data-h='));
 check('drag updates the row edit form live via data-edit forms',
   serve.includes('data-edit=') && serve.includes('form[data-edit=') &&
   serve.includes('setN(d.f,"x0"'));
@@ -198,10 +199,10 @@ check('drag scale math pins to 200 nat px (100 display px at s=0.5)',
 check('add-rectangle flow kept (rectbox + draw form); add-point retired',
   !serve.includes('id=pin-form') && serve.includes('value=rectbox') &&
   serve.includes('id=draw-form'));
-check('server rejects new pins and plain comments, keeps legacy update/move',
+check('server rejects new pins and plain comments, keeps update (no move, CLAIM-1032)',
   serve.includes('pins retired; drag a rectangle') &&
   serve.includes('plain notes retired; drag a rectangle') &&
-  serve.includes('kind == "update"') && serve.includes('kind == "move"'));
+  serve.includes('kind == "update"') && !serve.includes('kind == "move"'));
 check('no remote http(s) URL in the drag script',
   !/https?:\/\//.test((serve.match(/__shotsMarks[\s\S]*?pointercancel/) || [''])[0]));
 
@@ -231,10 +232,10 @@ check('small screens wrap the toolbar and shrink the card grid',
 check('touch targets are 44px with 16px inputs on small screens',
   serve.includes('button{min-height:44px}') &&
   serve.includes('font-size:16px'));
-check('coarse pointers get enlarged grips and pins',
+check('coarse pointers get enlarged grips, no pin rules left (CLAIM-1032)',
   serve.includes('@media(pointer:coarse)') &&
   serve.includes('.handle{width:18px;height:18px;margin:-11px}') &&
-  serve.includes('.pin{width:20px;height:20px;margin:-10px}'));
+  !serve.includes('.pin{'));
 
 // 12. CLAIM-1026 revamp: design system, transitions, responsive grids,
 // inline label editing, single-sourced visible strings.
@@ -287,6 +288,31 @@ check('review copy button uses clipboard with fallback, no inline handlers',
   /_shots_view[\s\S]*?navigator\.clipboard\.writeText/.test(serve) &&
   /_shots_view[\s\S]*?execCommand/.test(serve) &&
   !/data-copy=[^>]*(onclick|onfocus)/.test(serve));
+
+// 13. CLAIM-1032: rectangle-only gallery+review — multiline note box,
+// beautiful buttons, zero pin/move leftovers.
+//
+check('note box is a multiline textarea with 3 rows (CLAIM-1032)',
+  serve.includes('<textarea id=cmt-text rows=3'));
+check('no single-line note input left', !serve.includes('input type=text id=cmt-text') &&
+  !serve.includes('id=cmt-text size='));
+check('button theme ships: pill buttons, primary save, danger delete, accent copy (CLAIM-1032)',
+  serve.includes('SHOTS_CSS3') && serve.includes('SHOTS_CSS2 + self.SHOTS_CSS3') &&
+  serve.includes('border-radius:999px') && serve.includes('input[value=save]') &&
+  serve.includes('button[data-del]') && serve.includes('button[data-copy]'));
+check('multiline note box is styled dark with vertical resize (CLAIM-1032)',
+  serve.includes('#cmt-text') && serve.includes('min-height:88px') &&
+  serve.includes('resize:vertical'));
+check('mark-edit rows lay out as wrapping flex rows (CLAIM-1032)',
+  serve.includes('.mark-edit{display:flex'));
+check('zero pin/move leftovers in served pages and scripts (CLAIM-1032)',
+  !serve.includes('data-pin') && !serve.includes('__moveId') &&
+  !serve.includes('id=move-form') && !serve.includes('data-move') &&
+  !serve.includes('pinAt') && !serve.includes('id=pin-form') &&
+  !serve.includes('id=note-form') && !serve.includes('id=cmt-save') &&
+  !serve.includes('kind == "move"') && !serve.includes('.pin{'));
+check('no remote http(s) URL in the new theme or textarea markup (CLAIM-1032)',
+  !/https?:\/\//.test((serve.match(/SHOTS_CSS3[\s\S]*?mark-edit input/) || [''])[0]));
 
 // 12. CLAIM-1027: no literal quotes wrapping injected markup (they render
 // as rogue " characters around the grid).
