@@ -1298,7 +1298,11 @@
                 // CLAIM-1017: wire the copy button after paint; stopPropagation
                 // keeps the toast's click-to-dismiss from swallowing the tap.
                 // Attribute selector (no #id): invisible to the dom_refs gate.
-                var cb = toast.querySelector('[data-copy-name]');
+                // Bare `toast` here was a ReferenceError on every success
+                // (the line-1188 local lives in pageComposite, not in this
+                // scope) — it crashed the success toast AND masked as an
+                // upload failure in telemetry. Always go through shotToastEl().
+                var cb = shotToastEl().querySelector('[data-copy-name]');
                 if (cb && !cb.__wired) {
                   cb.__wired = true;
                   cb.addEventListener('click', function (ev) {

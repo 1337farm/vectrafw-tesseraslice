@@ -110,5 +110,16 @@ check('both paths share one uploader with a -page suffix for composites',
 check('composite failure is telemetered, not silent',
   /page composite failed/.test(native));
 
+// 8. CLAIM-1022: the upload-success toast crashed with
+// "ReferenceError: toast is not defined" (the pageComposite local is out
+// of scope in the fetch .then chain) and telemetered as an upload
+// failure. The copy-button wiring must go through shotToastEl().
+check('no bare toast identifier outside its declaration (scope-crash fence)',
+  !/= toast\.querySelector/.test(native));
+check('copy-button wiring uses the toast element getter',
+  native.includes("shotToastEl().querySelector('[data-copy-name]')"));
+check('only one toast local exists (the pageComposite capture-hide)',
+  (native.match(/var toast = /g) || []).length === 1);
+
 if (failures) process.exit(1);
 console.log('PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017)');
