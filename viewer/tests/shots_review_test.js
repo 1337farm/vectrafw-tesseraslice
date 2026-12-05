@@ -106,9 +106,11 @@ check('no tap-to-move path left (no move kind, no disp helper, CLAIM-1032)',
   !serve.includes('bad move coords'));
 check('update orders + clamps rect corners to the frame',
   /x0, x1, y0, y1 = min\(x0, x1\), max\(x0, x1\), min\(y0, y1\), max\(y0, y1\)/.test(serve));
-check('every mark row carries an edit form (text + natural-px numbers + save)',
+check('every mark row carries an edit form (text + hidden geometry + save, CLAIM-1033)',
   serve.includes('_shots_edit') && serve.includes('name=text') &&
-  serve.includes('value=save') && serve.includes('name=x0'));
+  serve.includes('value=save') && serve.includes('type=hidden name=x0') &&
+  !serve.includes('type=number name=x0') && !serve.includes('type=number name=x1') &&
+  !serve.includes('type=number name=y0') && !serve.includes('type=number name=y1'));
 check('no tap-to-move leftovers: no move buttons, form, or arming state (CLAIM-1032)',
   !serve.includes('data-move') && !serve.includes('id=move-form') &&
   !serve.includes('__moveId') && !serve.includes('tap picture...'));
@@ -288,6 +290,26 @@ check('review copy button uses clipboard with fallback, no inline handlers',
   /_shots_view[\s\S]*?navigator\.clipboard\.writeText/.test(serve) &&
   /_shots_view[\s\S]*?execCommand/.test(serve) &&
   !/data-copy=[^>]*(onclick|onfocus)/.test(serve));
+
+// 14. CLAIM-1033: resize is touch-drag (no numeric text boxes) and each
+// rectangle carries an inline x delete affordance.
+//
+check('no numeric geometry inputs left: resize is grips-only (CLAIM-1033)',
+  !serve.includes('type=number name=x0') && !serve.includes('type=number name=y0') &&
+  serve.includes('touch-drag on the 8 grips'));
+check('each rectangle carries an inline x delete form (CLAIM-1033)',
+  serve.includes('class=mark-x') && serve.includes('&times;') &&
+  serve.includes('aria-label="delete mark #') &&
+  serve.includes('type=hidden name=kind value=delete'));
+check('x posts kind=delete for its own mark id (CLAIM-1033)',
+  serve.includes('type=hidden name=id value=') && serve.includes('kind == "delete"'));
+check('x help is inline next to the grip instructions (CLAIM-1033)',
+  serve.includes('Tap &times; on a rectangle'));
+check('x buttons are thumb-sized circles with a coarse-pointer enlargement (CLAIM-1033)',
+  serve.includes('.mark-x button') && serve.includes('border-radius:50%') &&
+  serve.includes('.mark-x button{width:44px'));
+check('no remote http(s) URL in the x affordance (CLAIM-1033)',
+  !/https?:\/\//.test((serve.match(/class=mark-x[\s\S]{0,600}/) || [''])[0]));
 
 // 13. CLAIM-1032: rectangle-only gallery+review — multiline note box,
 // beautiful buttons, zero pin/move leftovers.

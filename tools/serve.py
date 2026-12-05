@@ -1356,7 +1356,12 @@ class Handler(SimpleHTTPRequestHandler):
                   "padding:.5em .7em;font:inherit;font-size:16px;line-height:1.5}"
                   " .mark-edit{display:flex;flex-wrap:wrap;gap:.4em;align-items:center}"
                   " .mark-edit input[name=text]{flex:1 1 160px;min-height:44px;background:#0f141a;"
-                  "color:#e8edf2;border:1px solid #2a3542;border-radius:6px;padding:.3em .6em}")
+                  "color:#e8edf2;border:1px solid #2a3542;border-radius:6px;padding:.3em .6em}"
+                  " .mark-x{position:absolute;z-index:5;margin:0;line-height:1}"
+                  " .mark-x button{width:30px;height:30px;min-height:0;min-width:0;padding:0;"
+                  "border-radius:50%;font-size:16px;line-height:1;background:rgba(10,14,20,.8);"
+                  "border:1px solid #f00;color:#fff}"
+                  " @media(pointer:coarse){.mark-x button{width:44px;height:44px;min-height:44px;font-size:20px}}")
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1524,12 +1529,20 @@ class Handler(SimpleHTTPRequestHandler):
                 grips = "".join(
                     '<span class=handle data-h="%s" data-id="%d"></span>' % (hd, n.get("id", 0))
                     for hd in SHOTS_HANDLES)
+                xmark = ('<form class=mark-x action="/shots/annotate" method="post"'
+                         ' style="left:%.1fpx;top:%.1fpx">'
+                         '<input type=hidden name=img value="%s">'
+                         '<input type=hidden name=kind value=delete>'
+                         '<input type=hidden name=id value="%d">'
+                         '<button type=submit aria-label="delete mark #%d">&times;</button></form>' % (
+                             max(0, x0 + rw - 48), y0 + 2, html.escape(img, quote=True),
+                             n.get("id", 0), n.get("id", 0)))
                 overlay.append('<div class=rect data-id="%d" style="left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx">%s</div>'
                                '<div class=lbl data-lbl="%d" tabindex="0" role="button"'
                                ' title="tap to rename"'
-                               ' style="left:%.1fpx;top:%.1fpx">#%d</div>' % (
+                               ' style="left:%.1fpx;top:%.1fpx">#%d</div>%s' % (
                                    n.get("id", 0), x0, y0, rw, rh, grips, n.get("id", 0),
-                                   x0, y0 - 20, n.get("id", 0)))
+                                   x0, y0 - 20, n.get("id", 0), xmark))
                 rows.append("<tr><td>#%d rect</td><td>(%d,%d)-(%d,%d) px</td>"
                             "<td>%s%s</td></tr>" % (
                                 n.get("id", 0), n["x0"], n["y0"], n["x1"], n["y1"],
@@ -1559,7 +1572,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<i>type a note, then drag a rectangle around the spot on the picture — '
                 'the note attaches to the rectangle. Every mark is a rectangle; '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
-                'changes save on release.</i></p>'
+                'changes save on release. Tap &times; on a rectangle to delete it.</i></p>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=rectbox>'
@@ -1731,18 +1744,19 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(img, quote=True), nid)
 
     def _shots_edit(self, img, n):
-        # CLAIM-1014/1015/1032: per-mark edit form — text plus geometry in
-        # natural px, one Save posts kind=update. Rect-only: every mark is
-        # a rectangle; legacy note rows render a text-only form.
+        # CLAIM-1014/1015/1032/1033: per-mark edit form — visible text plus
+        # hidden natural-px geometry, one Save posts kind=update. Resize is
+        # touch-drag on the 8 grips (never the row inputs); legacy note rows
+        # render a text-only form. Rect-only: every mark is a rectangle.
         nid, kind = n.get("id", 0), n.get("kind", "comment")
         cur = html.escape(str(n.get("text", "")), quote=True)
         esc = html.escape(img, quote=True)
         geom = ""
         if kind == "rect":
-            geom = ('x0<input type=number name=x0 value="%d" min=0 style="width:4.5em"> '
-                    'y0<input type=number name=y0 value="%d" min=0 style="width:4.5em"> '
-                    'x1<input type=number name=x1 value="%d" min=0 style="width:4.5em"> '
-                    'y1<input type=number name=y1 value="%d" min=0 style="width:4.5em"> ') % (
+            geom = ('<input type=hidden name=x0 value="%d">'
+                    '<input type=hidden name=y0 value="%d">'
+                    '<input type=hidden name=x1 value="%d">'
+                    '<input type=hidden name=y1 value="%d">') % (
                         n.get("x0", 0), n.get("y0", 0), n.get("x1", 0), n.get("y1", 0))
         return ('<form class=mark-edit action="/shots/annotate" method="post" data-edit="%d" style="margin:0 0 .3em">'
                 '<input type=hidden name=img value="%s">'
