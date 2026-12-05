@@ -187,6 +187,12 @@ pub fn plate_instances(m: &crate::model::Model) -> Vec<tessera_render::ToolpathS
     ) -> tessera_render::ToolpathSegmentInstance {
         tessera_render::ToolpathSegmentInstance::new(a, b, line_type, 0.25, 0.25, 0.03, 0.03)
     }
+    // Green (row 17) rides 0.02 mm above the dark grid: the tube
+    // pipeline tests depth Less with writes on, so coplanar crossings
+    // keep the first-drawn instance and the horizontal center line
+    // reads cut by every dark vertical. Same lift value as the Z-axis
+    // column, invisible at any zoom, decisive at each crossing.
+    const GREEN_LIFT_MM: f32 = 0.02;
     let mut v = Vec::new();
     // Border frame first (panel_for promises plate-first). Legacy slate.
     v.push(plate_tube([x0, y0, 0.0], [x1, y0, 0.0], 16));
@@ -194,20 +200,29 @@ pub fn plate_instances(m: &crate::model::Model) -> Vec<tessera_render::ToolpathS
     v.push(plate_tube([x1, y1, 0.0], [x0, y1, 0.0], 16));
     v.push(plate_tube([x0, y1, 0.0], [x0, y0, 0.0], 16));
     // Interior grid strictly inside the frame (no duplicate tubes at the
-    // bounds); the bed-center lines go legacy green (row 17).
+    // bounds). Dark lines (row 15) emit first; the green center cross
+    // (row 17) emits after ALL of them so no crossing can cut it.
     let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
     let mut x = x0 + PLATE_SPACING_MM;
     while x <= x1 - 1e-6 {
-        let t = if (x - cx).abs() < 1e-3 { 17 } else { 15 };
-        v.push(plate_tube([x, y0, 0.0], [x, y1, 0.0], t));
+        v.push(plate_tube([x, y0, 0.0], [x, y1, 0.0], 15));
         x += PLATE_SPACING_MM;
     }
     let mut y = y0 + PLATE_SPACING_MM;
     while y <= y1 - 1e-6 {
-        let t = if (y - cy).abs() < 1e-3 { 17 } else { 15 };
-        v.push(plate_tube([x0, y, 0.0], [x1, y, 0.0], t));
+        v.push(plate_tube([x0, y, 0.0], [x1, y, 0.0], 15));
         y += PLATE_SPACING_MM;
     }
+    v.push(plate_tube(
+        [cx, y0, GREEN_LIFT_MM],
+        [cx, y1, GREEN_LIFT_MM],
+        17,
+    ));
+    v.push(plate_tube(
+        [x0, cy, GREEN_LIFT_MM],
+        [x1, cy, GREEN_LIFT_MM],
+        17,
+    ));
     // RGB axes triad at the bed origin (legacy AxesHelper(30)): X red,
     // Y green, Z blue. Z rises so the column never z-fights the grid.
     v.push(plate_tube([0.0, 0.0, 0.0], [30.0, 0.0, 0.0], 18));
@@ -953,7 +968,7 @@ mod tests {
         assert!(panel
             .instances
             .iter()
-            .filter(|i| i.line_type != 20)
+            .filter(|i| i.line_type != 20 && i.line_type != 17)
             .all(|i| i.start_pos[2].abs() < 1e-6 && i.end_pos[2].abs() < 1e-6));
         assert_eq!(panel.viewport, (0.0, 0.0, 800.0, 600.0));
         // bg = [0.02 + tint*bg_f, ...]
@@ -1197,6 +1212,9 @@ mod tests {
             if i.line_type == 20 {
                 continue; // Z axis rises to z=30
             }
+            if i.line_type == 17 {
+                continue; // green center rides 0.02 above the grid (CLAIM-1018)
+            }
             assert!(i.start_pos[2].abs() < 1e-6 && i.end_pos[2].abs() < 1e-6);
             min_x = min_x.min(i.start_pos[0]).min(i.end_pos[0]);
             max_x = max_x.max(i.start_pos[0]).max(i.end_pos[0]);
@@ -1230,6 +1248,40 @@ mod tests {
             && (i.end_pos[1] - 30.0).abs() < 1e-4));
         assert!(plate.iter().any(|i| i.line_type == 20
             && (i.end_pos[2] - 30.0).abs() < 1e-4));
+    }
+
+    #[test]
+    fn plate_green_center_draws_above_dark_grid() {
+        // Green center cross (row 17) must read unbroken over the dark
+        // grid (row 15): the tube pipeline tests depth Less with writes
+        // on, so coplanar crossings keep whichever instance emitted
+        // first. Emit every dark grid line before both green center
+        // lines AND lift green +0.02 mm (same value as the Z-axis
+        // column) so its top face is strictly nearer at each crossing.
+        let m = make_model(); // bbox [0,0]..[10,10]
+        let plate = plate_instances(&m);
+        let dark_last = plate.iter().rposition(|i| i.line_type == 15).unwrap();
+        let greens: Vec<usize> = plate
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.line_type == 17)
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(greens.len(), 2, "one vertical + one horizontal center line");
+        assert!(
+            greens.iter().all(|&k| k > dark_last),
+            "green emits after every dark grid line"
+        );
+        for &k in &greens {
+            assert!(
+                (plate[k].start_pos[2] - 0.02).abs() < 1e-6
+                    && (plate[k].end_pos[2] - 0.02).abs() < 1e-6,
+                "green rides 0.02 mm above the grid"
+            );
+        }
+        // Border frame still promises instances[0]; axes triad still last.
+        assert_eq!(plate.first().unwrap().line_type, 16);
+        assert_eq!(plate.last().unwrap().line_type, 20);
     }
 
     #[test]
