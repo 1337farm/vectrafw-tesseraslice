@@ -3229,4 +3229,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1027 on 2026-12-04
+**Note**: Literal double-quotes around %s in the cards div rendered as rogue quote characters at both ends of the gallery grid (confirmed in served HTML). Removed; fence pins quote-free container. Live :8081 verified clean. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (cf726bd)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
