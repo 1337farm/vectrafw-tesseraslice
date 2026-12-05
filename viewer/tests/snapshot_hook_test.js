@@ -136,5 +136,12 @@ check('composite clone hides its webgl canvas (transparent hole for 3D)',
 check('composite paints the canvas bitmap before the DOM raster (overlays on top)',
   /drawImage\(canvas[\s\S]{0,200}g\.drawImage\(img/.test(native));
 
+// 11. CLAIM-1030: the canvas fills #viewport-container 100% and the
+// container paints opaque #090b10 — without clearing it in the clone the
+// DOM raster buries the 3D bitmap under a near-black rect (black 3D area
+// in snapshots) even with the canvas hidden.
+check('composite clears the viewport-container background in the clone (transparent hole)',
+  /clone\.querySelector\('#viewport-container'\)[\s\S]{0,200}transparent/.test(native));
+
 if (failures) process.exit(1);
 console.log('PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017)');

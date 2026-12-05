@@ -1320,7 +1320,13 @@
       // CLAIM-1028: hide the live canvas inside the serialization clone so the
       // DOM raster has a transparent hole where the 3D surface sits (overlays
       // above it still rasterize). visibility:hidden preserves layout.
+      // CLAIM-1030: the canvas fills #viewport-container 100%, but the
+      // container itself paints opaque #090b10 — without clearing it the DOM
+      // raster buries the 3D bitmap under a near-black rect (the "black 3D
+      // area" in snapshots). Inline transparent wins over the stylesheet,
+      // and affects only the canvas-covered rect, so overlays still draw.
       try { var cc = clone.querySelector('#webgl-canvas'); if (cc) cc.style.visibility = 'hidden'; } catch (_) {}
+      try { var vc = clone.querySelector('#viewport-container'); if (vc) vc.style.setProperty('background', 'transparent', 'important'); } catch (_) {}
       var cfields = clone.querySelectorAll('input[type=text], textarea');
       for (var k = 0; k < live.length && k < cfields.length; k++) {
         cfields[k].setAttribute('value', live[k].value);
