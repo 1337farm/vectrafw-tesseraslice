@@ -3291,4 +3291,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1032 on 2026-12-05
+**Note**: Rect-only leftovers removed (pin overlay/rows/drag/edit-geom/move-form+state, kind=move, two-pin kind=rect, update-pin branch, disp(), .pin CSS); note box now textarea rows=3; SHOTS_CSS3 pill/primary/danger/accent theme wired. Live :8123 review 200 (textarea+theme, zero pin/move controls, utf-8); POST pin->400 comment->400 move->400 rectbox->303 update-rect->303 delete->303; probe sidecar removed, draw-probe fixture untouched. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (36e1eca)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
