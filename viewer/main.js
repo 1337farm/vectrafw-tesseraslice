@@ -5997,6 +5997,10 @@ document.getElementById('btn-run-hil-sim').addEventListener('click', () => {
 });
 
 window.addEventListener('DOMContentLoaded', () => {
+  // CLAIM-1029: the hybrid fallback driver injects this script after DCL
+  // may already have fired and performs these boot steps itself on load
+  // (fallbackAutoload in viewer_native.js). Yield to avoid a double load.
+  if (window.__hybridDriver) return;
   updateViewportSize();
   updateLegendUI('role');
   // ?vir=/path/to/file.vir autoloads a server-sliced file; otherwise default
