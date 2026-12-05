@@ -3191,4 +3191,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/lib.rs,crates/tessera-render/src/lib.rs,crates/tessera-render/src/slicer_pbr.wgsl
 
+### VERIFICATION: CLAIM-1023 on 2026-12-04
+**Note**: SPA shell + 8-handle rect drag + pin drag + capture date lines landed in 3609b70, live on :8081 with Dec 4 date lines. Shots gate exit 0 (72 checks); py_compile clean; no confirm(. Repo gate 223/223 after fixtures stamp refresh (binary proven unaffected: no slicer-dep diff, cargo release no-op, fast pins 2/2 re-sliced). | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (ee89e98)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
