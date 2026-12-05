@@ -1361,7 +1361,10 @@ class Handler(SimpleHTTPRequestHandler):
                   " .mark-x button{width:30px;height:30px;min-height:0;min-width:0;padding:0;"
                   "border-radius:50%;font-size:16px;line-height:1;background:rgba(10,14,20,.8);"
                   "border:1px solid #f00;color:#fff}"
-                  " @media(pointer:coarse){.mark-x button{width:44px;height:44px;min-height:44px;font-size:20px}}")
+                  " @media(pointer:coarse){.mark-x button{width:44px;height:44px;min-height:44px;font-size:20px}}"
+                  " .mark-x button.del-armed{width:auto;height:30px;min-height:0;border-radius:999px;"
+                  "font-size:12px;padding:0 .9em}"
+                  " @media(pointer:coarse){.mark-x button.del-armed{height:44px;font-size:14px}}")
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1534,7 +1537,7 @@ class Handler(SimpleHTTPRequestHandler):
                          '<input type=hidden name=img value="%s">'
                          '<input type=hidden name=kind value=delete>'
                          '<input type=hidden name=id value="%d">'
-                         '<button type=submit aria-label="delete mark #%d">&times;</button></form>' % (
+                         '<button type=button data-del aria-label="delete mark #%d">&times;</button></form>' % (
                              max(0, x0 + rw - 48), y0 + 2, html.escape(img, quote=True),
                              n.get("id", 0), n.get("id", 0)))
                 overlay.append('<div class=rect data-id="%d" style="left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx">%s</div>'
@@ -1572,7 +1575,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<i>type a note, then drag a rectangle around the spot on the picture — '
                 'the note attaches to the rectangle. Every mark is a rectangle; '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
-                'changes save on release. Tap &times; on a rectangle to delete it.</i></p>'
+                'changes save on release. Tap &times; twice on a rectangle to delete it.</i></p>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=rectbox>'
@@ -1668,7 +1671,7 @@ class Handler(SimpleHTTPRequestHandler):
                 'var src=h?h:rc;id=src.getAttribute("data-id");f=editForm(id);if(!f)return;'
                 'drag={kind:h?"rs":"mv",id:id,dir:h?h.getAttribute("data-h"):null,'
                 'sc:sc,W:W,H:Hg,f:f,px:q[0],py:q[1],'
-                'g:{x0:getN(f,"x0"),y0:getN(f,"y0"),x1:getN(f,"x1"),y1:getN(f,"y1")}};}'
+                'g:{x0:getN(f,"x0"),y0:getN(f,"y0"),x1:getN(f,"x1"),y1:getN(f,"y1")}};'
                 'e.preventDefault();'
                 'try{if(e.pointerId!==undefined&&e.target.setPointerCapture)'
                 'e.target.setPointerCapture(e.pointerId);}catch(_){}});'

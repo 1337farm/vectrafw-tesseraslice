@@ -291,6 +291,14 @@ check('review copy button uses clipboard with fallback, no inline handlers',
   /_shots_view[\s\S]*?execCommand/.test(serve) &&
   !/data-copy=[^>]*(onclick|onfocus)/.test(serve));
 
+// 15. CLAIM-1033 fix: the rect drag script must parse — an orphaned
+// else-closer (left when the pin branch was removed) threw a SyntaxError
+// that disabled ALL touch move/resize. Pin the exact brace balance.
+//
+check('rect drag statement closes cleanly (no orphan block brace, CLAIM-1033 fix)',
+  serve.includes('g:{x0:getN(f,"x0"),y0:getN(f,"y0"),x1:getN(f,"x1"),y1:getN(f,"y1")}};') &&
+  !serve.includes('y1:getN(f,"y1")}};}'));
+
 // 14. CLAIM-1033: resize is touch-drag (no numeric text boxes) and each
 // rectangle carries an inline x delete affordance.
 //
@@ -301,10 +309,13 @@ check('each rectangle carries an inline x delete form (CLAIM-1033)',
   serve.includes('class=mark-x') && serve.includes('&times;') &&
   serve.includes('aria-label="delete mark #') &&
   serve.includes('type=hidden name=kind value=delete'));
+check('x is two-step confirm like every other delete (CLAIM-1033 fix)',
+  serve.includes('<button type=button data-del aria-label="delete mark #') &&
+  serve.includes('.mark-x button.del-armed'));
 check('x posts kind=delete for its own mark id (CLAIM-1033)',
   serve.includes('type=hidden name=id value=') && serve.includes('kind == "delete"'));
 check('x help is inline next to the grip instructions (CLAIM-1033)',
-  serve.includes('Tap &times; on a rectangle'));
+  serve.includes('Tap &times; twice on a rectangle'));
 check('x buttons are thumb-sized circles with a coarse-pointer enlargement (CLAIM-1033)',
   serve.includes('.mark-x button') && serve.includes('border-radius:50%') &&
   serve.includes('.mark-x button{width:44px'));
