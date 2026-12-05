@@ -104,13 +104,27 @@ check('no remote http(s) URL in the edit/move code or forms',
     (serve.match(/def update_shot_note[\s\S]*?def shots_list/) || [''])[0] +
     (serve.match(/_shots_edit[\s\S]*?tap picture\.\.\./) || [''])[0]));
 
-// 7. CLAIM-1017: the frame id is one tap to copy on the gallery + view
-// pages (zero-JS readonly inputs: native long-press copy on phones).
-check('gallery cards carry a readonly id input',
-  serve.includes('<input readonly value=') && serve.includes('size=28'));
+// 7. CLAIM-1017: the frame id is one tap to copy on the view page
+// (zero-JS readonly input: native long-press copy on phones).
+// CLAIM-1020: the gallery goes further — Copy id buttons (clipboard +
+// fallback, one delegated listener) and a per-card Delete form, no
+// readonly id input left on the gallery.
+check('gallery cards carry a Copy id button with the frame id',
+  serve.includes('data-copy=') && serve.includes('>Copy id</button>'));
+check('gallery has no readonly id input (button replaced it)',
+  !/_shots_gallery[\s\S]*?<input readonly value=/.test(
+    (serve.match(/def _shots_gallery[\s\S]*?def _shots_view/) || [''])[0]));
+check('gallery cards carry a per-card Delete form with confirm',
+  /_shots_gallery[\s\S]*?action=\"\/shots\/delete\"[\s\S]*?Delete this frame and its marks\?/.test(serve));
+check('gallery copy script uses the clipboard API with a fallback',
+  serve.includes('navigator.clipboard.writeText') && serve.includes('execCommand'));
+check('gallery copy script has no remote URLs and no inline handlers',
+  !/data-copy=[^>]*(onclick|onfocus)/.test(serve) &&
+  !/Copy id<\/button>[\s\S]{0,2000}https?:\/\//.test(
+    (serve.match(/Copy id<\/button>[\s\S]{0,2000}/) || [''])[0]));
 check('view page carries a readonly id input under the title',
   serve.includes('id: <input readonly value='));
-check('copy inputs carry no JS handlers (pure-HTML shots surface)',
+check('copy inputs carry no JS handlers (pure-HTML copy surface)',
   !/readonly value=[^>]*(onfocus|onclick|oncopy)/.test(serve));
 
 if (failures) process.exit(1);

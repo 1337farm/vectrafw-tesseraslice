@@ -10,7 +10,7 @@ and adds:
   POST /api/slice/start?name=foo.stl|?default=benchy  -> {"job": id} (STL body for uploads)
   GET  /api/slice/progress?job=id   -> SSE (text/event-stream) of vectra-cli --stream events
   GET  /api/slice/result?job=id     -> 200 .vir bytes once done (409 while running, 404 unknown)
-  GET  /shots/                         -> frame review gallery (pure HTML, zero JS)
+  GET  /shots/                         -> frame review gallery (Copy-id + per-card delete; one inline copy script, no remote URLs)
   GET  /shots/view?img=<f>            -> frame page: click-to-pin, regions, comments
   POST /shots/upload                   -> multipart PNG/JPEG upload (32 MiB cap, magic-checked)
   POST /shots/annotate                 -> pin / rect-from-pins / comment / delete (sidecar JSON)
@@ -1227,15 +1227,25 @@ class Handler(SimpleHTTPRequestHandler):
         items = shots_list()
         cards = []
         for it in items:
+            # CLAIM-1020: the readonly id input is gone — a Copy id button
+            # (clipboard API + textarea fallback, one delegated listener at
+            # the bottom of the page) plus a per-card Delete form reusing
+            # POST /shots/delete with the same confirm as the view page.
             cards.append(
                 '<div class=thumb><a href="/shots/view?img=%s">'
                 '<img src="/tools/shots/img/%s" width="320" alt="%s"></a><br>'
                 '<a href="/shots/view?img=%s">%s</a><br>'
-                '<input readonly value="%s" size=28 style="max-width:90%%"><br>'
+                '<button type=button data-copy="%s">Copy id</button> '
+                '<form action="/shots/delete" method="post" '
+                'onsubmit="return confirm(\'Delete this frame and its marks?\')" '
+                'style="display:inline">'
+                '<input type=hidden name=img value="%s">'
+                '<input type=submit value="Delete"></form><br>'
                 '%dx%d px, %d notes</div>' % (
                     html.escape(it["img"], quote=True), html.escape(it["img"], quote=True),
                     html.escape(it["img"]), html.escape(it["img"], quote=True),
                     html.escape(it["img"]), html.escape(it["img"], quote=True),
+                    html.escape(it["img"], quote=True),
                     it["w"], it["h"], it["notes"]))
         body = ("<h1>Render review frames</h1>"
                 "<p>%d frames. Click a frame to comment on it and draw regions on it. "
@@ -1246,7 +1256,20 @@ class Handler(SimpleHTTPRequestHandler):
                 "<h2>Upload a frame</h2>"
                 '<form action="/shots/upload" method="post" enctype="multipart/form-data">'
                 '<input type=file name=shot accept="image/png,image/jpeg"> '
-                '<input type=submit value=Upload></form>') % (
+                '<input type=submit value=Upload></form>'
+                '<script>(function(){'
+                'document.addEventListener("click",function(e){'
+                'var b=e.target&&e.target.closest?e.target.closest("[data-copy]"):null;'
+                'if(!b)return;var t=b.getAttribute("data-copy");'
+                'function done(){b.textContent="Copied";'
+                'setTimeout(function(){b.textContent="Copy id";},1200);}'
+                'function fb(){var ta=document.createElement("textarea");ta.value=t;'
+                'document.body.appendChild(ta);ta.select();'
+                'try{document.execCommand("copy");done();}catch(_){}'
+                'if(ta.parentNode)ta.parentNode.removeChild(ta);}'
+                'if(navigator.clipboard&&navigator.clipboard.writeText){'
+                'navigator.clipboard.writeText(t).then(done,function(){fb();});}'
+                'else{fb();}});})();</script>') % (
                     len(items), "\n".join(cards) if cards else "<p><i>no frames yet</i></p>")
         self._shots_page("shots", body)
 
