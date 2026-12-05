@@ -3402,4 +3402,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_noscroll_test.js
 
+### VERIFICATION: CLAIM-1045 on 2026-12-05
+**Note**: VERIFIED commit 04d08ec on origin/main. Frame PNGs private,max-age=60 (live header check), HTML stays no-store, resize debounced 120ms. All 5 shots suites green, 2+6 served blocks node --check clean. | Gate: [node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044))
+**Verified-against**: origin/main (04d08ec)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
