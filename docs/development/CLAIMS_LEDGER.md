@@ -3124,4 +3124,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (f892751)
 **Verified**: true
 
+### CLAIM-1018: Plate grid: green center cross draws above dark grid lines (emit-last + 0.02mm lift)
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/viz.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
