@@ -25,6 +25,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, };
 @fragment fn fs(_in: VOut) -> @location(0) vec4<f32> { return u.color; }
 "#;
 
+#[derive(Clone)]
 pub struct Panel {
     /// instances to draw for this panel (plate grid first, then printed-so-far
     /// beads, nozzle marker appended last)
@@ -446,26 +447,33 @@ pub fn make_globals(p: &Panel) -> tessera_render::Globals {
     }
 }
 
-/// Build a panel for `m` at `layer_idx`, progress `t_frac` within the layer.
-/// Nozzle marker appended as the last instance. Uses `cam` for the view-projection
-/// matrix so the JS-side camera controls (drag/zoom/pan/fit) are reflected in the
-/// rendered output without THREE.OrbitControls.
-pub fn panel_for(
+/// Panel background color: faint tint-scaled lift over near-black.
+/// Factored out of `assemble_panel` so the interactive loop can refresh
+/// the bg on `viz_set_bg` frames without rebuilding any instances.
+pub fn panel_bg(tint: [f32; 3], bg_f: f32) -> [f32; 4] {
+    [
+        0.02 + tint[0] * bg_f,
+        0.02 + tint[1] * bg_f,
+        0.03 + tint[2] * bg_f,
+        1.0,
+    ]
+}
+
+/// Camera-invariant content for `layer_idx`: plate chrome + every fully-drawn
+/// prior layer (beads solid, travels as hairlines). Derivation (CLAIM-1024
+/// orbit/zoom jank): `panel_for` rebuilt this whole stack — O(all prior
+/// segments) pushes plus nozzle extends — on EVERY frame, including
+/// camera-only gestures where not one instance byte changes (the old
+/// CLAIM-1003 buffer-key skip only avoided the GPU upload, never the CPU
+/// rebuild). Keyed by (model gen, layer) in the caller; orbit / zoom / pan /
+/// viewport-resize-with-same-content never invalidates it. Clamp rule matches
+/// `panel_for` exactly (`layer_idx.min(len.saturating_sub(1))`) so split +
+/// assemble output is bit-identical to the old whole-panel build.
+pub fn prefix_instances(
     m: &crate::model::Model,
     layer_idx: usize,
-    t_frac: f32,
-    vp: (f32, f32, f32, f32),
-    tint: [f32; 3],
-    bg_f: f32,
-    cam: &crate::camera::OrbitCamera,
-) -> Panel {
-    use crate::model::locate;
+) -> Vec<tessera_render::ToolpathSegmentInstance> {
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
-    let empty_layer = crate::model::Layer::default();
-    let layer = m.layers.get(li).unwrap_or(&empty_layer);
-    let lt = t_frac * layer.dur();
-    let (_, si, frac) = locate(m, layer.t0 + lt);
-    let z = layer.z;
     let mut instances = plate_instances(m);
     // All prior layers fully drawn: beads solid, travels as hairlines.
     for prev in m.layers.iter().take(li) {
@@ -477,45 +485,83 @@ pub fn panel_for(
             }
         }
     }
-    if !layer.segs.is_empty() {
-        // Render all finished segments fully: beads solid, travels as
-        // hairlines (the nozzle animates through both).
-        for s in &layer.segs[..si] {
-            if s.extrude {
-                instances.push(bead_instance(s.a, s.b, z, s.role));
-            } else {
-                push_travel(&mut instances, s.a, s.b, z);
-            }
+    instances
+}
+
+/// Playhead-dependent suffix for `layer_idx` at `t_frac`: current-layer
+/// segments drawn up to the playhead (finished fully, current partially,
+/// travels as growing hairlines) plus the nozzle assembly + orifice +
+/// bed reticle rooted at the exact tip. Only this (small: one layer +
+/// ~50 nozzle tubes) rebuilds when the time slider scrubs; the deep-layer
+/// stack above stays cached in `prefix_instances`. Empty current layer
+/// emits nothing (not even the nozzle) — same rule `panel_for` always had.
+pub fn suffix_instances(
+    m: &crate::model::Model,
+    layer_idx: usize,
+    t_frac: f32,
+) -> Vec<tessera_render::ToolpathSegmentInstance> {
+    use crate::model::locate;
+    let li = layer_idx.min(m.layers.len().saturating_sub(1));
+    let empty_layer = crate::model::Layer::default();
+    let layer = m.layers.get(li).unwrap_or(&empty_layer);
+    let lt = t_frac * layer.dur();
+    let (_, si, frac) = locate(m, layer.t0 + lt);
+    let z = layer.z;
+    let mut instances = Vec::new();
+    if layer.segs.is_empty() {
+        return instances;
+    }
+    // Render all finished segments fully: beads solid, travels as
+    // hairlines (the nozzle animates through both).
+    for s in &layer.segs[..si] {
+        if s.extrude {
+            instances.push(bead_instance(s.a, s.b, z, s.role));
+        } else {
+            push_travel(&mut instances, s.a, s.b, z);
         }
-        // Render the current segment partially up to frac
-        if let Some(s) = layer.segs.get(si) {
-            let cur = [
-                s.a[0] + (s.b[0] - s.a[0]) * frac,
-                s.a[1] + (s.b[1] - s.a[1]) * frac,
-                z,
-            ];
-            if s.extrude && frac > 0.0 {
-                instances.push(bead_instance(s.a, [cur[0], cur[1]], z, s.role));
-            } else if !s.extrude && frac > 0.0 {
-                // Current travel grows with the playhead like a bead does.
-                push_travel(&mut instances, s.a, [cur[0], cur[1]], z);
-            }
-            // Nozzle always at the exact tip center: cone + hex body first
-            // (tests pin instances[0] as the tip), then barrel stub, dark
-            // orifice mouth, and the bed-projected reticle ring + crosshair.
-            instances.extend(crate::nozzle::nozzle_instances(cur));
-            instances.extend(crate::nozzle::barrel_instances(cur));
-            instances.extend(crate::nozzle::orifice_instances(cur));
-            instances.extend(crate::nozzle::reticle_instances(cur));
+    }
+    // Render the current segment partially up to frac
+    if let Some(s) = layer.segs.get(si) {
+        let cur = [
+            s.a[0] + (s.b[0] - s.a[0]) * frac,
+            s.a[1] + (s.b[1] - s.a[1]) * frac,
+            z,
+        ];
+        if s.extrude && frac > 0.0 {
+            instances.push(bead_instance(s.a, [cur[0], cur[1]], z, s.role));
+        } else if !s.extrude && frac > 0.0 {
+            // Current travel grows with the playhead like a bead does.
+            push_travel(&mut instances, s.a, [cur[0], cur[1]], z);
         }
-    } // end !segs.is_empty() + prior layers above
+        // Nozzle always at the exact tip center: cone + hex body first
+        // (tests pin instances[0] as the tip), then barrel stub, dark
+        // orifice mouth, and the bed-projected reticle ring + crosshair.
+        instances.extend(crate::nozzle::nozzle_instances(cur));
+        instances.extend(crate::nozzle::barrel_instances(cur));
+        instances.extend(crate::nozzle::orifice_instances(cur));
+        instances.extend(crate::nozzle::reticle_instances(cur));
+    }
+    instances
+}
+
+/// Assemble a panel from cached content: `prefix` (camera-invariant stack)
+/// + `suffix` (playhead head). Single memcpy-concat; no per-seg branching,
+/// so scrub/orbit frames pay O(prefix + suffix) words, not O(segments)
+/// instance constructions. Output is bit-identical to the old `panel_for`
+/// whole-panel build (pinned by `split_assemble_matches_panel_for`).
+pub fn assemble_panel(
+    prefix: &[tessera_render::ToolpathSegmentInstance],
+    suffix: &[tessera_render::ToolpathSegmentInstance],
+    vp: (f32, f32, f32, f32),
+    tint: [f32; 3],
+    bg_f: f32,
+    cam: &crate::camera::OrbitCamera,
+) -> Panel {
+    let mut instances = Vec::with_capacity(prefix.len() + suffix.len());
+    instances.extend_from_slice(prefix);
+    instances.extend_from_slice(suffix);
     let aspect = vp.2 / vp.3;
-    let bg = [
-        0.02 + tint[0] * bg_f,
-        0.02 + tint[1] * bg_f,
-        0.03 + tint[2] * bg_f,
-        1.0,
-    ];
+    let bg = panel_bg(tint, bg_f);
     Panel {
         instances,
         view_proj: cam.view_proj(aspect),
@@ -524,6 +570,52 @@ pub fn panel_for(
         bg,
         viewport: vp,
     }
+}
+
+/// Camera-only refresh: recompute view_proj / camera_pos / viewport after a
+/// drag / zoom / pan / fit with UNCHANGED content (same layer + playhead).
+/// O(1): no instance rebuild, no allocation, no palette recompute — the
+/// caller keeps its GPU instance buffer and rewrites only the 336-byte
+/// globals uniform + 16-byte bg uniform. Content fields (instances,
+/// role_color, bg) are untouched, so visual output is pixel-identical to a
+/// full rebuild at the same camera.
+pub fn refresh_camera(
+    p: &mut Panel,
+    vp: (f32, f32, f32, f32),
+    cam: &crate::camera::OrbitCamera,
+) {
+    let aspect = vp.2 / vp.3;
+    p.view_proj = cam.view_proj(aspect);
+    p.camera_pos = cam.eye();
+    p.viewport = vp;
+}
+
+/// Build a panel for `m` at `layer_idx`, progress `t_frac` within the layer.
+/// Nozzle marker appended as the last instance. Uses `cam` for the view-projection
+/// matrix so the JS-side camera controls (drag/zoom/pan/fit) are reflected in the
+/// rendered output without THREE.OrbitControls.
+///
+/// Thin wrapper over `prefix_instances` + `suffix_instances` +
+/// `assemble_panel` (kept for the headless bin, picking, and tests); the
+/// interactive wasm loop caches the prefix and calls `refresh_camera` for
+/// camera-only frames instead of rebuilding here.
+pub fn panel_for(
+    m: &crate::model::Model,
+    layer_idx: usize,
+    t_frac: f32,
+    vp: (f32, f32, f32, f32),
+    tint: [f32; 3],
+    bg_f: f32,
+    cam: &crate::camera::OrbitCamera,
+) -> Panel {
+    assemble_panel(
+        &prefix_instances(m, layer_idx),
+        &suffix_instances(m, layer_idx, t_frac),
+        vp,
+        tint,
+        bg_f,
+        cam,
+    )
 }
 
 /// Tap-to-pivot picking: unproject an NDC tap through the panel's
@@ -1649,5 +1741,230 @@ mod tests {
                 .abs() < 1e-6
             );
         }
+    }
+
+    fn assert_same_instances(
+        a: &[tessera_render::ToolpathSegmentInstance],
+        b: &[tessera_render::ToolpathSegmentInstance],
+    ) {
+        assert_eq!(a.len(), b.len(), "instance count");
+        for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+            assert_eq!(x.line_type, y.line_type, "line_type {i}");
+            for k in 0..3 {
+                assert!(
+                    (x.start_pos[k] - y.start_pos[k]).abs() < 1e-6,
+                    "start_pos {i}[{k}]"
+                );
+                assert!(
+                    (x.end_pos[k] - y.end_pos[k]).abs() < 1e-6,
+                    "end_pos {i}[{k}]"
+                );
+            }
+            assert!(
+                (x.extrusion_width - y.extrusion_width).abs() < 1e-6,
+                "width {i}"
+            );
+            assert!(
+                (x.layer_height - y.layer_height).abs() < 1e-6,
+                "height {i}"
+            );
+        }
+    }
+
+    fn multi_layer_model() -> Model {
+        // 3 layers: layer 0 mixed extrude/travel + zero-length hop (degenerate
+        // branch), layer 1 travel-only, layer 2 empty. Covers every content
+        // branch of prefix/suffix assembly.
+        let mut layers = Vec::new();
+        for li in 0..2 {
+            let segs = vec![
+                Seg {
+                    a: [0.0, 0.0],
+                    b: [10.0, 0.0],
+                    extrude: true,
+                    dur: 1.0,
+                    _line_reserved: 0,
+                    role: 1,
+                },
+                Seg {
+                    a: [10.0, 0.0],
+                    b: [10.0, 10.0],
+                    extrude: false,
+                    dur: 0.5,
+                    _line_reserved: 0,
+                    role: 0,
+                },
+                Seg {
+                    a: [5.0, 5.0],
+                    b: [5.0, 5.0],
+                    extrude: false,
+                    dur: 0.1,
+                    _line_reserved: 0,
+                    role: 0,
+                },
+            ];
+            layers.push(Layer {
+                z: 0.2 + li as f32 * 0.2,
+                segs,
+                t0: li as f32 * 1.6,
+            });
+        }
+        layers.push(Layer {
+            z: 0.6,
+            segs: vec![],
+            t0: 3.2,
+        });
+        Model {
+            name: "multi".into(),
+            layers,
+            total_dur: 3.2,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [10.0, 10.0],
+        }
+    }
+
+    #[test]
+    fn split_assemble_matches_panel_for() {
+        // Pin: the CLAIM-1024 split (prefix + suffix + assemble) is
+        // bit-identical to the old whole-panel build on every branch:
+        // mid-layer partial, t_frac extremes, travel-only layer, empty
+        // layer, and out-of-range layer_idx clamp.
+        let m = multi_layer_model();
+        for (li, t) in [
+            (0, 0.0),
+            (0, 0.5),
+            (0, 1.0),
+            (1, 0.25),
+            (1, 1.0),
+            (2, 0.5),
+            (99, 0.5),
+        ] {
+            let vp = (0., 0., 800., 600.);
+            let whole = panel_for(&m, li, t, vp, [1., 1., 1.], 0.5, &def_cam());
+            let split = assemble_panel(
+                &prefix_instances(&m, li),
+                &suffix_instances(&m, li, t),
+                vp,
+                [1., 1., 1.],
+                0.5,
+                &def_cam(),
+            );
+            assert_same_instances(&whole.instances, &split.instances);
+            assert_eq!(whole.view_proj, split.view_proj);
+            assert_eq!(whole.camera_pos, split.camera_pos);
+            assert_eq!(whole.role_color, split.role_color);
+            assert_eq!(whole.bg, split.bg);
+            assert_eq!(whole.viewport, split.viewport);
+        }
+    }
+
+    #[test]
+    fn refresh_camera_matches_full_rebuild() {
+        // Pin: camera-only refresh == full rebuild at the new camera, and
+        // content fields are untouched (pixel-identical output, O(1) work).
+        let m = multi_layer_model();
+        let vp0 = (0., 0., 800., 600.);
+        let mut p = panel_for(&m, 1, 0.5, vp0, [1., 1., 1.], 0.5, &def_cam());
+        let before = p.instances.clone();
+        let mut cam2 = def_cam();
+        cam2.drag(37.0, -12.0);
+        cam2.zoom(0.5);
+        let vp1 = (0., 0., 400., 600.);
+        refresh_camera(&mut p, vp1, &cam2);
+        let rebuilt = panel_for(&m, 1, 0.5, vp1, [1., 1., 1.], 0.5, &cam2);
+        assert_same_instances(&before, &p.instances);
+        assert_same_instances(&rebuilt.instances, &p.instances);
+        assert_eq!(p.view_proj, rebuilt.view_proj);
+        assert_eq!(p.camera_pos, rebuilt.camera_pos);
+        assert_eq!(p.viewport, vp1);
+        assert_eq!(p.role_color, rebuilt.role_color);
+        assert_eq!(p.bg, rebuilt.bg);
+    }
+
+    fn bench_model(layers: usize, segs_per_layer: usize) -> Model {
+        // Cal-cube-scale synthetic stack: alternating bead/travel segs with
+        // distinct roles, so the timing test below measures realistic
+        // per-seg branch + nozzle-extend work, not a degenerate loop.
+        let mut ls = Vec::with_capacity(layers);
+        let mut t0 = 0.0;
+        for li in 0..layers {
+            let mut segs = Vec::with_capacity(segs_per_layer);
+            for si in 0..segs_per_layer {
+                let f = si as f32;
+                segs.push(Seg {
+                    a: [f, li as f32],
+                    b: [f + 1.0, li as f32 + 1.0],
+                    extrude: si % 3 != 2,
+                    dur: 0.01,
+                    _line_reserved: 0,
+                    role: 1 + (si % 12) as u32,
+                });
+            }
+            let dur = segs_per_layer as f32 * 0.01;
+            ls.push(Layer {
+                z: 0.2 + li as f32 * 0.2,
+                segs,
+                t0,
+            });
+            t0 += dur;
+        }
+        Model {
+            name: "bench".into(),
+            layers: ls,
+            total_dur: t0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [220.0, 220.0],
+        }
+    }
+
+    #[test]
+    fn camera_only_frame_avoids_content_rebuild() {
+        // Timing pin (CLAIM-1024): on a 60-layer x 400-seg stack (~24k segs,
+        // benchy-review scale at the deep layers), a camera-only frame via
+        // prefix-reuse + refresh must cost a fraction of a full `panel_for`
+        // rebuild. Derivation: full = O(stack) instance constructions +
+        // ~50 nozzle tubes + palette; refresh = one matmul + memcpy-concat.
+        // Margin 2x holds on shared CI (measured ~10x locally); failure
+        // means the gesture path regressed to per-frame rebuilds.
+        let m = bench_model(60, 400);
+        let li = 59;
+        let t = 0.5;
+        let vp = (0., 0., 800., 600.);
+        let cam = def_cam();
+        // Warm up.
+        let _ = panel_for(&m, li, t, vp, [1., 1., 1.], 0.5, &cam);
+        let prefix = prefix_instances(&m, li);
+        let reps = 5;
+        let t_full = {
+            let start = std::time::Instant::now();
+            for _ in 0..reps {
+                let _ = panel_for(&m, li, t, vp, [1., 1., 1.], 0.5, &cam);
+            }
+            start.elapsed()
+        };
+        let t_cached = {
+            let start = std::time::Instant::now();
+            for _ in 0..reps {
+                let suffix = suffix_instances(&m, li, t);
+                let mut p = assemble_panel(&prefix, &suffix, vp, [1., 1., 1.], 0.5, &cam);
+                let mut cam2 = def_cam();
+                cam2.drag(3.0, 1.0);
+                refresh_camera(&mut p, vp, &cam2);
+            }
+            start.elapsed()
+        };
+        eprintln!(
+            "panel_for full={:?} cached+refresh={:?} ({} reps, {} prefix instances)",
+            t_full,
+            t_cached,
+            reps,
+            prefix.len()
+        );
+        assert!(
+            t_cached * 2 < t_full,
+            "cached path must be >=2x faster: full={:?} cached={:?}",
+            t_full,
+            t_cached
+        );
     }
 }

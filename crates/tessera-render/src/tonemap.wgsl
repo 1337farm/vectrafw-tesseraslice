@@ -42,11 +42,23 @@ fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, x <= vec3<f32>(0.0031308));
 }
 
+// LSB dither (CLAIM-1024 tonal-banding fix): same rationale + constants as
+// slicer_pbr.wgsl::dither_lsb — the HDR resolve is the OTHER 8-bit quantize
+// point, so it dithers here too. Mirrors tessera_render::dither_offset.
+fn dither_lsb(px: u32, py: u32) -> f32 {
+    var h = px * 0x85EBCA6Bu ^ py * 0xC2B2AE35u;
+    h = h ^ (h >> 13u);
+    h = h * 0x5BD1E995u;
+    h = h ^ (h >> 15u);
+    return (f32(h >> 8u) / 16777216.0 - 0.5) / 255.0;
+}
+
 @group(0) @binding(0) var hdr_tex: texture_2d<f32>;
 @group(0) @binding(1) var hdr_smp: sampler;
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let linear_color = textureSample(hdr_tex, hdr_smp, in.uv).rgb;
-    return vec4<f32>(srgb_encode(aces_tonemap(linear_color)), 1.0);
+    let dith = dither_lsb(u32(in.pos.x), u32(in.pos.y));
+    return vec4<f32>(srgb_encode(aces_tonemap(linear_color)) + vec3<f32>(dith), 1.0);
 }

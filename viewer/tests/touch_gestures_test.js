@@ -58,5 +58,14 @@ check('resize skips viz_resize when dims are unchanged (RO-loop guard)',
 check('renderNow reports failures to telemetry instead of swallowing them',
   /lastRenderErr/.test(js) && /TelemetryLog\('error', 'renderNow: /.test(js));
 
+// CLAIM-1024 slider scrub: one `input` per tick must not mean one wasm
+// render per tick — values coalesce into a single rAF render per frame.
+check('slider input coalesces via queueSlider (no direct setLayer in handlers)',
+  /queueSlider\(i,/.test(js) && /queueSlider\(null,/.test(js) &&
+  !/addEventListener\('input'[\s\S]{0,200}setLayer\(/.test(js));
+check('coalesced flush runs at most one render per frame',
+  /sliderRaf = requestAnimationFrame\(flushSliders\)/.test(js) &&
+  /function flushSliders\(\)[\s\S]*?setLayer\(/.test(js));
+
 if (failures) { console.error(failures + ' FAILURE(S)'); process.exit(1); }
 console.log('touch_gestures: all checks passed');

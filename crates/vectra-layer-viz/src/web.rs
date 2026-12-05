@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
-use wgpu::util::DeviceExt;
 
 use crate::model::{load_file, Model};
 use crate::viz::{self, Panel, VizGpu};
@@ -26,16 +25,24 @@ struct App {
     speed: f32,
     layout_side: bool,
     bg_f: f32,
-    // CLAIM-1003: persistent per-slot GPU resources. Gesture frames (rotate /
-    // pan / zoom with paused playback) reuse the instance buffer and only
-    // rewrite the two small uniforms — the old path re-created 3 buffers +
-    // 2 bind groups per panel per frame, stalling software GL into ANRs.
-    // `inst_keys[slot]` is the content key the cached instance buffer was
-    // built from; `model_gen` bumps on every load so replaced models never
-    // reuse a stale buffer.
+    // CLAIM-1024 two-tier content cache (orbit/zoom + slider scrub fix).
+    // `prefixes[slot]` (plate + fully-drawn prior layers) rebuilds only
+    // when (model gen, layer) changes; the playhead suffix is one layer +
+    // nozzle tubes. Content-same frames (orbit/zoom/pan) clone the cached
+    // panel (one memcpy) + `refresh_camera` — no per-seg rebuild. Instance
+    // buffers are capacity-tracked VERTEX|COPY_DST: rewritten in place when
+    // they fit, reallocated only on growth. Never per-frame allocation on
+    // the gesture path (the CLAIM-1003 software-GL ANR concern).
+    // `content_keys[slot]` is the (gen, layer, t_frac) key the cached panel
+    // + instance buffer were built from; `model_gen` bumps on every load so
+    // replaced models never reuse a stale buffer.
     model_gen: usize,
-    inst_keys: [Option<(usize, usize, u32)>; 2],
+    prefix_keys: [Option<(usize, usize)>; 2],
+    prefixes: [Vec<tessera_render::ToolpathSegmentInstance>; 2],
+    content_keys: [Option<(usize, usize, u32)>; 2],
+    panels: [Option<Panel>; 2],
     inst_bufs: [Option<wgpu::Buffer>; 2],
+    inst_caps: [usize; 2],
     globals_bufs: [Option<wgpu::Buffer>; 2],
     globals_bgs: [Option<wgpu::BindGroup>; 2],
     bgc_bufs: [Option<wgpu::Buffer>; 2],
@@ -112,46 +119,84 @@ fn build_panels(
     Vec<wgpu::BindGroup>,
     Vec<wgpu::BindGroup>,
 ) {
-    // CLAIM-1003: instance buffers are rebuilt only when panel content
-    // changes (model gen, layer, playhead); camera-only frames reuse the
-    // cached buffer. Uniform buffers + bind groups are created once per
-    // slot and rewritten via `write_buffer` (COPY_DST) every frame — no
-    // per-frame allocation on the gesture path. (wgpu handles are Arc
-    // clones; returning them keeps `encode_frame`'s slice signature.)
+    // CLAIM-1024: content rebuilds only when (model gen, layer, playhead)
+    // changes. Prefix (plate + prior layers) is cached per (gen, layer);
+    // the suffix is one layer + nozzle. Camera/bg/viewport-only frames
+    // clone the cached panel (one memcpy) and `refresh_camera` — the
+    // per-seg `panel_for` rebuild that made every orbit/zoom/slider tick
+    // O(whole stack) is gone. Uniform buffers + bind groups are created
+    // once per slot and rewritten via `write_buffer` (COPY_DST) every
+    // frame — no per-frame allocation on the gesture path. (wgpu handles
+    // are Arc clones; returning them keeps `encode_frame`'s slice signature.)
     let mut panels = Vec::new();
     let mut bufs = Vec::new();
     let mut gbs = Vec::new();
     let mut bbs = Vec::new();
     for slot in 0..2 {
-        let p: Panel = {
-            let m = match app.models[slot].as_ref() {
-                Some(m) => m,
-                None => continue,
-            };
-            let vp = match slot_viewport(app, slot) {
-                Some(v) => v,
-                None => continue,
-            };
-            viz::panel_for(
-                m,
-                app.layer_idx,
-                app.t_frac,
+        let m: &Model = match app.models[slot].as_ref() {
+            Some(m) => m,
+            None => continue,
+        };
+        let vp = match slot_viewport(app, slot) {
+            Some(v) => v,
+            None => continue,
+        };
+        let tint = slot_tint(app, slot);
+        let prefix_key = (app.model_gen, app.layer_idx);
+        if app.prefix_keys[slot] != Some(prefix_key) {
+            app.prefixes[slot] = viz::prefix_instances(m, app.layer_idx);
+            app.prefix_keys[slot] = Some(prefix_key);
+        }
+        let content_key = (app.model_gen, app.layer_idx, app.t_frac.to_bits());
+        if app.content_keys[slot] != Some(content_key) || app.panels[slot].is_none() {
+            let suffix = viz::suffix_instances(m, app.layer_idx, app.t_frac);
+            let p = viz::assemble_panel(
+                &app.prefixes[slot],
+                &suffix,
                 vp,
-                slot_tint(app, slot),
+                tint,
                 app.bg_f,
                 &app.gpu.camera,
-            )
-        };
-        let key = (app.model_gen, app.layer_idx, app.t_frac.to_bits());
-        if app.inst_keys[slot] != Some(key) || app.inst_bufs[slot].is_none() {
-            app.inst_bufs[slot] = Some(app.gpu.device.create_buffer_init(
-                &wgpu::util::BufferInitDescriptor {
+            );
+            // Capacity-tracked instance upload: rewrite in place when the
+            // buffer fits, reallocate (doubling, 64-instance floor) only on
+            // growth. The plate guarantees non-empty, so size-0 buffers
+            // (illegal) never arise; the guard below is dead-code defense.
+            let need = p.instances.len();
+            let fits =
+                app.inst_bufs[slot].is_some() && app.inst_caps[slot] >= need && need > 0;
+            if !fits {
+                let cap = need.max(64).next_power_of_two();
+                let buf = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("panel-inst"),
-                    contents: bytemuck::cast_slice(&p.instances),
-                    usage: wgpu::BufferUsages::VERTEX,
-                },
-            ));
-            app.inst_keys[slot] = Some(key);
+                    size: (cap * std::mem::size_of::<tessera_render::ToolpathSegmentInstance>())
+                        as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                app.gpu.queue.write_buffer(
+                    &buf,
+                    0,
+                    bytemuck::cast_slice(&p.instances),
+                );
+                app.inst_bufs[slot] = Some(buf);
+                app.inst_caps[slot] = cap;
+            } else {
+                app.gpu.queue.write_buffer(
+                    app.inst_bufs[slot].as_ref().expect("inst buf"),
+                    0,
+                    bytemuck::cast_slice(&p.instances),
+                );
+            }
+            app.panels[slot] = Some(p);
+            app.content_keys[slot] = Some(content_key);
+        } else {
+            // Camera/bg/viewport-only frame: O(1) refresh of the cloned
+            // cached panel; the GPU instance buffer is untouched.
+            let mut p = app.panels[slot].as_ref().expect("cached panel").clone();
+            viz::refresh_camera(&mut p, vp, &app.gpu.camera);
+            p.bg = viz::panel_bg(tint, app.bg_f);
+            app.panels[slot] = Some(p);
         }
         if app.globals_bgs[slot].is_none() {
             let ub = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -189,17 +234,18 @@ fn build_panels(
             app.bgc_bufs[slot] = Some(cb);
             app.bg_bgs[slot] = Some(bb);
         }
+        let p: &Panel = app.panels[slot].as_ref().expect("cached panel");
         app.gpu.queue.write_buffer(
             app.globals_bufs[slot].as_ref().expect("globals buf"),
             0,
-            bytemuck::cast_slice(&[viz::make_globals(&p)]),
+            bytemuck::cast_slice(&[viz::make_globals(p)]),
         );
         app.gpu.queue.write_buffer(
             app.bgc_bufs[slot].as_ref().expect("bgc buf"),
             0,
             bytemuck::cast_slice(&[p.bg]),
         );
-        panels.push(p);
+        panels.push(p.clone());
         bufs.push(app.inst_bufs[slot].as_ref().expect("inst buf").clone());
         gbs.push(app.globals_bgs[slot].as_ref().expect("globals bg").clone());
         bbs.push(app.bg_bgs[slot].as_ref().expect("bg bg").clone());
@@ -373,8 +419,12 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             // the slate grid.
             bg_f: 0.02,
             model_gen: 0,
-            inst_keys: [None, None],
+            prefix_keys: [None, None],
+            prefixes: [Vec::new(), Vec::new()],
+            content_keys: [None, None],
+            panels: [None, None],
             inst_bufs: [None, None],
+            inst_caps: [0, 0],
             globals_bufs: [None, None],
             globals_bgs: [None, None],
             bgc_bufs: [None, None],

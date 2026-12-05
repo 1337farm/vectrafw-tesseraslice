@@ -360,6 +360,27 @@ pub fn instance_buffer_bytes(instances: &[ToolpathSegmentInstance]) -> &[u8] {
     bytemuck::cast_slice(instances)
 }
 
+/// LSB dither offset for pixel `(px, py)`, in display-referred units.
+/// Derivation (CLAIM-1024 tonal-banding fix): the PBR + ACES + sRGB chain
+/// emits smooth gradients (rim/spec falloff on curved beads) that quantize
+/// to 8-bit UNORM as visible concentric contour rings. Adding ±0.5 LSB of
+/// dither before the store breaks the contours into invisible noise: with
+/// `h ~ U[0,1)`, `(h - 0.5) / 255` centers the error at zero so mean
+/// brightness is unchanged. Integer mix (no `sin`/`fract`: screen coords up
+/// to 8k lose precision in `fract(sin(dot) * k)`, the same precision trap
+/// the drag striations avoid at bed coords). Bounds pin:
+/// `|dither_offset| <= 0.5 / 255` — at most half an LSB, so it can
+/// never shift a pixel by a full code value. `slicer_pbr.wgsl::dither_lsb`
+/// and `tonemap.wgsl` implement the same constants/ops in WGSL; this twin
+/// exists so host tests can pin the numeric fence without a GPU.
+pub fn dither_offset(px: u32, py: u32) -> f32 {
+    let mut h = px.wrapping_mul(0x85EBCA6B) ^ py.wrapping_mul(0xC2B2AE35);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0x5BD1E995);
+    h ^= h >> 15;
+    ((h >> 8) as f32 / 16777216.0 - 0.5) / 255.0
+}
+
 /// Upload helper: build the GPU instance buffer in one call.
 pub fn create_instance_buffer(
     device: &wgpu::Device,
@@ -736,5 +757,75 @@ mod tests {
         ] {
             assert!(SHADER_WGSL.contains(row), "flat chrome {row}");
         }
+    }
+
+    #[test]
+    fn dither_offset_is_half_lsb_bounded_deterministic_and_zero_mean() {
+        // Numeric fence for the CLAIM-1024 banding fix: the dither added
+        // before 8-bit quantize must never exceed half an LSB (else it
+        // shifts code values instead of just breaking contours), must be
+        // deterministic per pixel (no temporal shimmer), and must average
+        // to zero (no brightness shift). Derivation: (h-0.5)/255 with
+        // h in [0,1) spans exactly [-0.5/255, +0.5/255).
+        let half_lsb = 0.5 / 255.0;
+        let mut sum = 0.0f64;
+        let mut n = 0u32;
+        let mut distinct = std::collections::HashSet::new();
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let d = dither_offset(x, y);
+                assert!(
+                    d.abs() <= half_lsb + 1e-9,
+                    "half-LSB bound at ({x},{y}): {d}"
+                );
+                assert_eq!(d, dither_offset(x, y), "deterministic");
+                sum += d as f64;
+                n += 1;
+                distinct.insert(d.to_bits());
+            }
+        }
+        assert!(
+            distinct.len() > 100,
+            "hash spreads across codes, got {}",
+            distinct.len()
+        );
+        let mean = sum / n as f64;
+        assert!(mean.abs() < 1e-4, "zero-mean dither, got {mean}");
+        // 8k screen coords stay exact: the >>8 keeps 24 bits, exactly
+        // representable in f32, so the fence holds at the far corner too.
+        let corner = dither_offset(7680, 4320);
+        assert!(corner.abs() <= half_lsb + 1e-9, "8k corner bound");
+    }
+
+    #[test]
+    fn both_output_paths_dither_after_encode() {
+        // The 8-bit quantize happens at the final store on BOTH paths, so
+        // both must dither after srgb_encode — dithering only the direct
+        // path would leave the HDR-resolve rings in place, and dithering
+        // before ACES/encode would be reshaped by the curve (useless).
+        for (name, src) in [("direct", SHADER_WGSL), ("resolve", TONEMAP_WGSL)] {
+            assert!(src.contains("fn dither_lsb"), "{name} defines the hash");
+            assert!(
+                src.contains("0x85EBCA6B"),
+                "{name} uses the pinned constants"
+            );
+        }
+        // Direct path: main return AND flat-chrome return both dithered
+        // (chrome lines sit on smooth gradients too).
+        let direct_dithers = SHADER_WGSL
+            .matches("srgb_encode(aces_tonemap(")
+            .count();
+        assert_eq!(direct_dithers, 2, "both direct encode sites");
+        assert!(
+            SHADER_WGSL.contains("@builtin(position) frag_pos"),
+            "fragment pixel coords for the hash"
+        );
+        assert!(
+            TONEMAP_WGSL.contains("dither_lsb(u32(in.pos.x), u32(in.pos.y))"),
+            "resolve dithers at the final store"
+        );
+        // WGSL twins must parse (a typo in the new fn breaks the pipeline).
+        naga::front::wgsl::parse_str(SHADER_WGSL).expect("dithered direct parses");
+        naga::front::wgsl::parse_str(TONEMAP_WGSL).expect("dithered resolve parses");
     }
 }

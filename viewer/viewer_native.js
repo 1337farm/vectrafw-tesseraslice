@@ -399,17 +399,33 @@
   }
 
   // --- Controls: sliders / steps / play / speed / loop / cameras ---
+  // CLAIM-1024: slider scrub fires one `input` event per tick (dozens/sec
+  // on phone) and each one used to run a full wasm render synchronously.
+  // Coalesce pending values into a single render per animation frame.
+  var pendingLayer = -1, pendingFrac1000 = -1, sliderRaf = 0;
+  function flushSliders() {
+    sliderRaf = 0;
+    var i = pendingLayer, f = pendingFrac1000;
+    pendingLayer = -1; pendingFrac1000 = -1;
+    if (i < 0 && f < 0) return;
+    setLayer(i < 0 ? curLayer : i, f < 0 ? undefined : f / 1000);
+  }
+  function queueSlider(i, f1000) {
+    if (i !== undefined && i !== null) pendingLayer = i;
+    if (f1000 !== undefined && f1000 !== null) pendingFrac1000 = f1000;
+    if (!sliderRaf) sliderRaf = requestAnimationFrame(flushSliders);
+  }
   function wireControls() {
     var s = $('layer-slider'), vs = $('v-layer-slider'), intra = $('intralayer-slider');
     var onLayerInput = function (v) {
       var i = parseInt(v, 10) || 0;
-      setLayer(i, (parseFloat(intra && intra.value) || 1000) / 1000);
+      queueSlider(i, (parseFloat(intra && intra.value) || 1000));
     };
     if (s) s.addEventListener('input', function (e) { onLayerInput(e.target.value); if (vs) vs.value = e.target.value; });
     if (vs) vs.addEventListener('input', function (e) { onLayerInput(e.target.value); if (s) s.value = e.target.value; });
     if (intra) intra.addEventListener('input', function (e) {
       if (!W || !ready) return;
-      try { syncHud(W.viz_set_time_frac(Math.max(0, Math.min(1, (parseFloat(e.target.value) || 0) / 1000)))); } catch (err) {}
+      queueSlider(null, (parseFloat(e.target.value) || 0));
     });
     var step = function (d) {
       var t = Math.max(0, Math.min(maxLayer, curLayer + d));

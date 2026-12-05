@@ -110,8 +110,26 @@ fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
 // pipeline creation; default keeps the original direct behavior.
 override TONEMAP_DIRECT: bool = true;
 
+// LSB dither (CLAIM-1024 tonal-banding fix): the PBR + ACES + sRGB chain
+// emits smooth gradients (rim/spec falloff on curved beads) that quantize
+// to 8-bit UNORM as visible concentric contour rings ("target circles").
+// Adding +/-0.5 LSB of dither before the store breaks the contours into
+// invisible noise. Derivation: 1 LSB = 1/255; (h-0.5)/255 with h~U[0,1)
+// centers the error at zero so mean brightness is unchanged. Integer hash
+// (no sin/fract: screen coords up to 8k lose precision in
+// fract(sin(dot)*k), the same trap the drag striations avoid at bed
+// coords). Mirrors tessera_render::dither_offset (same constants, same
+// ops) so the host test pins the numeric fence without a GPU.
+fn dither_lsb(px: u32, py: u32) -> f32 {
+    var h = px * 0x85EBCA6Bu ^ py * 0xC2B2AE35u;
+    h = h ^ (h >> 13u);
+    h = h * 0x5BD1E995u;
+    h = h ^ (h >> 15u);
+    return (f32(h >> 8u) / 16777216.0 - 0.5) / 255.0;
+}
+
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(in: VertexOutput, @builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
     let V = normalize(u_globals.camera_pos - in.world_pos);
     let T = normalize(in.segment_dir);
 
@@ -321,7 +339,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Flat bed/axes chrome: unlit legacy line color, no AO/studio response.
     if (flat_chrome) {
         if (TONEMAP_DIRECT) {
-            return vec4<f32>(srgb_encode(aces_tonemap(albedo)), 1.0);
+            let dith = dither_lsb(u32(frag_pos.x), u32(frag_pos.y));
+            return vec4<f32>(srgb_encode(aces_tonemap(albedo)) + vec3<f32>(dith), 1.0);
         }
         return vec4<f32>(albedo, 1.0);
     }
@@ -329,7 +348,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // (TONEMAP_DIRECT=false) emits linear color for the fullscreen pass.
     let linear_color = ambient + direct_key + sss_glow + rim_light;
     if (TONEMAP_DIRECT) {
-        return vec4<f32>(srgb_encode(aces_tonemap(linear_color)), 1.0);
+        let dith = dither_lsb(u32(frag_pos.x), u32(frag_pos.y));
+        return vec4<f32>(srgb_encode(aces_tonemap(linear_color)) + vec3<f32>(dith), 1.0);
     }
     return vec4<f32>(linear_color, 1.0);
 }
