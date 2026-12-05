@@ -3418,4 +3418,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (f46f2d7)
 **Verified**: true
 
+### CLAIM-1047: Mobile condense: help overlay dialog, phone-size gallery/review/tooling
+**Status**: CLAIMED
+**Date**: 2026-12-05
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_noscroll_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
