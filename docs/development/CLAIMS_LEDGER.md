@@ -3268,4 +3268,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (7710047)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1031 on 2026-12-04
+**Note**: Rectangle-only review: radios/pin-form/note-form/Save-note/pin-tap/note-click creation removed; text attaches to next drawn rect (draw-armed always on, legacy pin tap-to-move kept). Server rejects new kind=pin/kind=comment with 400; legacy pin/comment/rect marks still render/drag/move/update/delete. Gates: shots_review 22-file suite green; live :8123 review page 200 with zero pin/note controls, pin->400, comment->400, rectbox->303 saved. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (7710047)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
