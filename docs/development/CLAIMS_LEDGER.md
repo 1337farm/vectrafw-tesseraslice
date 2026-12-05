@@ -3168,4 +3168,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (1741a0f)
 **Verified**: true
 
+### CLAIM-1022: Snapshot success toast crashed on bare toast identifier (telemetered as upload failure)
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/snapshot_hook_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
