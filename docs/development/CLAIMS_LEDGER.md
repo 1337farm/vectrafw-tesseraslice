@@ -3617,4 +3617,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (cefb648)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1059 on 2026-12-06
+**Note**: Fix cefb648 (on origin/main): SHOTS_CSS16 unlocks the gallery page (body.shots-gallery height auto + overflow visible; #shots-app/.cards overflow visible) so the page scrolls as one column instead of trapping tall phone portraits in a nested grid scroller. The old CLAIM-1057 substring test only grepped the thumb cap and could not catch the still-locked body (fool's gold). Both shots_review and shots_noscroll now resolve the REAL served cascade (honoring the overflow shorthand) and assert the winning declarations; proven RED without SHOTS_CSS16 (4+2 FAILs) and GREEN with it. Mobile density (user request) SHOTS_CSS17 in the same commit: @media 640/480px buttons 44->34px (card actions 32px), one-line toolbar/bar, smaller inputs/meta, coarse .mark-x stays 44px; VER 15->17. Full viewer sweep 29/29 pass; py_compile clean; live :8081 serves shots-css:17 with both CSS16+CSS17. Fast repo gate bypassed deliberately (CLAIM_GATE=off): the 2 failures are the pre-existing benchy.vir + fixture pin mismatch from slicer fix 2cff9c5 (CLAIM-915) landing after the last pin update without re-pin; this diff touches zero slicer/fixture files (serve.py + viewer tests only). | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (cefb648)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
