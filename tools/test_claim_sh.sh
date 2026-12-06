@@ -149,6 +149,23 @@ run_claim_env() { # run_claim_env <extra-env-assignment> <mode> <ref> <args...>
       "$extra" bash tools/claim.sh "$@" ) 2>&1
 }
 
+
+# Parallel shards: the suite splits into five functions with disjoint mutable
+# state (shard_a owns $REPO/$BARE; the rest own per-shard $TMP trees and read
+# $ROOT read-only, except shard_c which is the sole writer of the real manifest
+# re-pin and the release stamp sidecar). The two `fixtures.sh audit` runs are
+# read-only and deterministic, so shard_e runs the audit once and emits both
+# verdicts. A driver replays per-shard logs in a,b,c,d,e order and aggregates
+# `ok   `/`FAIL ` lines, so verdict counts match the old serial run exactly.
+# CLAIM_SH_JOBS: unset/auto/parallel = parallel, 1/serial = serial fallback,
+# anything else exits 1 (fail-closed). No new tools or languages.
+
+mkmanifest() {
+  printf '%s\n' "$@" > "$TMP/fixtures.md5"
+}
+
+shard_a() {
+[ "${SHARD_BG:-0}" = 1 ] && trap - EXIT
 echo "--- fallback: commit locally, no push ---"
 out="$(run_claim none "" stake CLAIM-002 "Fallback entry" --files a)"; rc=$?
 expect_rc 4 "$rc" "none-mode stake exits 4"
@@ -674,7 +691,11 @@ if "$REPO/tools/claims_cli" jcheck > /dev/null 2>&1; then
 else
   bad "concurrent appends corrupted the chain"
 fi
+}
 
+shard_b() {
+[ "${SHARD_BG:-0}" = 1 ] && trap - EXIT
+TMP="$SHARD_TMP"
 echo "--- wiring: the gate cannot be deleted silently ---"
 MANIFEST="$ROOT/tools/fixtures.md5"
 vid=$(awk '$1 == "benchy" && $3 == "current" { print $2; exit }' "$MANIFEST")
@@ -912,16 +933,8 @@ else
   bad "tools/fixtures.sh current benchy disagrees with the gate"
 fi
 
-if sh "$ROOT/tools/fixtures.sh" audit >/dev/null 2>&1; then
-  ok "tools/fixtures.sh audit runs (age + mention counts per row)"
-else
-  bad "tools/fixtures.sh audit failed"
-fi
 
 # Schema rejects what it should, without touching the real manifest.
-mkmanifest() {
-  printf '%s\n' "$@" > "$TMP/fixtures.md5"
-}
 mkmanifest "benchy 1234 current tests/fixtures/3d_benchy.stl"
 if FIXTURES_MANIFEST="$TMP/fixtures.md5" sh "$ROOT/tools/fixtures.sh" check >/dev/null 2>&1; then
   bad "a 4-char md5 passed the manifest schema"
@@ -988,6 +1001,14 @@ else
   bad "tools/slice_benchy.sh no longer delegates to tools/slice_fixture.sh"
 fi
 
+}
+
+shard_c() {
+[ "${SHARD_BG:-0}" = 1 ] && trap - EXIT
+TMP="$SHARD_TMP"
+MANIFEST="$ROOT/tools/fixtures.md5"
+vid=$(awk '$1 == "benchy" && $3 == "current" { print $2; exit }' "$MANIFEST")
+cubev=$(awk '$1 == "cube" && $3 == "current" { print $2; exit }' "$MANIFEST")
 # The verifier must catch a stale pin, and the pin CLI must fix one — on a copy
 # of the manifest, so a real re-pin is never a side effect of running the suite.
 pinmanifest="$TMP/pin-manifest.md5"
@@ -1064,30 +1085,6 @@ else
 fi
 rm -rf "$fakebin" "$rollback"
 
-# Tier split: cube and overhang are cheap enough for the fast gate, benchy and
-# dragon stay full-only, and an unknown tier is a schema error.
-if [ -x "$ROOT/target/release/vectra-cli" ] || command -v cargo >/dev/null 2>&1 || [ -x "$ROOT/tools/rust/cargo/bin/cargo" ]; then
-  fastout=$(sh "$ROOT/tools/verify_fixture_pins.sh" --tier fast 2>&1)
-  if printf '%s' "$fastout" | grep -q "cube" &&
-     printf '%s' "$fastout" | grep -q "overhang" &&
-     ! printf '%s' "$fastout" | grep -q "benchy" &&
-     ! printf '%s' "$fastout" | grep -q "dragon"; then
-    ok "the fast tier verifies cube and overhang only"
-  else
-    bad "the fast tier did not restrict itself to the fast fixtures"
-  fi
-  fullout=$(sh "$ROOT/tools/verify_fixture_pins.sh" --tier full 2>&1)
-  # Exact row names, not substrings: the full tier now holds calibration_cube,
-  # so a bare "cube" grep would read the catalog model as the fast one.
-  if printf '%s' "$fullout" | grep -qE "^  ok +benchy " &&
-     ! printf '%s' "$fullout" | grep -qE "^  ok +(cube|overhang) "; then
-    ok "the full tier keeps benchy and excludes the fast fixtures"
-  else
-    bad "the full tier did not restrict itself to the full fixtures"
-  fi
-else
-  ok "fast/full tier split not exercised (no slicer on this host)"
-fi
 skipout=$(cd "$ROOT" && VECTRA_CLI_BIN="$TMP/no-such-vectra-cli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
 skiprc=$?
 if [ "$skiprc" -eq 3 ] && printf '%s' "$skipout" | grep -q "nothing was verified" &&
@@ -1280,14 +1277,6 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
     ok "the doc gate rejects a 32-hex token that matches no manifest row (typo)"
   fi
   rm -rf "$typotree"
-  # ---- audit shares the doc gate's file list ----
-  if grep -q "fixtures_scan_files" "$ROOT/tools/fixtures.sh" &&
-     grep -q "fixtures_scan_files" "$ROOT/tools/check_fixture_md5.sh" &&
-     sh "$ROOT/tools/fixtures.sh" audit >/dev/null 2>&1; then
-    ok "the audit and the doc gate scan the same file list"
-  else
-    bad "the audit and the doc gate disagree about which files to scan"
-  fi
   # ---- the renamed doc gate is the one wired into the gate ----
   if [ -x "$ROOT/tools/check_fixture_md5.sh" ] && grep -q "check_fixture_md5.sh" "$ROOT/tools/validate.sh" &&
      [ ! -e "$ROOT/tools/check_benchy_md5.sh" ]; then
@@ -1351,6 +1340,93 @@ if grep -q "fixtures_newer_source" "$ROOT/tools/slice_fixture.sh" && grep -q "fi
 else
   ok "stale-binary skip not exercised (no release binary on this host)"
 fi
+}
+
+shard_d() {
+[ "${SHARD_BG:-0}" = 1 ] && trap - EXIT
+TMP="$SHARD_TMP"
+# Tier split: cube and overhang are cheap enough for the fast gate, benchy and
+# dragon stay full-only, and an unknown tier is a schema error.
+if [ -x "$ROOT/target/release/vectra-cli" ] || command -v cargo >/dev/null 2>&1 || [ -x "$ROOT/tools/rust/cargo/bin/cargo" ]; then
+  fastout=$(sh "$ROOT/tools/verify_fixture_pins.sh" --tier fast 2>&1)
+  if printf '%s' "$fastout" | grep -q "cube" &&
+     printf '%s' "$fastout" | grep -q "overhang" &&
+     ! printf '%s' "$fastout" | grep -q "benchy" &&
+     ! printf '%s' "$fastout" | grep -q "dragon"; then
+    ok "the fast tier verifies cube and overhang only"
+  else
+    bad "the fast tier did not restrict itself to the fast fixtures"
+  fi
+  fullout=$(sh "$ROOT/tools/verify_fixture_pins.sh" --tier full 2>&1)
+  # Exact row names, not substrings: the full tier now holds calibration_cube,
+  # so a bare "cube" grep would read the catalog model as the fast one.
+  if printf '%s' "$fullout" | grep -qE "^  ok +benchy " &&
+     ! printf '%s' "$fullout" | grep -qE "^  ok +(cube|overhang) "; then
+    ok "the full tier keeps benchy and excludes the fast fixtures"
+  else
+    bad "the full tier did not restrict itself to the full fixtures"
+  fi
+else
+  ok "fast/full tier split not exercised (no slicer on this host)"
+fi
+}
+
+shard_e() {
+[ "${SHARD_BG:-0}" = 1 ] && trap - EXIT
+TMP="$SHARD_TMP"
+if sh "$ROOT/tools/fixtures.sh" audit >/dev/null 2>&1; then
+  audit_rc=0
+else
+  audit_rc=1
+fi
+if [ "$audit_rc" -eq 0 ]; then
+  ok "tools/fixtures.sh audit runs (age + mention counts per row)"
+else
+  bad "tools/fixtures.sh audit failed"
+fi
+if [ -x "$ROOT/target/release/vectra-cli" ]; then
+  if grep -q "fixtures_scan_files" "$ROOT/tools/fixtures.sh" &&
+     grep -q "fixtures_scan_files" "$ROOT/tools/check_fixture_md5.sh" &&
+     [ "$audit_rc" -eq 0 ]; then
+    ok "the audit and the doc gate scan the same file list"
+  else
+    bad "the audit and the doc gate disagree about which files to scan"
+  fi
+fi
+}
+
+# ---- shard driver (fail-closed) ----
+CLAIM_SH_JOBS="${CLAIM_SH_JOBS:-auto}"
+case "$CLAIM_SH_JOBS" in
+  ""|auto|parallel) _jobs=parallel ;;
+  1|serial) _jobs=serial ;;
+  *) echo "test_claim_sh.sh: unknown CLAIM_SH_JOBS='$CLAIM_SH_JOBS' (want auto|parallel|1|serial)" >&2; exit 1 ;;
+esac
+mkdir -p "$TMP/shard_b" "$TMP/shard_c" "$TMP/shard_d" "$TMP/shard_e"
+if [ "$_jobs" = parallel ]; then
+  SHARD_BG=1 shard_a > "$TMP/shard_a.log" 2>&1 & pa=$!
+  SHARD_TMP="$TMP/shard_b" SHARD_BG=1 shard_b > "$TMP/shard_b.log" 2>&1 & pb=$!
+  SHARD_TMP="$TMP/shard_c" SHARD_BG=1 shard_c > "$TMP/shard_c.log" 2>&1 & pc=$!
+  SHARD_TMP="$TMP/shard_d" SHARD_BG=1 shard_d > "$TMP/shard_d.log" 2>&1 & pd=$!
+  SHARD_TMP="$TMP/shard_e" SHARD_BG=1 shard_e > "$TMP/shard_e.log" 2>&1 & pe=$!
+  shard_rc=0
+  for _p in "$pa" "$pb" "$pc" "$pd" "$pe"; do wait "$_p" || shard_rc=1; done
+  if [ "$shard_rc" -ne 0 ]; then
+    echo "FAIL a shard exited nonzero (see $TMP/shard_*.log)" >&2
+  fi
+else
+  shard_rc=0
+  ( SHARD_BG=0 shard_a > "$TMP/shard_a.log" 2>&1 ) || shard_rc=1
+  ( SHARD_TMP="$TMP/shard_b" SHARD_BG=0 shard_b > "$TMP/shard_b.log" 2>&1 ) || shard_rc=1
+  ( SHARD_TMP="$TMP/shard_c" SHARD_BG=0 shard_c > "$TMP/shard_c.log" 2>&1 ) || shard_rc=1
+  ( SHARD_TMP="$TMP/shard_d" SHARD_BG=0 shard_d > "$TMP/shard_d.log" 2>&1 ) || shard_rc=1
+  ( SHARD_TMP="$TMP/shard_e" SHARD_BG=0 shard_e > "$TMP/shard_e.log" 2>&1 ) || shard_rc=1
+fi
+for _s in a b c d e; do
+  if [ -f "$TMP/shard_$_s.log" ]; then cat "$TMP/shard_$_s.log"; else printf 'FAIL shard %s produced no log\n' "$_s"; shard_rc=1; fi
+done
+if [ "$shard_rc" -ne 0 ]; then FAIL=$((FAIL + 1)); printf 'FAIL shard driver caught a shard crash\n'; fi
+
 if grep -q -- "--tier fast --release-only" "$ROOT/tools/validate.sh"; then
   ok "validate.sh runs the fast pin pass in release-only mode"
 else
@@ -1409,5 +1485,9 @@ else
   echo "SKIP credential-failure fast path (set CLAIM_SH_TEST_NETWORK=1 to run)"
 fi
 
+PASS_LOG="$(grep -h "^ok   " "$TMP"/shard_*.log | wc -l | tr -d " ")"
+FAIL_LOG="$(grep -h "^FAIL " "$TMP"/shard_*.log | wc -l | tr -d " ")"
+PASS=$((PASS + PASS_LOG))
+FAIL=$((FAIL + FAIL_LOG))
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

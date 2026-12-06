@@ -86,6 +86,60 @@ gate_counts() {  # $1 = summary line, $2 = noun
     }'
 }
 
+# --- parallel tier helpers (lock-free steps only) ---------------------------
+# tier_run <name> <stepfn> starts a step in the background with output
+# buffered to an ignored tmp log; tier_wait_replay <names...> waits
+# fail-closed (any nonzero step rc, missing pid or missing log keeps the gate
+# red), replays logs in the fixed argument order, recomputes the gate
+# summaries the subshell could not export, and cleans the tmp dir. Only
+# steps that never write target/*.vir or the manifest run here: the doc
+# pins, the catalog pins and the viewer tests are pure readers (the viewer
+# reads the canonical benchy.vir the full-mode slice block above already
+# ensured). Claim self-tests and pin verifiers slice target/*.vir and run
+# alone, after the wave, so no two writers share a .vir.
+TIERDIR=""
+tier_run() {
+  if [ -z "$TIERDIR" ]; then
+    TIERDIR="$(mktemp -d "${TMPDIR:-/tmp}/validate-tiers.XXXXXX")"
+  fi
+  "$2" > "$TIERDIR/$1.log" 2>&1 &
+  eval "_tier_pid_$1=$!"
+}
+tier_wait_replay() {
+  _tier_rc=0
+  for _n in "$@"; do
+    eval "_p=\${_tier_pid_$_n:-}"
+    if [ -z "$_p" ]; then
+      echo "[validate] tier $_n never started -- gate red" >&2
+      exit 1
+    fi
+    # NOTE: capture wait's code before any other command runs — `$?` after
+    # `[ ... ]` would be the test's status, silently swallowing the failure.
+    wait "$_p" || _tier_code=$?
+    if [ "${_tier_code:-0}" -ne 0 ] && [ "$_tier_rc" -eq 0 ]; then _tier_rc=$_tier_code; fi
+    unset _tier_code
+  done
+  for _n in "$@"; do
+    if [ -f "$TIERDIR/$_n.log" ]; then
+      cat "$TIERDIR/$_n.log"
+    else
+      echo "[validate] tier $_n produced no log -- gate red" >&2
+      _tier_rc=1
+    fi
+  done
+  if [ -f "$TIERDIR/md5.log" ]; then
+    _l="$(grep -m1 '^\[fixture-md5\]' "$TIERDIR/md5.log" || true)"
+    if [ -n "$_l" ]; then DOC_SUMMARY="$(gate_counts "$_l" rows)"; fi
+  fi
+  if [ -f "$TIERDIR/catalog.log" ]; then
+    _l="$(grep -m1 '^\[fixture-catalog\]' "$TIERDIR/catalog.log" || true)"
+    if [ -n "$_l" ]; then CAT_SUMMARY="$(gate_counts "$_l" models)"; fi
+  fi
+  rm -rf "$TIERDIR"
+  TIERDIR=""
+  [ "$_tier_rc" -eq 0 ] || exit "$_tier_rc"
+}
+
 # --- shared steps (both tiers) --------------------------------------------
 
 step_py_compile() {
@@ -242,7 +296,6 @@ step_viewer_tests() {
 }
 
 step_py_compile
-step_fixture_md5_docs
 
 # Ledger-only fast path (CLAIM cycle-time): a push that touches nothing but
 # the claim ledger mirrors cannot change served code, the serve.py catalog,
@@ -250,15 +303,27 @@ step_fixture_md5_docs
 # and smoke cannot fail from it. The md5 doc pins stay (ledger sync rows
 # could quote a digest) and the claim self-tests stay (claim.sh produced the
 # push). .git/hooks/pre-push selects this mode and fails closed to --full.
+# The doc pins are pure readers, so they overlap the hermetic claim
+# self-tests (which own their throwaway repo, never this tree's manifest).
 if [ "$MODE" = ledger ]; then
-  step_claim_tests
+  tier_run md5 step_fixture_md5_docs
+  tier_run claim step_claim_tests
+  tier_wait_replay md5 claim
   echo "[validate] LEDGER-ONLY GATE GREEN — ledger mirrors only; docs $DOC_SUMMARY; claim tooling self-tests passed"
   exit 0
 fi
-step_fixture_catalog
+
+# Fast/full P1 wave: doc pins, catalog pins and viewer tests are pure
+# readers of the repo (the viewer only reads the canonical benchy.vir the
+# slice block above ensured), so they run overlapped. The claim self-tests
+# and pin verifiers below re-slice target/*.vir and stay serial after the
+# wave, so no two writers ever share a .vir.
+tier_run md5 step_fixture_md5_docs
+tier_run catalog step_fixture_catalog
+tier_run viewer step_viewer_tests
+tier_wait_replay md5 catalog viewer
 
 step_claim_tests
-step_viewer_tests
 
 step_fixture_pins_fast
 
