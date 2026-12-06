@@ -3760,4 +3760,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_actions_test.js
 
+### VERIFICATION: CLAIM-1078 on 2026-12-06
+**Note**: VERIFIED: row shows raw note text + one-line Edit/Delete; bottom #mark-editor replaces list while open; ?edit=N honored (999 stays closed). Evidence: work commit c264ef4 (tools/serve.py SHOTS_CSS26, VER 27); suites green — shots_review 196, actions 18, live_flow 26, drag_ctl 26, noscroll 33; py_compile clean; live :8081 serves shots-css:27, ?edit=4 opens editor+list hidden, ?edit=999 closed. Repo fast gate 220/3 NOT related: the 3 fails are fixture-pin env checks (tools/test_claim_sh.sh:1189,1214,1319) demanding a fresh release-binary stamp (target/release/vectra-cli stale, Dec 4); diff origin/main touches only tools/serve.py + viewer/tests/shots_review_test.js, none of the fixture scripts. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (23a8480)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
