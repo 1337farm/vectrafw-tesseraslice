@@ -292,6 +292,7 @@ async function main() {
     var l2 = mkEl({});
     var xf = mkEl({});
     xf.querySelector = function () { return { value: '3' }; };
+    var eb2 = mkEl({ 'data-edit-open': '3' });
     var ef = {
       querySelector: function (sel) {
         var vals = { 'input[name=id]': '3', 'input[name=x0]': '100', 'input[name=y0]': '50',
@@ -306,7 +307,11 @@ async function main() {
       if (sel === '.lbl[data-lbl=3]' || sel === '.lbl[data-lbl="3"]' || sel === ".lbl[data-lbl='3']") return l2;
       return null;
     };
-    frameB.querySelectorAll = function (sel) { return sel === 'form.mark-x' ? [xf] : []; };
+    frameB.querySelectorAll = function (sel) {
+      if (sel === 'form.mark-x') return [xf];
+      if (sel === 'button.mark-edit-open') return [eb2];
+      return [];
+    };
     var sb4 = {
       window: { innerHeight: 800 },
       document: {
@@ -323,9 +328,10 @@ async function main() {
     check('repaint tracks live scale (rect 100x50@0.5)',
       r2.style.left === '50px' && r2.style.top === '25px' &&
       r2.style.width === '100px' && r2.style.height === '50px');
-    check('repaint moves label and x-button with the rect',
+    check('repaint moves label, x-button and pencil with the rect',
       l2.style.left === '50px' && l2.style.top === '5px' &&
-      xf.style.left === '102px' && xf.style.top === '27px');
+      xf.style.left === '130px' && xf.style.top === '27px' &&
+      eb2.style.left === '110px' && eb2.style.top === '27px');
   } finally {
     try { proc.kill(); } catch (e) { /* already dead or never spawned */ }
   }

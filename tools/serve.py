@@ -1563,7 +1563,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 27
+    SHOTS_CSS_VER = 28
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1862,6 +1862,33 @@ class Handler(SimpleHTTPRequestHandler):
                    "padding:.5em .7em;font:inherit;font-size:16px;line-height:1.5}"
                    " #mark-editor .mark-editor-actions{display:flex;gap:.5em;margin-top:.5em}")
 
+    # CLAIM-1079: rectangle overlay buttons (delete + edit pencil)
+    # show only on tap/focus of their rectangle: body.selon (added by
+    # the select script, so JS-only) gates them, and no-JS keeps them
+    # always visible. Both are half size (15px desktop / 22px coarse)
+    # with the later cascade winning over the older 30/44px rules;
+    # the trashcan glyph survives the Sure? arm cycle via data-t.
+    # Inline CSS only, appended after SHOTS_CSS26.
+    SHOTS_CSS27 = (" body.selon .mark-x,"
+                   " body.selon .mark-edit-open{opacity:0;pointer-events:none}"
+                   " body.selon .mark-x.show,"
+                   " body.selon .mark-edit-open.show{opacity:1;pointer-events:auto}"
+                   " body.selon .mark-x:has(button.del-armed),"
+                   " body.selon .mark-x:focus-within,"
+                   " body.selon .mark-edit-open:focus{opacity:1;pointer-events:auto}"
+                   " body.shots-view .mark-x button{width:15px;height:15px;min-height:0;min-width:0;"
+                   "padding:0;font-size:8px}"
+                   " @media(pointer:coarse){body.shots-view .mark-x button{width:22px;height:22px;"
+                   "min-height:22px;font-size:10px}}"
+                   " body.shots-view .mark-edit-open{width:15px;height:15px;min-height:0;min-width:0;"
+                   "padding:0;font-size:7px}"
+                   " @media(pointer:coarse){body.shots-view .mark-edit-open{width:22px;height:22px;"
+                   "min-height:22px;font-size:9px}}"
+                   " body.shots-view .mark-x button.del-armed{width:auto;height:15px;min-height:0;"
+                   "border-radius:999px;font-size:8px;padding:0 .9em}"
+                   " @media(pointer:coarse){body.shots-view .mark-x button.del-armed{height:22px;"
+                   "min-height:22px;font-size:10px}}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -1957,7 +1984,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2142,13 +2169,13 @@ class Handler(SimpleHTTPRequestHandler):
                          '<input type=hidden name=img value="%s">'
                          '<input type=hidden name=kind value=delete>'
                          '<input type=hidden name=id value="%d">'
-                         '<button type=button data-del aria-label="delete mark #%d">&times;</button></form>' % (
-                             max(0, x0 + rw - 48), y0 + 2, html.escape(img, quote=True),
+                         '<button type=button data-del aria-label="delete mark #%d">&#128465;</button></form>' % (
+                             max(0, x0 + rw - 20), y0 + 2, html.escape(img, quote=True),
                              n.get("id", 0), n.get("id", 0)))
                 edit = ('<button type=button class=mark-edit-open data-edit-open="%d"'
                         ' style="left:%.1fpx;top:%.1fpx"'
                         ' aria-label="edit mark #%d">&#9998;</button>' % (
-                            n.get("id", 0), max(0, x0 + rw - 84), y0 + 2,
+                            n.get("id", 0), max(0, x0 + rw - 40), y0 + 2,
                             n.get("id", 0)))
                 overlay.append('<div class=rect data-id="%d" style="left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx">%s</div>'
                                '<div class=lbl data-lbl="%d"'
@@ -2172,7 +2199,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<p>Drag a rectangle around the spot on the picture, then tap Edit on its row to write the note below; '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
                 'changes save on release, instantly, with no page reload. '
-                'Tap &times; twice on a rectangle to delete it; tap &#9998; or Edit to open the note editor for that mark. '
+                'Tap &#128465; twice on a rectangle to delete it; tap &#9998; or Edit to open the note editor for that mark. '
                 'The frame id is the image filename shown beside Copy id — use it in ?img= links. Notes save from the editor below.</p>'
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
@@ -2267,15 +2294,15 @@ class Handler(SimpleHTTPRequestHandler):
 'lb.style.left=x0+"px";lb.style.top=Math.max(0,y0-20)+"px";'
 'var xf=document.createElement("form");xf.className="mark-x";'
 'xf.action="/shots/annotate";xf.method="post";'
-'xf.style.left=Math.max(0,x0+rw-48)+"px";xf.style.top=(y0+2)+"px";'
+'xf.style.left=Math.max(0,x0+rw-20)+"px";xf.style.top=(y0+2)+"px";'
 'hidden(xf,"img",img);hidden(xf,"kind","delete");hidden(xf,"id",d.id);'
 'var xb=document.createElement("button");xb.type="button";'
 'xb.setAttribute("data-del","");xb.setAttribute("aria-label","delete mark #"+d.id);'
-'xb.textContent="\\u00d7";xf.appendChild(xb);'
+'xb.textContent="\\ud83d\\uddf1";xf.appendChild(xb);'
 'var eb=document.createElement("button");eb.type="button";'
 'eb.className="mark-edit-open";eb.setAttribute("data-edit-open",d.id);'
 'eb.setAttribute("aria-label","edit mark #"+d.id);'
-'eb.style.left=Math.max(0,x0+rw-84)+"px";eb.style.top=(y0+2)+"px";'
+'eb.style.left=Math.max(0,x0+rw-40)+"px";eb.style.top=(y0+2)+"px";'
 'eb.textContent="\\u270e";'
 'fr.appendChild(rc);fr.appendChild(lb);fr.appendChild(xf);fr.appendChild(eb);return rc;};'
 'window.__shotsAddRow=function(img,d){'
@@ -2349,10 +2376,10 @@ class Handler(SimpleHTTPRequestHandler):
 'if(lb){lb.style.left=(gx*sc)+"px";lb.style.top=(Math.max(0,gy*sc-20))+"px";}'
 'var xfs=fr.querySelectorAll("form.mark-x");'
 'for(var xi=0;xi<xfs.length;xi++){var xq=xfs[xi].querySelector("input[name=id]");'
-'if(xq&&String(xq.value)===String(id)){xfs[xi].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-48)+"px";'
+'if(xq&&String(xq.value)===String(id)){xfs[xi].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-20)+"px";'
 'xfs[xi].style.top=(gy*sc+2)+"px";}}}'
 'if(fr){var ebs=fr.querySelectorAll("button.mark-edit-open");'
-'for(var xe=0;xe<ebs.length;xe++){if(String(ebs[xe].getAttribute("data-edit-open"))===String(id)){ebs[xe].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-84)+"px";'
+'for(var xe=0;xe<ebs.length;xe++){if(String(ebs[xe].getAttribute("data-edit-open"))===String(id)){ebs[xe].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-40)+"px";'
 'ebs[xe].style.top=(gy*sc+2)+"px";}}}'
 'var f=editF(id);'
 'if(f){var ti=f.querySelector("input[name=text]");if(ti&&document.activeElement!==ti)ti.value=txt;'
@@ -2525,11 +2552,11 @@ class Handler(SimpleHTTPRequestHandler):
                   'var xfs=fr.querySelectorAll("form.mark-x");'
                   'for(var j=0;j<xfs.length;j++){var q=xfs[j].querySelector("input[name=id]");'
                   'if(q&&String(q.value)===String(id)){'
-                  'xfs[j].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-48)+"px";'
+                  'xfs[j].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-20)+"px";'
                   'xfs[j].style.top=(y0*sc+2)+"px";}'
 'var ebs2=fr.querySelectorAll("button.mark-edit-open");'
 'for(var q2=0;q2<ebs2.length;q2++){if(String(ebs2[q2].getAttribute("data-edit-open"))===String(id)){'
-'ebs2[q2].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-84)+"px";'
+'ebs2[q2].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-40)+"px";'
 'ebs2[q2].style.top=(y0*sc+2)+"px";}}}}};'
                   '/*__FIT_END__*/'
                  'var MIN_NAT=2;'
@@ -2564,8 +2591,12 @@ class Handler(SimpleHTTPRequestHandler):
                  'var xfs=fr.querySelectorAll("form.mark-x");'
                  'for(var k=0;k<xfs.length;k++){var q=xfs[k].querySelector("input[name=id]");'
                  'if(q&&String(q.value)===String(id)){'
-                 'xfs[k].style.left=Math.max(0,g.x0*sc+Math.max(1,(g.x1-g.x0)*sc)-48)+"px";'
-                 'xfs[k].style.top=(g.y0*sc+2)+"px";}}}'
+                 'xfs[k].style.left=Math.max(0,g.x0*sc+Math.max(1,(g.x1-g.x0)*sc)-20)+"px";'
+                 'xfs[k].style.top=(g.y0*sc+2)+"px";}}'
+                 'var ebs=fr.querySelectorAll("button.mark-edit-open");'
+                 'for(var k2=0;k2<ebs.length;k2++){if(String(ebs[k2].getAttribute("data-edit-open"))===String(id)){'
+                 'ebs[k2].style.left=Math.max(0,g.x0*sc+Math.max(1,(g.x1-g.x0)*sc)-40)+"px";'
+                 'ebs[k2].style.top=(g.y0*sc+2)+"px";}}}'
                  'var drag=null;'
                  'window.__shotsBindFrame=function(){var fb=frm();if(!fb||fb.__markBound)return;fb.__markBound=1;'
                  'if(fb.classList)fb.classList.add("draw-armed");'
@@ -2672,8 +2703,12 @@ class Handler(SimpleHTTPRequestHandler):
                 '})();</script>'
                 '<script>(function(){'
                 'if(window.__shotsSelect)return;window.__shotsSelect=1;'
+                'if(document.body)document.body.classList.add("selon");'
                 'function clearSel(){var ss=document.querySelectorAll(".rect.selected,.lbl.selected");'
-                'for(var k=0;k<ss.length;k++)ss[k].classList.remove("selected");}'
+                'for(var k=0;k<ss.length;k++)ss[k].classList.remove("selected");'
+                'var fr0=document.getElementById("shot-frame");if(fr0){'
+                'var xs=fr0.querySelectorAll(".mark-x.show,.mark-edit-open.show");'
+                'for(var j=0;j<xs.length;j++)xs[j].classList.remove("show");}}'
                 'document.addEventListener("click",function(e){'
                 'if(e.target&&e.target.closest&&e.target.closest(".handle[data-h]"))return;'
                 'if(e.target&&e.target.closest&&e.target.closest("input"))return;'
@@ -2685,7 +2720,12 @@ class Handler(SimpleHTTPRequestHandler):
                 'if(was)return;'
                 'var fr=document.getElementById("shot-frame");if(!fr)return;'
                 'var o=fr.querySelector(\'.rect[data-id="\'+id+\'"]\');if(o)o.classList.add("selected");'
-                'var l=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');if(l)l.classList.add("selected");});'
+                'var l=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');if(l)l.classList.add("selected");'
+                'var xfs=fr.querySelectorAll("form.mark-x");'
+                'for(var k=0;k<xfs.length;k++){var q=xfs[k].querySelector("input[name=id]");'
+                'if(q&&String(q.value)===String(id))xfs[k].classList.add("show");}'
+                'var eb=fr.querySelector(\'button.mark-edit-open[data-edit-open="\'+id+\'"]\');'
+                'if(eb)eb.classList.add("show");});'
                 '})();</script>'
                 '<script>(function(){'
                 'if(window.__shotsMarkEdit)return;window.__shotsMarkEdit=1;'

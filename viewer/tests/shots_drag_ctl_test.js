@@ -77,7 +77,11 @@ function matchSimple(el, sel) {
     else if (m[1] === '.') {
       if ((' ' + (el.className || '') + ' ').indexOf(' ' + m[2] + ' ') < 0) return false;
     } else {
+      // (CLAIM-1079) fall back to the JS property: served code builds hidden
+      // inputs via i.name/i.value assignments (reflected to attributes in a
+      // real DOM, but the stub mock only records setAttribute calls).
       var v = (el.attrs || {})[m[3]];
+      if (v === undefined) v = el[m[3]];
       if (v === undefined) return false;
       if (m[4] !== undefined) { var want = m[4]; if (want.length >= 2 && ((want[0] === '"' && want[want.length-1] === '"') || (want[0] === "'" && want[want.length-1] === "'"))) want = want.slice(1, -1); if (String(v) !== want) return false; }
     }
@@ -213,13 +217,15 @@ async function main() {
       blocks.push(view.text.slice(a + 8, b));
       pos = b + 9;
     }
-    var live = null, ctl = null;
+    var live = null, ctl = null, sel = null;
     for (var i = 0; i < blocks.length; i++) {
       if (blocks[i].indexOf('__shotsLiveCreate=function') >= 0) live = blocks[i];
       if (blocks[i].indexOf('__shotsMarks') >= 0) ctl = blocks[i];
+      if (blocks[i].indexOf('__shotsSelect') >= 0) sel = blocks[i];
     }
     check('served page ships the live block', live !== null);
     check('served page ships exactly one unified controller', ctl !== null);
+    check('served page ships the tap-select block', sel !== null);
 
     // ---- stub DOM: one mark, natural (20,20)-(100,60), display scale 0.5 ----
     var body = El('body');
@@ -253,6 +259,10 @@ async function main() {
     xf.appendChild(makeInput('id', '1'));
     xf.style.left = '12px'; xf.style.top = '12px';
     frame.appendChild(xf);
+    var eb = El('button'); eb.className = 'mark-edit-open';
+    eb.setAttribute('data-edit-open', '1');
+    eb.style.left = '10px'; eb.style.top = '12px';
+    frame.appendChild(eb);
     var wrap = El('div'); wrap.className = 'table-wrap'; body.appendChild(wrap);
     var table = El('table'); wrap.appendChild(table);
     var tr = El('tr'); table.appendChild(tr);
@@ -334,6 +344,7 @@ async function main() {
     vm.createContext(sandbox);
     vm.runInContext(live, sandbox, { filename: 'shots-live.js' });
     vm.runInContext(ctl, sandbox, { filename: 'shots-ctl.js' });
+    if (sel) vm.runInContext(sel, sandbox, { filename: 'shots-sel.js' });
     check('controller evaluates without throwing', true);
 
     function fire(node, type, ev) {
@@ -365,8 +376,9 @@ async function main() {
       rect.style.width === '50px' && rect.style.height === '30px');
     check('row pixels readout follows the drag live',
       pxCells() === '(20,20)-(120,80) px');
-    check('x button tracks the rect live during the drag',
-      xf.style.left === '12px' && xf.style.top === '12px');
+    check('x button and pencil track the rect live during the drag',
+      xf.style.left === '40px' && xf.style.top === '12px' &&
+      eb.style.left === '20px' && eb.style.top === '12px');
     var nPost = posts.length;
     fire('doc', 'pointerup', { target: frame, clientX: 60, clientY: 40 });
     await tick(); await tick();
@@ -489,6 +501,43 @@ async function main() {
     var s4 = cur();
     check('right-button press starts no gesture',
       s4.x1 === s3.x1 && s4.y1 === s3.y1 && posts.length === nPost + 2);
+    // ---- leg 9 (CLAIM-1079): tap reveals the rect's own buttons, re-tap hides ----
+    // (legs 1-8 truth echoes upsert duplicate overlay nodes into the stub DOM;
+    // production replaces them in place. Drive + assert the live frame's first
+    // set for id 1 — exactly what a real tap would hit.)
+    // leg 7 swapped the live #shot-frame to frame2; query it live like the
+    // served tap handler does.
+    var liveFrame = doc.getElementById('shot-frame');
+    var tRect = liveFrame.querySelector('.rect[data-id="1"]');
+    var tLbl = liveFrame.querySelector('.lbl[data-lbl="1"]');
+    var tXf = null;
+    var allXf = liveFrame.querySelectorAll('form.mark-x');
+    for (var xi = 0; xi < allXf.length; xi++) {
+      var qi = allXf[xi].querySelector('input[name=id]');
+      if (qi && String(qi.value) === '1') { tXf = allXf[xi]; break; }
+    }
+    var tEb = liveFrame.querySelector('button.mark-edit-open[data-edit-open="1"]');
+    check('tap targets exist on the live frame', !!tRect && !!tLbl && !!tXf && !!tEb);
+    function rec(el) {
+      var s = {};
+      el.classList = {
+        add: function (c) { s[c] = 1; el.className = ((el.className || '') + ' ' + c).replace(/^\s+/, ''); },
+        remove: function (c) {
+          delete s[c];
+          el.className = String(el.className || '').split(/\s+/).filter(function (x) { return x && x !== c; }).join(' ');
+        },
+        contains: function (c) { return !!s[c]; }
+      };
+    }
+    rec(tRect); rec(tLbl); rec(tXf); rec(tEb); rec(body);
+    fire('doc', 'click', { target: tRect });
+    check('tap selects the rect and reveals its trashcan + pencil',
+      tRect.classList.contains('selected') && tLbl.classList.contains('selected') &&
+      tXf.classList.contains('show') && tEb.classList.contains('show'));
+    fire('doc', 'click', { target: tRect });
+    check('re-tap deselects and hides the buttons again',
+      !tRect.classList.contains('selected') && !tLbl.classList.contains('selected') &&
+      !tXf.classList.contains('show') && !tEb.classList.contains('show'));
   } finally {
     try { proc.kill(); } catch (e) { /* already dead or never spawned */ }
   }
