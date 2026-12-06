@@ -3656,4 +3656,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/model.rs,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs,crates/tessera-render/src/lib.rs
 
+### VERIFICATION: CLAIM-1069 on 2026-12-06
+**Note**: Measured, not a bottleneck — no code change. Claimed on the audit's hypothesis that Layer::dur() (O(segs), called ~3x/frame) was a per-frame cost. Measured with the CLAIM-1068 perf test: Layer::dur() = 47 ns (15-layer) / 45 ns (60-layer) — 400 float adds, ~0.0003% of a 16 ms frame. The same test now shows the playback frame is FLAT in stack depth: 95.904 us (15-layer) vs 95.914 us (60-layer), down from the pre-CLAIM-1068 342.587 us -> 992.342 us (2.9x for 4x layers). So caching dur() would add a Cell<f32> to every Layer (24 bytes * N layers on the wasm heap) to save 47 ns — a net loss. The dead  module (tessera-render/src/lib.rs:9,14, exported aabb_visible/frustum_planes, zero callers in vectra-layer-viz) is left in place: it is a public library API of the render crate, not app code, and removing it is a breaking change with no measured benefit. Closing as measured-not-a-bottleneck. | Gate: [cargo test -p vectra-layer-viz --lib playback] -> exit 0 (test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 82 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (dd14c5b)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
