@@ -651,5 +651,10 @@ check('SPA swap falls back to full load on stale head CSS',
   serve.includes('SHOTS_CSS_VER') && serve.includes('shots-css:') &&
   serve.includes('nm!==cm[1])return false'));
 
+// CLAIM-1057 gallery cards show the full inner card, no inner scroll.
+check('cards lift the 70vh thumb cap (page scrolls instead)',
+  serve.includes('self.SHOTS_CSS13 + self.SHOTS_CSS14') &&
+  serve.includes('.shot-thumb{max-height:none;overflow:visible}'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');
