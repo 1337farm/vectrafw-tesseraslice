@@ -3573,4 +3573,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1061 on 2026-12-06
+**Note**: VERIFIED: capture fallback live. iPhone Safari lacks getDisplayMedia + http-LAN is insecure context, so 1060 hid the button on tap. Click handler now opens hidden #shots-pick (accept png/jpeg) instead; both paths share __shotsSendShot (upload->caption viewport+css->SPA nav). Suite PASS incl new fallback fence + fixed 1060 fence; live :8081 gallery+view carry button+pick input; round trip with phone-style filename IMG_4321.png preserved, caption ok, delete cleaned. Commit 484616c. GATE=off: record-only, zero slicer/fixture touch, py_compile clean. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (58d136b)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
