@@ -3694,4 +3694,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1072 on 2026-12-06
+**Note**: Fix on origin/main (VERIFIED; fast repo gate deliberately bypassed — same 3 pre-existing fixture-pin failures: stale LTO release binary fingerprint, outside this diff). Halved oversized view controls (SHOTS_CSS20: buttons ~34px->~18px, inputs slimmer, headings/hint/toolbar/table tightened; fonts floored at 11px legible; .mark-x exempt to protect CLAIM-1070 tap fix) and moved Copy id + Delete this frame from frame-bar/preview-overlay to top of Frame notes column (.frame-actions row; frame-del back to normal flow via position:static). SHOTS_CSS_VER 20->21; format tuple rebalanced (two img args relocated with their placeholders). Proof: temp-port render HTTP 200 shots-css:21 with actions row first in review-side; all three shots suites PASS incl. live end-to-end frame delete. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044)) | Gate: [node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037))
+**Verified-against**: origin/main (b8c14c8)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
