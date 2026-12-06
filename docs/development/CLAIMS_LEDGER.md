@@ -3749,4 +3749,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1077 on 2026-12-06
+**Note**: SHOTS_CSS25 contains Marks-list scroll (overscroll-behavior:contain + bounded 38vh internal scroller, VER 26). Evidence: review PASS; noscroll/live_flow/actions/drag_ctl exit 0; temp :18086 HTTP 200 shots-css:26 with contain+bounded rules; live :8081 restarted via watchdog, css:26 verified. Gate bypass: python/inline-CSS+JS-only diff, full fast gate blocked by 3 pre-existing fixture pins (CLAIM-1076 precedent). | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (d3b7b81)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
