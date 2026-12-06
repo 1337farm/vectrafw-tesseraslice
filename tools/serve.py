@@ -1565,7 +1565,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 20
+    SHOTS_CSS_VER = 21
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1725,6 +1725,38 @@ class Handler(SimpleHTTPRequestHandler):
                    "min-height:34px;line-height:normal}"
                    " .frame-del button.del-armed{background:#b3261e!important;color:#fff!important}")
 
+    # CLAIM-1072: halve the oversized view controls (owner: buttons and big
+    # text are twice too large) and house Copy id + Delete this frame at
+    # the top of the Frame notes column. Later cascade wins over the 34px
+    # phone rules: view buttons drop to ~18px, inputs to ~22px, headings
+    # and hint text shrink, toolbar/table/meta tighten. Floor fonts at
+    # 11px so text stays legible. .mark-x is exempt (its 30/44px target is
+    # the CLAIM-1070 tap fix — shrinking it would re-break the delete x).
+    # .frame-del is no longer an overlay: .frame-actions renders it in
+    # normal flow (position:static beats the SHOTS_CSS19 absolute), keeping
+    # its dark pill so Delete stays distinct from Copy id. The old
+    # .frame-bar CSS stays (harmless) so earlier fences match verbatim.
+    # Appended after SHOTS_CSS19; dependency-free inline CSS only.
+    SHOTS_CSS20 = (" body.shots-view button,body.shots-view [type=submit],"
+                   "body.shots-view [type=button]{min-height:18px;padding:.14em .5em;font-size:11px}"
+                   " body.shots-view input[type=text],body.shots-view input[type=number],"
+                   "body.shots-view textarea{min-height:22px;font-size:12px;padding:.15em .4em}"
+                   " body.shots-view .mark-x button{min-height:0;padding:0;font-size:16px}"
+                   " body.shots-view h1{font-size:1em;margin:.15em 0}"
+                   " body.shots-view h2{font-size:.85em;margin:.2em 0}"
+                   " body.shots-view .shots-hint{font-size:11px;margin:.2em 0}"
+                   " body.shots-view .shots-toolbar{gap:.3em;padding:.25em .5em;margin-bottom:.4em}"
+                   " body.shots-view .shots-toolbar .shots-title{font-size:13px}"
+                   " body.shots-view .shots-toolbar input[type=search]{min-height:20px;font-size:12px}"
+                   " body.shots-view .review-side{padding:.4em .6em}"
+                   " .frame-actions{display:flex;gap:.4em;align-items:center;margin:.1em 0 .3em}"
+                   " .frame-actions form{margin:0}"
+                   " .frame-actions .frame-del{position:static}"
+                   " body.shots-view .frame-meta{margin:.15em 0}"
+                   " body.shots-view .frame-meta>summary{min-height:24px}"
+                   " body.shots-view .table-wrap table{font-size:11px}"
+                   " body.shots-view .table-wrap td,body.shots-view .table-wrap th{padding:1px 5px}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -1820,7 +1852,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2016,9 +2048,7 @@ class Handler(SimpleHTTPRequestHandler):
         # CLAIM-1023: server-rendered capture date (works with JS disabled).
         stamp = shot_stamp_label(img, os.path.getmtime(p))
         cap = read_shot_caption(img)
-        body = ('<p class=frame-bar>'
-                '<button type=button data-copy="%s" title="copies the frame id below">Copy id</button></p> '
-                '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
+        body = ('<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
                 '<span class=shot-date>%s</span></summary>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
                 '<p class=shots-hint>Text saves as you type. Drag a rectangle on the picture; tap ? for help.</p>'
@@ -2035,11 +2065,13 @@ class Handler(SimpleHTTPRequestHandler):
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
-                '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s'
+                '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
+                '</section><section class=review-side>'
+                '<p class=frame-actions>'
+                '<button type=button data-copy="%s" title="copies the frame id below">Copy id</button> '
                 '<form class=frame-del action="/shots/delete" method="post">'
                 '<input type=hidden name=img value="%s">'
-                '<button type=button data-del>Delete this frame</button></form></div>'
-                '</section><section class=review-side>'
+                '<button type=button data-del>Delete this frame</button></form></p>'
                 '<h2>Frame notes</h2>'
                  '<form id=caption-form action="/shots/annotate" method="post">'
                  '<input type=hidden name=img value="'+html.escape(img, quote=True)+'">'
@@ -2555,12 +2587,13 @@ class Handler(SimpleHTTPRequestHandler):
                 '})();</script>'
                 '<h2>Marks (%d)</h2><div class=table-wrap><table><tr><th>mark</th><th>pixels</th>'
                 '<th>edit</th></tr>%s</table></div></section></div>') % (
-                    html.escape(img, quote=True), html.escape(img),
+                    html.escape(img),
                     html.escape(stamp), html.escape(img),
                     html.escape(img, quote=True), w, h, dw, s,
                     html.escape(img, quote=True), s, w, h, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
+                    html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     len(notes),

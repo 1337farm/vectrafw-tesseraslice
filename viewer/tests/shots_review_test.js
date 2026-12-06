@@ -710,21 +710,23 @@ check('gallery shows full uncropped thumbs with compact one-row buttons',
   serve.includes('.card-actions button{min-height:38px;'));
 
 // CLAIM-1052 preview condense + rect-body drag re-anchor + thumb inner scroll.
-check('view top condenses into a frame-meta details plus one-row frame-bar',
+check('view top condenses into a frame-meta details plus frame actions row',
   serve.includes('SHOTS_CSS12') &&
   serve.includes('self.SHOTS_CSS11 + self.SHOTS_CSS12') &&
   serve.includes('.frame-bar{display:flex;flex-wrap:nowrap') &&
   serve.includes('<details class=frame-meta>') &&
-  serve.includes('<p class=frame-bar>') &&
+  serve.includes('<p class=frame-actions>') &&
   serve.includes('Delete this frame') && serve.includes('<code class=shot-id'));
-// CLAIM-1071: no duplicate back link in the frame-bar (toolbar already has
-// Frames); Delete this frame is an overlay pinned top-right inside the
-// preview frame (position:relative) so it sits on top and stays fixed.
-check('frame delete is a preview overlay, frame-bar keeps only Copy id',
-  serve.includes('SHOTS_CSS19') &&
-  serve.includes('self.SHOTS_CSS18 + self.SHOTS_CSS19') &&
-  serve.includes('.frame-del{position:absolute;top:8px;right:8px;z-index:30') &&
+// CLAIM-1071: no duplicate back link (toolbar already has Frames); Copy id
+// and Delete this frame live at the top of the Frame notes column.
+// CLAIM-1072: the overlay is gone (frame-del renders in normal flow inside
+// .frame-actions) and the oversized view controls are halved.
+check('frame actions sit atop Frame notes, controls compact',
+  serve.includes('SHOTS_CSS20') &&
+  serve.includes('self.SHOTS_CSS19 + self.SHOTS_CSS20') &&
+  serve.includes('.frame-actions .frame-del{position:static}') &&
   serve.includes('<form class=frame-del action="/shots/delete"') &&
+  serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
 
