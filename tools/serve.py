@@ -1563,7 +1563,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 23
+    SHOTS_CSS_VER = 24
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1802,6 +1802,23 @@ class Handler(SimpleHTTPRequestHandler):
                    "margin-left:auto;margin-right:auto}"
                    " dialog h2{font-size:11px}")
 
+    # CLAIM-1075: the top heading leaves visual flow (screen-reader-only h1
+    # keeps the skip-link focus target, tab title, and SPA title sync while
+    # the picture gets the full top); the filename + Copy id + Delete this
+    # frame move with the collapsed details into the notes column, which
+    # stacks below the preview on phones (the bottom scroll area). The old
+    # .frame-bottom rules stay (harmless) so earlier fences match verbatim.
+    # Appended after SHOTS_CSS22; dependency-free inline CSS only.
+    SHOTS_CSS23 = (" body.shots-view h1{position:absolute;width:1px;height:1px;"
+                   "overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;margin:0}"
+                   " .side-actions{display:flex;flex-wrap:wrap;gap:.4em;align-items:center;"
+                   "margin:0 0 .4em}"
+                   " .side-actions .frame-name{font-size:11px;color:#9aa7b4;overflow:hidden;"
+                   "text-overflow:ellipsis;white-space:nowrap;max-width:100%}"
+                   " .side-actions button{background:#3a4656;color:#fff;border:1px solid #4a586a;"
+                   "border-radius:6px}"
+                   " .side-actions .frame-del{position:static;margin:0}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -1897,7 +1914,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2093,12 +2110,7 @@ class Handler(SimpleHTTPRequestHandler):
         # CLAIM-1023: server-rendered capture date (works with JS disabled).
         stamp = shot_stamp_label(img, os.path.getmtime(p))
         cap = read_shot_caption(img)
-        body = ('<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
-                '<span class=shot-date>%s</span></summary>'
-                '<h1 tabindex=-1 id=shots-heading>%s</h1>'
-                '<p class=shots-hint>Text saves as you type. Drag a rectangle on the picture; tap ? for help.</p>'
-                '<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p></details>'
-                '<dialog id=shots-help-dlg><h2>Frame help</h2>'
+        body = ('<dialog id=shots-help-dlg><h2>Frame help</h2>'
                 '<p>natural %dx%d px, shown up to %d px wide (fits screen; scale %.4f). '
                 'Rectangle coordinates below are natural pixels. '
                 'JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>'
@@ -2111,12 +2123,17 @@ class Handler(SimpleHTTPRequestHandler):
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
-                '<p class=frame-bottom><span class=frame-name>%s</span> '
+                '</section><section class=review-side>'
+                '<p class=side-actions><span class=frame-name>%s</span> '
                 '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> '
                 '<form class=frame-del action="/shots/delete" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<button type=button data-del>Delete this frame</button></form></p>'
-                '</section><section class=review-side>'
+                '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
+                '<span class=shot-date>%s</span></summary>'
+                '<h1 tabindex=-1 id=shots-heading>%s</h1>'
+                '<p class=shots-hint>Text saves as you type. Drag a rectangle on the picture; tap ? for help.</p>'
+                '<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p></details>'
                 '<h2>Frame notes</h2>'
                  '<form id=caption-form action="/shots/annotate" method="post">'
                  '<input type=hidden name=img value="'+html.escape(img, quote=True)+'">'
@@ -2600,14 +2617,16 @@ class Handler(SimpleHTTPRequestHandler):
                 '})();</script>'
                 '<h2>Marks (%d)</h2><div class=table-wrap><table><tr><th>mark</th><th>pixels</th>'
                 '<th>edit</th></tr>%s</table></div></section></div>') % (
-                    html.escape(img),
-                    html.escape(stamp), html.escape(img),
-                    html.escape(img, quote=True), w, h, dw, s,
-                    html.escape(img, quote=True), s, w, h, dw,
+                    w, h, dw, s,
+                    html.escape(img, quote=True),
+                    s, w, h, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
                     html.escape(img),
                     html.escape(img, quote=True),
+                    html.escape(img, quote=True),
+                    html.escape(img),
+                    html.escape(stamp), html.escape(img),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     len(notes),

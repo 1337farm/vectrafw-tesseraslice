@@ -713,37 +713,44 @@ check('gallery shows full uncropped thumbs with compact one-row buttons',
   serve.includes('.card-actions button{min-height:38px;'));
 
 // CLAIM-1052 preview condense + rect-body drag re-anchor + thumb inner scroll.
-// CLAIM-1074: the frame actions row is a bottom bar under the preview —
-// filename + Copy id + Delete this frame inside section.review-frame, in
-// normal flow (no absolute overlay). The notes column starts at Frame notes.
-check('view bottom bar carries filename + Copy id + Delete under the preview',
+// CLAIM-1075: the top is just toolbar + preview — filename + Copy id +
+// Delete this frame live with the collapsed details at the top of the notes
+// column (the bottom scroll area), in normal flow. The h1 stays in the DOM
+// screen-reader-only so skip-link focus, tab title, and SPA title sync keep
+// working; the frame-bottom bar is gone.
+check('identity row + details sit atop the notes column, heading hidden',
   serve.includes('SHOTS_CSS12') &&
   serve.includes('self.SHOTS_CSS11 + self.SHOTS_CSS12') &&
   serve.includes('.frame-bar{display:flex;flex-wrap:nowrap') &&
   serve.includes('<details class=frame-meta>') &&
-  serve.includes('<p class=frame-bottom>') &&
+  serve.includes('<p class=side-actions>') &&
   serve.includes('<span class=frame-name>') &&
   serve.includes('Delete this frame') && serve.includes('<code class=shot-id') &&
-  !serve.includes('<p class=frame-actions>'));
+  !serve.includes('<p class=frame-actions>') &&
+  !serve.includes('<p class=frame-bottom>') &&
+  viewSlice.indexOf('<section class=review-side>') <
+    viewSlice.indexOf('<p class=side-actions>') &&
+  viewSlice.indexOf('<p class=side-actions>') <
+    viewSlice.indexOf('<details class=frame-meta>'));
 // CLAIM-1071: no duplicate back link (toolbar already has Frames).
 // CLAIM-1072: the oversized view controls are halved.
-// CLAIM-1074: the overlay is gone (frame-del renders static in .frame-bottom),
-// headers sit at the compact 11px scale, gallery thumbs shrink.
-check('bottom bar in normal flow, controls compact, headers small',
-  serve.includes('SHOTS_CSS22') &&
-  serve.includes('self.SHOTS_CSS21 + self.SHOTS_CSS22') &&
-  serve.includes('.frame-bottom .frame-del{position:static;') &&
-  serve.includes('.frame-bottom{display:flex;') &&
-  serve.includes('body.shots-view .review-frame{flex-direction:column}') &&
+// CLAIM-1074: headers sit at the compact 11px scale, gallery thumbs shrink.
+// CLAIM-1075: the overlay is gone (frame-del renders static in .side-actions),
+// the top h1 is screen-reader-only, identity + details live in the side.
+check('side actions in normal flow, heading hidden, controls compact',
+  serve.includes('SHOTS_CSS23') &&
+  serve.includes('self.SHOTS_CSS22 + self.SHOTS_CSS23') &&
+  serve.includes('.side-actions .frame-del{position:static;margin:0}') &&
+  serve.includes('.side-actions{display:flex;') &&
+  serve.includes('body.shots-view h1{position:absolute;width:1px') &&
   serve.includes('<form class=frame-del action="/shots/delete"') &&
-  serve.includes('body.shots-view h1{font-size:11px}') &&
   serve.includes('body.shots-view h2{font-size:11px}') &&
   serve.includes('.shots-toolbar .shots-title{font-size:11px}') &&
   serve.includes('body.shots-gallery .shots-toolbar{') &&
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 23') &&
+  serve.includes('SHOTS_CSS_VER = 24') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
