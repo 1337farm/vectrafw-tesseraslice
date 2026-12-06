@@ -130,7 +130,7 @@ function queryAllFrom(root, sel, first) {
 function El(tag) {
   var el = {
     tagName: String(tag).toUpperCase(), attrs: {}, children: [],
-    parentNode: null, style: {}, textContent: '',
+    parentNode: null, style: {}, _tc: '', _ih: '',
     value: '', _on: {}, _classes: new Set(),
     setAttribute: function (k, v) { this.attrs[String(k)] = String(v); },
     getAttribute: function (k) {
@@ -170,6 +170,19 @@ function El(tag) {
     remove: function (c) { el._classes.delete(c); sync(); },
     contains: function (c) { return el._classes.has(c); }
   };
+  Object.defineProperty(el, 'textContent', {
+    get: function () { return this._tc; },
+    set: function (v) { this._tc = String(v); this._ih = String(v); },
+    enumerable: true, configurable: true
+  });
+  Object.defineProperty(el, 'innerHTML', {
+    get: function () { return this._ih; },
+    set: function (v) {
+      this._ih = String(v);
+      this._tc = String(v).replace(/<[^>]*>/g, '');
+    },
+    enumerable: true, configurable: true
+  });
   return el;
 }
 function makeInput(name, value) {

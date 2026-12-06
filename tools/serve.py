@@ -939,6 +939,15 @@ def shot_ext_for(data):
     return None
 
 
+# CLAIM-1080: the rect delete affordance is a crisp inline-SVG trashcan
+# (currentColor stroke, no emoji blob at 8px, zero remote assets).
+SHOTS_TRASH_SVG = ('<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">'
+                   '<path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.8 9.2a1 1 0 0 0 1 .8h4.4'
+                   'a1 1 0 0 0 1-.8L12 4M6.8 6.8v3.6M9.2 6.8v3.6" fill="none"'
+                   ' stroke="currentColor" stroke-width="1.5" stroke-linecap="round"'
+                   ' stroke-linejoin="round"/></svg>')
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=REPO, **kw)
@@ -1563,7 +1572,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 28
+    SHOTS_CSS_VER = 29
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1889,6 +1898,11 @@ class Handler(SimpleHTTPRequestHandler):
                    " @media(pointer:coarse){body.shots-view .mark-x button.del-armed{height:22px;"
                    "min-height:22px;font-size:10px}}")
 
+    SHOTS_CSS28 = (" body.shots-view .mark-x button{display:inline-flex;align-items:center;"
+                   "justify-content:center}"
+                   " body.shots-view .mark-x button svg{display:block;width:11px;height:11px}"
+                   " @media(pointer:coarse){body.shots-view .mark-x button svg{width:14px;height:14px}}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -1984,7 +1998,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2164,12 +2178,12 @@ class Handler(SimpleHTTPRequestHandler):
                 grips = "".join(
                     '<span class=handle data-h="%s" data-id="%d"></span>' % (hd, n.get("id", 0))
                     for hd in SHOTS_HANDLES)
-                xmark = ('<form class=mark-x action="/shots/annotate" method="post"'
-                         ' style="left:%.1fpx;top:%.1fpx">'
-                         '<input type=hidden name=img value="%s">'
-                         '<input type=hidden name=kind value=delete>'
-                         '<input type=hidden name=id value="%d">'
-                         '<button type=button data-del aria-label="delete mark #%d">&#128465;</button></form>' % (
+                xmark = (('<form class=mark-x action="/shots/annotate" method="post"'
+                          ' style="left:%.1fpx;top:%.1fpx">'
+                          '<input type=hidden name=img value="%s">'
+                          '<input type=hidden name=kind value=delete>'
+                          '<input type=hidden name=id value="%d">'
+                          '<button type=button data-del aria-label="delete mark #%d">' + SHOTS_TRASH_SVG + '</button></form>') % (
                              max(0, x0 + rw - 20), y0 + 2, html.escape(img, quote=True),
                              n.get("id", 0), n.get("id", 0)))
                 edit = ('<button type=button class=mark-edit-open data-edit-open="%d"'
@@ -2199,7 +2213,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<p>Drag a rectangle around the spot on the picture, then tap Edit on its row to write the note below; '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
                 'changes save on release, instantly, with no page reload. '
-                'Tap &#128465; twice on a rectangle to delete it; tap &#9998; or Edit to open the note editor for that mark. '
+                'Tap the trashcan twice on a rectangle to delete it; tap &#9998; or Edit to open the note editor for that mark. '
                 'The frame id is the image filename shown beside Copy id — use it in ?img= links. Notes save from the editor below.</p>'
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
@@ -2298,7 +2312,7 @@ class Handler(SimpleHTTPRequestHandler):
 'hidden(xf,"img",img);hidden(xf,"kind","delete");hidden(xf,"id",d.id);'
 'var xb=document.createElement("button");xb.type="button";'
 'xb.setAttribute("data-del","");xb.setAttribute("aria-label","delete mark #"+d.id);'
-'xb.textContent="\\ud83d\\uddf1";xf.appendChild(xb);'
+'xb.innerHTML="<svg viewBox=\'0 0 16 16\' width=\'11\' height=\'11\' aria-hidden=\'true\'><path d=\'M2.5 4h11M6.5 4V2.5h3V4M4 4l.8 9.2a1 1 0 0 0 1 .8h4.4a1 1 0 0 0 1-.8L12 4M6.8 6.8v3.6M9.2 6.8v3.6\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\'/></svg>";xf.appendChild(xb);'
 'var eb=document.createElement("button");eb.type="button";'
 'eb.className="mark-edit-open";eb.setAttribute("data-edit-open",d.id);'
 'eb.setAttribute("aria-label","edit mark #"+d.id);'
@@ -2695,11 +2709,11 @@ class Handler(SimpleHTTPRequestHandler):
 'else f.submit();}}else{'
                 'var o=document.querySelectorAll("[data-del].del-armed");'
                 'for(var k=0;k<o.length;k++){var t=o[k].getAttribute("data-t")||"Delete";'
-                'o[k].classList.remove("del-armed");o[k].textContent=t;}'
-                'if(!d.getAttribute("data-t"))d.setAttribute("data-t",d.textContent);'
-                'd.classList.add("del-armed");d.textContent="Sure?";'
+                'o[k].classList.remove("del-armed");o[k].innerHTML=t;}'
+                'if(!d.getAttribute("data-t"))d.setAttribute("data-t",d.innerHTML);'
+                'd.classList.add("del-armed");d.innerHTML="Sure?";'
                 'setTimeout(function(){d.classList.remove("del-armed");'
-                'd.textContent=d.getAttribute("data-t")||"Delete";},3000);}});'
+                'd.innerHTML=d.getAttribute("data-t")||"Delete";},3000);}});'
                 '})();</script>'
                 '<script>(function(){'
                 'if(window.__shotsSelect)return;window.__shotsSelect=1;'

@@ -386,10 +386,12 @@ check('rect drag statement closes cleanly (no orphan block brace, CLAIM-1033 fix
 check('no numeric geometry inputs left: resize is grips-only (CLAIM-1033)',
   !serve.includes('type=number name=x0') && !serve.includes('type=number name=y0') &&
   serve.includes('touch-drag on the 8 grips'));
-check('each rectangle carries an inline trashcan delete form (CLAIM-1033/1079)',
-  serve.includes('class=mark-x') && serve.includes('&#128465;') &&
+check('each rectangle carries an inline SVG-trashcan delete form (CLAIM-1033/1079/1080)',
+  serve.includes('class=mark-x') && serve.includes('SHOTS_TRASH_SVG') &&
+  serve.includes('<svg viewBox="0 0 16 16"') &&
   serve.includes('aria-label="delete mark #') &&
-  serve.includes('type=hidden name=kind value=delete'));
+  serve.includes('type=hidden name=kind value=delete') &&
+  !serve.includes('&#128465;') && !serve.includes('ud83d'));
 check('x is two-step confirm like every other delete (CLAIM-1033 fix)',
   serve.includes('<button type=button data-del aria-label="delete mark #') &&
   serve.includes('.mark-x button.del-armed'));
@@ -399,7 +401,7 @@ check('x paints above the rect layer so taps reach it (CLAIM-1070)',
 check('x posts kind=delete for its own mark id (CLAIM-1033)',
   serve.includes('type=hidden name=id value=') && serve.includes('kind == "delete"'));
 check('x help is inline next to the grip instructions (CLAIM-1033)',
-  serve.includes('Tap &#128465; twice on a rectangle'));
+  serve.includes('Tap the trashcan twice on a rectangle'));
 check('overlay buttons are half-size circles with a coarse-pointer enlargement (CLAIM-1033/1079)',
   serve.includes('.mark-x button') && serve.includes('border-radius:50%') &&
   serve.includes('body.shots-view .mark-x button{width:15px') &&
@@ -648,7 +650,7 @@ check('gallery keeps slim bar plus count plus cards, help lives in the dialog',
   gallerySlice.includes('id=shots-help-dlg'));
 check('review compresses help to one hint line, full text in dialog',
   viewSlice.includes('shots-hint') &&
-  viewSlice.includes('Tap &#128465; twice on a rectangle') &&
+  viewSlice.includes('Tap the trashcan twice on a rectangle') &&
   viewSlice.includes('with no page reload') &&
   !viewSlice.includes('<i>type a note'));
 check('CSS9 ships dialog plus backdrop plus phone tightening and joins the concat',
@@ -708,7 +710,7 @@ check('pencil is a half-size circle like the delete button, kept out of the 11px
   serve.includes('.mark-edit-open{width:22px') &&
   serve.includes('body.shots-view .mark-edit-open{min-height:0'));
 check('review still serves the current style token',
-  serve.includes('SHOTS_CSS_VER = 28'));
+  serve.includes('SHOTS_CSS_VER = 29'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -725,10 +727,22 @@ check('overlay buttons hide until their rectangle is tapped, armed ones stay put
   serve.includes('classList.add("selon")') &&
   serve.includes('classList.add("show")') &&
   serve.includes('querySelectorAll(".mark-x.show'));
-check('overlay trashcan glyph ships server-side and live, no times glyph left (CLAIM-1079)',
-  serve.includes('&#128465;') &&
-  serve.includes('ud83d') && serve.includes('uddf1') &&
+check('overlay trashcan is inline SVG server-side and live, Sure? cycle keeps it (CLAIM-1080)',
+  serve.includes('SHOTS_TRASH_SVG') &&
+  serve.includes('<svg viewBox="0 0 16 16"') &&
+  serve.includes("viewBox=\\'0 0 16 16\\'") &&
+  serve.includes('stroke="currentColor"') &&
+  serve.includes('d.setAttribute("data-t",d.innerHTML)') &&
+  serve.includes('d.innerHTML="Sure?"') &&
+  serve.includes('d.innerHTML=d.getAttribute("data-t")') &&
+  !serve.includes('&#128465;') && !serve.includes('ud83d') &&
   !serve.includes('&times;'));
+check('delete button centers the SVG icon at both sizes (CLAIM-1080)',
+  serve.includes('SHOTS_CSS28') &&
+  serve.includes('self.SHOTS_CSS27 + self.SHOTS_CSS28') &&
+  serve.includes('.mark-x button{display:inline-flex') &&
+  serve.includes('.mark-x button svg{display:block;width:11px') &&
+  serve.includes('.mark-x button svg{width:14px'));
 check('mark rows show raw text with one-line Edit/Delete actions (CLAIM-1078)',
   serve.includes('class=mark-actions') &&
   serve.includes('class=mark-text') &&
@@ -815,7 +829,7 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 28') &&
+  serve.includes('SHOTS_CSS_VER = 29') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
