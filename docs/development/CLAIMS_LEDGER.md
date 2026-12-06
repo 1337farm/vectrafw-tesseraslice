@@ -3562,4 +3562,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1060 on 2026-12-06
+**Note**: VERIFIED: Capture screen button live on gallery+view. Review suite PASS incl 2 new 1060 fences (button both pages; handler: getDisplayMedia+toBlob+/shots/upload+screen-+auto-caption+hidden-when-unsupported). Live :8081 (css:15): button present gallery+view, upload probe->{img}, caption annotate ok, caption renders, delete cleaned. Single-frame capture->canvas(>1600px JPEG)->upload(Accept:json)->caption(viewport+css)->SPA nav; cancel silent, fail retry 2.5s. Commit bcc88f3 local; push blocked by pre-existing fixture-pin red (slicer-owner territory). Zero slicer/fixture files touched; py_compile clean. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (04de580)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
