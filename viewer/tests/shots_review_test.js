@@ -653,8 +653,23 @@ check('SPA swap falls back to full load on stale head CSS',
 
 // CLAIM-1057 gallery cards show the full inner card, no inner scroll.
 check('cards lift the 70vh thumb cap (page scrolls instead)',
+  serve.includes('SHOTS_CSS14') &&
   serve.includes('self.SHOTS_CSS13 + self.SHOTS_CSS14') &&
   serve.includes('.shot-thumb{max-height:none;overflow:visible}'));
+
+// CLAIM-1058 single-column truth: skeleton reserve, compact view top,
+// frame capped at container, shots HTML never cached.
+check('loading thumbs reserve skeleton height (no 0-height strips)',
+  serve.includes('SHOTS_CSS15') &&
+  serve.includes('self.SHOTS_CSS14 + self.SHOTS_CSS15') &&
+  serve.includes('.shot-thumb{min-height:140px}'));
+check('view top stack compacts (form/meta/bar margins trimmed)',
+  serve.includes('body.shots-view form{margin:.2em 0}') &&
+  serve.includes('body.shots-view .frame-meta{margin:.2em 0}') &&
+  serve.includes('body.shots-view .frame-bar{margin:.3em 0;gap:.4em}') &&
+  serve.includes('#shot-frame{max-width:100%}'));
+check('shots HTML opts out of the HTTP cache (fresh CSS on phones)',
+  serve.includes('Cache-Control') && serve.includes('no-store'));
 
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

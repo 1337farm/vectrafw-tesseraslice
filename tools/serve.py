@@ -1563,7 +1563,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 14
+    SHOTS_CSS_VER = 15
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1573,6 +1573,17 @@ class Handler(SimpleHTTPRequestHandler):
     # scrolls instead of the thumb. Appended after SHOTS_CSS13 so every
     # earlier fence still matches verbatim.
     SHOTS_CSS14 = (" .shot-thumb{max-height:none;overflow:visible}")
+
+    # CLAIM-1058: single-column truth — reserve skeleton height so loading
+    # cards are never 0-height strips, compact the view top stack (1em form
+    # margins, frame-bar/meta margins), and cap the frame at its container
+    # so pre-fit or no-JS renders never overflow. Appended after
+    # SHOTS_CSS14 so every earlier fence still matches verbatim.
+    SHOTS_CSS15 = (" .shot-thumb{min-height:140px}"
+                   " body.shots-view form{margin:.2em 0}"
+                   " body.shots-view .frame-meta{margin:.2em 0}"
+                   " body.shots-view .frame-bar{margin:.3em 0;gap:.4em}"
+                   " #shot-frame{max-width:100%}")
 
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
@@ -1659,11 +1670,12 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
 
