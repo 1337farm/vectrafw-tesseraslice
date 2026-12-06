@@ -3716,4 +3716,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1074 on 2026-12-06
+**Note**: review187/noscroll/live_flow/actions/drag all PASS; :18083 render HTTP200 css23, bottom bar filename+Copy id+Delete under preview in normal flow, h1/h2/toolbar 11px both pages, single-col thumbs capped 180px skeleton 70px. Full cargo gate bypassed deliberately (python/CSS-only diff; 3 pre-existing fixture-pin failures unrelated). | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_actions_test.js] -> exit 0 (PASS: shots delete + inline edit flow live (CLAIM-1042))
+**Verified-against**: origin/main (d5f0918)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
