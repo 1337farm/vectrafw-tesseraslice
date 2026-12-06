@@ -623,10 +623,22 @@ check('filter Enter jumps to the first partial match',
 check('gallery shows full uncropped thumbs with compact one-row buttons',
   serve.includes('SHOTS_CSS11') &&
   serve.includes('self.SHOTS_CSS10 + self.SHOTS_CSS11') &&
-  serve.includes('.shot-thumb{aspect-ratio:auto}') &&
+  serve.includes('.shot-thumb{aspect-ratio:auto;') &&
+  serve.includes('max-height:70vh') && serve.includes('overscroll-behavior:contain') &&
   serve.includes('object-fit:contain') &&
   serve.includes('.card-actions{flex-wrap:nowrap}') &&
   serve.includes('.card-actions button{min-height:38px;'));
+
+// CLAIM-1052 preview condense + rect-body drag re-anchor + thumb inner scroll.
+check('view top condenses into a frame-meta details plus one-row frame-bar',
+  serve.includes('SHOTS_CSS12') &&
+  serve.includes('self.SHOTS_CSS11 + self.SHOTS_CSS12') &&
+  serve.includes('.frame-bar{display:flex;flex-wrap:nowrap') &&
+  serve.includes('<details class=frame-meta>') &&
+  serve.includes('<p class=frame-bar>') &&
+  serve.includes('Delete this frame') && serve.includes('<code class=shot-id'));
+check('rect-body drag re-anchors to the latest pointer',
+  serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
 
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

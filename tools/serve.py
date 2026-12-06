@@ -1532,15 +1532,29 @@ class Handler(SimpleHTTPRequestHandler):
 
     # CLAIM-1051 gallery readability: full uncropped thumbs plus compact
     # card buttons. Phone screenshots are tall portraits, so the 4/3 cover
-    # crop hid the content in a sliver; thumbs now show the whole image
-    # (outer grid scrolls, nothing scrolls inside a card). Card buttons
+    # crop hid the content in a sliver; thumbs now show the whole image.
+    # CLAIM-1052: cap thumb height (70vh) with the inner content scrolling
+    # so one tall frame cannot push the grid off screen. Card buttons
     # shrink so Copy id + Delete fit one row and stay tappable.
     # Appended after SHOTS_CSS10 so every earlier fence matches verbatim.
-    SHOTS_CSS11 = (" .shot-thumb{aspect-ratio:auto}"
-                   " .shot-thumb img{width:100%;height:auto;object-fit:contain}"
+    SHOTS_CSS11 = (" .shot-thumb{aspect-ratio:auto;max-height:70vh;overflow-y:auto;"
+                   "overscroll-behavior:contain;display:block}"
+                   " .shot-thumb img{width:100%;height:auto;object-fit:contain;display:block}"
                    " .card-actions{flex-wrap:nowrap}"
                    " .card-actions button{min-height:38px;padding:.3em .8em;font-size:14px;"
                    "white-space:nowrap}")
+
+    # CLAIM-1052 preview condense: the frame id + date collapse into a
+    # <details class=frame-meta> (closed by default) and the nav/delete
+    # actions sit in one flex row. Appended after SHOTS_CSS11 so every
+    # earlier fence matches verbatim.
+    SHOTS_CSS12 = (" .frame-bar{display:flex;flex-wrap:nowrap;align-items:center;gap:.6em}"
+                   " .frame-bar form{flex:0 0 auto;margin:0}"
+                   " .frame-meta{margin:.4em 0}"
+                   " .frame-meta>summary{min-height:44px;display:flex;align-items:center;"
+                   "gap:.5em;cursor:pointer;list-style:none}"
+                   " .frame-meta h1{font-size:1.1em;margin:.2em 0;white-space:nowrap;"
+                   "overflow:hidden;text-overflow:ellipsis}")
 
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
@@ -1624,7 +1638,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1818,16 +1832,17 @@ class Handler(SimpleHTTPRequestHandler):
         # CLAIM-1023: server-rendered capture date (works with JS disabled).
         stamp = shot_stamp_label(img, os.path.getmtime(p))
         cap = read_shot_caption(img)
-        body = ('<p><a data-spa href="/shots/">&larr; all frames</a></p>'
-                '<h1 tabindex=-1 id=shots-heading>%s</h1>'
-                '<p><button type=button data-copy="%s" title="copies the frame id below">Copy id</button> '
-                '<code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
+        body = ('<p class=frame-bar><a data-spa href="/shots/">&larr; all frames</a> '
+                '<button type=button data-copy="%s" title="copies the frame id below">Copy id</button> '
                 '<form action="/shots/delete" method="post" '
                 'style="display:inline;margin:0">'
                 '<input type=hidden name=img value="%s">'
-                '<button type=button data-del>Delete this frame</button></form><br>'
-                '<span class=shot-date>%s</span></p>'
+                '<button type=button data-del>Delete this frame</button></form></p>'
+                '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
+                '<span class=shot-date>%s</span></summary>'
+                '<h1 tabindex=-1 id=shots-heading>%s</h1>'
                 '<p class=shots-hint>Text saves as you type. Drag a rectangle on the picture; tap ? for help.</p>'
+                '<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p></details>'
                 '<dialog id=shots-help-dlg><h2>Frame help</h2>'
                 '<p>natural %dx%d px, shown up to %d px wide (fits screen; scale %.4f). '
                 'Rectangle coordinates below are natural pixels. '
@@ -2238,7 +2253,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'if(d.kind==="mv"){var dxn=Math.round((q[0]-d.px)/d.sc),dyn=Math.round((q[1]-d.py)/d.sc);'
                  'var wdt=g.x1-g.x0,hgt=g.y1-g.y0;'
                  'g.x0=Math.max(0,Math.min(d.W-wdt,g.x0+dxn));g.y0=Math.max(0,Math.min(d.H-hgt,g.y0+dyn));'
-                 'g.x1=g.x0+wdt;g.y1=g.y0+hgt;}'
+                 'g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'
                  'else{var mx=natD(q[0],d.sc,d.W),my=natD(q[1],d.sc,d.H);'
                  'if(d.dir.indexOf("w")>=0)g.x0=Math.min(mx,g.x1-MIN_NAT);'
                  'if(d.dir.indexOf("e")>=0)g.x1=Math.max(mx,g.x0+MIN_NAT);'
@@ -2354,8 +2369,9 @@ class Handler(SimpleHTTPRequestHandler):
                 '})();</script>'
                 '<h2>Marks (%d)</h2><div class=table-wrap><table><tr><th>mark</th><th>pixels</th>'
                 '<th>edit</th></tr>%s</table></div></section></div>') % (
-                    html.escape(img), html.escape(img, quote=True), html.escape(img),
-                    html.escape(img, quote=True), html.escape(stamp), w, h, dw, s,
+                    html.escape(img, quote=True), html.escape(img, quote=True), html.escape(img),
+                    html.escape(stamp), html.escape(img),
+                    html.escape(img, quote=True), w, h, dw, s,
                     html.escape(img, quote=True), s, w, h, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
