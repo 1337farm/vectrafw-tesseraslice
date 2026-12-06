@@ -1,9 +1,10 @@
 'use strict';
 // CLAIM-1044: no-scroll layouts + reachable resize grips.
-// Gallery: page locked, cards inner-scroll vertical only, columns shrink
-// without forcing horizontal scroll. Editor: frame viewport-fit, side panel
-// bounded, zero page scroll. Grips paint above the x button so corner/edge
-// grabs start a resize instead of arming delete.
+// Gallery: the page scrolls as one column (CLAIM-1059 — the page is unlocked
+// so tall phone portraits are not trapped in a nested grid scroller),
+// columns shrink without forcing horizontal scroll. Editor: frame
+// viewport-fit, side panel bounded, zero page scroll. Grips paint above the
+// x button so corner/edge grabs start a resize instead of arming delete.
 //
 // Drives the REAL served pages: CSS assertions on served bytes, node --check
 // on every served script element, and the served FIT slice evaluated in vm
@@ -96,6 +97,35 @@ function styleText(html) {
   return m ? m[1] : '';
 }
 
+// CLAIM-1059: resolve the FINAL winning declarations for an exact selector
+// from the served CSS, honoring the `overflow` shorthand (a later
+// `overflow:X` resets both overflow-x and overflow-y to X). This is a real
+// cascade check — it catches a later rule re-locking the body that a plain
+// substring/regex test would miss (the CLAIM-1057 fool's gold).
+function resolveDecls(css, exactSel) {
+  var props = {};
+  var re = /([^{}]+)\{([^{}]*)\}/g, m;
+  while ((m = re.exec(css))) {
+    var sels = m[1].split(',');
+    var hit = false;
+    for (var i = 0; i < sels.length; i++) {
+      if (sels[i].trim() === exactSel) { hit = true; break; }
+    }
+    if (!hit) continue;
+    var decls = m[2].split(';');
+    for (var j = 0; j < decls.length; j++) {
+      var d = decls[j];
+      var c = d.indexOf(':');
+      if (c < 0) continue;
+      var k = d.slice(0, c).trim();
+      var v = d.slice(c + 1).trim();
+      props[k] = v;
+      if (k === 'overflow') { props['overflow-x'] = v; props['overflow-y'] = v; }
+    }
+  }
+  return props;
+}
+
 async function main() {
   if (await _probePortSquatter()) {
     console.error('FAIL - port ' + PORT + ' already answers; refusing to test against a stale server.');
@@ -124,14 +154,24 @@ async function main() {
     check('same stylesheet on both pages', gcss === vcss && gcss.length > 1000);
     var css = gcss;
 
-    // ---- gallery: page locked, cards inner-scroll, vertical only ----
+    // ---- gallery: page scrolls as one column (CLAIM-1059) ----
+    // CLAIM-1044 originally locked the page and inner-scrolled the cards;
+    // CLAIM-1057 then said "page scrolls instead" but only lifted the thumb
+    // cap, leaving the body locked — a fool's-gold fix the substring tests
+    // could not catch. The served cascade is now resolved for real (below)
+    // and must leave the page unlocked so tall phone portraits scroll as one
+    // column instead of being trapped in a nested grid scroller.
     check('gallery body class', gal.text.indexOf('<body class="shots-gallery">') >= 0);
-    check('gallery locks page scroll',
-      /body\.shots-gallery\{[^}]*overflow:hidden[^}]*\}/.test(css));
-    check('gallery cards inner-scroll vertically',
-      /#shots-app>\.cards\{[^}]*overflow-y:auto[^}]*\}/.test(css));
+    var gBody = resolveDecls(css, 'body.shots-gallery');
+    check('gallery page is unlocked (height auto, overflow visible)',
+      gBody.height === 'auto' && gBody.overflow === 'visible');
+    var gApp = resolveDecls(css, 'body.shots-gallery #shots-app');
+    check('gallery app does not clip (overflow visible)', gApp.overflow === 'visible');
+    var gCards = resolveDecls(css, '#shots-app>.cards');
+    check('gallery cards do not inner-scroll (page scrolls instead)',
+      gCards['overflow-y'] === 'visible' || gCards.overflow === 'visible');
     check('gallery cards never scroll horizontally',
-      /#shots-app>\.cards\{[^}]*overflow-x:hidden[^}]*\}/.test(css));
+      gCards['overflow-x'] === 'visible' || gCards.overflow === 'visible');
     check('gallery thumbs cannot force column width',
       /body\.shots-gallery \.thumb\{[^}]*min-width:0[^}]*\}/.test(css));
     check('columns use shrink-proof tracks (no h-scroll at 4 cols)',

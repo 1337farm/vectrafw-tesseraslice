@@ -1563,7 +1563,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 15
+    SHOTS_CSS_VER = 17
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1584,6 +1584,64 @@ class Handler(SimpleHTTPRequestHandler):
                    " body.shots-view .frame-meta{margin:.2em 0}"
                    " body.shots-view .frame-bar{margin:.3em 0;gap:.4em}"
                    " #shot-frame{max-width:100%}")
+
+    # CLAIM-1059: the page actually scrolls. CLAIM-1057 said "page scrolls
+    # instead" but only lifted the .shot-thumb cap (SHOTS_CSS14) — the body
+    # stayed locked (SHOTS_CSS6: body.shots-gallery{height:100dvh;
+    # overflow:hidden}) and .cards stayed the inner scroll container
+    # (#shots-app>.cards{overflow-y:auto}), so the page never scrolled and
+    # tall phone portraits were trapped in a nested grid scroller. Unlock the
+    # gallery page here (later cascade wins): body height auto + overflow
+    # visible, and #shots-app / .cards stop clipping/scrolling so the whole
+    # page scrolls as one column. Appended after SHOTS_CSS15 so every earlier
+    # fence still matches verbatim.
+    SHOTS_CSS16 = (" body.shots-gallery{height:auto;overflow:visible}"
+                   " body.shots-gallery #shots-app{overflow:visible}"
+                   " #shots-app>.cards{overflow:visible}")
+
+    # CLAIM-1065 mobile density: on phone widths the buttons are far too
+    # tall (44px pills) so barely one header line fits. Tighten every control
+    # at <=640px / <=480px so more content fits above the fold: buttons drop
+    # to ~34px, the toolbar/gallery bar collapse to one dense row, card and
+    # review controls shrink. The coarse-pointer 44px .mark-x delete target
+    # stays (SHOTS_CSS3). Appended after SHOTS_CSS16 so every earlier fence
+    # still matches verbatim; the later cascade wins. Dependency-free inline
+    # CSS only, system-ui stack, no remote URLs.
+    SHOTS_CSS17 = (" @media(max-width:640px){"
+                   " button,[type=submit],[type=button]{min-height:34px;"
+                   "padding:.28em .7em;font-size:13px}"
+                   " .shots-toolbar{gap:.3em;padding:.35em .5em;margin-bottom:.5em}"
+                   " .shots-toolbar .shots-title{font-size:15px;flex:1 1 auto;min-width:0}"
+                   " .shots-toolbar input[type=search]{flex:0 1 100px;min-width:0;"
+                   "min-height:34px;padding:.25em .5em;font-size:14px}"
+                   " .shots-toolbar a,.shots-toolbar button{flex:0 0 auto}"
+                   " .shots-bar{gap:.25em .5em;padding:.3em .5em;margin:0 0 .35em}"
+                   " .shots-bar form{gap:.3em;flex-wrap:nowrap;min-width:0}"
+                   " .shots-pick{padding:.28em .7em;font-size:13px}"
+                   " .shots-count,.shots-file{font-size:12px}"
+                   " .shots-bar .cols-ctl{margin:0;font-size:12px;gap:.35em}"
+                   " .cols-ctl input[type=range]{width:96px}"
+                   " .card-actions{gap:.4em;margin-top:.35em}"
+                   " .card-actions button{min-height:32px;padding:.24em .7em;"
+                   "font-size:13px}"
+                   " .shot-meta{font-size:12px;padding:.3em 0 .15em}"
+                   " .shot-date,.shot-dims{font-size:11px}"
+                   " body.shots-view .review-side{padding:.5em .7em}"
+                   " .review-side input[type=text],.review-side input[type=number]{"
+                   "min-height:34px;font-size:14px}"
+                   " .review-side button,.review-side input[type=submit]{min-height:34px;"
+                   "padding:.28em .7em;font-size:13px}"
+                   " .mark-edit input[name=text]{min-height:34px}"
+                   " #cmt-text{min-height:64px;font-size:14px}"
+                   " #frame-caption{min-height:44px;font-size:14px}"
+                   " .frame-meta>summary{min-height:36px}"
+                   " body.shots-view form{margin:.15em 0}"
+                   " body.shots-view .frame-bar{margin:.25em 0;gap:.35em}}"
+                   " @media(max-width:480px){"
+                   " .shots-toolbar input[type=search]{flex:0 1 78px}"
+                   " .cols-ctl input[type=range]{width:80px}}"
+                   " @media(pointer:coarse){.mark-x button{width:44px;height:44px;"
+                   "min-height:44px;font-size:20px}}")
 
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
@@ -1670,7 +1728,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")

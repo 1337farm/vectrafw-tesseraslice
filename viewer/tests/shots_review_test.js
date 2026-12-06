@@ -22,6 +22,68 @@ function check(name, cond) {
   else { console.error('FAIL - ' + name); failures++; }
 }
 
+// CLAIM-1059: resolve the FINAL winning declarations for an exact selector
+// from the serve.py SHOTS_CSS bundle, honoring the `overflow` shorthand (a
+// later `overflow:X` resets both overflow-x and overflow-y). This is a real
+// cascade check over the actual CSS the server concatenates — it catches a
+// later rule re-locking the gallery page that a plain substring test misses
+// (the CLAIM-1057 "page scrolls instead" fool's gold).
+function shotsCssBundle(src) {
+  // Only the names actually concatenated in _shots_page are served — parse
+  // that expression so a rule defined but not concatenated (a fool's gold)
+  // is not counted.
+  var concat = /self\.SHOTS_CSS\s*\+\s*self\.SHOTS_CSS2([\s\S]*?), cls/.exec(src);
+  var names = ['SHOTS_CSS', 'SHOTS_CSS2'];
+  if (concat) {
+    var re = /self\.(SHOTS_CSS\d+)/g, m;
+    while ((m = re.exec(concat[1]))) names.push(m[1]);
+  } else {
+    for (var i = 3; i <= 16; i++) names.push('SHOTS_CSS' + i);
+  }
+  var css = '';
+  for (var n = 0; n < names.length; n++) {
+    var re2 = new RegExp(names[n] + '\\s*=\\s*\\(');
+    var m2 = re2.exec(src);
+    if (!m2) continue;
+    var i2 = m2.index + m2[0].length, buf = '';
+    while (i2 < src.length) {
+      var q = src[i2];
+      if (q === '"') {
+        var j = i2 + 1, lit = '';
+        while (j < src.length && src[j] !== '"') {
+          if (src[j] === '\\') { lit += src[j] + src[j + 1]; j += 2; }
+          else { lit += src[j]; j++; }
+        }
+        buf += lit; i2 = j + 1; continue;
+      }
+      if (q === ')') break;
+      i2++;
+    }
+    css += buf;
+  }
+  return css;
+}
+function resolveDecls(css, exactSel) {
+  var props = {};
+  var re = /([^{}]+)\{([^{}]*)\}/g, m;
+  while ((m = re.exec(css))) {
+    var sels = m[1].split(','), hit = false;
+    for (var i = 0; i < sels.length; i++) {
+      if (sels[i].trim() === exactSel) { hit = true; break; }
+    }
+    if (!hit) continue;
+    var decls = m[2].split(';');
+    for (var j = 0; j < decls.length; j++) {
+      var d = decls[j], c = d.indexOf(':');
+      if (c < 0) continue;
+      var k = d.slice(0, c).trim(), v = d.slice(c + 1).trim();
+      props[k] = v;
+      if (k === 'overflow') { props['overflow-x'] = v; props['overflow-y'] = v; }
+    }
+  }
+  return props;
+}
+
 // 1. Shot button is clickable: inside the pointer-events:auto pill.
 check('shot button inside #viewport-height-tabs (hit scope)',
   html.indexOf('id="btn-shot-snapshot"') > html.indexOf('id="viewport-height-tabs"'));
@@ -651,8 +713,18 @@ check('SPA swap falls back to full load on stale head CSS',
   serve.includes('SHOTS_CSS_VER') && serve.includes('shots-css:') &&
   serve.includes('nm!==cm[1])return false'));
 
-// CLAIM-1057 gallery cards show the full inner card, no inner scroll.
-check('cards lift the 70vh thumb cap (page scrolls instead)',
+// CLAIM-1057 (corrected by CLAIM-1059): gallery cards show the full inner
+// card and the PAGE scrolls (not a nested grid scroller). The original
+// substring check only proved the thumb cap was lifted while the body stayed
+// locked — a fool's gold. Resolve the real cascade instead.
+var _scss = shotsCssBundle(serve);
+var _gBody = resolveDecls(_scss, 'body.shots-gallery');
+var _gCards = resolveDecls(_scss, '#shots-app>.cards');
+check('gallery page scrolls (body unlocked: height auto, overflow visible)',
+  _gBody.height === 'auto' && _gBody.overflow === 'visible');
+check('gallery cards do not inner-scroll (page scrolls instead)',
+  _gCards['overflow-y'] === 'visible' || _gCards.overflow === 'visible');
+check('cards lift the 70vh thumb cap (full inner card)',
   serve.includes('SHOTS_CSS14') &&
   serve.includes('self.SHOTS_CSS13 + self.SHOTS_CSS14') &&
   serve.includes('.shot-thumb{max-height:none;overflow:visible}'));
