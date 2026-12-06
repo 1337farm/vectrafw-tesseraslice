@@ -3474,4 +3474,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1051 on 2026-12-05
+**Note**: gallery SHOTS_CSS11: full uncropped thumbs (aspect auto, contain), compact one-row card buttons 38px. all 5 shots suites PASS on final tree (fence updated for 70vh inner scroll). live gallery render 200 verified. push f3b9d7d green (validate ALL GREEN). | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (f3b9d7d)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
