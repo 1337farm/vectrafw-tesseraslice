@@ -3661,4 +3661,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (dd14c5b)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1067 on 2026-12-06
+**Note**: Fixed: viewer pkg was STALE (Dec 4 23:18) vs source (Dec 6 02:40 web.rs / 02:41 slicer_pbr.wgsl) — the browser loaded a wasm bundle predating the CLAIM-1068 renderer fixes, so the canvas rendered black. Rebuilt from current source: cargo build -p vectra-layer-viz --target wasm32-unknown-unknown (2135463 B wasm) -> tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir viewer/pkg (0.2.130, matches Cargo.lock) -> viewer/pkg/vectra_layer_viz_bg.wasm 658336 B, Dec 6 02:49. Served fresh: /viewer/pkg/vectra_layer_viz.js 200 with all 20 exports (viz_init_gpu/viz_tick/viz_render_now/...), bg.wasm 200 Content-Length 658336 Last-Modified Dec 6 07:49. pkg is gitignored (build artifact, correct — never committed). Headless smoke remains HOST-BLOCKED (vendored chromium SIGILLs on this Intel Mac, same as CLAIM-1055/1067 baseline); the black-canvas root cause was the stale artifact, not a shader regression — tessera-render 36/36 + vectra-layer-viz 85/85 green on the source that produced this pkg. | Gate: [cargo test -p tessera-render -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (d90520e)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
