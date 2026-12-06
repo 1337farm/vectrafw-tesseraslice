@@ -3479,4 +3479,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (f3b9d7d)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1052 on 2026-12-05
+**Note**: preview condense (details.frame-meta plus frame-bar, SHOTS_CSS12), rect-body drag re-anchor d.px/d.py, thumb 70vh inner scroll. tuple fix: restored dropped dialog JSON img arg (view 500'd). all 5 shots suites PASS; live gallery plus view 200 with frame-meta, frame-bar, 70vh, re-anchor markers. push f3b9d7d green (validate ALL GREEN). | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (282e93d)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
