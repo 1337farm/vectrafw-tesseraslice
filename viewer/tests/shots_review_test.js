@@ -391,6 +391,9 @@ check('each rectangle carries an inline x delete form (CLAIM-1033)',
 check('x is two-step confirm like every other delete (CLAIM-1033 fix)',
   serve.includes('<button type=button data-del aria-label="delete mark #') &&
   serve.includes('.mark-x button.del-armed'));
+check('x paints above the rect layer so taps reach it (CLAIM-1070)',
+  serve.includes('.review-frame form.mark-x{z-index:9}') &&
+  serve.includes('.review-frame .rect{z-index:8}'));
 check('x posts kind=delete for its own mark id (CLAIM-1033)',
   serve.includes('type=hidden name=id value=') && serve.includes('kind == "delete"'));
 check('x help is inline next to the grip instructions (CLAIM-1033)',

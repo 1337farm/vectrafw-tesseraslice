@@ -1484,10 +1484,12 @@ class Handler(SimpleHTTPRequestHandler):
     # viewport so the grid can never push content below the fold: the frame
     # column inner-scrolls with the fitted frame centered, the side panel
     # inner-scrolls. Grips keep their 18px look but gain a 44px+ hit area via
-    # an invisible ::before pad (fingers hit resize, not the x). The rect (a
-    # z-index:2 stacking context) is lifted above the sibling mark-x form so
-    # corner/edge grips paint -- and hit-test -- above the x button. Mobile
-    # stacks frame over side inside the same locked viewport (grid
+    # an invisible ::before pad. The rect is lifted to z-index:8 (above the
+    # base z-index:2 stacking context) and the sibling mark-x form to z-index:9
+    # (CLAIM-1070: the x sits inside the rect box, so at any lower z the rect
+    # layer -- grips included -- paints and hit-tests over it and the x can
+    # never be tapped; grips stay grabbable via the fat zone outside the x).
+    # Mobile stacks frame over side inside the same locked viewport (grid
     # inner-scrolls, the page itself never does). Dependency-free inline CSS.
     SHOTS_CSS8 = (" body.shots-view{display:flex;flex-direction:column}"
                   " body.shots-view .shots-toolbar{flex:0 0 auto}"
@@ -1497,7 +1499,7 @@ class Handler(SimpleHTTPRequestHandler):
                   " body.shots-view .review-frame .frame{margin:auto}"
                   " body.shots-view .review-side{overflow-y:auto;min-height:0;min-width:0;max-height:100%;background:#161d26;border:1px solid #2a3542;border-radius:10px;padding:.8em 1em}"
                   " .review-frame .rect{z-index:8}"
-                  " .review-frame form.mark-x{z-index:7}"
+                  " .review-frame form.mark-x{z-index:9}"
                   " .handle::before{content:"";position:absolute;top:-14px;right:-14px;bottom:-14px;left:-14px}"
                   " @media(pointer:coarse){.handle::before{top:-16px;right:-16px;bottom:-16px;left:-16px}}"
                   " @media(max-width:720px){body.shots-view .review-grid{display:block;overflow-y:auto}}"
@@ -1563,7 +1565,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 18
+    SHOTS_CSS_VER = 19
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
