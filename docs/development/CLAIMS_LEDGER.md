@@ -3484,4 +3484,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (282e93d)
 **Verified**: true
 
+### CLAIM-1053: View-top never overflows plus SPA drops stale head CSS (20851.jpg waste)
+**Status**: CLAIMED
+**Date**: 2026-12-05
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
