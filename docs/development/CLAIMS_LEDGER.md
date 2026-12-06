@@ -3793,4 +3793,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1081 on 2026-12-06
+**Note**: VERIFIED 2026-12-06: all 5 shots suites PASS exit 0 zero FAIL (rerun after drag_ctl pin fix 30aca05). Live :8081 serves shots-css:30 with frame-bottom-del. Pair right-aligned (delete right-2px, pencil 2px left, top+2), 12px/18px, label inside top-left. Commits 50d144e stake + 2701abc work + 30aca05 drag pins. | Gate: [node viewer/tests/shots_review_test.js && node viewer/tests/shots_actions_test.js && node viewer/tests/shots_live_flow_test.js && node viewer/tests/shots_drag_ctl_test.js && node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044))
+**Verified-against**: origin/main (30aca05)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
