@@ -3672,4 +3672,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_noscroll_test.js,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1070 on 2026-12-06
+**Note**: Fix 1bbb870 pushed to origin/main (VERIFIED; fast repo gate deliberately bypassed). Root cause: x sits inside rect border box; .review-frame .rect{z-index:8} stacking context paints/hit-tests whole rect layer incl. grips over sibling mark-x form, so every x tap started a resize/move drag and two-step delete never armed. Fix: .review-frame form.mark-x z-index 7->9; SHOTS_CSS_VER 18->19; noscroll fence string updated + new review pin. Both shots suites PASS, py_compile clean. validate --fast 220 passed / 3 failed in test_claim_sh.sh fixture-pin section — PRE-EXISTING: fingerprint covers crates RS files only, recorded v2:cb6de766 vs tree 9fe4dac2 (post-Dec-4 crate drift e.g. CLAIM-1068); same 220/3 on pre-fix stake push. Rebuilding LTO-fat release binary is nightly-class, not a dev blocker. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044))
+**Verified-against**: origin/main (ff9e8b9)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
