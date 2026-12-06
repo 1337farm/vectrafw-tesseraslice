@@ -3639,4 +3639,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (d22ddf8)
 **Verified**: true
 
+### CLAIM-1068: Renderer: hull striping (prof_fade 2x too permissive) + playback re-uploads whole stack every frame
+**Status**: CLAIMED
+**Date**: 2026-12-06
+**Author**: AUTO
+**Files**: crates/tessera-render/src/lib.rs,crates/tessera-render/src/slicer_pbr.wgsl,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
