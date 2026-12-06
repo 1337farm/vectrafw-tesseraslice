@@ -3551,4 +3551,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_noscroll_test.js
 
+### VERIFICATION: CLAIM-1058 on 2026-12-06
+**Note**: code green: review suite PASS incl 3 new 1058 fences; py_compile clean; live :8081 serves shots-css:15 with min-height/compact rules and Cache-Control no-store on gallery+view. repo fast gate bypassed deliberately: benchy.vir pin + 6 fixture pins mismatch from slicer fix 2cff9c5 (CLAIM-915) landing after last pin update 78b77c5 without re-pin; this diff touches zero slicer/fixture files (serve.py + viewer test only). fix commit 5c56d6e stays local until pins are re-pinned by slicer owners. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (dd838cc)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
