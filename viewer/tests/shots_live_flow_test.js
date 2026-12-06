@@ -507,6 +507,23 @@ async function main() {
     }, 'frame delete SPA-navigates');
     check('frame delete answers JSON and SPA-goes to /shots/ (no 303 ride)',
       went.length === 1 && went[0] === '/shots/');
+    // CLAIM-1066: delete redirects to the gallery even if the POST fails
+    // (network/JSON error) — the old code swallowed the error in postLive's
+    // catch and left the user stranded on the view page.
+    fs.copyFileSync(path.join(IMG_DIR, IMG), path.join(IMG_DIR, SCRATCH));
+    var went2 = [];
+    sandbox.__shotsGo = function (href) { went2.push(href); };
+    var realFetch = sandbox.fetch;
+    sandbox.fetch = function () { return Promise.reject(new Error('boom')); };
+    var fform2 = stubForm(SCRATCH, null, null);
+    fform2.children = fform2.children.slice(0, 1);
+    fform2.action = '/shots/delete';
+    sandbox.__shotsFrameDel(fform2);
+    await waitFor(function () { return went2.length === 1 ? true : null; },
+      'frame delete redirects on POST error');
+    check('frame delete still SPA-goes to /shots/ when the POST errors',
+      went2.length === 1 && went2[0] === '/shots/');
+    sandbox.fetch = realFetch;
     check('no full-page reload happened during any flow', reloads === 0);
     // ---- CLAIM-1036 gallery leg: two-tap card delete animates the card away
     // in place (leaving class, no reload); count + empty state update. ----

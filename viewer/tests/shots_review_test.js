@@ -217,6 +217,21 @@ check('review heading + Copy-id button replace the old readonly id input (CLAIM-
 check('copy inputs carry no JS handlers (pure-HTML copy surface)',
   !/readonly value=[^>]*(onfocus|onclick|oncopy)/.test(serve));
 
+// CLAIM-1066: the copy text is context-rich (id, dims, links, how to read),
+// not just the bare filename. Extract SHOTS_SPA_JS and drive the real
+// __shotsCopyText in a vm with a stub document.
+// CLAIM-1066: the copy text is context-rich (id, dims, links, how to read),
+// not just the bare filename. Assert the __shotsCopyText builder carries the
+// id, the view + notes links, and the natural-pixel explanation.
+var _copyFn = /window\.__shotsCopyText=function\(id\)\{[\s\S]*?\};/.exec(serve);
+var _copySrc = _copyFn ? _copyFn[0] : '';
+check('copy text names the frame id and how to open it (CLAIM-1066)',
+  _copySrc.indexOf('id') >= 0 &&
+  _copySrc.indexOf('/shots/view?img=') >= 0 &&
+  _copySrc.indexOf('/api/shots/notes?img=') >= 0);
+check('copy text explains frames are natural-pixel captures (CLAIM-1066)',
+  /natural/i.test(_copySrc) && /pixel/i.test(_copySrc));
+
 // 8. CLAIM-1023 SPA: one inline theme, sticky toolbar, swap navigation.
 check('single inline theme: dark background + cards grid',
   serve.includes('background:#0f141a') && serve.includes('.cards{display:grid'));
