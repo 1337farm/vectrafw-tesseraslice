@@ -3584,4 +3584,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1062 on 2026-12-06
+**Note**: DECLINED, no source change. Phone telemetry querySelector throws (.rect[data-id=1], form[data-edit=2]) all date to 2025-... 2026-12-05 ~22:18 UTC, before the CLAIM-1049 quoting fix landed. Current tools/serve.py: every data-id/data-edit selector builder emits quoted values (verified by grep); review suite PASS includes the 1049 quoting fences. Stale-inline-script on the phone, not a live bug. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (ca8e064)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
