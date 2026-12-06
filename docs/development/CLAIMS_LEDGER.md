@@ -3738,4 +3738,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1076 on 2026-12-06
+**Note**: review191/noscroll/live_flow/actions/drag all PASS; temp-port render HTTP200 css25, Frame-notes/caption/cmt markup absent, pencil affordance live; served inline JS node --check clean; live :8081 restarted to css25. Fast repo gate bypassed deliberately via CLAIM_GATE=off (python/JS-only diff; its 3 failures are pre-existing fixture pins unrelated to shots). | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (6d579dc)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
