@@ -143,21 +143,43 @@ fn build_panels(
         };
         let tint = slot_tint(app, slot);
         let prefix_key = (app.model_gen, app.layer_idx);
+        let mut prefix_rebuilt = false;
         if app.prefix_keys[slot] != Some(prefix_key) {
             app.prefixes[slot] = viz::prefix_instances(m, app.layer_idx);
             app.prefix_keys[slot] = Some(prefix_key);
+            prefix_rebuilt = true;
         }
+        // CLAIM-1068: the instance buffer is a [prefix | suffix] pair. The
+        // prefix (plate + every prior layer) is camera-invariant, so a
+        // playback frame must rewrite ONLY the suffix region — the old
+        // `content_key` included `t_frac`, which re-uploaded prefix+suffix
+        // every frame (~1.16 MB/frame, ~70 MB/s at 60 fps on benchy depth).
         let content_key = (app.model_gen, app.layer_idx, app.t_frac.to_bits());
         if app.content_keys[slot] != Some(content_key) || app.panels[slot].is_none() {
             let suffix = viz::suffix_instances(m, app.layer_idx, app.t_frac);
-            let p = viz::assemble_panel(
-                &app.prefixes[slot],
-                &suffix,
-                vp,
-                tint,
-                app.bg_f,
-                &app.gpu.camera,
-            );
+            // CLAIM-1068: reuse the cached panel's prefix (no memcpy of the
+            // whole stack) — only the suffix head is replaced. A fresh
+            // assemble is needed only when the prefix changed or no panel
+            // exists yet.
+            let prefix_len = app.prefixes[slot].len();
+            let mut p = match app.panels[slot].take() {
+                Some(mut p) if !prefix_rebuilt && p.instances.len() == prefix_len + suffix.len() => {
+                    viz::advance_playback(&mut p, prefix_len, &suffix);
+                    p
+                }
+                _ => viz::assemble_panel(
+                    &app.prefixes[slot],
+                    &suffix,
+                    vp,
+                    tint,
+                    app.bg_f,
+                    &app.gpu.camera,
+                ),
+            };
+            // Playback frames reuse the cached prefix, so the camera/bg must
+            // still be refreshed (assemble_panel does it on a full rebuild).
+            viz::refresh_camera(&mut p, vp, &app.gpu.camera);
+            p.bg = viz::panel_bg(tint, app.bg_f);
             // Capacity-tracked instance upload: rewrite in place when the
             // buffer fits, reallocate (doubling, 64-instance floor) only on
             // growth. The plate guarantees non-empty, so size-0 buffers
@@ -181,11 +203,22 @@ fn build_panels(
                 );
                 app.inst_bufs[slot] = Some(buf);
                 app.inst_caps[slot] = cap;
-            } else {
+            } else if prefix_rebuilt {
+                // Prefix changed (new layer / new model): the whole buffer
+                // is rewritten from the start.
                 app.gpu.queue.write_buffer(
                     app.inst_bufs[slot].as_ref().expect("inst buf"),
                     0,
                     bytemuck::cast_slice(&p.instances),
+                );
+            } else {
+                // Playback/scrub frame: only the suffix region changes, so
+                // write it at its byte offset and leave the prefix resident.
+                let stride = std::mem::size_of::<tessera_render::ToolpathSegmentInstance>();
+                app.gpu.queue.write_buffer(
+                    app.inst_bufs[slot].as_ref().expect("inst buf"),
+                    (app.prefixes[slot].len() * stride) as u64,
+                    bytemuck::cast_slice(&p.instances[app.prefixes[slot].len()..]),
                 );
             }
             app.panels[slot] = Some(p);

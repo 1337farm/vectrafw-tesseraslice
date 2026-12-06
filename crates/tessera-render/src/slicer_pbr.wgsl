@@ -135,14 +135,22 @@ fn fs_main(in: VertexOutput, @builtin(position) frag_pos: vec4<f32>) -> @locatio
 
     // 1. Layer-line normal emphasis, faded when the bead is subpixel
     // (banding fix: bead_profile swings -1..1 across one 0.228 mm layer,
-    // so when a layer projects to <=~2 px, per-pixel profile phase jumps
-    // alias into normal sparkle = the hull striping in the user snapshot.
-    // Same Nyquist fade precedent as the CLAIM-1006 drag-octave guard:
-    // fwidth(profile) is cycles/px scaled (span 2.0 per layer); fade holds
-    // 1.0 while the bead spans 2+ px and falls as 0.5/r past that, so
-    // close-ups keep their layer lines and distant beads go smooth.
+    // so when a layer projects to only a few pixels, per-pixel profile
+    // phase jumps alias into normal sparkle = the hull striping in the
+    // user snapshot. Same Nyquist fade precedent as the CLAIM-1006
+    // drag-octave guard: fwidth(profile) is cycles/px (span 2.0 per
+    // layer). The exact law is derived at the fade below (CLAIM-1068).
     let prof_w = fwidth(in.bead_profile);
-    let prof_fade = clamp(0.5 / max(prof_w * 0.5, 1e-4), 0.0, 1.0);
+    // Fade law (CLAIM-1068): prof_w is in profile-cycles/px and the profile
+    // spans 2.0 per layer, so prof_w = 2.0 / layer_px. The old law
+    // 0.5/(prof_w*0.5) reduced to layer_px/2 — full emphasis down to a
+    // 2 px layer and still 0.5 at 1 px, which is the hull striping in the
+    // user snapshot: a phone-zoom hull puts a layer at ~0.25-0.5 px, and a
+    // 0.65*0.25 normal kick still aliases into lengthwise streaks. Square
+    // the ratio so the tail falls off fast: fade = min(1, 0.25/prof_w^2).
+    // At layer_px = 2 (prof_w 1.0) -> 0.25, at 1 px -> 0.0625, at 0.5 px ->
+    // 0.0156, while a 4+ px layer stays fully emphasized.
+    let prof_fade = clamp(0.25 / max(prof_w * prof_w, 1e-4), 0.0, 1.0);
     var N = normalize(in.world_normal + vec3<f32>(0.0, 0.0, in.bead_profile * 0.65 * prof_fade));
 
     // 1b. Plastic drag striations: the nozzle drags micro-grooves along the

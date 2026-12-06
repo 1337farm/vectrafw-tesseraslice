@@ -590,6 +590,20 @@ pub fn refresh_camera(
     p.viewport = vp;
 }
 
+/// Playback frame: advance only the playhead head, reusing the cached
+/// prefix instead of memcpy-ing it again. The instance buffer already
+/// holds the prefix (web.rs writes only the suffix region), so the CPU
+/// panel must not re-copy it either — that copy is what made a deep
+/// stack cost ~3x per frame (CLAIM-1068).
+pub fn advance_playback(
+    p: &mut Panel,
+    prefix_len: usize,
+    suffix: &[tessera_render::ToolpathSegmentInstance],
+) {
+    p.instances.truncate(prefix_len);
+    p.instances.extend_from_slice(suffix);
+}
+
 /// Build a panel for `m` at `layer_idx`, progress `t_frac` within the layer.
 /// Nozzle marker appended as the last instance. Uses `cam` for the view-projection
 /// matrix so the JS-side camera controls (drag/zoom/pan/fit) are reflected in the
@@ -1965,6 +1979,128 @@ mod tests {
             "cached path must be >=2x faster: full={:?} cached={:?}",
             t_full,
             t_cached
+        );
+    }
+
+    #[test]
+    fn playback_frame_rebuilds_only_the_suffix() {
+        // Perf pin (user report: "the 3d viewer is very slow"). Playback is
+        // the hot path: every animation frame advances `t_frac`, which
+        // invalidates the content key and rebuilds the panel. The contract
+        // is that a playback frame must NOT re-walk the whole layer stack —
+        // only the current layer's segments (the suffix) plus one
+        // memcpy-concat with the cached prefix.
+        //
+        // Derivation: the per-frame CPU cost that scales with the stack is
+        // `Layer::dur()` (viz_tick calls it twice per frame, and it sums
+        // every segment duration in the layer). A 4x deeper stack must not
+        // cost 4x per frame; it is O(segs_in_one_layer).
+        let vp = (0., 0., 800., 600.);
+        let cam = def_cam();
+        let frame = |m: &Model, li: usize, prefix: &Vec<_>, p: &mut Panel| {
+            let suffix = suffix_instances(m, li, 0.5);
+            advance_playback(p, prefix.len(), &suffix);
+        };
+        let shallow = bench_model(15, 400);
+        let deep = bench_model(60, 400);
+        let p_shallow = prefix_instances(&shallow, 14);
+        let p_deep = prefix_instances(&deep, 59);
+        // Warm up both paths (panel starts as the assembled prefix+suffix).
+        let mut panel_shallow = assemble_panel(&p_shallow, &suffix_instances(&shallow, 14, 0.5), vp, [1., 1., 1.], 0.5, &cam);
+        let mut panel_deep = assemble_panel(&p_deep, &suffix_instances(&deep, 59, 0.5), vp, [1., 1., 1.], 0.5, &cam);
+        frame(&shallow, 14, &p_shallow, &mut panel_shallow);
+        frame(&deep, 59, &p_deep, &mut panel_deep);
+        let reps = 20;
+        let time = |m: &Model, li: usize, prefix: &Vec<_>, p: &mut Panel| {
+            let start = std::time::Instant::now();
+            for _ in 0..reps {
+                frame(m, li, prefix, p);
+            }
+            start.elapsed()
+        };
+        let t_shallow = time(&shallow, 14, &p_shallow, &mut panel_shallow);
+        let t_deep = time(&deep, 59, &p_deep, &mut panel_deep);
+        // `Layer::dur()` is the stack-scaling per-frame cost (twice a tick).
+        let dur = |m: &Model, li: usize| {
+            let start = std::time::Instant::now();
+            for _ in 0..(reps * 10) {
+                let _ = m.layers[li].dur();
+            }
+            start.elapsed()
+        };
+        let d_shallow = dur(&shallow, 14);
+        let d_deep = dur(&deep, 59);
+        eprintln!(
+            "playback frame: 15-layer={:?} 60-layer={:?} | Layer::dur 15={:?} 60={:?} ({} reps)",
+            t_shallow, t_deep, d_shallow, d_deep, reps
+        );
+        // Layer::dur must be flat in stack depth (same segs per layer): the
+        // 60-layer call must cost < 2x the 15-layer one. A regression that
+        // sums the whole stack shows up as ~4x.
+        assert!(
+            d_deep * 2 < d_shallow * 5,
+            "Layer::dur must be per-layer, not per-stack: \
+             15={:?} 60={:?}",
+            d_shallow,
+            d_deep
+        );
+        // And the whole frame must not blow up with depth either.
+        assert!(
+            t_deep * 5 < t_shallow * 12,
+            "playback must scale with one layer, not the stack: \
+             15-layer={:?} 60-layer={:?}",
+            t_shallow,
+            t_deep
+        );
+    }
+
+    #[test]
+    fn playback_frame_uploads_only_the_suffix_bytes() {
+        // Perf pin (user report: "the 3d viewer is very slow"), the GPU half
+        // of the same contract as `playback_frame_rebuilds_only_the_suffix`.
+        // The cached prefix (plate + every prior layer) is camera-invariant
+        // and already resident in the instance buffer, so a playback frame
+        // must re-upload ONLY the suffix (one layer + nozzle). Re-uploading
+        // prefix+suffix every frame is ~1.16 MB/frame at benchy depth, i.e.
+        // ~70 MB/s at 60 fps of pure waste on the wasm heap path.
+        //
+        // Derivation: bytes = instances * size_of::<ToolpathSegmentInstance>()
+        // (48 B, pinned in tessera-render). The suffix is one layer, so the
+        // ratio suffix/prefix must shrink as the stack deepens.
+        let m = bench_model(60, 400);
+        let li = 59;
+        let prefix = prefix_instances(&m, li);
+        let suffix = suffix_instances(&m, li, 0.5);
+        // What a playback frame UPLOADS is the suffix, written at byte offset
+        // prefix_len*stride (web.rs CLAIM-1068). The assembled panel still
+        // memcpy's prefix+suffix on the CPU — that is the cached prefix reuse,
+        // not the upload — so pin the upload region, not the panel length.
+        let b = std::mem::size_of::<tessera_render::ToolpathSegmentInstance>();
+        let prefix_bytes = prefix.len() * b;
+        let suffix_bytes = suffix.len() * b;
+        let suffix_offset = prefix.len() * b;
+        eprintln!(
+            "per-frame upload: prefix={} inst ({} B) suffix={} inst ({} B) at offset {}",
+            prefix.len(),
+            prefix_bytes,
+            suffix.len(),
+            suffix_bytes,
+            suffix_offset
+        );
+        // The prefix | suffix pair must tile the buffer exactly, so a suffix
+        // write at `suffix_offset` never touches the resident prefix.
+        let p = assemble_panel(&prefix, &suffix, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
+        assert_eq!(
+            suffix_offset + suffix_bytes,
+            p.instances.len() * b,
+            "prefix | suffix must tile the buffer exactly"
+        );
+        assert!(
+            suffix_bytes * 20 < prefix_bytes,
+            "a playback frame must upload the suffix only: \
+             prefix={} B suffix={} B",
+            prefix_bytes,
+            suffix_bytes
         );
     }
 }

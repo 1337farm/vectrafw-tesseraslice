@@ -542,8 +542,8 @@ mod tests {
             "screen-space bead rate measured"
         );
         assert!(
-            SHADER_WGSL.contains("clamp(0.5 / max(prof_w * 0.5, 1e-4), 0.0, 1.0)"),
-            "layer emphasis fades at subpixel beads"
+            SHADER_WGSL.contains("clamp(0.25 / max(prof_w * prof_w, 1e-4), 0.0, 1.0)"),
+            "layer emphasis fades at subpixel beads (CLAIM-1068 squared law)"
         );
         assert!(
             SHADER_WGSL.contains("in.bead_profile * 0.65 * prof_fade"),
@@ -827,5 +827,34 @@ mod tests {
         // WGSL twins must parse (a typo in the new fn breaks the pipeline).
         naga::front::wgsl::parse_str(SHADER_WGSL).expect("dithered direct parses");
         naga::front::wgsl::parse_str(TONEMAP_WGSL).expect("dithered resolve parses");
+    }
+
+    /// Host twin of `slicer_pbr.wgsl::prof_fade` — the Nyquist fade that
+    /// scales the layer-line normal kick. Kept in lockstep with the WGSL so
+    /// the fade curve is pinned by a number instead of by eye on a phone.
+    fn prof_fade(prof_w: f32) -> f32 {
+        (0.25f32 / (prof_w * prof_w).max(1e-4)).clamp(0.0, 1.0)
+    }
+
+    #[test]
+    fn layer_emphasis_holds_then_fades_past_nyquist() {
+        // `bead_profile` spans 2.0 per layer (-1 bottom .. +1 top), so a
+        // layer that projects to `H` px gives prof_w = 2.0 / H.
+        // Contract (CLAIM-1068): full emphasis only while the layer spans
+        // ~4+ px, then a fast falloff so a phone-zoom hull (0.25-0.5 px per
+        // layer) goes smooth instead of aliasing into lengthwise streaks.
+        // Derivation: prof_fade = 0.25 / prof_w^2 = 0.25 * H^2 / 4 = H^2/16,
+        // clamped to 1.0 — so H >= 4 px is fully emphasized, H = 2 px -> 0.25,
+        // H = 1 px -> 0.0625, H = 0.5 px -> 0.0156.
+        let at = |layer_px: f32| prof_fade(2.0 / layer_px);
+        assert_eq!(at(8.0), 1.0, "8 px layer: full emphasis");
+        assert_eq!(at(4.0), 1.0, "4 px layer: the hold threshold");
+        assert_eq!(at(2.0), 0.25, "2 px layer: quarter emphasis");
+        assert_eq!(at(1.0), 0.0625, "1 px layer: nearly smooth");
+        assert!(
+            at(0.5) <= 0.02,
+            "subpixel layer must be fully smooth, got {}",
+            at(0.5)
+        );
     }
 }
