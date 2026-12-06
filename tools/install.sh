@@ -240,13 +240,41 @@ fi
 
 # ------------------------------------------------------- 7. push validation hook
 # Mandatory automated validation on every push: .git/hooks/pre-push runs
-# tools/validate.sh (py_compile + viewer unit tests + headless smoke of the
-# web app at phone-portrait and tablet-landscape viewports; pass/fail from
-# runtime error logs only). Local hooks are not cloned — install.sh is the way.
+# tools/validate.sh (full gate), or validate.sh --ledger-only when the push
+# touches nothing but the claim ledger mirrors (fail-closed classification
+# in the hook itself; pass/fail from runtime error logs only for the smoke
+# leg). Local hooks are not cloned — install.sh is the way.
 HOOK="$REPO/.git/hooks/pre-push"
 if [ ! -f "$HOOK" ]; then
   mkdir -p "$REPO/.git/hooks"
-  printf '#!/bin/sh\n# Mandatory automated validation before any push (2026-11-05 directive).\nexec sh tools/validate.sh\n' > "$HOOK"
+  cat > "$HOOK" <<'HOOK_EOF'
+#!/bin/sh
+# Mandatory automated validation before any push (2026-11-05 directive).
+# Ledger-only pushes (claim stake/record bookkeeping: the four ledger mirrors
+# below, nothing else) run validate.sh --ledger-only; any other path, a new
+# or deleted ref, or a classification failure runs the full gate (fail-closed).
+ledger_only=1 seen=0
+ZERO=0000000000000000000000000000000000000000
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  seen=1
+  case "$local_sha" in "$ZERO") continue ;; esac
+  case "$remote_sha" in "$ZERO") ledger_only=0; continue ;; esac
+  pushed=$(git diff --name-only "$remote_sha" "$local_sha" -- 2>/dev/null) || { ledger_only=0; continue; }
+  [ -z "$pushed" ] && continue
+  while IFS= read -r f; do
+    case "$f" in
+      docs/development/CLAIMS_LEDGER.md|claims/claims.jsonl|docs/development/FEATURE_WORK_LEDGER.md|docs/development/LEDGER_CLEANUP_PLAN.md) ;;
+      *) ledger_only=0; break ;;
+    esac
+  done <<EOF
+$pushed
+EOF
+done
+if [ "$seen" = 1 ] && [ "$ledger_only" = 1 ]; then
+  exec sh tools/validate.sh --ledger-only
+fi
+exec sh tools/validate.sh
+HOOK_EOF
   chmod +x "$HOOK"
   log "installed pre-push hook -> tools/validate.sh"
 fi

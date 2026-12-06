@@ -22,13 +22,16 @@ cd "$ROOT"
 
 usage() {
   cat <<'EOF'
-usage: sh tools/validate.sh [--fast|--full|--help]
+usage: sh tools/validate.sh [--fast|--full|--ledger-only|--help]
 
   --full   (default) every step: py_compile, claim tooling self-tests, viewer
            unit tests, hil refs test, print_guardian audit, differential
            oracle, headless smoke.
   --fast   py_compile, claim tooling self-tests, viewer unit tests. No browser,
            no rustc audit builds, no smoke; a missing tool is a SKIP line.
+  --ledger-only   py_compile + fixture md5 doc pins + claim tooling self-tests.
+                  For pushes touching only the claim ledger mirrors (see the
+                  ledger-only note below); .git/hooks/pre-push selects it.
   --help   this message.
 EOF
 }
@@ -37,6 +40,7 @@ MODE=full
 case "${1:-}" in
   ""|--full) MODE=full ;;
   --fast) MODE=fast ;;
+  --ledger-only) MODE=ledger ;;
   --help|-h) usage; exit 0 ;;
   *)
     echo "validate.sh: unknown option: $1" >&2
@@ -239,6 +243,18 @@ step_viewer_tests() {
 
 step_py_compile
 step_fixture_md5_docs
+
+# Ledger-only fast path (CLAIM cycle-time): a push that touches nothing but
+# the claim ledger mirrors cannot change served code, the serve.py catalog,
+# or fixture bytes, so the catalog pins, viewer tests, fixture pins, audits
+# and smoke cannot fail from it. The md5 doc pins stay (ledger sync rows
+# could quote a digest) and the claim self-tests stay (claim.sh produced the
+# push). .git/hooks/pre-push selects this mode and fails closed to --full.
+if [ "$MODE" = ledger ]; then
+  step_claim_tests
+  echo "[validate] LEDGER-ONLY GATE GREEN — ledger mirrors only; docs $DOC_SUMMARY; claim tooling self-tests passed"
+  exit 0
+fi
 step_fixture_catalog
 
 step_claim_tests
