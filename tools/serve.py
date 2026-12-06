@@ -941,7 +941,7 @@ def shot_ext_for(data):
 
 # CLAIM-1080: the rect delete affordance is a crisp inline-SVG trashcan
 # (currentColor stroke, no emoji blob at 8px, zero remote assets).
-SHOTS_TRASH_SVG = ('<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">'
+SHOTS_TRASH_SVG = ('<svg viewBox="0 0 16 16" width="9" height="9" aria-hidden="true">'
                    '<path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.8 9.2a1 1 0 0 0 1 .8h4.4'
                    'a1 1 0 0 0 1-.8L12 4M6.8 6.8v3.6M9.2 6.8v3.6" fill="none"'
                    ' stroke="currentColor" stroke-width="1.5" stroke-linecap="round"'
@@ -1572,7 +1572,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 29
+    SHOTS_CSS_VER = 30
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1903,6 +1903,24 @@ class Handler(SimpleHTTPRequestHandler):
                    " body.shots-view .mark-x button svg{display:block;width:11px;height:11px}"
                    " @media(pointer:coarse){body.shots-view .mark-x button svg{width:14px;height:14px}}")
 
+    # CLAIM-1081: the rect overlay buttons shrink again (15px -> 12px desktop,
+    # 22px -> 18px coarse) and sit as one right-aligned pair: delete at
+    # right-2px, pencil 2px left of it, both at top+2px; the number chip moves
+    # inside the rect's top-left corner. The Sure? pill keeps auto width.
+    # The frame-delete form leaves the side-actions row for the page bottom
+    # (.frame-bottom-del), next to the editor. Appended after SHOTS_CSS28 so
+    # every earlier fence matches verbatim.
+    SHOTS_CSS29 = (" body.shots-view .mark-x button{width:12px;height:12px;min-height:0}"
+                   " @media(pointer:coarse){body.shots-view .mark-x button{width:18px;height:18px;min-height:18px}}"
+                   " body.shots-view .mark-x button svg{width:9px;height:9px}"
+                   " @media(pointer:coarse){body.shots-view .mark-x button svg{width:11px;height:11px}}"
+                   " body.shots-view .mark-edit-open{width:12px;height:12px;min-height:0;font-size:6px}"
+                   " @media(pointer:coarse){body.shots-view .mark-edit-open{width:18px;height:18px;min-height:18px;font-size:8px}}"
+                   " body.shots-view .mark-x button.del-armed{height:12px}"
+                   " @media(pointer:coarse){body.shots-view .mark-x button.del-armed{height:18px;min-height:18px}}"
+                   " body.shots-view .frame-bottom-del{margin:.6em 0 0}"
+                   " body.shots-view .frame-bottom-del .frame-del{margin:0}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -1998,7 +2016,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2184,18 +2202,18 @@ class Handler(SimpleHTTPRequestHandler):
                           '<input type=hidden name=kind value=delete>'
                           '<input type=hidden name=id value="%d">'
                           '<button type=button data-del aria-label="delete mark #%d">' + SHOTS_TRASH_SVG + '</button></form>') % (
-                             max(0, x0 + rw - 20), y0 + 2, html.escape(img, quote=True),
+                             max(0, x0 + rw - 14), y0 + 2, html.escape(img, quote=True),
                              n.get("id", 0), n.get("id", 0)))
                 edit = ('<button type=button class=mark-edit-open data-edit-open="%d"'
                         ' style="left:%.1fpx;top:%.1fpx"'
                         ' aria-label="edit mark #%d">&#9998;</button>' % (
-                            n.get("id", 0), max(0, x0 + rw - 40), y0 + 2,
+                            n.get("id", 0), max(0, x0 + rw - 28), y0 + 2,
                             n.get("id", 0)))
                 overlay.append('<div class=rect data-id="%d" style="left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx">%s</div>'
                                '<div class=lbl data-lbl="%d"'
                                ' style="left:%.1fpx;top:%.1fpx">#%d</div>%s%s' % (
                                    n.get("id", 0), x0, y0, rw, rh, grips, n.get("id", 0),
-                                   x0, max(0, y0 - 20), n.get("id", 0), xmark, edit))
+                                   x0 + 2, y0 + 2, n.get("id", 0), xmark, edit))
                 rows.append("<tr><td>#%d rect</td><td>(%d,%d)-(%d,%d) px</td>"
                             "<td>%s%s</div></td></tr>" % (
                                 n.get("id", 0), n["x0"], n["y0"], n["x1"], n["y1"],
@@ -2221,10 +2239,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '</section><section class=review-side>'
                 '<p class=side-actions><span class=frame-name>%s</span> '
-                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> '
-                '<form class=frame-del action="/shots/delete" method="post">'
-                '<input type=hidden name=img value="%s">'
-                '<button type=button data-del>Delete this frame</button></form></p>'
+                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button></p>'
                 '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
                 '<span class=shot-date>%s</span></summary>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
@@ -2305,18 +2320,18 @@ class Handler(SimpleHTTPRequestHandler):
 'for(var k=0;k<hs.length;k++){var g=el("span","handle");'
 'g.setAttribute("data-h",hs[k]);g.setAttribute("data-id",d.id);rc.appendChild(g);}'
 'var lb=el("div","lbl","#"+d.id);lb.setAttribute("data-lbl",d.id);'
-'lb.style.left=x0+"px";lb.style.top=Math.max(0,y0-20)+"px";'
+'lb.style.left=(x0+2)+"px";lb.style.top=(y0+2)+"px";'
 'var xf=document.createElement("form");xf.className="mark-x";'
 'xf.action="/shots/annotate";xf.method="post";'
-'xf.style.left=Math.max(0,x0+rw-20)+"px";xf.style.top=(y0+2)+"px";'
+'xf.style.left=Math.max(0,x0+rw-14)+"px";xf.style.top=(y0+2)+"px";'
 'hidden(xf,"img",img);hidden(xf,"kind","delete");hidden(xf,"id",d.id);'
 'var xb=document.createElement("button");xb.type="button";'
 'xb.setAttribute("data-del","");xb.setAttribute("aria-label","delete mark #"+d.id);'
-'xb.innerHTML="<svg viewBox=\'0 0 16 16\' width=\'11\' height=\'11\' aria-hidden=\'true\'><path d=\'M2.5 4h11M6.5 4V2.5h3V4M4 4l.8 9.2a1 1 0 0 0 1 .8h4.4a1 1 0 0 0 1-.8L12 4M6.8 6.8v3.6M9.2 6.8v3.6\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\'/></svg>";xf.appendChild(xb);'
+'xb.innerHTML="<svg viewBox=\'0 0 16 16\' width=\'9\' height=\'9\' aria-hidden=\'true\'><path d=\'M2.5 4h11M6.5 4V2.5h3V4M4 4l.8 9.2a1 1 0 0 0 1 .8h4.4a1 1 0 0 0 1-.8L12 4M6.8 6.8v3.6M9.2 6.8v3.6\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\'/></svg>";xf.appendChild(xb);'
 'var eb=document.createElement("button");eb.type="button";'
 'eb.className="mark-edit-open";eb.setAttribute("data-edit-open",d.id);'
 'eb.setAttribute("aria-label","edit mark #"+d.id);'
-'eb.style.left=Math.max(0,x0+rw-40)+"px";eb.style.top=(y0+2)+"px";'
+'eb.style.left=Math.max(0,x0+rw-28)+"px";eb.style.top=(y0+2)+"px";'
 'eb.textContent="\\u270e";'
 'fr.appendChild(rc);fr.appendChild(lb);fr.appendChild(xf);fr.appendChild(eb);return rc;};'
 'window.__shotsAddRow=function(img,d){'
@@ -2387,13 +2402,13 @@ class Handler(SimpleHTTPRequestHandler):
 'ex.style.height=Math.max(1,(gy1-gy)*sc)+"px";}'
 'else{__shotsOverlay(img,{id:id,kind:"rect",x0:gx,y0:gy,x1:gx1,y1:gy1});}'
 'var lb=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');'
-'if(lb){lb.style.left=(gx*sc)+"px";lb.style.top=(Math.max(0,gy*sc-20))+"px";}'
+'if(lb){lb.style.left=(gx*sc+2)+"px";lb.style.top=(gy*sc+2)+"px";}'
 'var xfs=fr.querySelectorAll("form.mark-x");'
 'for(var xi=0;xi<xfs.length;xi++){var xq=xfs[xi].querySelector("input[name=id]");'
-'if(xq&&String(xq.value)===String(id)){xfs[xi].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-20)+"px";'
+'if(xq&&String(xq.value)===String(id)){xfs[xi].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-14)+"px";'
 'xfs[xi].style.top=(gy*sc+2)+"px";}}}'
 'if(fr){var ebs=fr.querySelectorAll("button.mark-edit-open");'
-'for(var xe=0;xe<ebs.length;xe++){if(String(ebs[xe].getAttribute("data-edit-open"))===String(id)){ebs[xe].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-40)+"px";'
+'for(var xe=0;xe<ebs.length;xe++){if(String(ebs[xe].getAttribute("data-edit-open"))===String(id)){ebs[xe].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-28)+"px";'
 'ebs[xe].style.top=(gy*sc+2)+"px";}}}'
 'var f=editF(id);'
 'if(f){var ti=f.querySelector("input[name=text]");if(ti&&document.activeElement!==ti)ti.value=txt;'
@@ -2601,15 +2616,15 @@ class Handler(SimpleHTTPRequestHandler):
                  'rel.style.width=Math.max(1,(g.x1-g.x0)*sc)+"px";'
                  'rel.style.height=Math.max(1,(g.y1-g.y0)*sc)+"px";}'
                  'var lb=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');'
-                 'if(lb){lb.style.left=(g.x0*sc)+"px";lb.style.top=(Math.max(0,g.y0*sc-20))+"px";}'
+                 'if(lb){lb.style.left=(g.x0*sc+2)+"px";lb.style.top=(g.y0*sc+2)+"px";}'
                  'var xfs=fr.querySelectorAll("form.mark-x");'
                  'for(var k=0;k<xfs.length;k++){var q=xfs[k].querySelector("input[name=id]");'
                  'if(q&&String(q.value)===String(id)){'
-                 'xfs[k].style.left=Math.max(0,g.x0*sc+Math.max(1,(g.x1-g.x0)*sc)-20)+"px";'
+                 'xfs[k].style.left=Math.max(0,g.x0*sc+Math.max(1,(g.x1-g.x0)*sc)-14)+"px";'
                  'xfs[k].style.top=(g.y0*sc+2)+"px";}}'
                  'var ebs=fr.querySelectorAll("button.mark-edit-open");'
                  'for(var k2=0;k2<ebs.length;k2++){if(String(ebs[k2].getAttribute("data-edit-open"))===String(id)){'
-                 'ebs[k2].style.left=Math.max(0,g.x0*sc+Math.max(1,(g.x1-g.x0)*sc)-40)+"px";'
+                 'ebs[k2].style.left=Math.max(0,g.x0*sc+Math.max(1,(g.x1-g.x0)*sc)-28)+"px";'
                  'ebs[k2].style.top=(g.y0*sc+2)+"px";}}}'
                  'var drag=null;'
                  'window.__shotsBindFrame=function(){var fb=frm();if(!fb||fb.__markBound)return;fb.__markBound=1;'
@@ -2796,7 +2811,10 @@ class Handler(SimpleHTTPRequestHandler):
                 'window.__shotsMarkEditClose();});'
                 '})();</script>'
                 '<h2%s id=marks-list>Marks (%d)</h2><div class=table-wrap%s><table><tr><th>mark</th><th>pixels</th>'
-                '<th>note</th></tr>%s</table></div>%s</section></div>') % (
+                '<th>note</th></tr>%s</table></div>%s<p class=frame-bottom-del>'
+                '<form class=frame-del action="/shots/delete" method="post">'
+                '<input type=hidden name=img value="%s">'
+                '<button type=button data-del>Delete this frame</button></form></p></section></div>') % (
                     w, h, dw, s,
                     html.escape(img, quote=True),
                     s, w, h, dw,
@@ -2804,14 +2822,14 @@ class Handler(SimpleHTTPRequestHandler):
                     "".join(overlay),
                     html.escape(img),
                     html.escape(img, quote=True),
-                    html.escape(img, quote=True),
                     html.escape(img),
                     html.escape(stamp), html.escape(img),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     listhid, len(notes), listhid,
                     "\n".join(rows) if rows else "<tr><td colspan=3 class=shots-empty><i>none yet</i></td></tr>",
-                    self._shots_editor(img, enote))
+                    self._shots_editor(img, enote),
+                    html.escape(img, quote=True))
         self._shots_page(img, body, "review", cls="shots-view")
 
     def _shots_del(self, img, nid):

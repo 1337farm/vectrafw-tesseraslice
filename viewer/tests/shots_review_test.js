@@ -351,10 +351,11 @@ check('labels are display-only number chips (no tap-rename; rename lives in the 
   serve.includes('data-lbl=') && !serve.includes('window.__shotsInline') &&
   !serve.includes('function openEditor') && !serve.includes('tap to rename') &&
   serve.includes('__shotsLiveSave'));
-check('label chip is small, see-through and clamped inside the frame',
+check('label chip is small, see-through and inside the rect top-left (CLAIM-1081)',
   serve.includes('.lbl{position:absolute;font-size:10px') &&
   serve.includes('background:rgba(255,0,0,.55)') &&
-  serve.includes('max(0, y0 - 20)') && serve.includes('Math.max(0,y0-20)'));
+  serve.includes('x0 + 2, y0 + 2') && serve.includes('lb.style.left=(x0+2)') &&
+  serve.includes('lb.style.left=(gx*sc+2)') && serve.includes('lb.style.left=(g.x0*sc+2)'));
 check('inline label keeps page scroll (manipulation, not none)',
   serve.includes('touch-action:manipulation'));
 check('no readonly id inputs anywhere (heading + Copy-id is the single source)',
@@ -699,18 +700,21 @@ check('every rectangle carries a pencil affordance that opens the bottom note ed
   serve.includes('class=mark-edit-open') &&
   serve.includes('__shotsMarkEdit') && serve.includes('ta.focus()') &&
   serve.includes('[data-mark-edit]'));
-check('pencil overlay is created live, moved with the rect, and cleared with it (CLAIM-1076/1079)',
+check('pencil + delete sit as one aligned pair at the rect top-right (CLAIM-1081)',
   serve.includes('eb.setAttribute("data-edit-open",d.id)') &&
   serve.includes('button.mark-edit-open') &&
-  serve.includes('Math.max(0,x0+rw-40)') && serve.includes('Math.max(0,gx*sc') &&
-  serve.includes('ebs[k2].style.left'));
-check('pencil is a half-size circle like the delete button, kept out of the 11px shrink (CLAIM-1076/1079)',
-  serve.includes('SHOTS_CSS24') && serve.includes('.mark-edit-open{position:absolute') &&
-  serve.includes('body.shots-view .mark-edit-open{width:15px') &&
-  serve.includes('.mark-edit-open{width:22px') &&
-  serve.includes('body.shots-view .mark-edit-open{min-height:0'));
+  serve.includes('x0 + rw - 14), y0 + 2') && serve.includes('x0 + rw - 28), y0 + 2') &&
+  serve.includes('Math.max(0,x0+rw-28)') && serve.includes('Math.max(0,x0+rw-14)') &&
+  serve.includes('Math.max(0,gx*sc') && serve.includes('ebs[k2].style.left'));
+check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
+  serve.includes('SHOTS_CSS29') &&
+  serve.includes('self.SHOTS_CSS28 + self.SHOTS_CSS29') &&
+  serve.includes('body.shots-view .mark-x button{width:12px') &&
+  serve.includes('body.shots-view .mark-x button svg{width:9px') &&
+  serve.includes('body.shots-view .mark-edit-open{width:12px') &&
+  serve.includes('.mark-edit-open{width:18px'));
 check('review still serves the current style token',
-  serve.includes('SHOTS_CSS_VER = 29'));
+  serve.includes('SHOTS_CSS_VER = 30'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -816,6 +820,8 @@ check('identity row + details sit atop the notes column, heading hidden',
 // CLAIM-1074: headers sit at the compact 11px scale, gallery thumbs shrink.
 // CLAIM-1075: the overlay is gone (frame-del renders static in .side-actions),
 // the top h1 is screen-reader-only, identity + details live in the side.
+// CLAIM-1081: frame-del leaves the side-actions row for the page bottom
+// (.frame-bottom-del, after the editor).
 check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('SHOTS_CSS23') &&
   serve.includes('self.SHOTS_CSS22 + self.SHOTS_CSS23') &&
@@ -829,7 +835,9 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 29') &&
+  serve.includes('SHOTS_CSS_VER = 30') &&
+  serve.includes('frame-bottom-del') &&
+  viewSlice.indexOf('id=marks-list') < viewSlice.indexOf('Delete this frame') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
