@@ -334,8 +334,8 @@ async function main() {
     }
     var live = pick('__shotsLiveSave=function');
     var del = pick('del-armed');
-    var inline = pick('openEditor');
-    check('live + delete + inline elements all served', !!(live && del && inline));
+    var inline = pick('__shotsInline');
+    check('live + delete elements served, rename block gone', !!(live && del) && inline === null);
 
     function sandboxFor(w) {
       var posts = [], reloads = [], hrefs = [];
@@ -368,7 +368,6 @@ async function main() {
       var ctx = vm.createContext(sb);
       vm.runInContext(live, ctx, { filename: 'shots-live.js' });
       vm.runInContext(del, ctx, { filename: 'shots-del.js' });
-      vm.runInContext(inline, ctx, { filename: 'shots-inline.js' });
       return { sb: sb, posts: posts, reloads: reloads, hrefs: hrefs };
     }
     function fire(w, node, type, ev) {
@@ -400,23 +399,14 @@ async function main() {
     check('delete never reloads or navigates',
       s1.reloads.length === 0 && s1.sb.location.href === '');
 
-    // leg 2: label tap opens the inline editor, Enter saves the new text
+    // leg 2: label tap opens no editor (display-only chip; rename via the row)
     var w2 = makeWorld();
     var s2 = sandboxFor(w2);
     fire(w2, 'doc', 'click', { target: w2.lbl });
-    var inp = w2.lbl.querySelector('input');
-    check('label tap opens the inline input with the current text',
-      !!inp && inp.value === 't0');
-    inp.value = 'reflow corner';
-    fire(w2, inp, 'keydown', { key: 'Enter' });
-    await tick(100);
-    check('Enter POSTs kind=update with the edited text',
-      s2.posts.length === 1 && s2.posts[0].kind === 'update' &&
-      s2.posts[0].f.text === 'reflow corner');
-    var ti2 = w2.ef.querySelector('input[name=text]');
-    check('row truth re-patches to the edited text', ti2 && ti2.value === 'reflow corner');
-    check('inline edit never reloads or navigates',
-      s2.reloads.length === 0 && s2.sb.location.href === '');
+    var opened = w2.lbl.querySelector('input');
+    check('label tap opens no inline input',
+      opened === null || opened === undefined);
+    check('label tap posts nothing', s2.posts.length === 0);
   } finally {
     try { proc.kill(); } catch (e) { /* already dead or never spawned */ }
   }

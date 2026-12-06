@@ -1326,7 +1326,7 @@ class Handler(SimpleHTTPRequestHandler):
                  " .handle[data-h=s]{left:50%;top:100%;cursor:ns-resize}"
                  " .handle[data-h=sw]{left:0;top:100%;cursor:nesw-resize}"
                  " .handle[data-h=w]{left:0;top:50%;cursor:ew-resize}"
-                 " .lbl{position:absolute;font-size:12px;line-height:1.2;background:#f00;"
+                 " .lbl{position:absolute;font-size:10px;line-height:1.4;background:rgba(255,0,0,.55);"
                  "color:#fff;padding:0 4px;border-radius:3px;white-space:nowrap;z-index:3}"
                  " form{margin:1em 0;line-height:1.6}"
                  " table{border-collapse:collapse;line-height:1.4}"
@@ -1384,9 +1384,7 @@ class Handler(SimpleHTTPRequestHandler):
                   " .review-side input[type=text],.review-side input[type=number]{"
                   "font-size:16px;max-width:100%;box-sizing:border-box}"
                   " .review-side button,.review-side input[type=submit]{min-height:44px}"
-                  " .lbl{min-width:44px;min-height:44px;display:inline-flex;align-items:center;"
-                  "touch-action:manipulation;cursor:text}"
-                  " .lbl input{font-size:16px;min-height:44px;max-width:60vw;box-sizing:border-box}"
+                  " .lbl{touch-action:manipulation}"
                   " #shots-heading:focus{outline:none}"
                   " :focus-visible{outline:2px solid #8ab4ff;outline-offset:2px}"
                   " @media(max-width:720px){.review-grid{grid-template-columns:1fr}}"
@@ -1565,7 +1563,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 21
+    SHOTS_CSS_VER = 22
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1757,6 +1755,21 @@ class Handler(SimpleHTTPRequestHandler):
                    " body.shots-view .table-wrap table{font-size:11px}"
                    " body.shots-view .table-wrap td,body.shots-view .table-wrap th{padding:1px 5px}")
 
+    # CLAIM-1073: label tag becomes a small see-through number chip
+    # (10px on translucent red so the picture shows through; clamped to
+    # top>=0 server- and client-side so it never clips under the frame's
+    # overflow:hidden) and the broken tap-to-rename editor is gone
+    # (the label-tap editing script is removed; the tag is display-only,
+    # renaming stays in the Marks table row where kind=update already works).
+    # Same pass tightens the view chrome for maximum picture space:
+    # smaller grid gap/frame padding, slimmer notes inputs. Appended after
+    # SHOTS_CSS20; dependency-free inline CSS only, no remote URLs.
+    SHOTS_CSS21 = (" body.shots-view .review-grid{gap:6px}"
+                   " body.shots-view .review-frame{padding:4px}"
+                   " body.shots-view .review-side{padding:.3em .5em}"
+                   " #frame-caption{min-height:30px}"
+                   " #cmt-text{min-height:44px}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -1852,7 +1865,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2033,11 +2046,10 @@ class Handler(SimpleHTTPRequestHandler):
                              max(0, x0 + rw - 48), y0 + 2, html.escape(img, quote=True),
                              n.get("id", 0), n.get("id", 0)))
                 overlay.append('<div class=rect data-id="%d" style="left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx">%s</div>'
-                               '<div class=lbl data-lbl="%d" tabindex="0" role="button"'
-                               ' title="tap to rename"'
+                               '<div class=lbl data-lbl="%d"'
                                ' style="left:%.1fpx;top:%.1fpx">#%d</div>%s' % (
                                    n.get("id", 0), x0, y0, rw, rh, grips, n.get("id", 0),
-                                   x0, y0 - 20, n.get("id", 0), xmark))
+                                   x0, max(0, y0 - 20), n.get("id", 0), xmark))
                 rows.append("<tr><td>#%d rect</td><td>(%d,%d)-(%d,%d) px</td>"
                             "<td>%s%s</td></tr>" % (
                                 n.get("id", 0), n["x0"], n["y0"], n["x1"], n["y1"],
@@ -2154,9 +2166,7 @@ class Handler(SimpleHTTPRequestHandler):
 'for(var k=0;k<hs.length;k++){var g=el("span","handle");'
 'g.setAttribute("data-h",hs[k]);g.setAttribute("data-id",d.id);rc.appendChild(g);}'
 'var lb=el("div","lbl","#"+d.id);lb.setAttribute("data-lbl",d.id);'
-'lb.setAttribute("tabindex","0");lb.setAttribute("role","button");'
-'lb.setAttribute("title","tap to rename");'
-'lb.style.left=x0+"px";lb.style.top=(y0-20)+"px";'
+'lb.style.left=x0+"px";lb.style.top=Math.max(0,y0-20)+"px";'
 'var xf=document.createElement("form");xf.className="mark-x";'
 'xf.action="/shots/annotate";xf.method="post";'
 'xf.style.left=Math.max(0,x0+rw-48)+"px";xf.style.top=(y0+2)+"px";'
@@ -2229,7 +2239,7 @@ class Handler(SimpleHTTPRequestHandler):
 'ex.style.height=Math.max(1,(gy1-gy)*sc)+"px";}'
 'else{__shotsOverlay(img,{id:id,kind:"rect",x0:gx,y0:gy,x1:gx1,y1:gy1});}'
 'var lb=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');'
-'if(lb){lb.style.left=(gx*sc)+"px";lb.style.top=(gy*sc-20)+"px";}'
+'if(lb){lb.style.left=(gx*sc)+"px";lb.style.top=(Math.max(0,gy*sc-20))+"px";}'
 'var xfs=fr.querySelectorAll("form.mark-x");'
 'for(var xi=0;xi<xfs.length;xi++){var xq=xfs[xi].querySelector("input[name=id]");'
 'if(xq&&String(xq.value)===String(id)){xfs[xi].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-48)+"px";'
@@ -2268,9 +2278,12 @@ class Handler(SimpleHTTPRequestHandler):
 'for(var j=0;j<parts.length;j++){if(parts[j].classList)parts[j].classList.add("leaving");}'
 'setTimeout(done,180);};'
 'window.__shotsLiveSave=function(f){'
+'var sig="";var els=f.querySelectorAll("input");for(var sg=0;sg<els.length;sg++)sig+=els[sg].name+"="+els[sg].value+";";'
+'var same=(f._lastSig!==undefined&&sig===f._lastSig);if(same)return;f._lastSig=sig;'
 'var im=f.querySelector("input[name=img]");var img=im?im.value:"";'
 'var ie=f.querySelector("input[name=id]");var fid=ie?ie.value:"";'
 'postLive(f,function(d){'
+'if(d&&d.ok===false){f._lastSig=null;}'
 'if(d&&d.ok){var g=d.geom||null;'
 'var rec={id:(d.id!==undefined?d.id:fid)};'
 'if(g){rec.geom=g;rec.x0=g.x0;rec.y0=g.y0;rec.x1=g.x1;rec.y1=g.y1;'
@@ -2390,7 +2403,7 @@ class Handler(SimpleHTTPRequestHandler):
                   'rel.style.width=Math.max(1,(x1-x0)*sc)+"px";'
                   'rel.style.height=Math.max(1,(y1-y0)*sc)+"px";}'
                   'var lb=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');'
-                  'if(lb){lb.style.left=(x0*sc)+"px";lb.style.top=(y0*sc-20)+"px";}'
+                  'if(lb){lb.style.left=(x0*sc)+"px";lb.style.top=(Math.max(0,y0*sc-20))+"px";}'
                   'var xfs=fr.querySelectorAll("form.mark-x");'
                   'for(var j=0;j<xfs.length;j++){var q=xfs[j].querySelector("input[name=id]");'
                   'if(q&&String(q.value)===String(id)){'
@@ -2425,7 +2438,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'rel.style.width=Math.max(1,(g.x1-g.x0)*sc)+"px";'
                  'rel.style.height=Math.max(1,(g.y1-g.y0)*sc)+"px";}'
                  'var lb=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');'
-                 'if(lb){lb.style.left=(g.x0*sc)+"px";lb.style.top=(g.y0*sc-20)+"px";}'
+                 'if(lb){lb.style.left=(g.x0*sc)+"px";lb.style.top=(Math.max(0,g.y0*sc-20))+"px";}'
                  'var xfs=fr.querySelectorAll("form.mark-x");'
                  'for(var k=0;k<xfs.length;k++){var q=xfs[k].querySelector("input[name=id]");'
                  'if(q&&String(q.value)===String(id)){'
@@ -2534,39 +2547,6 @@ class Handler(SimpleHTTPRequestHandler):
                 'd.classList.add("del-armed");d.textContent="Sure?";'
                 'setTimeout(function(){d.classList.remove("del-armed");'
                 'd.textContent=d.getAttribute("data-t")||"Delete";},3000);}});'
-                '})();</script>'
-                '<script>(function(){'
-                'if(window.__shotsInline)return;window.__shotsInline=1;'
-                'function editForm(id){return document.querySelector(\'form[data-edit="\'+id+\'"]\');}'
-                'function rowText(id){var f=editForm(id);'
-                'if(!f)return "";var el=f.querySelector("input[name=text]");return el?el.value:"";}'
-                'function openEditor(lbl,id){'
-                'if(lbl.querySelector("input"))return;'
-                'var cur=rowText(id);'
-                'var inp=document.createElement("input");'
-                'inp.type="text";inp.value=cur;inp.setAttribute("aria-label","mark label");'
-                'lbl.textContent="";lbl.appendChild(inp);'
-                'try{inp.focus();}catch(_){}inp.select();'
-                'var done=false;'
-                'function commit(){if(done)return;done=true;'
-                'var f=editForm(id);var same=(inp.value===cur);lbl.textContent="#"+id;'
-'if(same)return;'
-                'if(f){var el=f.querySelector("input[name=text]");if(el)el.value=inp.value;'
-                'if(window.__shotsLiveSave)window.__shotsLiveSave(f);else f.submit();}}'
-                'function cancel(){done=true;lbl.textContent="#"+id;}'
-                'inp.addEventListener("keydown",function(ev){'
-                'if(ev.key==="Enter"){ev.preventDefault();commit();}'
-                'else if(ev.key==="Escape"){ev.preventDefault();cancel();}});'
-                'inp.addEventListener("blur",function(){commit();});'
-                'inp.addEventListener("pointerdown",function(ev){ev.stopPropagation();});'
-                'inp.addEventListener("click",function(ev){ev.stopPropagation();});}'
-                'document.addEventListener("click",function(e){'
-                'var lbl=e.target&&e.target.closest?e.target.closest(".lbl[data-lbl]"):null;'
-                'if(lbl){openEditor(lbl,lbl.getAttribute("data-lbl"));}});'
-                'document.addEventListener("keydown",function(e){'
-                'if(e.key!=="Enter"&&e.key!==" ")return;'
-                'var kb=e.target&&e.target.closest?e.target.closest(".lbl[data-lbl]"):null;'
-                'if(kb&&e.target===kb){e.preventDefault();openEditor(kb,kb.getAttribute("data-lbl"));}});'
                 '})();</script>'
                 '<script>(function(){'
                 'if(window.__shotsSelect)return;window.__shotsSelect=1;'

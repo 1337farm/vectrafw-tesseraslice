@@ -347,12 +347,14 @@ check('review stacks the side forms below the frame under ~720px',
 check('review inputs are full-width 16px with thumb-size buttons',
   serve.includes('#cmt-text') && serve.includes('width:100%') &&
   serve.includes('.review-side button'));
-check('labels tap-to-edit inline (input swapped into .lbl, Enter/Esc/blur)',
-  serve.includes('data-lbl=') && serve.includes('__shotsInline') &&
-  serve.includes('"Enter"') && serve.includes('"Escape"') && serve.includes('blur'));
-check('inline editor saves through the existing kind=update form',
-  serve.includes('openEditor') && serve.includes('input[name=text]') &&
-  serve.includes('kind == "update"'));
+check('labels are display-only number chips (no tap-rename; rename lives in the row)',
+  serve.includes('data-lbl=') && !serve.includes('window.__shotsInline') &&
+  !serve.includes('function openEditor') && !serve.includes('tap to rename') &&
+  serve.includes('__shotsLiveSave'));
+check('label chip is small, see-through and clamped inside the frame',
+  serve.includes('.lbl{position:absolute;font-size:10px') &&
+  serve.includes('background:rgba(255,0,0,.55)') &&
+  serve.includes('max(0, y0 - 20)') && serve.includes('Math.max(0,y0-20)'));
 check('inline label keeps page scroll (manipulation, not none)',
   serve.includes('touch-action:manipulation'));
 check('no readonly id inputs anywhere (heading + Copy-id is the single source)',
@@ -544,8 +546,9 @@ check('live delete animates the single mark away, no rebuild (CLAIM-1038)',
 check('selecting a mark highlights without saving (CLAIM-1038)',
   serve.includes('__shotsSelect') && serve.includes('.rect.selected') &&
   serve.includes('clearSel'));
-check('unchanged rename skips the POST (CLAIM-1038)',
-  serve.includes('if(same)return;'));
+check('label rename removed with the inline editor (row input is the only rename path)',
+  serve.includes('data-lbl=') && !serve.includes('window.__shotsInline') &&
+  !serve.includes('function openEditor'));
 check('review leaving fade + selected outline fenced (CLAIM-1038)',
   serve.includes('.rect.leaving') && serve.includes('.lbl.selected') &&
   serve.includes('prefers-reduced-motion'));
