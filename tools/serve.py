@@ -1563,7 +1563,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 17
+    SHOTS_CSS_VER = 18
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1640,6 +1640,71 @@ class Handler(SimpleHTTPRequestHandler):
                    " @media(max-width:480px){"
                    " .shots-toolbar input[type=search]{flex:0 1 78px}"
                    " .cols-ctl input[type=range]{width:80px}}"
+                   " @media(pointer:coarse){.mark-x button{width:44px;height:44px;"
+                   "min-height:44px;font-size:20px}}")
+
+    # CLAIM-1066 mobile comfort pass: the gallery AND the per-frame view are
+    # genuinely phone-friendly at 390x844 and on small tablets. A previous
+    # pass (SHOTS_CSS17) shrank buttons to 34px and tightened the toolbar/bar
+    # at <=640px; this goes further — the view top stack wraps cleanly with
+    # compact tappable controls, the review grid centers an uncramped frame
+    # with ~34px side inputs/buttons, the gallery goes single-column with a
+    # full-width thumb at <=480px, and large vertical gaps collapse so more
+    # fits per screen. The coarse-pointer 44px .mark-x delete target is
+    # untouched (SHOTS_CSS3); every other control stays 32-34px. Appended
+    # after SHOTS_CSS17 so every earlier fence still matches verbatim; the
+    # later cascade wins. Dependency-free inline CSS only, system-ui stack,
+    # no remote URLs anywhere here.
+    SHOTS_CSS18 = (" @media(max-width:640px){"
+                   " body{margin:0 auto;padding:0 .6em}"
+                   " .frame-bar{flex-wrap:wrap;row-gap:.4em;column-gap:.5em;"
+                   "margin:.3em 0}"
+                   " .frame-bar>a{min-height:34px;display:inline-flex;"
+                   "align-items:center;padding:.28em .6em}"
+                   " .frame-bar form{margin:0}"
+                   " .frame-bar button,.frame-bar [type=submit]{min-height:32px;"
+                   "padding:.24em .65em;font-size:13px;white-space:nowrap}"
+                   " .frame-meta{margin:.2em 0}"
+                   " .frame-meta>summary{min-height:34px;gap:.4em}"
+                   " body.shots-view .review-grid{gap:10px;margin-top:.2em}"
+                   " body.shots-view .review-frame{padding:6px}"
+                   " body.shots-view .review-frame .frame{margin:0 auto}"
+                   " body.shots-view .review-side{padding:.5em .6em}"
+                   " .review-side h2{margin:.4em 0 .25em;font-size:1em}"
+                   " .review-side form{margin:.2em 0}"
+                   " .review-side input[type=text],.review-side input[type=number]{"
+                   "min-height:34px;font-size:14px}"
+                   " .review-side button,.review-side input[type=submit]{min-height:34px;"
+                   "padding:.26em .7em;font-size:13px}"
+                   " .mark-edit{gap:.35em}"
+                   " .mark-edit input[name=text]{min-height:32px;font-size:14px;"
+                   "flex:1 1 120px}"
+                   " .table-wrap{overflow-x:auto;max-width:100%;"
+                   "-webkit-overflow-scrolling:touch}"
+                   " .table-wrap table{font-size:12px}"
+                   " .table-wrap td,.table-wrap th{padding:2px 6px}"
+                   " .shots-bar{gap:.3em .5em;padding:.35em .5em;margin:0 0 .4em}"
+                   " .shots-toolbar{margin-bottom:.6em}"
+                   " .shots-empty{padding:.7em}"
+                   " #cmt-text{min-height:56px;font-size:14px}"
+                   " #frame-caption{min-height:44px;font-size:14px}"
+                   " form{margin:.2em 0}"
+                   " .shot-thumb{min-height:120px}"
+                   " .card-actions{gap:.4em;margin-top:.35em}"
+                   " .card-actions button{min-height:32px;padding:.24em .7em;"
+                   "font-size:13px}"
+                   " .shot-meta{font-size:12px;padding:.3em 0 .15em}"
+                   " .shot-date,.shot-dims{font-size:12px}}"
+                   " @media(max-width:480px){"
+                   " .cards{grid-template-columns:1fr;gap:10px}"
+                   " .thumb{padding:8px}"
+                   " .shot-thumb{min-height:0;max-height:none}"
+                   " .shot-meta{white-space:normal;overflow:visible;"
+                   "text-overflow:clip;font-size:12px}"
+                   " .shot-dims{display:block;margin-top:.15em}"
+                   " .shots-bar{align-items:flex-start}"
+                   " .shots-file{max-width:14ch}"
+                   " .review-side{padding:.5em .55em}}"
                    " @media(pointer:coarse){.mark-x button{width:44px;height:44px;"
                    "min-height:44px;font-size:20px}}")
 
@@ -1739,7 +1804,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
