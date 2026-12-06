@@ -1020,7 +1020,7 @@ class Handler(SimpleHTTPRequestHandler):
             img = sanitize_shot(q.get("img", [None])[0])
             if img is None:
                 return self._json(400, {"error": "bad ?img="})
-            return self._shots_view(img)
+            return self._shots_view(img, q.get("edit", [None])[0])
         if u.path == "/api/shots":
             return self._json(200, {"shots": shots_list()})
         if u.path == "/api/shots/notes":
@@ -1563,7 +1563,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 25
+    SHOTS_CSS_VER = 27
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1834,6 +1834,34 @@ class Handler(SimpleHTTPRequestHandler):
                    "min-height:44px;font-size:18px}}"
                    " body.shots-view .mark-edit-open{min-height:0;padding:0}")
 
+    # CLAIM-1077: scrolling the Marks list must never move the page or
+    # flash a page-level scrollbar (wheel scroll-chaining out of the
+    # nested list). .table-wrap becomes its own bounded vertical scroller
+    # with overscroll-behavior:contain so the gesture stays inside the
+    # list; __shotsMarkEdit opens the bottom editor (replacing the list),
+    # only this box, never the page. 38vh keeps several rows visible while
+    # the rest of the notes column stays put. Later cascade wins; the
+    # earlier overflow-x rules stay so their fences match verbatim.
+    # Appended after SHOTS_CSS24; dependency-free inline CSS only.
+    SHOTS_CSS25 = (" .table-wrap{overscroll-behavior:contain}"
+                   " body.shots-view .table-wrap{overflow-y:auto;max-height:38vh;"
+                   "overscroll-behavior:contain}")
+
+    # CLAIM-1078: mark rows show raw text + one-line Edit/Delete actions; the
+    # note editor lives in the review-side column below the Marks table
+    # (replaces it while open). Inline CSS only, appended after SHOTS_CSS25.
+    SHOTS_CSS26 = (" .mark-actions{display:flex;flex-wrap:nowrap;gap:.5em;align-items:center}"
+                   " .mark-actions .mark-text{flex:1 1 auto;min-width:0;overflow:hidden;"
+                   "text-overflow:ellipsis;white-space:nowrap}"
+                   " .mark-actions .mark-text:empty::before{content:\"no note\";opacity:.55;font-style:italic}"
+                   " .mark-actions form{margin:0;flex:0 0 auto;display:flex;gap:.4em;align-items:center}"
+                   " .mark-edit-btn{flex:0 0 auto}"
+                   " #mark-editor{margin:.6em 0 0;border-top:1px solid #2a3542;padding-top:.6em}"
+                   " #mark-editor textarea{width:100%;box-sizing:border-box;min-height:120px;resize:vertical;"
+                   "background:#0f141a;color:#e8edf2;border:1px solid #2a3542;border-radius:8px;"
+                   "padding:.5em .7em;font:inherit;font-size:16px;line-height:1.5}"
+                   " #mark-editor .mark-editor-actions{display:flex;gap:.5em;margin-top:.5em}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -1929,7 +1957,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2079,7 +2107,7 @@ class Handler(SimpleHTTPRequestHandler):
                     len(items), "\n".join(cards) if cards else "<p class=shots-empty><i>no frames yet — upload a frame above</i></p>")
         self._shots_page("shots", body, cls="shots-gallery")
 
-    def _shots_view(self, img):
+    def _shots_view(self, img, edit=None):
         p = os.path.join(SHOTS_IMG_DIR, img)
         if not os.path.isfile(p):
             return self._json(404, {"error": "unknown shot: " + img})
@@ -2092,6 +2120,13 @@ class Handler(SimpleHTTPRequestHandler):
         # (e.g. a 100 display-px drag at s=0.5 -> round(100/0.5) = 200 nat px).
         # Rects smaller than 2 natural px are rejected server-side.
         notes = read_shot_notes(img)
+        try:
+            edit_id = int(edit)
+        except (TypeError, ValueError):
+            edit_id = None
+        if edit_id not in set(n.get("id") for n in notes):
+            edit_id = None
+        enote = next((n for n in notes if n.get("id") == edit_id), None)
         overlay, rows = [], []
         for n in notes:
             if n.get("kind") == "rect":
@@ -2121,23 +2156,24 @@ class Handler(SimpleHTTPRequestHandler):
                                    n.get("id", 0), x0, y0, rw, rh, grips, n.get("id", 0),
                                    x0, max(0, y0 - 20), n.get("id", 0), xmark, edit))
                 rows.append("<tr><td>#%d rect</td><td>(%d,%d)-(%d,%d) px</td>"
-                            "<td>%s%s</td></tr>" % (
+                            "<td>%s%s</div></td></tr>" % (
                                 n.get("id", 0), n["x0"], n["y0"], n["x1"], n["y1"],
                                 self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
             else:
-                rows.append("<tr><td>#%d note</td><td>—</td><td>%s%s</td></tr>" % (
+                rows.append("<tr><td>#%d note</td><td>—</td><td>%s%s</div></td></tr>" % (
                     n.get("id", 0), self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
         # CLAIM-1023: server-rendered capture date (works with JS disabled).
         stamp = shot_stamp_label(img, os.path.getmtime(p))
+        listhid = " hidden" if enote is not None else ""
         body = ('<dialog id=shots-help-dlg><h2>Frame help</h2>'
                 '<p>natural %dx%d px, shown up to %d px wide (fits screen; scale %.4f). '
                 'Rectangle coordinates below are natural pixels. '
                 'JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>'
-                '<p>Drag a rectangle around the spot on the picture, then add its note in the row editor below; '
+                '<p>Drag a rectangle around the spot on the picture, then tap Edit on its row to write the note below; '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
                 'changes save on release, instantly, with no page reload. '
-                'Tap &times; twice on a rectangle to delete it; tap &#9998; to jump to the note editor for that mark. '
-                'The frame id is the image filename shown beside Copy id — use it in ?img= links. Text in row boxes saves as you type.</p>'
+                'Tap &times; twice on a rectangle to delete it; tap &#9998; or Edit to open the note editor for that mark. '
+                'The frame id is the image filename shown beside Copy id — use it in ?img= links. Notes save from the editor below.</p>'
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
@@ -2151,7 +2187,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
                 '<span class=shot-date>%s</span></summary>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
-                '<p class=shots-hint>Text saves as you type. Drag a rectangle on the picture; tap ? for help.</p>'
+                '<p class=shots-hint>Tap Edit on a row to write its note. Drag a rectangle on the picture; tap ? for help.</p>'
                 '<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p></details>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
@@ -2253,21 +2289,24 @@ class Handler(SimpleHTTPRequestHandler):
 'if(rect)tr.appendChild(el("td",null,"("+d.x0+","+d.y0+")-("+d.x1+","+d.y1+") px"));'
 'else tr.appendChild(el("td",null,"\\u2014"));'
 'var c2=document.createElement("td");'
+'var wrap=document.createElement("div");wrap.className="mark-actions";c2.appendChild(wrap);'
+'var sp=el("span","mark-text",d.text||"");sp.setAttribute("data-text","");wrap.appendChild(sp);'
+'var ea=document.createElement("a");ea.className="mark-edit-btn";ea.textContent="Edit";'
+'ea.setAttribute("href","/shots/view?img="+encodeURIComponent(img)+"&edit="+d.id+"#mark-editor");'
+'ea.setAttribute("data-mark-edit",d.id);wrap.appendChild(ea);'
 'var ef=document.createElement("form");ef.className="mark-edit";'
 'ef.action="/shots/annotate";ef.method="post";ef.setAttribute("data-edit",d.id);'
-'ef.style.margin="0 0 .3em";'
+'ef.style.margin="0";'
 'hidden(ef,"img",img);hidden(ef,"kind","update");hidden(ef,"id",d.id);'
-'var ti=document.createElement("input");ti.type="text";ti.name="text";ti.size=18;'
+'var ti=document.createElement("input");ti.type="hidden";ti.name="text";'
 'ti.value=d.text||"";ef.appendChild(ti);'
-'if(rect){ef.appendChild(document.createTextNode(" "));'
-'hidden(ef,"x0",d.x0);hidden(ef,"y0",d.y0);hidden(ef,"x1",d.x1);hidden(ef,"y1",d.y1);}'
-'var sv=document.createElement("input");sv.type="submit";sv.value="save";'
-'ef.appendChild(sv);c2.appendChild(ef);'
+'if(rect){hidden(ef,"x0",d.x0);hidden(ef,"y0",d.y0);hidden(ef,"x1",d.x1);hidden(ef,"y1",d.y1);}'
+'wrap.appendChild(ef);'
 'var df=document.createElement("form");df.action="/shots/annotate";'
 'df.method="post";df.style.margin="0";'
 'hidden(df,"img",img);hidden(df,"kind","delete");hidden(df,"id",d.id);'
 'var dl=document.createElement("input");dl.type="submit";dl.value="delete";'
-'df.appendChild(dl);c2.appendChild(df);tr.appendChild(c2);tw.appendChild(tr);return tr;};'
+'df.appendChild(dl);wrap.appendChild(df);tr.appendChild(c2);tw.appendChild(tr);return tr;};'
 'window.__shotsClearMarks=function(){'
 'var fr=frm();'
 'if(fr){var parts=[".rect[data-id]",".lbl[data-lbl]","form.mark-x","button.mark-edit-open"];'
@@ -2282,6 +2321,7 @@ class Handler(SimpleHTTPRequestHandler):
 '{headers:{"X-Requested-With":"fetch"}})'
 '.then(function(r){return r.json();}).then(function(d){'
 '__shotsClearMarks();'
+'if(window.__shotsMarkEditClose)window.__shotsMarkEditClose();'
 'var ns=(d&&d.notes)||[];'
 'for(var k=0;k<ns.length;k++){var n=ns[k];'
 'var rect=n.kind==="rect";'
@@ -2316,6 +2356,9 @@ class Handler(SimpleHTTPRequestHandler):
 'ebs[xe].style.top=(gy*sc+2)+"px";}}}'
 'var f=editF(id);'
 'if(f){var ti=f.querySelector("input[name=text]");if(ti&&document.activeElement!==ti)ti.value=txt;'
+'var tr0=f.closest?f.closest("tr"):null;'
+'if(tr0){var sp0=tr0.querySelector("[data-text]");if(sp0)sp0.textContent=txt;}'
+'if(window.__shotsMarkEditSync)window.__shotsMarkEditSync(id,txt);'
 'var qx=function(n){return f.querySelector("input[name="+n+"]");};'
 'var ax=qx("x0");if(ax&&rect)ax.value=gx;'
 'var ay=qx("y0");if(ay&&rect)ay.value=gy;'
@@ -2338,6 +2381,7 @@ class Handler(SimpleHTTPRequestHandler):
 'for(var q2=0;q2<ebs.length;q2++){if(String(ebs[q2].getAttribute("data-edit-open"))===String(id))parts.push(ebs[q2]);}}'
 'var f=editF(id);var tr=(f&&f.closest)?f.closest("tr"):null;'
 'if(tr)parts.push(tr);else if(f)parts.push(f);'
+'if(window.__shotsMarkEditCloseFor)window.__shotsMarkEditCloseFor(id);'
 'var red=window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;'
 'var done=function(){for(var i=0;i<parts.length;i++){var n=parts[i];'
 'if(n.parentNode)n.parentNode.removeChild(n);}__shotsCount();'
@@ -2382,10 +2426,12 @@ class Handler(SimpleHTTPRequestHandler):
 'var im=f.querySelector("input[name=img]");var img=im?im.value:"";'
 'postLive(f,function(d){'
 'var cmt=document.getElementById("cmt-text");'
-'if(d&&d.ok&&d.id!==undefined){__shotsUpsertOne(img,d);if(cmt)cmt.value="";}'
+'if(d&&d.ok&&d.id!==undefined){__shotsUpsertOne(img,d);if(cmt)cmt.value="";'
+'if(window.__shotsMarkEdit)window.__shotsMarkEdit(d.id);}'
 'else if(!d||d.ok!==false)__shotsShowAll(img);});};'
 'document.addEventListener("submit",function(e){'
 'var f=e.target;if(!f||f.tagName!=="FORM")return;'
+'if(f.id==="mark-editor-form")return;'
 'var a=f.getAttribute("action")||"";'
 'if(a.indexOf("/shots/annotate")<0)return;'
 'var k=f.querySelector("input[name=kind]");var kind=k?k.value:"";'
@@ -2642,18 +2688,61 @@ class Handler(SimpleHTTPRequestHandler):
                 'var l=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');if(l)l.classList.add("selected");});'
                 '})();</script>'
                 '<script>(function(){'
-                'if(window.__shotsEditJump)return;window.__shotsEditJump=1;'
+                'if(window.__shotsMarkEdit)return;window.__shotsMarkEdit=1;'
+                'window.__shotsMarkEditSync=function(id,txt){'
+                'var sec=document.getElementById("mark-editor");if(!sec||sec.hidden)return;'
+                'var ef=document.getElementById("mark-editor-form");if(!ef)return;'
+                'var ie=ef.querySelector("input[name=id]");if(!ie||String(ie.value)!==String(id))return;'
+                'var ta=document.getElementById("mark-editor-text");'
+                'if(ta&&document.activeElement!==ta)ta.value=txt;};'
+                'window.__shotsMarkEditClose=function(){'
+                'var sec=document.getElementById("mark-editor");if(!sec)return;'
+                'sec.hidden=true;'
+                'var h=document.getElementById("marks-list");if(h)h.hidden=false;'
+                'var tw=document.querySelector(".table-wrap");if(tw)tw.hidden=false;};'
+                'window.__shotsMarkEditCloseFor=function(id){'
+                'var ef=document.getElementById("mark-editor-form");if(!ef)return;'
+                'var ie=ef.querySelector("input[name=id]");'
+                'if(ie&&String(ie.value)===String(id))window.__shotsMarkEditClose();};'
+                'window.__shotsMarkEdit=function(id){'
+                'var f=editF(id);if(!f)return null;'
+                'var sec=document.getElementById("mark-editor");if(!sec)return null;'
+                'var ef=document.getElementById("mark-editor-form");if(!ef)return null;'
+                'var ti=f.querySelector("input[name=text]");'
+                'var ie=ef.querySelector("input[name=id]");if(ie)ie.value=id;'
+                'var ta=document.getElementById("mark-editor-text");'
+                'if(ta)ta.value=ti?ti.value:"";'
+                'var hd=sec.querySelector("h2");if(hd)hd.textContent="Note #"+id;'
+                'var h=document.getElementById("marks-list");if(h)h.hidden=true;'
+                'var tw=document.querySelector(".table-wrap");if(tw)tw.hidden=true;'
+                'sec.hidden=false;'
+                'if(ta&&ta.focus)ta.focus();return ef;};'
                 'document.addEventListener("click",function(e){'
+                'var c=e.target&&e.target.closest?e.target.closest("#mark-editor-cancel"):null;'
+                'if(c){if(window.fetch)e.preventDefault();window.__shotsMarkEditClose();return;}'
+                'var m=e.target&&e.target.closest?e.target.closest("[data-mark-edit]"):null;'
+                'if(m){e.preventDefault();window.__shotsMarkEdit(m.getAttribute("data-mark-edit"));return;}'
                 'var b=e.target&&e.target.closest?e.target.closest("[data-edit-open]"):null;'
-                'if(!b)return;'
-                'var id=b.getAttribute("data-edit-open");if(!id)return;'
-                'var f=document.querySelector(\'form[data-edit=\"\'+id+\'\"]\');if(!f)return;'
-                'var ti=f.querySelector("input[name=text]");if(!ti)return;'
-                'if(ti.scrollIntoView)ti.scrollIntoView({block:"nearest"});'
-                'ti.focus();});'
+                'if(!b)return;e.preventDefault();'
+                'window.__shotsMarkEdit(b.getAttribute("data-edit-open"));});'
+                'document.addEventListener("submit",function(e){'
+                'var f=e.target;if(!f||f.id!=="mark-editor-form")return;'
+                'e.preventDefault();'
+                'var ta=document.getElementById("mark-editor-text");'
+                'var idEl=f.querySelector("input[name=id]");var fid=idEl?idEl.value:"";'
+                'var rf=fid?editF(fid):null;'
+                'if(rf){var rt=rf.querySelector("input[name=text]");if(rt)rt.value=ta?ta.value:"";'
+                'if(window.__shotsLiveSave)window.__shotsLiveSave(rf);else rf.submit();}'
+                'else{var im0=f.querySelector("input[name=img]");var img0=im0?im0.value:"";'
+                'if(window.fetch){fetch(f.action,{method:"POST",body:new FormData(f),'
+                'headers:{"X-Requested-With":"fetch"}})'
+                '.then(function(r){return r.json();}).then(function(d){'
+                'if(d&&d.ok){__shotsUpsertOne(img0,d);}else{__shotsShowAll(img0);}});}'
+                'else f.submit();}'
+                'window.__shotsMarkEditClose();});'
                 '})();</script>'
-                '<h2>Marks (%d)</h2><div class=table-wrap><table><tr><th>mark</th><th>pixels</th>'
-                '<th>edit</th></tr>%s</table></div></section></div>') % (
+                '<h2%s id=marks-list>Marks (%d)</h2><div class=table-wrap%s><table><tr><th>mark</th><th>pixels</th>'
+                '<th>note</th></tr>%s</table></div>%s</section></div>') % (
                     w, h, dw, s,
                     html.escape(img, quote=True),
                     s, w, h, dw,
@@ -2666,8 +2755,9 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(stamp), html.escape(img),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),
-                    len(notes),
-                    "\n".join(rows) if rows else "<tr><td colspan=3 class=shots-empty><i>none yet</i></td></tr>")
+                    listhid, len(notes), listhid,
+                    "\n".join(rows) if rows else "<tr><td colspan=3 class=shots-empty><i>none yet</i></td></tr>",
+                    self._shots_editor(img, enote))
         self._shots_page(img, body, "review", cls="shots-view")
 
     def _shots_del(self, img, nid):
@@ -2679,12 +2769,14 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(img, quote=True), nid)
 
     def _shots_edit(self, img, n):
-        # CLAIM-1014/1015/1032/1033: per-mark edit form — visible text plus
-        # hidden natural-px geometry, one Save posts kind=update. Resize is
-        # touch-drag on the 8 grips (never the row inputs); legacy note rows
-        # render a text-only form. Rect-only: every mark is a rectangle.
+        # CLAIM-1078: rows show the note as raw text plus an Edit link; the
+        # hidden form[data-edit] keeps geometry (touch-drag on the 8 grips,
+        # drag/resize/count depend on it) with the text mirrored in a hidden
+        # input. Delete stays a
+        # separate form; both sit on one line via .mark-actions.
         nid, kind = n.get("id", 0), n.get("kind", "comment")
         cur = html.escape(str(n.get("text", "")), quote=True)
+        raw = html.escape(str(n.get("text", "")))
         esc = html.escape(img, quote=True)
         geom = ""
         if kind == "rect":
@@ -2693,12 +2785,43 @@ class Handler(SimpleHTTPRequestHandler):
                     '<input type=hidden name=x1 value="%d">'
                     '<input type=hidden name=y1 value="%d">') % (
                         n.get("x0", 0), n.get("y0", 0), n.get("x1", 0), n.get("y1", 0))
-        return ('<form class=mark-edit action="/shots/annotate" method="post" data-edit="%d" style="margin:0 0 .3em">'
+        return ('<div class=mark-actions><span class=mark-text data-text>%s</span>'
+                '<a class=mark-edit-btn href="/shots/view?img=%s&edit=%d#mark-editor" data-mark-edit="%d">Edit</a>'
+                '<form class=mark-edit action="/shots/annotate" method="post" data-edit="%d" style="margin:0">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=update>'
                 '<input type=hidden name=id value="%d">'
-                '<input type=text name=text value="%s" size=18> %s'
-                '<input type=submit value=save></form>') % (nid, esc, nid, cur, geom)
+                '<input type=hidden name=text value="%s">%s'
+                '</form>') % (raw, esc, nid, nid, nid, esc, nid, cur, geom)
+
+    def _shots_editor(self, img, enote):
+        # CLAIM-1078: bottom text editor replacing the Marks list while open.
+        # No-JS posts kind=update; JS wires Save/Cancel without reload. The
+        # form id must NOT carry data-edit (count/repaint only see row forms).
+        esc = html.escape(img, quote=True)
+        if enote is None:
+            return ('<section id=mark-editor hidden><h2>Note</h2>'
+                    '<form id=mark-editor-form action="/shots/annotate" method="post">'
+                    '<input type=hidden name=img value="%s">'
+                    '<input type=hidden name=kind value=update>'
+                    '<input type=hidden name=id value="">'
+                    '<textarea id=mark-editor-text name=text></textarea>'
+                    '<div class=mark-editor-actions>'
+                    '<input type=submit value=save>'
+                    '<a href="#marks-list" id=mark-editor-cancel>Cancel</a>'
+                    '</div></form></section>') % (esc,)
+        txt = html.escape(str(enote.get("text", "")))
+        return ('<section id=mark-editor><h2>Note #%d</h2>'
+                '<form id=mark-editor-form action="/shots/annotate" method="post">'
+                '<input type=hidden name=img value="%s">'
+                '<input type=hidden name=kind value=update>'
+                '<input type=hidden name=id value="%d">'
+                '<textarea id=mark-editor-text name=text>%s</textarea>'
+                '<div class=mark-editor-actions>'
+                '<input type=submit value=save>'
+                '<a href="/shots/view?img=%s#marks-list" id=mark-editor-cancel data-mark-cancel>Cancel</a>'
+                '</div></form></section>') % (
+                    enote.get("id", 0), esc, enote.get("id", 0), txt, esc)
 
     def _shots_redirect(self, img):
         doc = ("<!DOCTYPE html><html><head><meta http-equiv=refresh content=\"0;url="

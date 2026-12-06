@@ -169,7 +169,7 @@ check('no tap-to-move path left (no move kind, no disp helper, CLAIM-1032)',
   !serve.includes('bad move coords'));
 check('update orders + clamps rect corners to the frame',
   /x0, x1, y0, y1 = min\(x0, x1\), max\(x0, x1\), min\(y0, y1\), max\(y0, y1\)/.test(serve));
-check('every mark row carries an edit form (text + hidden geometry + save, CLAIM-1033)',
+check('every mark row carries raw text + hidden edit form (geometry + save live in editor, CLAIM-1033/1078)',
   serve.includes('_shots_edit') && serve.includes('name=text') &&
   serve.includes('value=save') && serve.includes('type=hidden name=x0') &&
   !serve.includes('type=number name=x0') && !serve.includes('type=number name=x1') &&
@@ -409,9 +409,9 @@ check('no remote http(s) URL in the x affordance (CLAIM-1033)',
 // 13. CLAIM-1032: rectangle-only gallery+review — multiline note box,
 // beautiful buttons, zero pin/move leftovers.
 //
-check('pre-note box and its heading are gone: draw first, note in the row editor (CLAIM-1076)',
+check('pre-note box and its heading are gone: draw first, Edit writes the note below (CLAIM-1076/1078)',
   !serve.includes('<textarea id=cmt-text rows=3') && !serve.includes('Add a mark') &&
-  serve.includes('then add its note in the row editor below'));
+  serve.includes('then tap Edit on its row to write the note below'));
 check('no single-line note input left', !serve.includes('input type=text id=cmt-text') &&
   !serve.includes('id=cmt-text size='));
 check('button theme ships: pill buttons, primary save, danger delete, accent copy (CLAIM-1032)',
@@ -681,21 +681,21 @@ check('fit repaints overlays after resize',
     return a >= 0 && b > a && serve.slice(a, b).includes('__shotsRepaintAll'); })());
 check('shown-size wording is honest',
   serve.includes('shown up to') && !serve.includes('shown %d px wide'));
-check('row text inputs autosave on input plus blur, Save stays as fallback',
+check('note text saves from the bottom editor, Save stays as fallback (CLAIM-1049/1078)',
   serve.includes('__shotsAutoText') && serve.includes('__shotsAutosave') &&
   serve.includes('form[data-edit]') && serve.includes('value=save'));
-check('live echo skips the focused input while typing',
-  serve.includes('document.activeElement!==ti'));
+check('live echo skips the focused field while typing',
+  serve.includes('document.activeElement!==ti') && serve.includes('document.activeElement!==ta'));
 check('frame caption box removed from review; sidecar API retained for legacy files (CLAIM-1076)',
   !viewSlice.includes('id=frame-caption') && !viewSlice.includes('id=caption-form') &&
   !viewSlice.includes('Frame notes') &&
   serve.includes('kind == "caption"') && serve.includes('def read_shot_caption') &&
   serve.includes('.caption.txt'));
-check('every rectangle carries a pencil affordance that focuses its row editor (CLAIM-1076)',
+check('every rectangle carries a pencil affordance that opens the bottom note editor (CLAIM-1076/1078)',
   serve.includes('data-edit-open=') && serve.includes('aria-label="edit mark #') &&
   serve.includes('class=mark-edit-open') &&
-  serve.includes('__shotsEditJump') && serve.includes('ti.focus()') &&
-  serve.includes('scrollIntoView({block:"nearest"})'));
+  serve.includes('__shotsMarkEdit') && serve.includes('ta.focus()') &&
+  serve.includes('[data-mark-edit]'));
 check('pencil overlay is created live, moved with the rect, and cleared with it (CLAIM-1076)',
   serve.includes('eb.setAttribute("data-edit-open",d.id)') &&
   serve.includes('button.mark-edit-open') &&
@@ -705,7 +705,39 @@ check('pencil is a thumb-sized circle like the delete x, kept out of the 11px sh
   serve.includes('.mark-edit-open{width:44px') &&
   serve.includes('body.shots-view .mark-edit-open{min-height:0'));
 check('review still serves the current style token',
-  serve.includes('SHOTS_CSS_VER = 25'));
+  serve.includes('SHOTS_CSS_VER = 27'));
+
+check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
+  serve.includes('SHOTS_CSS25') &&
+  serve.includes('self.SHOTS_CSS24 + self.SHOTS_CSS25') &&
+  serve.includes('.table-wrap{overscroll-behavior:contain}') &&
+  serve.includes('body.shots-view .table-wrap{overflow-y:auto;max-height:38vh;') &&
+  serve.includes('shots-css:'));
+check('mark rows show raw text with one-line Edit/Delete actions (CLAIM-1078)',
+  serve.includes('class=mark-actions') &&
+  serve.includes('class=mark-text') &&
+  serve.includes('data-mark-edit=') &&
+  serve.includes('>Edit</a>') &&
+  serve.includes('.mark-actions{display:flex;flex-wrap:nowrap'));
+check('bottom note editor replaces the list while open (CLAIM-1078)',
+  serve.includes('id=mark-editor') &&
+  serve.includes('id=mark-editor-form') &&
+  serve.includes('id=mark-editor-text') &&
+  serve.includes('<textarea') &&
+  serve.includes('__shotsMarkEditClose') &&
+  serve.includes('id=marks-list') &&
+  serve.includes('SHOTS_CSS26') &&
+  serve.includes('self.SHOTS_CSS25 + self.SHOTS_CSS26'));
+check('server opens the editor for ?edit=N with a no-JS fallback (CLAIM-1078)',
+  serve.includes('q.get("edit"') &&
+  serve.includes('_shots_editor') &&
+  serve.includes('&edit=') &&
+  serve.includes('#mark-editor'));
+check('row geometry stays in hidden edit forms for drag/resize/count (CLAIM-1078)',
+  serve.includes('form[data-edit]') &&
+  serve.includes('type=hidden name=text') &&
+  serve.includes('type=hidden name=x0') &&
+  serve.includes('__shotsMarkEditSync'));
 
 // CLAIM-1050 one-line toolbar + Enter completes partial filter matches.
 check('toolbar stays one row (title truncates, ? never wraps)',
@@ -767,7 +799,7 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 25') &&
+  serve.includes('SHOTS_CSS_VER = 27') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
