@@ -1520,6 +1520,16 @@ class Handler(SimpleHTTPRequestHandler):
                   " dialog#shots-help-dlg{padding:.9em 1em}"
                   " .shots-hint{font-size:12px}}")
 
+    # CLAIM-1050 one-line toolbar: the shared header (Frames + title +
+    # filter + JSON + ?) must never wrap the ? onto a second row at phone
+    # widths. Appended after SHOTS_CSS9 so every earlier fence matches
+    # verbatim; later-in-cascade beats the mobile flex-wrap:wrap above.
+    SHOTS_CSS10 = (" .shots-toolbar{flex-wrap:nowrap}"
+                   " .shots-toolbar .shots-title{flex:1 1 auto;min-width:0;"
+                   "white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+                   " .shots-toolbar input[type=search]{flex:0 1 140px;min-width:0;margin-left:0}"
+                   " .shots-toolbar a,.shots-toolbar button{flex:0 0 auto;white-space:nowrap}")
+
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1539,7 +1549,23 @@ class Handler(SimpleHTTPRequestHandler):
                     'var hit=cards[i].textContent.toLowerCase().indexOf(q)>=0;'
                     'cards[i].style.display=hit?"":"none";if(hit)shown++;}'
                     'var nm=document.getElementById("shots-nomatch");'
-                    'if(nm)nm.hidden=!(cards.length>0&&shown===0);});}'
+                    'if(nm)nm.hidden=!(cards.length>0&&shown===0);});'
+                    'f.addEventListener("keydown",function(ev){'
+                    'if(!ev||ev.key!=="Enter")return;'
+                    'var q=(f.value||"").toLowerCase();if(!q)return;'
+                    'if(ev.preventDefault)ev.preventDefault();'
+                    'function go(h){if(window.__shotsGo)window.__shotsGo(h);else location.href=h;}'
+                    'var cards2=document.querySelectorAll("#shots-app .thumb");'
+                    'for(var j=0;j<cards2.length;j++){'
+                    'var a=cards2[j].querySelector("a");'
+                    'var t=(cards2[j].textContent||"").toLowerCase();'
+                    'if(t.indexOf(q)>=0&&a&&a.getAttribute("href")){go(a.getAttribute("href"));return;}}'
+                    'if(!window.fetch)return;'
+                    'fetch("/api/shots").then(function(r){return r.json();}).then(function(d){'
+                    'var s=(d&&(d.shots||d))||[];'
+                    'for(var k=0;k<s.length;k++){var m2=String(s[k].img||s[k]);'
+                    'if(m2.toLowerCase().indexOf(q)>=0){go("/shots/view?img="+encodeURIComponent(m2));return;}}'
+                    'var ne=document.getElementById("shots-nomatch");if(ne)ne.hidden=false;});});}'
                     'wireFilter();'
                     'function swapDoc(t){'
                     'var m=t.match(/<main id="shots-app">([\\s\\S]*)<\\/main>/);'
@@ -1586,7 +1612,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")

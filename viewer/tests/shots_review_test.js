@@ -607,5 +607,17 @@ check('frame caption field autosaves to a text sidecar',
   serve.includes('kind == "caption"') && serve.includes('def read_shot_caption') &&
   serve.includes('.caption.txt'));
 
+// CLAIM-1050 one-line toolbar + Enter completes partial filter matches.
+check('toolbar stays one row (title truncates, ? never wraps)',
+  serve.includes('SHOTS_CSS10') &&
+  serve.includes('self.SHOTS_CSS9 + self.SHOTS_CSS10') &&
+  serve.includes('.shots-toolbar{flex-wrap:nowrap}') &&
+  serve.includes('.shots-toolbar .shots-title{') &&
+  serve.includes('text-overflow:ellipsis') &&
+  serve.includes('.shots-toolbar a,.shots-toolbar button{flex:0 0 auto'));
+check('filter Enter jumps to the first partial match',
+  serve.includes('"keydown"') && serve.includes('ev.key!=="Enter"') &&
+  serve.includes('"/api/shots"') && serve.includes('"/shots/view?img="'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');
