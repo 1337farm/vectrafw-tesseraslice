@@ -1565,7 +1565,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 19
+    SHOTS_CSS_VER = 20
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1710,6 +1710,20 @@ class Handler(SimpleHTTPRequestHandler):
                    " @media(pointer:coarse){.mark-x button{width:44px;height:44px;"
                    "min-height:44px;font-size:20px}}")
 
+    # CLAIM-1071: the view top stack loses its duplicate back link (the
+    # toolbar already has Frames, and the review crumb covers navigation)
+    # and the frame delete becomes an overlay pinned to the top-right of
+    # the preview itself (div.frame is position:relative), so it sits on
+    # top of the picture and stays fixed there. The <p class=frame-bar>
+    # keeps Copy id; fences pinning the bar markup and the Delete string
+    # hold verbatim. Appended after SHOTS_CSS18 so every earlier fence
+    # still matches verbatim; the later cascade wins. Dependency-free
+    # inline CSS only, system-ui stack, no remote URLs anywhere here.
+    SHOTS_CSS19 = (" .frame-del{position:absolute;top:8px;right:8px;z-index:30;margin:0}"
+                   " .frame-del button{background:rgba(20,20,24,.72);color:#fff;"
+                   "border:1px solid rgba(255,255,255,.35);border-radius:8px;"
+                   "min-height:34px;line-height:normal}"
+                   " .frame-del button.del-armed{background:#b3261e!important;color:#fff!important}")
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1806,7 +1820,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2002,12 +2016,8 @@ class Handler(SimpleHTTPRequestHandler):
         # CLAIM-1023: server-rendered capture date (works with JS disabled).
         stamp = shot_stamp_label(img, os.path.getmtime(p))
         cap = read_shot_caption(img)
-        body = ('<p class=frame-bar><a data-spa href="/shots/">&larr; all frames</a> '
-                '<button type=button data-copy="%s" title="copies the frame id below">Copy id</button> '
-                '<form action="/shots/delete" method="post" '
-                'style="display:inline;margin:0">'
-                '<input type=hidden name=img value="%s">'
-                '<button type=button data-del>Delete this frame</button></form> </p>'
+        body = ('<p class=frame-bar>'
+                '<button type=button data-copy="%s" title="copies the frame id below">Copy id</button></p> '
                 '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
                 '<span class=shot-date>%s</span></summary>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
@@ -2025,7 +2035,10 @@ class Handler(SimpleHTTPRequestHandler):
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
-                '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
+                '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s'
+                '<form class=frame-del action="/shots/delete" method="post">'
+                '<input type=hidden name=img value="%s">'
+                '<button type=button data-del>Delete this frame</button></form></div>'
                 '</section><section class=review-side>'
                 '<h2>Frame notes</h2>'
                  '<form id=caption-form action="/shots/annotate" method="post">'
@@ -2542,12 +2555,13 @@ class Handler(SimpleHTTPRequestHandler):
                 '})();</script>'
                 '<h2>Marks (%d)</h2><div class=table-wrap><table><tr><th>mark</th><th>pixels</th>'
                 '<th>edit</th></tr>%s</table></div></section></div>') % (
-                    html.escape(img, quote=True), html.escape(img, quote=True), html.escape(img),
+                    html.escape(img, quote=True), html.escape(img),
                     html.escape(stamp), html.escape(img),
                     html.escape(img, quote=True), w, h, dw, s,
                     html.escape(img, quote=True), s, w, h, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
+                    html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     len(notes),
                     "\n".join(rows) if rows else "<tr><td colspan=3 class=shots-empty><i>none yet</i></td></tr>")

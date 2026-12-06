@@ -717,7 +717,15 @@ check('view top condenses into a frame-meta details plus one-row frame-bar',
   serve.includes('<details class=frame-meta>') &&
   serve.includes('<p class=frame-bar>') &&
   serve.includes('Delete this frame') && serve.includes('<code class=shot-id'));
-check('rect-body drag re-anchors to the latest pointer',
+// CLAIM-1071: no duplicate back link in the frame-bar (toolbar already has
+// Frames); Delete this frame is an overlay pinned top-right inside the
+// preview frame (position:relative) so it sits on top and stays fixed.
+check('frame delete is a preview overlay, frame-bar keeps only Copy id',
+  serve.includes('SHOTS_CSS19') &&
+  serve.includes('self.SHOTS_CSS18 + self.SHOTS_CSS19') &&
+  serve.includes('.frame-del{position:absolute;top:8px;right:8px;z-index:30') &&
+  serve.includes('<form class=frame-del action="/shots/delete"') &&
+  !serve.includes('&larr; all frames'));check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
 
 // CLAIM-1053 view-top never overflows + SPA drops stale head CSS.
