@@ -3601,4 +3601,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1064 on 2026-12-06
+**Note**: VERIFIED: capture fully reverted per owner. Button+picker HTML gone from gallery+view, 56-line handler block deleted, absence fence green; live :8081 both pages show zero capture traces, Choose frame + Upload intact. Commit 1ec9978. GATE=off: record-only, zero slicer/fixture touch, py_compile clean. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (e355929)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
