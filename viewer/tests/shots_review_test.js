@@ -754,5 +754,10 @@ check('no capture button, picker, or handler anywhere in shots pages',
   !serve.includes('pk.click()') &&
   !serve.includes('getDisplayMedia'));
 
+// CLAIM-1065 gallery file pick auto-uploads (Upload stays as no-JS fallback).
+check('gallery Choose frame submits on file pick',
+  serve.includes('this.form.submit()') &&
+  serve.includes('value=Upload'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

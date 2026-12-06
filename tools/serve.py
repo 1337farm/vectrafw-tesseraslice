@@ -1775,7 +1775,7 @@ class Handler(SimpleHTTPRequestHandler):
         body = ("<div class=shots-bar>"
                 "<p class=shots-count>%d frames · tap one to comment</p>"
                                 '<form action="/shots/upload" method="post" enctype="multipart/form-data">'
-                '<label class=shots-pick>Choose frame<input type=file name=shot accept="image/png,image/jpeg" hidden onchange="this.files[0]&&(shotsfile.textContent=this.files[0].name)"></label> '
+                '<label class=shots-pick>Choose frame<input type=file name=shot accept="image/png,image/jpeg" hidden onchange="this.files[0]&&(shotsfile.textContent=this.files[0].name,this.form.submit())"></label> '
                 '<span class=shots-file id=shotsfile>no file chosen</span> '
                 '<input type=submit value=Upload></form> '
                 ''
