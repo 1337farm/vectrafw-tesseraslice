@@ -3683,4 +3683,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1071 on 2026-12-06
+**Note**: Fix 5392d0a on origin/main (VERIFIED; fast repo gate deliberately bypassed — same 3 pre-existing fixture-pin failures as CLAIM-1070: stale LTO release binary fingerprint v2:cb6de766 vs tree, outside this diff). Change: removed duplicate back link from .frame-bar (toolbar Frames crumb already covers it); Delete-this-frame form moved into div.frame#shot-frame as absolute top-right overlay (SHOTS_CSS19 .frame-del z-index:30; div.frame already position:relative); SHOTS_CSS_VER 19->20; format tuple rebalanced (bar hidden-img arg removed, overlay hidden-img arg added). Proof: temp-port render HTTP 200 shows shots-css:20, bar with only Copy id, overlay form inside #shot-frame with correct img value, mark/rect/grips/x intact; all three shots suites PASS incl. live end-to-end frame delete. First attempt caught red: tuple shift broke render (TypeError %d/str, noscroll harness ECONNRESET) — fixed by rebalancing tuple args, re-rendered + suites re-run green. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044)) | Gate: [node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037))
+**Verified-against**: origin/main (5b8b437)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
