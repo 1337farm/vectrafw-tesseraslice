@@ -682,7 +682,13 @@ check('capture handler single-frames via getDisplayMedia + canvas + upload',
   serve.includes('/shots/upload') &&
   serve.includes('screen-') &&
   serve.includes('on-device screen capture') &&
-  serve.includes('cb.hidden=true'));
+  serve.includes('getDisplayMedia'));
+
+check('capture falls back to photo picker without getDisplayMedia',
+  serve.includes('id=shots-pick') &&
+  serve.includes('pk.click()') &&
+  serve.includes('__shotsSendShot') &&
+  serve.includes('closest("#shots-pick")'));
 
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');
