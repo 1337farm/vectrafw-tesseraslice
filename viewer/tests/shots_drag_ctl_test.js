@@ -251,17 +251,17 @@ async function main() {
     });
     var lbl = El('div'); lbl.className = 'lbl';
     lbl.setAttribute('data-lbl', '1'); lbl.textContent = '#1';
-    lbl.style.left = '10px'; lbl.style.top = '-10px';
+    lbl.style.left = '12px'; lbl.style.top = '12px';
     frame.appendChild(lbl);
     var xf = El('form'); xf.className = 'mark-x';
     xf.appendChild(makeInput('img', IMG));
     xf.appendChild(makeInput('kind', 'delete'));
     xf.appendChild(makeInput('id', '1'));
-    xf.style.left = '12px'; xf.style.top = '12px';
+    xf.style.left = '36px'; xf.style.top = '12px';
     frame.appendChild(xf);
     var eb = El('button'); eb.className = 'mark-edit-open';
     eb.setAttribute('data-edit-open', '1');
-    eb.style.left = '10px'; eb.style.top = '12px';
+    eb.style.left = '22px'; eb.style.top = '12px';
     frame.appendChild(eb);
     var wrap = El('div'); wrap.className = 'table-wrap'; body.appendChild(wrap);
     var table = El('table'); wrap.appendChild(table);
@@ -377,8 +377,8 @@ async function main() {
     check('row pixels readout follows the drag live',
       pxCells() === '(20,20)-(120,80) px');
     check('x button and pencil track the rect live during the drag',
-      xf.style.left === '40px' && xf.style.top === '12px' &&
-      eb.style.left === '20px' && eb.style.top === '12px');
+      xf.style.left === '46px' && xf.style.top === '12px' &&
+      eb.style.left === '32px' && eb.style.top === '12px');
     var nPost = posts.length;
     fire('doc', 'pointerup', { target: frame, clientX: 60, clientY: 40 });
     await tick(); await tick();
