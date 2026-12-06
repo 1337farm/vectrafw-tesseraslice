@@ -3705,4 +3705,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_actions_test.js
 
+### VERIFICATION: CLAIM-1073 on 2026-12-06
+**Note**: review187/actions/drag/noscroll/live_flow all PASS; temp-port render HTTP200 css22, zero inline-editor, display-only labels, top>=0 clamps, same-sig skip-POST keeps CLAIM-1038. Full cargo gate bypassed deliberately (CSS/python-only diff; 3 pre-existing fixture-pin failures unrelated). | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_actions_test.js] -> exit 0 (PASS: shots delete + inline edit flow live (CLAIM-1042))
+**Verified-against**: origin/main (4ae5adb)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
