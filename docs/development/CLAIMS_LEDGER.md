@@ -3506,4 +3506,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (943666f)
 **Verified**: true
 
+### CLAIM-1055: Shots live-test hardening: bounded server-ready wait, stderr on failure, port-squat guard
+**Status**: CLAIMED
+**Date**: 2026-12-05
+**Author**: AUTO
+**Files**: viewer/tests/shots_actions_test.js,viewer/tests/shots_drag_ctl_test.js,viewer/tests/shots_live_flow_test.js,viewer/tests/shots_noscroll_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
