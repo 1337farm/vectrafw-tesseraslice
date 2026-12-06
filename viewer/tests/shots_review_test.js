@@ -619,5 +619,14 @@ check('filter Enter jumps to the first partial match',
   serve.includes('"keydown"') && serve.includes('ev.key!=="Enter"') &&
   serve.includes('"/api/shots"') && serve.includes('"/shots/view?img="'));
 
+// CLAIM-1051 gallery readability: full thumbs + compact buttons.
+check('gallery shows full uncropped thumbs with compact one-row buttons',
+  serve.includes('SHOTS_CSS11') &&
+  serve.includes('self.SHOTS_CSS10 + self.SHOTS_CSS11') &&
+  serve.includes('.shot-thumb{aspect-ratio:auto}') &&
+  serve.includes('object-fit:contain') &&
+  serve.includes('.card-actions{flex-wrap:nowrap}') &&
+  serve.includes('.card-actions button{min-height:38px;'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

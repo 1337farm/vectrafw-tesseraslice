@@ -1530,6 +1530,18 @@ class Handler(SimpleHTTPRequestHandler):
                    " .shots-toolbar input[type=search]{flex:0 1 140px;min-width:0;margin-left:0}"
                    " .shots-toolbar a,.shots-toolbar button{flex:0 0 auto;white-space:nowrap}")
 
+    # CLAIM-1051 gallery readability: full uncropped thumbs plus compact
+    # card buttons. Phone screenshots are tall portraits, so the 4/3 cover
+    # crop hid the content in a sliver; thumbs now show the whole image
+    # (outer grid scrolls, nothing scrolls inside a card). Card buttons
+    # shrink so Copy id + Delete fit one row and stay tappable.
+    # Appended after SHOTS_CSS10 so every earlier fence matches verbatim.
+    SHOTS_CSS11 = (" .shot-thumb{aspect-ratio:auto}"
+                   " .shot-thumb img{width:100%;height:auto;object-fit:contain}"
+                   " .card-actions{flex-wrap:nowrap}"
+                   " .card-actions button{min-height:38px;padding:.3em .8em;font-size:14px;"
+                   "white-space:nowrap}")
+
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1612,7 +1624,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
