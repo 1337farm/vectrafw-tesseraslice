@@ -3518,4 +3518,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/test_claim_sh.sh,tools/validate.sh
 
+### VERIFICATION: CLAIM-1055 on 2026-12-05
+**Note**: hardening 765ecf8 pushed; full push gate ALL GREEN (pins 12/12, docs, catalog); per-request 5s timeout, stderr tail, squat guard exit 2, kill-on-exit; fault-injection proven | Gate: [node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044)) | Gate: [node viewer/tests/shots_drag_ctl_test.js] -> exit 0 (PASS: shots unified drag controller (CLAIM-1041)) | Gate: [node viewer/tests/shots_actions_test.js] -> exit 0 (PASS: shots delete + inline edit flow live (CLAIM-1042)) | Gate: [node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037))
+**Verified-against**: origin/main (765ecf8)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
