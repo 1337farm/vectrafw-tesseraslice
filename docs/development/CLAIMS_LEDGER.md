@@ -3534,4 +3534,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (6e28275)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1056 on 2026-12-05
+**Note**: speedup 6e28275 pushed; 223/223 in 80s vs 234s; full gate ALL GREEN; tier fail-open caught+fixed pre-land with fault-injection proof | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (223 passed, 0 failed) | Gate: [tools/validate.sh --ledger-only] -> exit 0 ([validate] LEDGER-ONLY GATE GREEN — ledger mirrors only; docs 7 of 17 rows verified, 21740 ms; claim tooling self-tests passed)
+**Verified-against**: origin/main (a6db3f1)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
