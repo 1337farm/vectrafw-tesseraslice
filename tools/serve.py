@@ -1563,7 +1563,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 24
+    SHOTS_CSS_VER = 25
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1819,6 +1819,21 @@ class Handler(SimpleHTTPRequestHandler):
                    "border-radius:6px}"
                    " .side-actions .frame-del{position:static;margin:0}")
 
+    # CLAIM-1076: the pre-note box and Frame notes caption box are gone —
+    # the flow is draw-first, then note in the row editor — and every
+    # rectangle carries a pencil affordance next to its delete x that
+    # focuses that mark's row-editor input (scrolling it into view). Same
+    # 30/44px circle treatment as .mark-x so the tap target stays
+    # thumb-sized; exempt from the SHOTS_CSS20 11px shrink like .mark-x.
+    # Appended after SHOTS_CSS23; dependency-free inline CSS only.
+    SHOTS_CSS24 = (" .mark-edit-open{position:absolute;z-index:9;margin:0;line-height:1;"
+                   "width:30px;height:30px;min-height:0;min-width:0;padding:0;"
+                   "border-radius:50%;font-size:14px;background:rgba(10,14,20,.8);"
+                   "border:1px solid #6cf;color:#cfe0ff;cursor:pointer}"
+                   " @media(pointer:coarse){.mark-edit-open{width:44px;height:44px;"
+                   "min-height:44px;font-size:18px}}"
+                   " body.shots-view .mark-edit-open{min-height:0;padding:0}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -1914,7 +1929,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2095,11 +2110,16 @@ class Handler(SimpleHTTPRequestHandler):
                          '<button type=button data-del aria-label="delete mark #%d">&times;</button></form>' % (
                              max(0, x0 + rw - 48), y0 + 2, html.escape(img, quote=True),
                              n.get("id", 0), n.get("id", 0)))
+                edit = ('<button type=button class=mark-edit-open data-edit-open="%d"'
+                        ' style="left:%.1fpx;top:%.1fpx"'
+                        ' aria-label="edit mark #%d">&#9998;</button>' % (
+                            n.get("id", 0), max(0, x0 + rw - 84), y0 + 2,
+                            n.get("id", 0)))
                 overlay.append('<div class=rect data-id="%d" style="left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx">%s</div>'
                                '<div class=lbl data-lbl="%d"'
-                               ' style="left:%.1fpx;top:%.1fpx">#%d</div>%s' % (
+                               ' style="left:%.1fpx;top:%.1fpx">#%d</div>%s%s' % (
                                    n.get("id", 0), x0, y0, rw, rh, grips, n.get("id", 0),
-                                   x0, max(0, y0 - 20), n.get("id", 0), xmark))
+                                   x0, max(0, y0 - 20), n.get("id", 0), xmark, edit))
                 rows.append("<tr><td>#%d rect</td><td>(%d,%d)-(%d,%d) px</td>"
                             "<td>%s%s</td></tr>" % (
                                 n.get("id", 0), n["x0"], n["y0"], n["x1"], n["y1"],
@@ -2109,16 +2129,15 @@ class Handler(SimpleHTTPRequestHandler):
                     n.get("id", 0), self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
         # CLAIM-1023: server-rendered capture date (works with JS disabled).
         stamp = shot_stamp_label(img, os.path.getmtime(p))
-        cap = read_shot_caption(img)
         body = ('<dialog id=shots-help-dlg><h2>Frame help</h2>'
                 '<p>natural %dx%d px, shown up to %d px wide (fits screen; scale %.4f). '
                 'Rectangle coordinates below are natural pixels. '
                 'JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>'
-                '<p>Type a note, then drag a rectangle around the spot on the picture; '
+                '<p>Drag a rectangle around the spot on the picture, then add its note in the row editor below; '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
                 'changes save on release, instantly, with no page reload. '
-                'Tap &times; twice on a rectangle to delete it. '
-                'The frame id is the image filename shown beside Copy id — use it in ?img= links. Text in boxes and the frame caption saves as you type.</p>'
+                'Tap &times; twice on a rectangle to delete it; tap &#9998; to jump to the note editor for that mark. '
+                'The frame id is the image filename shown beside Copy id — use it in ?img= links. Text in row boxes saves as you type.</p>'
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
@@ -2134,13 +2153,6 @@ class Handler(SimpleHTTPRequestHandler):
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
                 '<p class=shots-hint>Text saves as you type. Drag a rectangle on the picture; tap ? for help.</p>'
                 '<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p></details>'
-                '<h2>Frame notes</h2>'
-                 '<form id=caption-form action="/shots/annotate" method="post">'
-                 '<input type=hidden name=img value="'+html.escape(img, quote=True)+'">'
-                 '<input type=hidden name=kind value=caption>'
-                 '<textarea id=frame-caption name=text rows=2 maxlength=2000 placeholder="describe this frame (optional); saves as you type">'+html.escape(cap, quote=True)+'</textarea></form>'
-                 '<h2>Add a mark</h2>'
-                '<p><textarea id=cmt-text rows=3 placeholder="what do you see here? (optional)"></textarea></p>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=rectbox>'
@@ -2224,7 +2236,12 @@ class Handler(SimpleHTTPRequestHandler):
 'var xb=document.createElement("button");xb.type="button";'
 'xb.setAttribute("data-del","");xb.setAttribute("aria-label","delete mark #"+d.id);'
 'xb.textContent="\\u00d7";xf.appendChild(xb);'
-'fr.appendChild(rc);fr.appendChild(lb);fr.appendChild(xf);return rc;};'
+'var eb=document.createElement("button");eb.type="button";'
+'eb.className="mark-edit-open";eb.setAttribute("data-edit-open",d.id);'
+'eb.setAttribute("aria-label","edit mark #"+d.id);'
+'eb.style.left=Math.max(0,x0+rw-84)+"px";eb.style.top=(y0+2)+"px";'
+'eb.textContent="\\u270e";'
+'fr.appendChild(rc);fr.appendChild(lb);fr.appendChild(xf);fr.appendChild(eb);return rc;};'
 'window.__shotsAddRow=function(img,d){'
 'var tw=document.querySelector(".table-wrap table");if(!tw)return null;'
 'var emp=tw.querySelector("td.shots-empty");'
@@ -2253,7 +2270,7 @@ class Handler(SimpleHTTPRequestHandler):
 'df.appendChild(dl);c2.appendChild(df);tr.appendChild(c2);tw.appendChild(tr);return tr;};'
 'window.__shotsClearMarks=function(){'
 'var fr=frm();'
-'if(fr){var parts=[".rect[data-id]",".lbl[data-lbl]","form.mark-x"];'
+'if(fr){var parts=[".rect[data-id]",".lbl[data-lbl]","form.mark-x","button.mark-edit-open"];'
 'for(var k=0;k<parts.length;k++){var rs=fr.querySelectorAll(parts[k]);'
 'for(var i=rs.length-1;i>=0;i--)rs[i].parentNode.removeChild(rs[i]);}}'
 'var es=document.querySelectorAll("form[data-edit]");'
@@ -2294,6 +2311,9 @@ class Handler(SimpleHTTPRequestHandler):
 'for(var xi=0;xi<xfs.length;xi++){var xq=xfs[xi].querySelector("input[name=id]");'
 'if(xq&&String(xq.value)===String(id)){xfs[xi].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-48)+"px";'
 'xfs[xi].style.top=(gy*sc+2)+"px";}}}'
+'if(fr){var ebs=fr.querySelectorAll("button.mark-edit-open");'
+'for(var xe=0;xe<ebs.length;xe++){if(String(ebs[xe].getAttribute("data-edit-open"))===String(id)){ebs[xe].style.left=Math.max(0,gx*sc+Math.max(1,(gx1-gx)*sc)-84)+"px";'
+'ebs[xe].style.top=(gy*sc+2)+"px";}}}'
 'var f=editF(id);'
 'if(f){var ti=f.querySelector("input[name=text]");if(ti&&document.activeElement!==ti)ti.value=txt;'
 'var qx=function(n){return f.querySelector("input[name="+n+"]");};'
@@ -2314,6 +2334,8 @@ class Handler(SimpleHTTPRequestHandler):
 'var xfs=fr.querySelectorAll("form.mark-x");'
 'for(var k=0;k<xfs.length;k++){var q=xfs[k].querySelector("input[name=id]");'
 'if(q&&String(q.value)===String(id))parts.push(xfs[k]);}}'
+'if(fr){var ebs=fr.querySelectorAll("button.mark-edit-open");'
+'for(var q2=0;q2<ebs.length;q2++){if(String(ebs[q2].getAttribute("data-edit-open"))===String(id))parts.push(ebs[q2]);}}'
 'var f=editF(id);var tr=(f&&f.closest)?f.closest("tr"):null;'
 'if(tr)parts.push(tr);else if(f)parts.push(f);'
 'var red=window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;'
@@ -2458,7 +2480,11 @@ class Handler(SimpleHTTPRequestHandler):
                   'for(var j=0;j<xfs.length;j++){var q=xfs[j].querySelector("input[name=id]");'
                   'if(q&&String(q.value)===String(id)){'
                   'xfs[j].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-48)+"px";'
-                  'xfs[j].style.top=(y0*sc+2)+"px";}}}};'
+                  'xfs[j].style.top=(y0*sc+2)+"px";}'
+'var ebs2=fr.querySelectorAll("button.mark-edit-open");'
+'for(var q2=0;q2<ebs2.length;q2++){if(String(ebs2[q2].getAttribute("data-edit-open"))===String(id)){'
+'ebs2[q2].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-84)+"px";'
+'ebs2[q2].style.top=(y0*sc+2)+"px";}}}}};'
                   '/*__FIT_END__*/'
                  'var MIN_NAT=2;'
                  'function frm(){return document.getElementById("shot-frame");}'
@@ -2614,6 +2640,17 @@ class Handler(SimpleHTTPRequestHandler):
                 'var fr=document.getElementById("shot-frame");if(!fr)return;'
                 'var o=fr.querySelector(\'.rect[data-id="\'+id+\'"]\');if(o)o.classList.add("selected");'
                 'var l=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');if(l)l.classList.add("selected");});'
+                '})();</script>'
+                '<script>(function(){'
+                'if(window.__shotsEditJump)return;window.__shotsEditJump=1;'
+                'document.addEventListener("click",function(e){'
+                'var b=e.target&&e.target.closest?e.target.closest("[data-edit-open]"):null;'
+                'if(!b)return;'
+                'var id=b.getAttribute("data-edit-open");if(!id)return;'
+                'var f=document.querySelector(\'form[data-edit=\"\'+id+\'\"]\');if(!f)return;'
+                'var ti=f.querySelector("input[name=text]");if(!ti)return;'
+                'if(ti.scrollIntoView)ti.scrollIntoView({block:"nearest"});'
+                'ti.focus();});'
                 '})();</script>'
                 '<h2>Marks (%d)</h2><div class=table-wrap><table><tr><th>mark</th><th>pixels</th>'
                 '<th>edit</th></tr>%s</table></div></section></div>') % (

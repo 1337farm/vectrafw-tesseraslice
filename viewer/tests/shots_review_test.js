@@ -125,8 +125,8 @@ check('no second picture copy (input type=image gone)', !serve.includes('type=im
 check('no two-pin corner selects (from-two-pins form gone)', !serve.includes('Draw a region from two pins'));
 check('no separate draw-arm checkbox or draw-label box',
   !serve.includes('id=draw-arm') && !serve.includes('id=draw-label'));
-check('single comment box, no Save-note button (text attaches to the rect)',
-  serve.includes('id=cmt-text') && !serve.includes('id=cmt-save'));
+check('no pre-note box: draw first, note goes in the row editor (CLAIM-1076)',
+  !serve.includes('id=cmt-text') && !serve.includes('id=cmt-save'));
 check('rectangle-only: no pin/region/note mode radios',
   !serve.includes('id=mode-pin') && !serve.includes('id=mode-region') &&
   !serve.includes('id=mode-note'));
@@ -134,7 +134,7 @@ check('pin + note + move creation forms gone; rectbox draw form only (CLAIM-1032
   !serve.includes('id=pin-form') && !serve.includes('id=note-form') &&
   !serve.includes('id=move-form') && serve.includes('id=draw-form') &&
   serve.includes('draw-text') && !serve.includes('pin-text') &&
-  !serve.includes('note-text'));
+  !serve.includes('note-text') && !serve.includes('Add a mark'));
 check('drag posts natural-px rect corners with the attached text',
   serve.includes('id=draw-x0') &&
   serve.includes('Math.round(Math.min(sx,q[0])/sc2)') &&
@@ -151,7 +151,7 @@ check('no note mode to ignore picture clicks',
 check('no remote http(s) URL in shots handlers or annotate script',
   !/https?:\/\//.test(
     (serve.match(/_handle_shots_delete[\s\S]*?self\.wfile\.write\(raw\)/) || [''])[0] +
-    (serve.match(/Add a mark[\s\S]*?draw-form.*?submit\(\);\}'/) || [''])[0]));
+    (serve.match(/id=draw-form[\s\S]*?draw-form.*?submit\(\);\}'/) || [''])[0]));
 
 // 6. Post-save editing: text edit + geometry move/reshape (CLAIM-1014/1015).
 check('update helper exists, atomic tmp+replace, image bytes untouched',
@@ -409,8 +409,9 @@ check('no remote http(s) URL in the x affordance (CLAIM-1033)',
 // 13. CLAIM-1032: rectangle-only gallery+review — multiline note box,
 // beautiful buttons, zero pin/move leftovers.
 //
-check('note box is a multiline textarea with 3 rows (CLAIM-1032)',
-  serve.includes('<textarea id=cmt-text rows=3'));
+check('pre-note box and its heading are gone: draw first, note in the row editor (CLAIM-1076)',
+  !serve.includes('<textarea id=cmt-text rows=3') && !serve.includes('Add a mark') &&
+  serve.includes('then add its note in the row editor below'));
 check('no single-line note input left', !serve.includes('input type=text id=cmt-text') &&
   !serve.includes('id=cmt-text size='));
 check('button theme ships: pill buttons, primary save, danger delete, accent copy (CLAIM-1032)',
@@ -685,10 +686,26 @@ check('row text inputs autosave on input plus blur, Save stays as fallback',
   serve.includes('form[data-edit]') && serve.includes('value=save'));
 check('live echo skips the focused input while typing',
   serve.includes('document.activeElement!==ti'));
-check('frame caption field autosaves to a text sidecar',
-  viewSlice.includes('id=frame-caption') && viewSlice.includes('id=caption-form') &&
+check('frame caption box removed from review; sidecar API retained for legacy files (CLAIM-1076)',
+  !viewSlice.includes('id=frame-caption') && !viewSlice.includes('id=caption-form') &&
+  !viewSlice.includes('Frame notes') &&
   serve.includes('kind == "caption"') && serve.includes('def read_shot_caption') &&
   serve.includes('.caption.txt'));
+check('every rectangle carries a pencil affordance that focuses its row editor (CLAIM-1076)',
+  serve.includes('data-edit-open=') && serve.includes('aria-label="edit mark #') &&
+  serve.includes('class=mark-edit-open') &&
+  serve.includes('__shotsEditJump') && serve.includes('ti.focus()') &&
+  serve.includes('scrollIntoView({block:"nearest"})'));
+check('pencil overlay is created live, moved with the rect, and cleared with it (CLAIM-1076)',
+  serve.includes('eb.setAttribute("data-edit-open",d.id)') &&
+  serve.includes('button.mark-edit-open') &&
+  serve.includes('Math.max(0,x0+rw-84)') && serve.includes('Math.max(0,gx*sc'));
+check('pencil is a thumb-sized circle like the delete x, kept out of the 11px shrink (CLAIM-1076)',
+  serve.includes('SHOTS_CSS24') && serve.includes('.mark-edit-open{position:absolute') &&
+  serve.includes('.mark-edit-open{width:44px') &&
+  serve.includes('body.shots-view .mark-edit-open{min-height:0'));
+check('review still serves the current style token',
+  serve.includes('SHOTS_CSS_VER = 25'));
 
 // CLAIM-1050 one-line toolbar + Enter completes partial filter matches.
 check('toolbar stays one row (title truncates, ? never wraps)',
@@ -750,7 +767,7 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 24') &&
+  serve.includes('SHOTS_CSS_VER = 25') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
