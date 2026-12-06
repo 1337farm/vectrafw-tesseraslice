@@ -1563,7 +1563,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 22
+    SHOTS_CSS_VER = 23
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1730,10 +1730,11 @@ class Handler(SimpleHTTPRequestHandler):
     # and hint text shrink, toolbar/table/meta tighten. Floor fonts at
     # 11px so text stays legible. .mark-x is exempt (its 30/44px target is
     # the CLAIM-1070 tap fix — shrinking it would re-break the delete x).
-    # .frame-del is no longer an overlay: .frame-actions renders it in
-    # normal flow (position:static beats the SHOTS_CSS19 absolute), keeping
+    # .frame-del is no longer an overlay: CLAIM-1074 moved it (with Copy id
+    # and the filename) into a .frame-bottom bar under the preview, rendered
+    # in normal flow (position:static beats the SHOTS_CSS19 absolute), keeping
     # its dark pill so Delete stays distinct from Copy id. The old
-    # .frame-bar CSS stays (harmless) so earlier fences match verbatim.
+    # .frame-bar/.frame-actions CSS stays (harmless) so earlier fences match.
     # Appended after SHOTS_CSS19; dependency-free inline CSS only.
     SHOTS_CSS20 = (" body.shots-view button,body.shots-view [type=submit],"
                    "body.shots-view [type=button]{min-height:18px;padding:.14em .5em;font-size:11px}"
@@ -1769,6 +1770,37 @@ class Handler(SimpleHTTPRequestHandler):
                    " body.shots-view .review-side{padding:.3em .5em}"
                    " #frame-caption{min-height:30px}"
                    " #cmt-text{min-height:44px}")
+
+    # CLAIM-1074: the filename + Copy id + Delete this frame move out of
+    # the notes column into a bottom bar under the preview (the review-frame
+    # flex column stacks frame + bar; the dark overlay style on .frame-del is
+    # reset to a normal row button, still turning red when armed). Headers
+    # drop to the compact 11px scale on both pages, and gallery thumbs shrink
+    # (single-column thumbs cap at 180px via the cols-1 class colsApply now
+    # toggles; skeleton reserve 70px; titles 11px, dims/date 10px).
+    # Appended after SHOTS_CSS21; dependency-free inline CSS only.
+    SHOTS_CSS22 = (" body.shots-view .review-frame{flex-direction:column}"
+                   " .frame-bottom{display:flex;flex-wrap:wrap;gap:.4em;align-items:center;"
+                   "justify-content:center;margin:.4em 0 0}"
+                   " .frame-bottom .frame-name{font-size:11px;color:#9aa7b4;overflow:hidden;"
+                   "text-overflow:ellipsis;white-space:nowrap;max-width:100%}"
+                   " .frame-bottom button{background:#3a4656;color:#fff;border:1px solid #4a586a;"
+                   "border-radius:6px}"
+                   " .frame-bottom .frame-del{position:static;margin:0}"
+                   " body.shots-view h1{font-size:11px}"
+                   " body.shots-view h2{font-size:11px}"
+                   " .shots-toolbar .shots-title{font-size:11px}"
+                   " body.shots-gallery .shots-toolbar{gap:.3em;padding:.25em .5em}"
+                   " body.shots-gallery .shots-toolbar input[type=search]{min-height:20px;font-size:11px}"
+                   " body.shots-gallery .shots-toolbar a,body.shots-gallery .shots-toolbar button{font-size:11px}"
+                   " body.shots-gallery .shots-count{font-size:11px}"
+                   " body.shots-gallery .cols-ctl{font-size:11px}"
+                   " body.shots-gallery .shot-meta{font-size:11px}"
+                   " body.shots-gallery .shot-dims,body.shots-gallery .shot-date{font-size:10px}"
+                   " .shot-thumb{min-height:70px}"
+                   " body.shots-gallery .cards.cols-1 .shot-thumb{max-width:180px;"
+                   "margin-left:auto;margin-right:auto}"
+                   " dialog h2{font-size:11px}")
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1865,7 +1897,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2005,6 +2037,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'var cn=document.getElementById?document.getElementById(\"shots-cols-n\"):null;'
                  'function colsApply(v){v=Math.max(1,Math.min(4,parseInt(v,10)||1));'
                  'if(cg)cg.style.gridTemplateColumns=\"repeat(\"+v+\",minmax(0,1fr))\";'
+                  'if(cg&&cg.classList)cg.classList.toggle(\"cols-1\",v===1);'
                  'if(cs)cs.value=v;if(cn)cn.textContent=v;'
                  'try{if(window.localStorage)window.localStorage.setItem(\"__shotsCols\",String(v));}catch(_){}return v;}'
                  'var cv=1;try{if(window.localStorage)cv=parseInt(window.localStorage.getItem(\"__shotsCols\"),10)||1;}catch(_){cv=1;}'
@@ -2078,12 +2111,12 @@ class Handler(SimpleHTTPRequestHandler):
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
-                '</section><section class=review-side>'
-                '<p class=frame-actions>'
-                '<button type=button data-copy="%s" title="copies the frame id below">Copy id</button> '
+                '<p class=frame-bottom><span class=frame-name>%s</span> '
+                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> '
                 '<form class=frame-del action="/shots/delete" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<button type=button data-del>Delete this frame</button></form></p>'
+                '</section><section class=review-side>'
                 '<h2>Frame notes</h2>'
                  '<form id=caption-form action="/shots/annotate" method="post">'
                  '<input type=hidden name=img value="'+html.escape(img, quote=True)+'">'
@@ -2573,6 +2606,7 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(img, quote=True), s, w, h, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
+                    html.escape(img),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),

@@ -662,8 +662,8 @@ check('review shows the frame id next to Copy id with a how-to-read title',
   viewSlice.includes('frame id = image filename') &&
   viewSlice.includes('?img= links'));
 check('copy buttons carry explanatory titles',
-  serve.includes('title="copies the frame id below"') &&
-  serve.includes('title="copies the frame filename id"'));
+  serve.includes('title="copies the frame filename id"') &&
+  viewSlice.includes('title="copies the frame filename id"'));
 check('help dialog explains the frame id',
   viewSlice.includes('The frame id is the image filename'));
 
@@ -713,22 +713,37 @@ check('gallery shows full uncropped thumbs with compact one-row buttons',
   serve.includes('.card-actions button{min-height:38px;'));
 
 // CLAIM-1052 preview condense + rect-body drag re-anchor + thumb inner scroll.
-check('view top condenses into a frame-meta details plus frame actions row',
+// CLAIM-1074: the frame actions row is a bottom bar under the preview —
+// filename + Copy id + Delete this frame inside section.review-frame, in
+// normal flow (no absolute overlay). The notes column starts at Frame notes.
+check('view bottom bar carries filename + Copy id + Delete under the preview',
   serve.includes('SHOTS_CSS12') &&
   serve.includes('self.SHOTS_CSS11 + self.SHOTS_CSS12') &&
   serve.includes('.frame-bar{display:flex;flex-wrap:nowrap') &&
   serve.includes('<details class=frame-meta>') &&
-  serve.includes('<p class=frame-actions>') &&
-  serve.includes('Delete this frame') && serve.includes('<code class=shot-id'));
-// CLAIM-1071: no duplicate back link (toolbar already has Frames); Copy id
-// and Delete this frame live at the top of the Frame notes column.
-// CLAIM-1072: the overlay is gone (frame-del renders in normal flow inside
-// .frame-actions) and the oversized view controls are halved.
-check('frame actions sit atop Frame notes, controls compact',
-  serve.includes('SHOTS_CSS20') &&
-  serve.includes('self.SHOTS_CSS19 + self.SHOTS_CSS20') &&
-  serve.includes('.frame-actions .frame-del{position:static}') &&
+  serve.includes('<p class=frame-bottom>') &&
+  serve.includes('<span class=frame-name>') &&
+  serve.includes('Delete this frame') && serve.includes('<code class=shot-id') &&
+  !serve.includes('<p class=frame-actions>'));
+// CLAIM-1071: no duplicate back link (toolbar already has Frames).
+// CLAIM-1072: the oversized view controls are halved.
+// CLAIM-1074: the overlay is gone (frame-del renders static in .frame-bottom),
+// headers sit at the compact 11px scale, gallery thumbs shrink.
+check('bottom bar in normal flow, controls compact, headers small',
+  serve.includes('SHOTS_CSS22') &&
+  serve.includes('self.SHOTS_CSS21 + self.SHOTS_CSS22') &&
+  serve.includes('.frame-bottom .frame-del{position:static;') &&
+  serve.includes('.frame-bottom{display:flex;') &&
+  serve.includes('body.shots-view .review-frame{flex-direction:column}') &&
   serve.includes('<form class=frame-del action="/shots/delete"') &&
+  serve.includes('body.shots-view h1{font-size:11px}') &&
+  serve.includes('body.shots-view h2{font-size:11px}') &&
+  serve.includes('.shots-toolbar .shots-title{font-size:11px}') &&
+  serve.includes('body.shots-gallery .shots-toolbar{') &&
+  serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
+  serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
+  serve.includes('.shot-thumb{min-height:70px}') &&
+  serve.includes('SHOTS_CSS_VER = 23') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
@@ -765,7 +780,7 @@ check('cards lift the 70vh thumb cap (full inner card)',
 check('loading thumbs reserve skeleton height (no 0-height strips)',
   serve.includes('SHOTS_CSS15') &&
   serve.includes('self.SHOTS_CSS14 + self.SHOTS_CSS15') &&
-  serve.includes('.shot-thumb{min-height:140px}'));
+  serve.includes('.shot-thumb{min-height:70px}'));
 check('view top stack compacts (form/meta/bar margins trimmed)',
   serve.includes('body.shots-view form{margin:.2em 0}') &&
   serve.includes('body.shots-view .frame-meta{margin:.2em 0}') &&
