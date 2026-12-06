@@ -671,24 +671,16 @@ check('view top stack compacts (form/meta/bar margins trimmed)',
 check('shots HTML opts out of the HTTP cache (fresh CSS on phones)',
   serve.includes('Cache-Control') && serve.includes('no-store'));
 
-// CLAIM-1060 on-device screen capture button (self-debug, zero deps).
-check('capture button on gallery bar + view frame-bar',
-  serve.includes('id=shots-capture') &&
-  serve.includes('Capture screen'));
-check('capture handler single-frames via getDisplayMedia + canvas + upload',
-  serve.includes('#shots-capture') &&
-  serve.includes('getDisplayMedia') &&
-  serve.includes('toBlob') &&
-  serve.includes('/shots/upload') &&
-  serve.includes('screen-') &&
-  serve.includes('on-device screen capture') &&
-  serve.includes('getDisplayMedia'));
-
-check('capture falls back to photo picker without getDisplayMedia',
-  serve.includes('id=shots-pick') &&
-  serve.includes('pk.click()') &&
-  serve.includes('__shotsSendShot') &&
-  serve.includes('closest("#shots-pick")'));
+// CLAIM-1064 owner-rejected: the Capture button + photo-picker fallback are
+// fully reverted. Pin the absence so they cannot creep back (the gallery
+// Choose frame + Upload form is the remaining upload path).
+check('no capture button, picker, or handler anywhere in shots pages',
+  !serve.includes('id=shots-capture') &&
+  !serve.includes('Capture screen') &&
+  !serve.includes('id=shots-pick') &&
+  !serve.includes('__shotsSendShot') &&
+  !serve.includes('pk.click()') &&
+  !serve.includes('getDisplayMedia'));
 
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');
