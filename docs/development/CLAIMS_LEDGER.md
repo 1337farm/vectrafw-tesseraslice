@@ -3677,4 +3677,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (ff9e8b9)
 **Verified**: true
 
+### CLAIM-1071: View frame-bar: drop duplicate back link, pin Delete this frame over the preview
+**Status**: CLAIMED
+**Date**: 2026-12-06
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
