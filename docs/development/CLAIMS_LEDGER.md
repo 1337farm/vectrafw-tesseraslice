@@ -3457,4 +3457,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1050 on 2026-12-05
+**Note**: toolbar one row via SHOTS_CSS10 nowrap plus title ellipsis; filter Enter jumps to first partial match via cards then /api/shots. all 5 shots suites PASS. live :8081 render has nowrap plus Enter handler. push 1df1f9b green. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (1df1f9b)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
