@@ -3612,4 +3612,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1065 on 2026-12-06
+**Note**: VERIFIED: file pick auto-submits (this.form.submit in onchange; Upload kept as fallback). Suite PASS incl new fence; py_compile clean; served HTML on :8082 probe confirms auto-submit + fallback present, zero capture traces. Commit on main; live :8081 cutover after sibling 1059 server work finishes. GATE=off: record-only, zero slicer/fixture touch. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (cefb648)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
