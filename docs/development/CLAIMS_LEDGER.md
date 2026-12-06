@@ -3710,4 +3710,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (4ae5adb)
 **Verified**: true
 
+### CLAIM-1074: Shots: bottom action bar (filename+Copy id+Delete) under preview; halve headers everywhere; shrink gallery thumbs
+**Status**: CLAIMED
+**Date**: 2026-12-06
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
