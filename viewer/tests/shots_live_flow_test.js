@@ -28,6 +28,47 @@ var SCRATCH = 'scratch_flow.png';
 var WORK = 'scratch_flow_work.png';
 var PORT = 18233;
 
+// CLAIM-1055: hang hardening shared by the live suites — every request
+// (httpGet AND the fetch polyfill's http.request) carries a per-request
+// timeout (a sick server that accepts and never answers used to hang
+// `await httpGet` forever); the spawned server's stderr tail prints on
+// ready-failure; a pre-flight probe fails fast on a squatted fixed port;
+// proc.kill() runs on every exit path (finally below).
+var REQ_TIMEOUT_MS = 5000;
+var _srvErrTail = [];
+function _rememberStderr(chunk) {
+  var parts = String(chunk).split('\n');
+  for (var _i = 0; _i < parts.length; _i++) _srvErrTail.push(parts[_i]);
+  while (_srvErrTail.length > 20) _srvErrTail.shift();
+}
+function _dumpStderrTail() {
+  if (_srvErrTail.length) {
+    console.error('[serve stderr, last ' + _srvErrTail.length + ' lines]');
+    console.error(_srvErrTail.join('\n'));
+  } else console.error('[serve stderr: empty]');
+}
+function _squatHint() {
+  var pid = '';
+  try {
+    pid = String(cp.execFileSync('lsof', ['-ti', ':' + PORT],
+      { stdio: ['ignore', 'pipe', 'ignore'] })).trim();
+  } catch (e) { /* lsof absent or no match — hint stays generic */ }
+  return pid ? 'kill ' + pid.split(/\s+/)[0] + '  (lsof -ti :' + PORT + ')'
+             : 'lsof -ti :' + PORT + ' | xargs kill';
+}
+// Pre-flight: if something already answers the fixed port, fail fast with an
+// actionable message instead of testing against a stale server.
+function _probePortSquatter() {
+  return new Promise(function (resolve) {
+    var req = http.get({ host: '127.0.0.1', port: PORT, path: '/shots/' }, function (res) {
+      res.resume();
+      resolve(true);
+    });
+    req.setTimeout(2000, function () { req.destroy(); resolve(false); });
+    req.on('error', function () { resolve(false); });
+  });
+}
+
 var failures = 0;
 function check(name, cond) {
   if (cond) console.log('ok   - ' + name);
@@ -183,13 +224,19 @@ function stubForm(img, kind, id) {
 // ---------- http helpers ----------
 function httpGet(pathname) {
   return new Promise(function (resolve, reject) {
-    http.get({ host: '127.0.0.1', port: PORT, path: pathname }, function (res) {
+    var req = http.get({ host: '127.0.0.1', port: PORT, path: pathname }, function (res) {
       var chunks = [];
       res.on('data', function (c) { chunks.push(c); });
       res.on('end', function () {
         resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') });
       });
-    }).on('error', reject);
+    });
+    // CLAIM-1055: per-request timeout — a hung server must reject, never hang.
+    req.setTimeout(REQ_TIMEOUT_MS, function () {
+      req.destroy(new Error('httpGet timeout after ' + REQ_TIMEOUT_MS +
+        'ms: GET ' + pathname + ' (port ' + PORT + ')'));
+    });
+    req.on('error', reject);
   });
 }
 function makeFetch() {
@@ -232,6 +279,11 @@ function makeFetch() {
             text: function () { return Promise.resolve(text); }
           });
         });
+      });
+      // CLAIM-1055: per-request timeout on the fetch path too.
+      req.setTimeout(REQ_TIMEOUT_MS, function () {
+        req.destroy(new Error('shots fetch timeout after ' + REQ_TIMEOUT_MS +
+          'ms: ' + method + ' ' + u.pathname + u.search + ' (port ' + PORT + ')'));
       });
       req.on('error', reject);
       if (body) req.write(body);
@@ -278,7 +330,13 @@ async function main() {
     fs.writeFileSync(sidecar + '.bak1035', backup);
   }
   fs.copyFileSync(path.join(IMG_DIR, IMG), path.join(IMG_DIR, WORK));
+  if (await _probePortSquatter()) {
+    console.error('FAIL - port ' + PORT + ' already answers; refusing to test against a stale server.');
+    console.error('  fix: ' + _squatHint() + '  then re-run.');
+    process.exit(2);
+  }
   var proc = cp.spawn('python3', [SERVE, '--port', String(PORT)], { cwd: REPO });
+  if (proc.stderr) proc.stderr.on('data', _rememberStderr);
   var ready = false;
   try {
     // poll the gallery until the server answers
@@ -291,7 +349,7 @@ async function main() {
       await new Promise(function (r) { setTimeout(r, 200); });
     }
     check('review server answers on temp port', ready);
-    if (!ready) throw new Error('server never came up');
+    if (!ready) { _dumpStderrTail(); throw new Error('server never came up'); }
 
     var view = await httpGet('/shots/view?img=' + encodeURIComponent(IMG));
     check('review page 200', view.status === 200);
