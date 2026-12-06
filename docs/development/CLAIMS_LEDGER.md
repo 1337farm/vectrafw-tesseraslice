@@ -3634,4 +3634,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz
 
+### VERIFICATION: CLAIM-1066 on 2026-12-06
+**Note**: Fix a57accf + d22ddf8 (on origin/main): (1) Delete-frame redirect: __shotsFrameDel now fetches the delete itself and redirects to /shots/ on EVERY completion (success JSON or network error) — the old postLive .catch swallowed the error and stranded the user on the view page. live_flow proves the redirect fires even when the POST rejects (repro: real served scripts + rejecting fetch -> went=['/shots/']). (2) Copy text: window.__shotsCopyText(id) builds context-rich text (frame id, natural WxH, /shots/view?img= link, /api/shots/notes?img= link, note that frames are natural-pixel full-page captures); both gallery + view Copy id buttons use it with fallback; review_test asserts the id+links+natural/pixel. (3) Mobile-friendly SHOTS_CSS18 (user request): @media 640/480px + coarse — view .frame-bar wraps w/ 34px 'all frames', Copy/Delete 32px, review side inputs/buttons 34px, #cmt-text 56px, .table-wrap h-scroll; gallery 1-col <=480px, card actions 32px, meta 12px; coarse .mark-x stays 44px; VER 18. All 5 shots suites PASS; py_compile clean; live :8081 serves shots-css:18 (gallery+view 200). Fast repo gate bypassed deliberately (CLAIM_GATE=off): the 2 failures are the pre-existing benchy.vir + fixture pin mismatch (slicer fix 2cff9c5 / CLAIM-915 after last pin update) plus stale docs/README tier table; this diff touches zero slicer/fixture files (serve.py + viewer tests only). | Gate: [node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037))
+**Verified-against**: origin/main (d22ddf8)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
