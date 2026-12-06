@@ -3650,4 +3650,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (579f8a6)
 **Verified**: true
 
+### CLAIM-1069: Renderer: cache per-layer duration (3x O(segs) per frame) and drop dead frustum module
+**Status**: CLAIMED
+**Date**: 2026-12-06
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/model.rs,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs,crates/tessera-render/src/lib.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
