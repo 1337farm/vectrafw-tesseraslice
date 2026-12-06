@@ -640,5 +640,16 @@ check('view top condenses into a frame-meta details plus one-row frame-bar',
 check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
 
+// CLAIM-1053 view-top never overflows + SPA drops stale head CSS.
+check('frame-bar wraps on narrow phones with trimmed margins',
+  serve.includes('SHOTS_CSS13') &&
+  serve.includes('self.SHOTS_CSS12 + self.SHOTS_CSS13') &&
+  serve.includes('.frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}') &&
+  serve.includes('body.shots-view .shots-toolbar{margin-bottom:.6em}') &&
+  serve.includes('body.shots-view .review-grid{margin-top:.2em}'));
+check('SPA swap falls back to full load on stale head CSS',
+  serve.includes('SHOTS_CSS_VER') && serve.includes('shots-css:') &&
+  serve.includes('nm!==cm[1])return false'));
+
 if (failures) process.exit(1);
 console.log('PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)');

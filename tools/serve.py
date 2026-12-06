@@ -1556,6 +1556,18 @@ class Handler(SimpleHTTPRequestHandler):
                    " .frame-meta h1{font-size:1.1em;margin:.2em 0;white-space:nowrap;"
                    "overflow:hidden;text-overflow:ellipsis}")
 
+    # CLAIM-1053: the 20851.jpg top stack never overflows on narrow phones.
+    # The frame-bar wraps instead of forcing horizontal scroll, its <p>
+    # default margins are trimmed, and the shared toolbar / review grid sit
+    # tighter on the view page. A /*shots-css:N*/ token rides at the head of
+    # the bundle so the SPA swap can detect a stale <head> (old CSS + new
+    # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
+    # every earlier fence matches verbatim.
+    SHOTS_CSS_VER = 13
+    SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
+                   " body.shots-view .shots-toolbar{margin-bottom:.6em}"
+                   " body.shots-view .review-grid{margin-top:.2em}")
+
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -1594,6 +1606,9 @@ class Handler(SimpleHTTPRequestHandler):
                     'var ne=document.getElementById("shots-nomatch");if(ne)ne.hidden=false;});});}'
                     'wireFilter();'
                     'function swapDoc(t){'
+                    'var cv=((document.querySelector("style")||{}).textContent||"");'
+                    'var cm=cv.match(/shots-css:(\\d+)/);var nm=(t.match(/shots-css:(\\d+)/)||[])[1];'
+                    'if(nm&&cm&&cm[1]&&nm!==cm[1])return false;'
                     'var m=t.match(/<main id="shots-app">([\\s\\S]*)<\\/main>/);'
                     'if(!m)return false;app.innerHTML=m[1];wireFilter();' 'var bm=t.match(/<body class="([^"]*)">/);if(bm&&bm[1])document.body.className=bm[1];'
                     'var sc=app.querySelectorAll("script");'
@@ -1637,8 +1652,8 @@ class Handler(SimpleHTTPRequestHandler):
         doc = ("<!DOCTYPE html><html><head><meta charset=utf-8>"
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
-               '<style>%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12, cls, shell, self.SHOTS_SPA_JS)
+               '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
