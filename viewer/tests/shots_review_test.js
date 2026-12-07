@@ -705,6 +705,17 @@ check('every rectangle carries a pencil affordance that opens the bottom note ed
   serve.includes('class=mark-edit-open') &&
   serve.includes('__shotsMarkEdit') && serve.includes('ta.focus()') &&
   serve.includes('[data-mark-edit]'));
+check('mark-edit script element carries its own local editF lookup, no cross-IIFE ReferenceError (CLAIM-1092)',
+  (function () {
+    var blocks = serve.split('<script>(function(){');
+    for (var i = 0; i < blocks.length; i++) {
+      if (blocks[i].indexOf('__shotsMarkEdit=function') >= 0) {
+        var body = blocks[i].split('})();</script>')[0];
+        return body.indexOf('function editF(id)') >= 0;
+      }
+    }
+    return false;
+  })());
 check('pencil + delete sit as one aligned pair at the rect top-right (CLAIM-1081)',
   serve.includes('eb.setAttribute("data-edit-open",d.id)') &&
   serve.includes('button.mark-edit-open') &&

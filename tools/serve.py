@@ -2793,6 +2793,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '})();</script>'
                 '<script>(function(){'
                 'if(window.__shotsMarkEdit)return;window.__shotsMarkEdit=1;'
+                'function editF(id){return document.querySelector(\'form[data-edit="\'+id+\'"]\');}'
                 'window.__shotsMarkEditSync=function(id,txt){'
                 'var sec=document.getElementById("mark-editor");if(!sec||sec.hidden)return;'
                 'var ef=document.getElementById("mark-editor-form");if(!ef)return;'
