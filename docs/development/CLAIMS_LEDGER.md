@@ -3804,4 +3804,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1082 on 2026-12-06
+**Note**: VERIFIED 2026-12-06: fit repaint aligned to server/upsert/drag anchors (label +2/+2, del -14, edit -28); frame-bottom-del p-to-div. All 5 shots suites exit 0; live :18081 view 200 with new JS, zero y0*sc-20. Headless screenshots HOST-BLOCKED on this Intel host (all chromium variants SIGILL, documented 2026-11-27); verified via static pins + VM-executed repaint + live HTML. Work 0133658. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js && tools/node/bin/node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044))
+**Verified-against**: origin/main (0133658)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
