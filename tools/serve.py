@@ -1993,7 +1993,7 @@ class Handler(SimpleHTTPRequestHandler):
                     'var cm=cv.match(/shots-css:(\\d+)/);var nm=(t.match(/shots-css:(\\d+)/)||[])[1];'
                     'if(nm&&cm&&cm[1]&&nm!==cm[1])return false;'
                     'var m=t.match(/<main id="shots-app">([\\s\\S]*)<\\/main>/);'
-                    'if(!m)return false;app.innerHTML=m[1];wireFilter();' 'var bm=t.match(/<body class="([^"]*)">/);if(bm&&bm[1])document.body.className=bm[1];'
+                    'if(!m)return false;app.innerHTML=m[1];wireFilter();' 'var bm=t.match(/<body class="([^"]*)">/);if(bm&&bm[1])document.body.className=bm[1];' 'var tm=t.match(/<span class=shots-title>([\\s\\S]*?)<\\/span>/);if(tm){var st=document.querySelector(".shots-toolbar .shots-title");if(st)st.innerHTML=tm[1];}'
                     'var sc=app.querySelectorAll("script");'
                     'for(var k=0;k<sc.length;k++){var ns=document.createElement("script");'
                     'ns.textContent=sc[k].textContent;document.body.appendChild(ns);'
