@@ -2577,15 +2577,15 @@ class Handler(SimpleHTTPRequestHandler):
                   'rel.style.width=Math.max(1,(x1-x0)*sc)+"px";'
                   'rel.style.height=Math.max(1,(y1-y0)*sc)+"px";}'
                   'var lb=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');'
-                  'if(lb){lb.style.left=(x0*sc)+"px";lb.style.top=(Math.max(0,y0*sc-20))+"px";}'
+                  'if(lb){lb.style.left=(x0*sc+2)+"px";lb.style.top=(y0*sc+2)+"px";}'
                   'var xfs=fr.querySelectorAll("form.mark-x");'
                   'for(var j=0;j<xfs.length;j++){var q=xfs[j].querySelector("input[name=id]");'
                   'if(q&&String(q.value)===String(id)){'
-                  'xfs[j].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-20)+"px";'
+                  'xfs[j].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-14)+"px";'
                   'xfs[j].style.top=(y0*sc+2)+"px";}'
 'var ebs2=fr.querySelectorAll("button.mark-edit-open");'
 'for(var q2=0;q2<ebs2.length;q2++){if(String(ebs2[q2].getAttribute("data-edit-open"))===String(id)){'
-'ebs2[q2].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-40)+"px";'
+'ebs2[q2].style.left=Math.max(0,x0*sc+Math.max(1,(x1-x0)*sc)-28)+"px";'
 'ebs2[q2].style.top=(y0*sc+2)+"px";}}}}};'
                   '/*__FIT_END__*/'
                  'var MIN_NAT=2;'
@@ -2811,10 +2811,10 @@ class Handler(SimpleHTTPRequestHandler):
                 'window.__shotsMarkEditClose();});'
                 '})();</script>'
                 '<h2%s id=marks-list>Marks (%d)</h2><div class=table-wrap%s><table><tr><th>mark</th><th>pixels</th>'
-                '<th>note</th></tr>%s</table></div>%s<p class=frame-bottom-del>'
+                '<th>note</th></tr>%s</table></div>%s<div class=frame-bottom-del>'
                 '<form class=frame-del action="/shots/delete" method="post">'
                 '<input type=hidden name=img value="%s">'
-                '<button type=button data-del>Delete this frame</button></form></p></section></div>') % (
+                '<button type=button data-del>Delete this frame</button></form></div></section></div>') % (
                     w, h, dw, s,
                     html.escape(img, quote=True),
                     s, w, h, dw,

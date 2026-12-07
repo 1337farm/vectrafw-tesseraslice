@@ -329,9 +329,9 @@ async function main() {
       r2.style.left === '50px' && r2.style.top === '25px' &&
       r2.style.width === '100px' && r2.style.height === '50px');
     check('repaint moves label, x-button and pencil with the rect',
-      l2.style.left === '50px' && l2.style.top === '5px' &&
-      xf.style.left === '130px' && xf.style.top === '27px' &&
-      eb2.style.left === '110px' && eb2.style.top === '27px');
+      l2.style.left === '52px' && l2.style.top === '27px' &&
+      xf.style.left === '136px' && xf.style.top === '27px' &&
+      eb2.style.left === '122px' && eb2.style.top === '27px');
   } finally {
     try { proc.kill(); } catch (e) { /* already dead or never spawned */ }
   }

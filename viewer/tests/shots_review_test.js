@@ -706,6 +706,14 @@ check('pencil + delete sit as one aligned pair at the rect top-right (CLAIM-1081
   serve.includes('x0 + rw - 14), y0 + 2') && serve.includes('x0 + rw - 28), y0 + 2') &&
   serve.includes('Math.max(0,x0+rw-28)') && serve.includes('Math.max(0,x0+rw-14)') &&
   serve.includes('Math.max(0,gx*sc') && serve.includes('ebs[k2].style.left'));
+check('fit repaint keeps the label inside and the pair on the same -14/-28 anchors (CLAIM-1082)',
+  serve.includes('lb.style.left=(x0*sc+2)') &&
+  serve.includes('lb.style.top=(y0*sc+2)') &&
+  serve.includes('x0*sc+Math.max(1,(x1-x0)*sc)-14)') &&
+  serve.includes('x0*sc+Math.max(1,(x1-x0)*sc)-28)') &&
+  !serve.includes('y0*sc-20)') &&
+  serve.includes('<div class=frame-bottom-del>') &&
+  !serve.includes('<p class=frame-bottom-del>'));
 check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('SHOTS_CSS29') &&
   serve.includes('self.SHOTS_CSS28 + self.SHOTS_CSS29') &&
