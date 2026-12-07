@@ -48,6 +48,13 @@ tools/chromium-libs/
 tools/prusaslicer/
 tools/wasm-bindgen/
 tools/rust/
+tools/wasm/
+
+# Local-only agent tooling (remote-URL skill; repo rule keeps it untracked)
+.agents/skills/inspect-image/
+
+# Local harness session state
+.lcm/
 
 
 tools/.watch-state
