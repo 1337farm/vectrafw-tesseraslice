@@ -3985,4 +3985,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1098 on 2026-12-07
+**Note**: Preview toolbar now matches gallery: crumb is short 'review' (same _shots_page shell, same row layout). The latest-update date moved into the frame details summary as shot-updated beside the capture date. SPA title sync (CLAIM-1097) keeps it correct across swaps. Evidence: shots_review suite green incl. new pin, live served HTML shows review/shots headers identical in structure and updated date in details, push gate ALL GREEN. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (1e973bc)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
