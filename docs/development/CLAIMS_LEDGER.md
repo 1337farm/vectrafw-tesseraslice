@@ -4013,4 +4013,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1100 on 2026-12-07
+**Note**: Toolbar chrome is one shared block both pages build from (SHOTS_CSS32, VER 33): single body:is(.shots-gallery,.shots-view) declaration for box (gap/padding/margin/align) + 11px type scale, tying old page-scoped rules and winning last. Padding parity gallery=preview (.15em .4em). Evidence: review suite PASS incl. new CLAIM-1100 pin, 27/27 viewer suites green, live serves shots-css:33, push gate ALL GREEN (smoke HOST-BLOCKED). | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -c "import py_compile; py_compile.compile('tools/serve.py', doraise=True)"] -> exit 0
+**Verified-against**: origin/main (4a4641b)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
