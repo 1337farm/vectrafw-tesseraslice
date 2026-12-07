@@ -3996,4 +3996,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1099 on 2026-12-07
+**Note**: Preview toolbar joins gallery 11px scale (frame 20891.jpg mark fixed). SHOTS_CSS31 adds view-scoped 11px title/link/filter rules; VER 32; live serves shots-css:32 with new rules winning. Evidence: review suite PASS incl. new CLAIM-1099 pin, 27/27 viewer suites green, push gate ALL GREEN (smoke HOST-BLOCKED). | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -c "import py_compile; py_compile.compile('tools/serve.py', doraise=True)"] -> exit 0
+**Verified-against**: origin/main (ce8079c)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
