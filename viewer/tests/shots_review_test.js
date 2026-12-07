@@ -843,9 +843,10 @@ check('bottom editor shows save status text, cleared on open (CLAIM-1093/1094)',
   serve.includes('__shotsEditorStatus("Saving...")') &&
   serve.includes('keep typing to retry') &&
   serve.includes('window.__shotsEditorStatus("")'));
-check('bottom editor has no save button: form + textarea + status + Cancel only (CLAIM-1094)',
+check('bottom editor has no save button: form + textarea + status + Done only (CLAIM-1094/1096)',
   serve.includes('id=mark-editor-form') && serve.includes('id=mark-editor-text') &&
   serve.includes('id=mark-editor-status') && serve.includes('id=mark-editor-cancel') &&
+  serve.includes('>Done</a>') && !serve.includes('>Cancel</a>') &&
   !serve.includes('<input type=submit value=save>'));
 check('unhandled promise rejections are logged to client telemetry (CLAIM-1093)',
   serve.includes('unhandledrejection') &&

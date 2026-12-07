@@ -2922,7 +2922,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _shots_editor(self, img, enote):
         # CLAIM-1078: bottom text editor replacing the Marks list while open.
-        # No-JS posts kind=update; JS autosaves on type/blur, Cancel closes. The
+        # No-JS posts kind=update; JS autosaves on type/blur, Done closes. The
         # form id must NOT carry data-edit (count/repaint only see row forms).
         esc = html.escape(img, quote=True)
         if enote is None:
@@ -2934,7 +2934,7 @@ class Handler(SimpleHTTPRequestHandler):
                     '<textarea id=mark-editor-text name=text></textarea>'
                     '<div class=mark-editor-actions>'
                     '<span id=mark-editor-status role=status></span>'
-                    '<a href="#marks-list" id=mark-editor-cancel>Cancel</a>'
+                    '<a href="#marks-list" id=mark-editor-cancel>Done</a>'
                     '</div></form></section>') % (esc,)
         txt = html.escape(str(enote.get("text", "")))
         return ('<section id=mark-editor><h2>Note #%d</h2>'
@@ -2945,7 +2945,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<textarea id=mark-editor-text name=text>%s</textarea>'
                 '<div class=mark-editor-actions>'
                 '<span id=mark-editor-status role=status></span>'
-                '<a href="/shots/view?img=%s#marks-list" id=mark-editor-cancel data-mark-cancel>Cancel</a>'
+                '<a href="/shots/view?img=%s#marks-list" id=mark-editor-cancel data-mark-cancel>Done</a>'
                 '</div></form></section>') % (
                     enote.get("id", 0), esc, enote.get("id", 0), txt, esc)
 
