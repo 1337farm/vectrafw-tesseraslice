@@ -3849,4 +3849,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1087 on 2026-12-06
+**Note**: VERIFIED: review header shows latest update date plus native filter autocomplete (datalist, no JS). Evidence: 5 shots suites exit 0, test_claim_sh 223 passed 0 failed, validate ALL GREEN (pins 12/12 docs 7/17 catalog 12/12; smoke HOST-BLOCKED recorded gate continuing), push c1fc53f on origin/main. CLAIM-1086 SUPERSEDED by CLAIM-1087 (duplicate self-stake). | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (c1fc53f)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
