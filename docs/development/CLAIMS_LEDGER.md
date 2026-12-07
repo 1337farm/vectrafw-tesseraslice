@@ -3898,4 +3898,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1090 on 2026-12-06
+**Note**: claim_net portable watchdog (macOS has no GNU timeout): CLAIM_NET_TIMEOUT default 120, 0 disables; 4 network sites wrapped (3 fetch + push); GIT_TERMINAL_PROMPT=0 script-wide; 3 consecutive push timeouts abort the loop. Caught a real self-inflicted hang in review: first watchdog version orphaned sleep holding the capture pipe under $(...) — fixed with /dev/null fds + EXIT-trap self-kill, proven by capture test (0s fast, 124 in 2s, zero lingerers) | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (235 passed, 0 failed)
+**Verified-against**: origin/main (bc9ab77)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
