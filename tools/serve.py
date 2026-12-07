@@ -1570,7 +1570,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 31
+    SHOTS_CSS_VER = 32
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1941,6 +1941,22 @@ class Handler(SimpleHTTPRequestHandler):
                    "padding:0;font-size:12px;line-height:22px;text-align:center;align-self:center}"
                    " body.shots-view .shots-toolbar{padding:.15em .4em;gap:.3em}")
 
+    # CLAIM-1099: the preview toolbar joins the gallery 11px scale (frame
+    # 20891.jpg: Frames/review/JSON render oversized next to the compact
+    # filter input). Defect 1: body.shots-view .shots-toolbar
+    # .shots-title{font-size:13px} (SHOTS_CSS20, three classes) beats the
+    # later global 11px title rule (SHOTS_CSS22, two classes) on
+    # specificity, so the preview title paints 13px while the gallery
+    # paints 11px. Defect 2: the 11px toolbar-link rule is scoped
+    # body.shots-gallery only, leaving the preview Frames/JSON links with
+    # no size rule at all (~16px body default). Equal-specificity view
+    # rules appended last win the cascade on both pages alike. Appended
+    # after SHOTS_CSS30 so every earlier fence matches verbatim.
+    # Dependency-free inline CSS only, no remote URLs anywhere here.
+    SHOTS_CSS31 = (" body.shots-view .shots-toolbar .shots-title{font-size:11px}"
+                   " body.shots-view .shots-toolbar a,body.shots-view .shots-toolbar button{font-size:11px}"
+                   " body.shots-view .shots-toolbar input[type=search]{font-size:11px}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -2036,7 +2052,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")

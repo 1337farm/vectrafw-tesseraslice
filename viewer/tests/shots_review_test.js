@@ -744,7 +744,7 @@ check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('body.shots-view .mark-edit-open{width:12px') &&
   serve.includes('.mark-edit-open{width:18px'));
 check('review still serves the current style token',
-  serve.includes('SHOTS_CSS_VER = 31'));
+  serve.includes('SHOTS_CSS_VER = 32'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -794,10 +794,19 @@ check('mark-row Edit/Delete render as one matched adjacent pair (CLAIM-1091)',
 check('header help button is halved and the title bar is shorter (CLAIM-1091)',
   serve.includes('SHOTS_CSS30') &&
   serve.includes('self.SHOTS_CSS29 + self.SHOTS_CSS30') &&
-  serve.includes('SHOTS_CSS_VER = 31') &&
+  serve.includes('SHOTS_CSS_VER = 32') &&
   serve.includes('#shots-help{min-height:0') &&
   serve.includes('width:22px;height:22px') &&
   serve.includes('body.shots-view .shots-toolbar{padding:.15em .4em'));
+// CLAIM-1099: the preview toolbar shares the gallery 11px scale (frame
+// 20891.jpg flagged Frames/review/JSON oversized: the view title lost to
+// the CSS20 13px rule on specificity, and the view links had no size rule).
+check('preview toolbar matches the gallery 11px scale (CLAIM-1099)',
+  serve.includes('SHOTS_CSS31') &&
+  serve.includes('self.SHOTS_CSS30 + self.SHOTS_CSS31') &&
+  serve.includes('body.shots-view .shots-toolbar .shots-title{font-size:11px}') &&
+  serve.includes('body.shots-view .shots-toolbar a,body.shots-view .shots-toolbar button{font-size:11px}') &&
+  serve.includes('body.shots-view .shots-toolbar input[type=search]{font-size:11px}'));
 check('bottom note editor replaces the list while open (CLAIM-1078)',
   serve.includes('id=mark-editor') &&
   serve.includes('id=mark-editor-form') &&
@@ -917,7 +926,7 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 31') &&
+  serve.includes('SHOTS_CSS_VER = 32') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));
