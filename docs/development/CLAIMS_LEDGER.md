@@ -3963,4 +3963,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1096 on 2026-12-07
+**Note**: Renamed editor Cancel to Done: autosave persists text so dismissal is completion, not cancellation. Link text only; element id, close behavior, and no-JS href unchanged. Evidence: shots_review suite green, served view HTML shows >Done</a> with no >Cancel</a>, live server restamped on new code. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (886baca)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
