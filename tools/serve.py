@@ -955,7 +955,12 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept-Encoding, Range")
+        # CLAIM-1101: the shots SPA navigates by fetch with X-SPA (and the
+        # mark/delete/upload fetches send X-Requested-With, which the server
+        # reads to answer JSON instead of 303); both ride a CORS preflight
+        # that this allowlist must grant, or every navigation falls back to
+        # a hard full-page load.
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept-Encoding, Range, X-SPA, X-Requested-With")
         # CLAIM-1045: frame PNGs are re-fetched per screen without this — over
         # tailscale that is ~1.4MB per gallery<->review hop. Cache them privately
         # for 60s (same-name overwrites surface within a minute). Everything

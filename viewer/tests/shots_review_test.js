@@ -249,6 +249,8 @@ check('swapped inline scripts re-execute (mark tools rewire after swap)',
   serve.includes('swapDoc') && serve.includes('ns.textContent'));
 check('SPA swap syncs the shared toolbar title from the fetched doc (CLAIM-1097)',
   serve.includes('st.innerHTML=tm[1]') && serve.includes('.shots-toolbar .shots-title'));
+check('SPA fetch headers survive the preflight allowlist (CLAIM-1101)',
+  serve.includes('Access-Control-Allow-Headers", "Content-Type, Accept-Encoding, Range, X-SPA, X-Requested-With'));
 check('full server render still works with JS disabled (plain links/forms kept)',
   serve.includes('still full-render server-side'));
 check('no remote http(s) URL in the SPA shell script',
