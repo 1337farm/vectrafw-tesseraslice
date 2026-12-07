@@ -3903,4 +3903,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (bc9ab77)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1091 on 2026-12-06
+**Note**: VERIFIED: mark-row Edit/Delete render as one matched adjacent pair (Edit shares 11px button metrics via .mark-edit-btn, delete form carries mark-del, no-gap slot), header ? halved 44px to 22px with slim-bar padding trimmed (SHOTS_CSS30, VER 30->31). Evidence: all 5 shots suites exit 0 (review 205 incl 2 new CLAIM-1091 pins/actions/live_flow/drag_ctl/noscroll), served page verified live (CSS30 rules + mark-del + halved ? in HTML), pre-push validate ALL GREEN (pins 12/12 docs 7/17 catalog 12/12; smoke HOST-BLOCKED recorded gate continuing), push 83560d6..5df9283 on origin/main. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (403782f)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
