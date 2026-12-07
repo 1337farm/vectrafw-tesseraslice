@@ -834,6 +834,19 @@ check('postLive failures reach the callback; list refresh keeps an errored edito
   serve.includes('window.__shotsLiveSave=function(f,done)') &&
   serve.includes('_st!=="error"&&_st!=="saving"'));
 
+// CLAIM-1093 follow-up: save state is visible in the editor and silent
+// promise failures are reported. The status line shows Saving/Saved or the
+// failure reason with a retry hint; unhandled rejections are posted to the
+// client telemetry endpoint like window.onerror already does.
+check('bottom editor shows save status text, cleared on open (CLAIM-1093)',
+  serve.includes('id=mark-editor-status') &&
+  serve.includes('__shotsEditorStatus("Saving...")') &&
+  serve.includes('tap Save to retry') &&
+  serve.includes('window.__shotsEditorStatus("")'));
+check('unhandled promise rejections are logged to client telemetry (CLAIM-1093)',
+  serve.includes('unhandledrejection') &&
+  serve.includes('file:"promise"'));
+
 // CLAIM-1050 one-line toolbar + Enter completes partial filter matches.
 check('toolbar stays one row (title truncates, ? never wraps)',
   serve.includes('SHOTS_CSS10') &&
