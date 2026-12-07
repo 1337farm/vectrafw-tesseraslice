@@ -3930,4 +3930,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (235936e)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1093 on 2026-12-07
+**Note**: Follow-up VERIFIED: visible save status + unhandledrejection telemetry. vm create-flow harness 8/8 (/tmp/e2e_1093c.js: draw auto-opens editor, autosave status, save closes on ok); 5 shots suites green incl 2 new pins; py_compile clean; validate ALL GREEN (smoke HOST-BLOCKED as usual). Commit b09f735 pushed b8b36c2..b09f735. Note: user phone save persists text server-side (proven in sidecar) while close step misfires; status line now makes the outcome visible for next repro. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (b09f735)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
