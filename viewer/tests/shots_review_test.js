@@ -822,14 +822,14 @@ check('identity row + details sit atop the notes column, heading hidden',
   serve.includes('self.SHOTS_CSS11 + self.SHOTS_CSS12') &&
   serve.includes('.frame-bar{display:flex;flex-wrap:nowrap') &&
   serve.includes('<details class=frame-meta>') &&
-  serve.includes('<p class=side-actions>') &&
+  serve.includes('<div class=side-actions>') &&
   serve.includes('<span class=frame-name>') &&
   serve.includes('Delete this frame') && serve.includes('<code class=shot-id') &&
   !serve.includes('<p class=frame-actions>') &&
   !serve.includes('<p class=frame-bottom>') &&
   viewSlice.indexOf('<section class=review-side>') <
-    viewSlice.indexOf('<p class=side-actions>') &&
-  viewSlice.indexOf('<p class=side-actions>') <
+    viewSlice.indexOf('<div class=side-actions>') &&
+  viewSlice.indexOf('<div class=side-actions>') <
     viewSlice.indexOf('<details class=frame-meta>'));
 // CLAIM-1071: no duplicate back link (toolbar already has Frames).
 // CLAIM-1072: the oversized view controls are halved.
@@ -854,7 +854,20 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('SHOTS_CSS_VER = 30') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
-  !serve.includes('&larr; all frames'));check('rect-body drag re-anchors to the latest pointer',
+  !serve.includes('&larr; all frames'));
+// CLAIM-1089 (defect, supersedes CLAIM-1085 NO-CHANGE): no <p> may wrap a
+// <form> anywhere in the served pages — <form> is not phrasing content, so
+// the parser closes the <p> early and ejects the form from its flex row,
+// which made Delete-this-frame exist in HTML yet paint zero pixels.
+// The side-actions row is a <div> so the form stays a flex item.
+check('no paragraph wraps a form (parser would eject it from the row)',
+  !serve.includes('<p class=side-actions>') &&
+  serve.includes('<div class=side-actions>') &&
+  serve.indexOf('<div class=side-actions>') <
+    serve.indexOf('<form class=frame-del') &&
+  serve.indexOf('<form class=frame-del') <
+    serve.indexOf('</form></div>'));
+check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));
 
 // CLAIM-1053 view-top never overflows + SPA drops stale head CSS.
