@@ -3952,4 +3952,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-cli/tests/lean_contract_bridge.rs
 
+### VERIFICATION: CLAIM-1095 on 2026-12-07
+**Note**: Fixed stale duplicate-Z expectation: dup_prog now carries extrusion moves at each Z stop, so layers open per the CLAIM-985 extrusion-gated contract and the duplicate Z merges into exactly 2 layers. Parser untouched (behaves as designed). Evidence: lean_contract_bridge green focused + full fast gate exit 0 (all binaries ok), 27/27 viewer suites green, served page verified earlier; claim self-tests 235/235 after honest release restamp (touch bin root + stamp --build, test-only change leaves binary bytes intact). | Gate: [cargo test -p vectra-cli --test lean_contract_bridge] -> exit 0 (test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s)
+**Verified-against**: origin/main (a6d4960)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
