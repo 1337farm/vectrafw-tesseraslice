@@ -3809,4 +3809,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (0133658)
 **Verified**: true
 
+### CLAIM-1083: Shots: frame delete button next to Copy id
+**Status**: CLAIMED
+**Date**: 2026-12-06
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
