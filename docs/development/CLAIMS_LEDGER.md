@@ -3815,4 +3815,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1083 on 2026-12-06
+**Note**: VERIFIED 2026-12-06: frame Delete-this-frame form back in .side-actions right after Copy id; .frame-bottom-del bottom block removed (CSS fences untouched). All 5 shots suites exit 0; temp-port render 200 shows Copy id -> Delete -> marks-list with filename intact in every slot. Work 9b47821. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js && tools/node/bin/node viewer/tests/shots_actions_test.js && tools/node/bin/node viewer/tests/shots_live_flow_test.js && tools/node/bin/node viewer/tests/shots_drag_ctl_test.js && tools/node/bin/node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044))
+**Verified-against**: origin/main (9b47821)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
