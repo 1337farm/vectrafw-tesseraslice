@@ -1572,7 +1572,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 30
+    SHOTS_CSS_VER = 31
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1921,6 +1921,28 @@ class Handler(SimpleHTTPRequestHandler):
                    " body.shots-view .frame-bottom-del{margin:.6em 0 0}"
                    " body.shots-view .frame-bottom-del .frame-del{margin:0}")
 
+    # CLAIM-1091: the mark-row Edit/Delete pair renders as one matched,
+    # start-aligned unit, and the header ? stops dwarfing the slim bar.
+    # Defect 1: the row Edit was a bare unstyled link while row Delete was
+    # a default submit, so the pair mismatched in height and weight and the
+    # Delete sat at the row end looking like a stray browser button.
+    # .mark-edit-btn now shares the review 11px button metrics (same
+    # min-height/padding/border/radius as the delete submit) and both sit
+    # adjacent after the note text; the delete form keeps margin:0 so no
+    # extra gap opens. Defect 2: #shots-help was a 44px square (SHOTS_CSS9)
+    # in an 11px bar. It is now 22px (half height/width), shares the bar
+    # height via align-self:center, and the review bar padding shrinks so
+    # the whole title bar is shorter. Appended after SHOTS_CSS29 so every
+    # earlier fence matches verbatim.
+    SHOTS_CSS30 = (" .mark-actions .mark-edit-btn{display:inline-flex;align-items:center;"
+                   "min-height:18px;padding:.14em .5em;font-size:11px;color:#fff;"
+                   "background:#3a4656;border:1px solid #4a586a;border-radius:6px;"
+                   "text-decoration:none;white-space:nowrap}"
+                   " .mark-actions form.mark-del{margin:0;flex:0 0 auto}"
+                   " #shots-help{min-height:0;min-width:0;width:22px;height:22px;"
+                   "padding:0;font-size:12px;line-height:22px;text-align:center;align-self:center}"
+                   " body.shots-view .shots-toolbar{padding:.15em .4em;gap:.3em}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -2016,7 +2038,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2843,7 +2865,7 @@ class Handler(SimpleHTTPRequestHandler):
         self._shots_page(img, body, crumb, cls="shots-view")
 
     def _shots_del(self, img, nid):
-        return ('<form action="/shots/annotate" method="post" style="margin:0">'
+        return ('<form class=mark-del action="/shots/annotate" method="post" style="margin:0">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=delete>'
                 '<input type=hidden name=id value="%d">'
