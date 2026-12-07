@@ -3941,4 +3941,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1094 on 2026-12-07
+**Note**: Removed Save submit from both _shots_editor branches; autosave (type+blur) persists text with Saving/Saved status, Cancel closes. Retry hints reworded to keep-typing. Dead input[value=save] CSS dropped. JS submit listener kept as safety net. Evidence: 5/5 shots suites green, 9/9 served script blocks node --check clean, served view HTML has no value=save with status span present. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (0cb5a98)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
