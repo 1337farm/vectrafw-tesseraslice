@@ -3974,4 +3974,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1097 on 2026-12-07
+**Note**: Pivot on investigation: the preview header already shares the gallery shell (one _shots_page toolbar), so no short-title rename shipped. The real mismatch was SPA staleness: swapDoc swapped main/body-class/document.title but never the toolbar title span, leaving shots over the preview and vice versa. Fix: swapDoc now extracts span.shots-title from the fetched doc and syncs it into the live toolbar (innerHTML, server-escaped). Evidence: unwrapped SPA JS node --check clean, title regex verified extracting the live crumb, shots_review suite green incl. new CLAIM-1097 pin, push gate ALL GREEN. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (a81ae22)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
