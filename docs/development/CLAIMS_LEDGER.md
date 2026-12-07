@@ -3854,4 +3854,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (c1fc53f)
 **Verified**: true
 
+### CLAIM-1088: Server --reload: auto re-exec on serve.py change
+**Status**: CLAIMED
+**Date**: 2026-12-06
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_live_flow_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
