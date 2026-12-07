@@ -3871,4 +3871,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1089 on 2026-12-06
+**Note**: VERIFIED: review Delete-this-frame was invisible because <p class=side-actions> wrapped <form class=frame-del>; HTML parsers close <p> before <form>, ejecting the form from the flex row (existed in DOM, painted zero px). Fix 2c9fd19: side-actions <p> to <div> + new pin 'no paragraph wraps a form' (static div-before-form-after-close ordering). Evidence: 5 shots suites exit 0 (review/actions/live_flow incl 29 oks/drag_ctl/noscroll), py_compile OK, pre-push validate ALL GREEN (pins 12/12 docs 7/17 catalog 12/12; smoke HOST-BLOCKED recorded gate continuing), push b1b7e5e..2c9fd19 on origin/main. Supersedes CLAIM-1085 NO-CHANGE. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (2c9fd19)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
