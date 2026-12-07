@@ -3832,4 +3832,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1085 on 2026-12-06
+**Note**: CLOSED NO-CHANGE 2026-12-06: user kept Copy-id-then-Delete order (no reorder). Staleness report traced to client-side cached tab: live :8081 serves new markup (Copy id -> Delete, zero bottom-del) with Cache-Control: no-store (already pinned at shots_review_test.js:894, noscroll:205). Zero code diff; 5 suites exit 0 on untouched tree. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js && tools/node/bin/node viewer/tests/shots_actions_test.js && tools/node/bin/node viewer/tests/shots_live_flow_test.js && tools/node/bin/node viewer/tests/shots_drag_ctl_test.js && tools/node/bin/node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044))
+**Verified-against**: origin/main (c624f0d)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
