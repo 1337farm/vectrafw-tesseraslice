@@ -711,9 +711,12 @@ check('fit repaint keeps the label inside and the pair on the same -14/-28 ancho
   serve.includes('lb.style.top=(y0*sc+2)') &&
   serve.includes('x0*sc+Math.max(1,(x1-x0)*sc)-14)') &&
   serve.includes('x0*sc+Math.max(1,(x1-x0)*sc)-28)') &&
-  !serve.includes('y0*sc-20)') &&
-  serve.includes('<div class=frame-bottom-del>') &&
-  !serve.includes('<p class=frame-bottom-del>'));
+  !serve.includes('y0*sc-20)'));
+check('frame delete sits next to Copy id, ahead of the marks list (CLAIM-1083)',
+  serve.includes('Copy id</button>') &&
+  viewSlice.indexOf('Copy id') < viewSlice.indexOf('Delete this frame') &&
+  viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
+  !viewSlice.includes('frame-bottom-del'));
 check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('SHOTS_CSS29') &&
   serve.includes('self.SHOTS_CSS28 + self.SHOTS_CSS29') &&
@@ -828,8 +831,8 @@ check('identity row + details sit atop the notes column, heading hidden',
 // CLAIM-1074: headers sit at the compact 11px scale, gallery thumbs shrink.
 // CLAIM-1075: the overlay is gone (frame-del renders static in .side-actions),
 // the top h1 is screen-reader-only, identity + details live in the side.
-// CLAIM-1081: frame-del leaves the side-actions row for the page bottom
-// (.frame-bottom-del, after the editor).
+// CLAIM-1081: frame-del briefly left the side-actions row for the page bottom.
+// CLAIM-1083: frame-del is back in the side-actions row, right after Copy id.
 check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('SHOTS_CSS23') &&
   serve.includes('self.SHOTS_CSS22 + self.SHOTS_CSS23') &&
@@ -844,8 +847,7 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
   serve.includes('SHOTS_CSS_VER = 30') &&
-  serve.includes('frame-bottom-del') &&
-  viewSlice.indexOf('id=marks-list') < viewSlice.indexOf('Delete this frame') &&
+  viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));check('rect-body drag re-anchors to the latest pointer',
   serve.includes('g.x1=g.x0+wdt;g.y1=g.y0+hgt;d.px=q[0];d.py=q[1];}'));

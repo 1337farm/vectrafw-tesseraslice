@@ -2239,7 +2239,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '</section><section class=review-side>'
                 '<p class=side-actions><span class=frame-name>%s</span> '
-                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button></p>'
+                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> ' '<form class=frame-del action="/shots/delete" method="post">' '<input type=hidden name=img value="%s">' '<button type=button data-del>Delete this frame</button></form></p>'
                 '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
                 '<span class=shot-date>%s</span></summary>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
@@ -2811,10 +2811,7 @@ class Handler(SimpleHTTPRequestHandler):
                 'window.__shotsMarkEditClose();});'
                 '})();</script>'
                 '<h2%s id=marks-list>Marks (%d)</h2><div class=table-wrap%s><table><tr><th>mark</th><th>pixels</th>'
-                '<th>note</th></tr>%s</table></div>%s<div class=frame-bottom-del>'
-                '<form class=frame-del action="/shots/delete" method="post">'
-                '<input type=hidden name=img value="%s">'
-                '<button type=button data-del>Delete this frame</button></form></div></section></div>') % (
+                '<th>note</th></tr>%s</table></div>%s</section></div>') % (
                     w, h, dw, s,
                     html.escape(img, quote=True),
                     s, w, h, dw,
@@ -2822,14 +2819,14 @@ class Handler(SimpleHTTPRequestHandler):
                     "".join(overlay),
                     html.escape(img),
                     html.escape(img, quote=True),
+                    html.escape(img, quote=True),
                     html.escape(img),
                     html.escape(stamp), html.escape(img),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     listhid, len(notes), listhid,
                     "\n".join(rows) if rows else "<tr><td colspan=3 class=shots-empty><i>none yet</i></td></tr>",
-                    self._shots_editor(img, enote),
-                    html.escape(img, quote=True))
+                    self._shots_editor(img, enote))
         self._shots_page(img, body, "review", cls="shots-view")
 
     def _shots_del(self, img, nid):
