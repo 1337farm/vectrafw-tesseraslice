@@ -3113,14 +3113,40 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def _watch_and_reload():
+    # --reload: re-exec this process when serve.py itself changes, so edits
+    # go live without a manual restart (same PID under exec, so the watchdog
+    # keeps tracking it). Static viewer files need no reload — they are read
+    # from disk per request. Stdlib only, no new dependency.
+    me = os.path.abspath(__file__)
+    try:
+        last = os.path.getmtime(me)
+    except OSError:
+        return
+    while True:
+        time.sleep(0.5)
+        try:
+            cur = os.path.getmtime(me)
+        except OSError:
+            continue
+        if cur != last:
+            log("reloading: %s changed — re-executing" % os.path.relpath(me, REPO))
+            sys.stdout.flush()
+            os.execv(sys.executable, [sys.executable, me] + sys.argv[1:])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8081)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--reload", action="store_true",
+                    help="re-exec on serve.py change (dev: edits go live without restart)")
     args = ap.parse_args()
     os.makedirs(os.path.join(REPO, "target", "tmp"), exist_ok=True)
+    if args.reload:
+        threading.Thread(target=_watch_and_reload, daemon=True).start()
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
-    log("serving %s on http://%s:%d/  (viewer: /viewer/, slice API: /api/slice/*)" % (REPO, args.host, args.port))
+    log("serving %s on http://%s:%d/  (viewer: /viewer/, slice API: /api/slice/*)%s" % (REPO, args.host, args.port, " [reload]" if args.reload else ""))
     if not os.path.isfile(CLI):
         log("WARN: %s missing — build it (cargo build --release -p vectra-cli) for slicing to work" % os.path.relpath(CLI, REPO))
     try:

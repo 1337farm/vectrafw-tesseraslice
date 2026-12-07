@@ -323,6 +323,42 @@ function waitTruth(pred, label, img) {
 }
 
 async function main() {
+  // CLAIM: --reload dev flag — static wiring pins (flag, execv re-exec,
+  // daemon watcher on serve.py itself) plus a live boot proving the flag
+  // path serves. No file is touched: the watcher only fires on mtime change.
+  var serveSrc = fs.readFileSync(SERVE, 'utf8');
+  check('server offers --reload (edit-without-restart dev)',
+    serveSrc.indexOf('--reload') >= 0 && serveSrc.indexOf('os.execv(') >= 0 &&
+    serveSrc.indexOf('_watch_and_reload') >= 0);
+  var RPORT = PORT + 1;
+  var rproc = cp.spawn('python3', [SERVE, '--port', String(RPORT), '--reload'], { cwd: REPO });
+  var rerr = [];
+  if (rproc.stderr) rproc.stderr.on('data', function (c) { rerr.push(String(c)); });
+  if (rproc.stdout) rproc.stdout.on('data', function (c) { rerr.push(String(c)); });
+  try {
+    var rok = false;
+    var t0 = Date.now();
+    while (Date.now() - t0 < 15000) {
+      try {
+        var hr = await new Promise(function (resolve, reject) {
+          var req = http.get({ host: '127.0.0.1', port: RPORT, path: '/shots/' }, function (res) {
+            res.resume();
+            resolve(res.statusCode);
+          });
+          req.setTimeout(REQ_TIMEOUT_MS, function () { req.destroy(); resolve(0); });
+          req.on('error', function () { resolve(0); });
+        });
+        if (hr === 200) { rok = true; break; }
+      } catch (e) { /* not up yet */ }
+      await new Promise(function (r) { setTimeout(r, 200); });
+    }
+    var rtail = rerr.join('\n');
+    check('server boots with --reload and answers on temp port', rok);
+    check('reload boot announces itself ([reload] in serving line)',
+      rtail.indexOf('[reload]') >= 0);
+  } finally {
+    try { rproc.kill(); } catch (e) { /* already dead */ }
+  }
   var sidecar = path.join(NOTES_DIR, IMG + '.json');
   var backup = null;
   if (fs.existsSync(sidecar)) {
