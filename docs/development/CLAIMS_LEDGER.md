@@ -3892,4 +3892,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/claim.sh,tools/test_claim_sh.sh
 
+### CLAIM-1091: Shots: fix mark-row Edit/Delete positions, halve header help button
+**Status**: CLAIMED
+**Date**: 2026-12-06
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
