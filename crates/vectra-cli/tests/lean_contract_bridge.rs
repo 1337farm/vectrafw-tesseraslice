@@ -1109,7 +1109,9 @@ fn gcode_parser_invariant_pins(pins: &BTreeMap<String, String>) {
 
     // Malformed program (duplicate Z): Lean flags it; the real parser silently
     // merges the duplicate into 2 layers — documented tolerance, consistent.
-    let dup_prog = "G90\nM82\n;LAYER_CHANGE\n;Z:0.2\nG1 Z0.2 F1500\n;LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F1500\n;LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F1500\n";
+    // Layers open only on extruding moves (CLAIM-985 Z-hop rule), so each Z
+    // stop carries extrusion; the duplicate Z still merges (CLAIM-1095).
+    let dup_prog = "G90\nM82\n;LAYER_CHANGE\n;Z:0.2\nG1 Z0.2 F1500\nG1 X10 Y10 E0.5 F1500\nG1 X20 Y10 E1.0 F1500\n;LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F1500\nG1 X30 Y10 E1.5 F1500\nG1 X40 Y10 E2.0 F1500\n;LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F1500\nG1 X50 Y10 E2.5 F1500\nG1 X60 Y10 E3.0 F1500\n";
     let dup = load_gcode("dup.gcode", dup_prog.as_bytes()).expect("duplicate-Z program must parse");
     assert_eq!(
         dup.layers.len(),
