@@ -4007,4 +4007,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### CLAIM-1101: Shots SPA fetch preflight-blocked: allowlist omits X-SPA/X-Requested-With, all nav falls back to hard URLs
+**Status**: CLAIMED
+**Date**: 2026-12-07
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
