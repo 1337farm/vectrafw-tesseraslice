@@ -368,9 +368,10 @@ check('filter input offers native autocomplete (datalist of frame ids)',
   serve.includes('list=shots-frames') &&
   gallerySlice.includes('<datalist id=shots-frames>') &&
   gallerySlice.includes('<option value='));
-check('review toolbar crumb carries the latest update date, not the filename (h1 is the source)',
+check('review toolbar crumb is the short shared title, update date lives in details (CLAIM-1087/1098)',
   serve.includes('_shots_page(img, body, crumb, cls="shots-view")') &&
-  serve.includes('review \\u00b7 updated') && serve.includes('shot_stamp_label("", latest)'));
+  serve.includes('crumb = "review"') && serve.includes('shot-updated') &&
+  viewSlice.includes('shot-updated'));
 check('mark rows carry no separate display-text cell (editor input is the host)',
   !serve.includes('px</td><td>%s</td>') && !serve.includes('<td>—</td><td>%s</td>'));
 check('no raw JSON dumps inside the shots pages (link out instead)',

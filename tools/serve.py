@@ -2247,15 +2247,18 @@ class Handler(SimpleHTTPRequestHandler):
                     n.get("id", 0), self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
         # CLAIM-1023: server-rendered capture date (works with JS disabled).
         stamp = shot_stamp_label(img, os.path.getmtime(p))
-        # CLAIM-1087: header crumb carries the latest update date (image
-        # mtime vs notes sidecar mtime) so a glance proves the deploy is live.
+        # CLAIM-1087: the details summary carries the latest update date
+        # (image mtime vs notes sidecar mtime) so a glance proves the deploy
+        # is live. CLAIM-1098: the toolbar crumb is the short shared "review"
+        # title (gallery shows "shots") — one _shots_page shell, same row.
         latest = os.path.getmtime(p)
         try:
             latest = max(latest, os.path.getmtime(os.path.join(SHOTS_NOTES_DIR, img + ".json")))
         except OSError:
             pass
         upd = shot_stamp_label("", latest)
-        crumb = ("review \u00b7 updated " + upd) if upd else "review"
+        upd_span = ' <span class=shot-updated>updated %s</span>' % html.escape(upd) if upd else ''
+        crumb = "review"
         listhid = " hidden" if enote is not None else ""
         body = ('<dialog id=shots-help-dlg><h2>Frame help</h2>'
                 '<p>natural %dx%d px, shown up to %d px wide (fits screen; scale %.4f). '
@@ -2274,7 +2277,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<div class=side-actions><span class=frame-name>%s</span> '
                 '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> ' '<form class=frame-del action="/shots/delete" method="post">' '<input type=hidden name=img value="%s">' '<button type=button data-del>Delete this frame</button></form></div>'
                 '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
-                '<span class=shot-date>%s</span></summary>'
+                '<span class=shot-date>%s</span>' + upd_span + '</summary>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
                 '<p class=shots-hint>Tap Edit on a row to write its note. Drag a rectangle on the picture; tap ? for help.</p>'
                 '<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p></details>'
