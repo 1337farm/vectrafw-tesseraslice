@@ -3860,4 +3860,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_live_flow_test.js
 
+### VERIFICATION: CLAIM-1088 on 2026-12-06
+**Note**: VERIFIED: serve.py --reload re-execs on own mtime change (same PID, watchdog-safe, allow_reuse_address rebind, stdlib only). Evidence: temp-port proof 200/touch/re-executing/200; live_flow suite exit 0 29 oks incl 3 reload pins; py_compile OK; push 8634d30 hook validate ALL GREEN (pins 12/12 docs 7/17 catalog 12/12). | Gate: [tools/node/bin/node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037)) | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (8634d30)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
