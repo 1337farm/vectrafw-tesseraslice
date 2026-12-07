@@ -91,6 +91,7 @@ sh tools/validate.sh                            # MANDATORY push gate (also .git
 node tools/smoke_viewer.cjs                     # headless smoke only: /viewer/ at phone-portrait 390x844 + tablet-landscape 1024x768, verdict from error logs only
 python3 tools/serve.py                          # :8081 repo-root server + /api/slice/* (live streaming slice) + /api/log + /api/logs (client error telemetry)
 curl -s localhost:8081/api/logs?tail=50         # inspect client-side runtime errors captured automatically
+nohup python3 tools/serve.py --host 0.0.0.0 --port 8081 > target/logs/serve-nohup.log 2>&1 &  # persistent dev server (survives shell exit, PPID 1); LAN/phone reach it at http://<lan-ip>:8081/shots/; log is gitignored
 # Session self-evaluation record: docs/development/SELF_EVAL_2026-11-05.md (cross-linked to CLAIMS_LEDGER.md CLAIM-173..188)
 # Web renderer (pure Rust + WGSL, zero JS app logic):
 cargo test -p tessera-render                                  # instance layout, role mapping, tube mesh, WGSL parse, buffer layouts
