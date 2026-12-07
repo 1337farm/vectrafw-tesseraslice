@@ -3946,4 +3946,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (0cb5a98)
 **Verified**: true
 
+### CLAIM-1095: lean_contract_bridge duplicate-Z expectation vs extrusion-gated layers
+**Status**: CLAIMED
+**Date**: 2026-12-07
+**Author**: AUTO
+**Files**: crates/vectra-cli/tests/lean_contract_bridge.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
