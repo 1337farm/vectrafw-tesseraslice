@@ -3876,4 +3876,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (2c9fd19)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1089 on 2026-12-06
+**Note**: VERIFIED defect fix: review Delete-this-frame painted zero pixels despite in-HTML (vision proof). Root cause at generating pass: p.side-actions wrapped form.frame-del; form is not phrasing content so the parser ejected it from the flex row and .side-actions .frame-del static rule stopped matching (absolute overlay took over). Fix: div.side-actions so the form stays a flex item. Regression pin: div present, p absent, div<form</form></div> index order. Evidence: review suite 203 oks exit 0, actions/drag/noscroll exit 0, pins 12/12 solo OK after one flaky hook run, push 2c9fd19 gate ALL GREEN. Supersedes CLAIM-1085 NO-CHANGE verification (source-order grep could not catch parser ejection; cached-tab theory wrong). | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (fab38fb)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
