@@ -3881,4 +3881,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (fab38fb)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1086 on 2026-12-06
+**Note**: CLOSED SUPERSEDED 2026-12-07: duplicate self-stake of CLAIM-1087 (review header update date). All header-date + filter-autocomplete work landed and verified under CLAIM-1087 (c1fc53f); zero code diff under this ID, no separate gate owed beyond CLAIM-1087's green suites. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (cd5f5c1)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
