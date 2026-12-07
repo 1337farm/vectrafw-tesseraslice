@@ -815,6 +815,25 @@ check('row geometry stays in hidden edit forms for drag/resize/count (CLAIM-1078
   serve.includes('type=hidden name=x0') &&
   serve.includes('__shotsMarkEditSync'));
 
+// CLAIM-1093: the bottom note editor saves reliably. Save posts the editor
+// form itself (text-only update, geometry untouched) and closes ONLY on a
+// successful response; failures keep the editor open with the typed text
+// intact and flag data-sync=error. The textarea also autosaves like the
+// caption box, and postLive routes network/parse failures to its callback
+// instead of dropping them.
+check('bottom editor Save closes only on success, errors stay open (CLAIM-1093)',
+  serve.includes('if(d&&d.ok){window.__shotsMarkEditClose();}') &&
+  serve.includes('ta.setAttribute("data-sync","error")') &&
+  !serve.includes('window.__shotsMarkEditClose();});'));
+check('bottom editor textarea autosaves with saved/error state (CLAIM-1093)',
+  serve.includes('__shotsEditorAutosave') &&
+  serve.includes('if(t.id==="mark-editor-text")') &&
+  serve.includes('data-sync",(d&&d.ok)?"saved":"error"'));
+check('postLive failures reach the callback; list refresh keeps an errored editor open (CLAIM-1093)',
+  serve.includes('.catch(function(){ok(null);})') &&
+  serve.includes('window.__shotsLiveSave=function(f,done)') &&
+  serve.includes('_st!=="error"&&_st!=="saving"'));
+
 // CLAIM-1050 one-line toolbar + Enter completes partial filter matches.
 check('toolbar stays one row (title truncates, ? never wraps)',
   serve.includes('SHOTS_CSS10') &&
