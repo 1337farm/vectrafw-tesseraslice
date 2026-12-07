@@ -2009,7 +2009,7 @@ class Handler(SimpleHTTPRequestHandler):
         shell = ("<header class=shots-toolbar>"
                  '<a data-spa data-spa-tab href="/shots/">Frames</a>'
                  '<span class=shots-title>%s</span>'
-                 '<input id=shots-filter type=search placeholder="filter frames...">'
+                 '<input id=shots-filter type=search placeholder="filter frames..." list=shots-frames autocomplete=off>'
                  '<a href="/api/shots">JSON</a><button type=button id=shots-help aria-haspopup=dialog>?</button></header>'
                  '<main id="shots-app">%s</main>') % (html.escape(crumb if crumb is not None else title), body)
         doc = ("<!DOCTYPE html><html><head><meta charset=utf-8>"
@@ -2060,6 +2060,9 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(it["img"]), html.escape(stamp),
                     it["w"], it["h"], it["notes"],
                     html.escape(it["img"]), html.escape(it["img"], quote=True)))
+        # CLAIM-1087: native autocomplete for the toolbar filter — one
+        # <option> per frame id; no JS, works with the existing wireFilter.
+        opts = "".join('<option value="%s">' % html.escape(it["img"], quote=True) for it in items)
         body = ("<div class=shots-bar>"
                 "<p class=shots-count>%d frames · tap one to comment</p>"
                                 '<form action="/shots/upload" method="post" enctype="multipart/form-data">'
@@ -2070,6 +2073,7 @@ class Handler(SimpleHTTPRequestHandler):
                  '<label class=cols-ctl>Columns per row <input type=range id=shots-cols min=1 max=4 step=1 value=1> <output id=shots-cols-n>1</output></label>'
                 '</div>'
                 '<div class=cards>%s</div>'
+                '<datalist id=shots-frames>%s</datalist>'
                 '<p class=shots-empty id=shots-nomatch hidden>no frames match this filter</p>'
                 '<dialog id=shots-help-dlg><h2>Frames help</h2>'
                 '<p>A frame is one captured picture. Tap a frame to open it, add a note, and draw rectangles.</p>'
@@ -2163,7 +2167,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'colsApply(cv);'
                  'if(cs&&cs.addEventListener)cs.addEventListener(\"input\",function(){colsApply(cs.value);});'
                  '})();</script>') % (
-                    len(items), "\n".join(cards) if cards else "<p class=shots-empty><i>no frames yet — upload a frame above</i></p>")
+                    len(items), "\n".join(cards) if cards else "<p class=shots-empty><i>no frames yet — upload a frame above</i></p>", opts)
         self._shots_page("shots", body, cls="shots-gallery")
 
     def _shots_view(self, img, edit=None):
@@ -2223,6 +2227,15 @@ class Handler(SimpleHTTPRequestHandler):
                     n.get("id", 0), self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
         # CLAIM-1023: server-rendered capture date (works with JS disabled).
         stamp = shot_stamp_label(img, os.path.getmtime(p))
+        # CLAIM-1087: header crumb carries the latest update date (image
+        # mtime vs notes sidecar mtime) so a glance proves the deploy is live.
+        latest = os.path.getmtime(p)
+        try:
+            latest = max(latest, os.path.getmtime(os.path.join(SHOTS_NOTES_DIR, img + ".json")))
+        except OSError:
+            pass
+        upd = shot_stamp_label("", latest)
+        crumb = ("review \u00b7 updated " + upd) if upd else "review"
         listhid = " hidden" if enote is not None else ""
         body = ('<dialog id=shots-help-dlg><h2>Frame help</h2>'
                 '<p>natural %dx%d px, shown up to %d px wide (fits screen; scale %.4f). '
@@ -2827,7 +2840,7 @@ class Handler(SimpleHTTPRequestHandler):
                     listhid, len(notes), listhid,
                     "\n".join(rows) if rows else "<tr><td colspan=3 class=shots-empty><i>none yet</i></td></tr>",
                     self._shots_editor(img, enote))
-        self._shots_page(img, body, "review", cls="shots-view")
+        self._shots_page(img, body, crumb, cls="shots-view")
 
     def _shots_del(self, img, nid):
         return ('<form action="/shots/annotate" method="post" style="margin:0">'
