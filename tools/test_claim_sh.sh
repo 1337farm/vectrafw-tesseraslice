@@ -691,6 +691,64 @@ if "$REPO/tools/claims_cli" jcheck > /dev/null 2>&1; then
 else
   bad "concurrent appends corrupted the chain"
 fi
+
+ echo "--- net timeout: hung network ops abort instead of hanging ---"
+if grep -q '^claim_net()' "$ROOT/tools/claim.sh"; then
+  ok "claim_net watchdog is defined"
+else
+  bad "claim_net watchdog is missing"
+fi
+if grep -q 'CLAIM_NET_TIMEOUT:-120' "$ROOT/tools/claim.sh"; then
+  ok "network timeout defaults to 120s"
+else
+  bad "network timeout default is missing"
+fi
+if [ "$(grep -c 'claim_net git fetch' "$ROOT/tools/claim.sh")" -ge 3 ]; then
+  ok "all three git fetch sites go through claim_net"
+else
+  bad "a git fetch site bypasses claim_net"
+fi
+if grep -q 'claim_net git push' "$ROOT/tools/claim.sh"; then
+  ok "git push goes through claim_net"
+else
+  bad "git push bypasses claim_net"
+fi
+if grep -q '^export GIT_TERMINAL_PROMPT=0' "$ROOT/tools/claim.sh"; then
+  ok "credential prompts are disabled script-wide"
+else
+  bad "GIT_TERMINAL_PROMPT is not exported script-wide"
+fi
+sed -n '/^claim_net()/,/^}/p' "$ROOT/tools/claim.sh" > "$TMP/net.sh"
+start="$(date +%s)"
+( . "$TMP/net.sh"; CLAIM_NET_TIMEOUT=2 claim_net sleep 10 ) >/dev/null 2>&1; rc=$?
+elapsed=$(( $(date +%s) - start ))
+expect_rc 124 "$rc" "a hung network op aborts with 124"
+if [ "$elapsed" -lt 8 ]; then
+  ok "the abort fires near the timeout (${elapsed}s)"
+else
+  bad "the abort took too long (${elapsed}s)"
+fi
+( . "$TMP/net.sh"; CLAIM_NET_TIMEOUT=0 claim_net true ) >/dev/null 2>&1; rc=$?
+expect_rc 0 "$rc" "CLAIM_NET_TIMEOUT=0 disables the watchdog"
+
+echo "--- net timeout: three hung pushes abort the loop ---"
+mkdir -p "$TMP/fakebin"
+real_git="$(command -v git)"
+printf '#!/bin/sh\nif [ "$1" = push ]; then sleep 30 </dev/null >/dev/null 2>&1; fi\nexec %s "$@"\n' "$real_git" > "$TMP/fakebin/git"
+chmod +x "$TMP/fakebin/git"
+start="$(date +%s)"
+out="$( ( cd "$REPO" && env -i PATH="$TMP/fakebin:/usr/bin:/bin" HOME="$TMP/home" \
+    GIT_TERMINAL_PROMPT=0 CLAIM_PUSH_MODE=git CLAIM_NET_TIMEOUT=1 \
+    bash tools/claim.sh stake CLAIM-090 "Hung remote" --files z ) 2>&1 )"; rc=$?
+elapsed=$(( $(date +%s) - start ))
+expect_rc 1 "$rc" "three consecutive push timeouts abort"
+expect_contains "$out" "timed out 3 times" "the abort names the timeout streak"
+if [ "$elapsed" -lt 20 ]; then
+  ok "the abort is bounded (${elapsed}s, not MAX_ATTEMPTS hangs)"
+else
+  bad "the abort took too long (${elapsed}s)"
+fi
+git -C "$REPO" reset -q --hard HEAD~1
 }
 
 shard_b() {

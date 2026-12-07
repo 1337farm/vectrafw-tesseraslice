@@ -196,6 +196,12 @@ and exits 4 for an authenticated transport to push — missing credentials in
 `git` mode also exit 4 instead of retrying); `CLAIM_UPSTREAM_REF=<ref>` names
 the upstream commit the guard accepts when the fetch failed; `CLAIM_GATE=off`
 skips the fast repo gate; `CLAIM_LOCK=off` skips the per-clone lock.
+Every network git op (fetch/push) runs under a portable shell watchdog
+(`claim_net`: macOS has no GNU timeout): `CLAIM_NET_TIMEOUT=<secs>` bounds
+it (default 120, 0 disables), a hung op aborts with 124 like GNU timeout,
+and three consecutive push timeouts abort the push loop instead of burning
+`CLAIM_SYNC_ATTEMPTS` slow retries. `GIT_TERMINAL_PROMPT=0` is exported
+script-wide so a credential prompt can never hang a headless run.
 
 The authoritative surface is `claim.sh help` plus this file
 (`docs/CLAIM_PROTOCOL.md`); the drift check in `tools/test_claim_sh.sh` fails

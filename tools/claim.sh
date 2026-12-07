@@ -36,6 +36,44 @@ case "$PUSH_MODE" in
   git|none) ;;
   *) echo "claim.sh: CLAIM_PUSH_MODE must be 'git' or 'none' (got '$PUSH_MODE')" >&2; exit 1 ;;
 esac
+# Fail-closed I/O: never prompt for credentials (a prompt would hang a
+# headless agent forever) and bound every network git op. macOS ships no
+# GNU timeout/gtimeout, so claim_net is a portable shell watchdog.
+export GIT_TERMINAL_PROMPT=0
+
+# claim_net — run a network git op with a portable timeout (integer seconds
+# in CLAIM_NET_TIMEOUT, default 120, 0 disables). Aborts with 124 like GNU
+# timeout. The watchdog's fds sit on /dev/null: an orphaned sleeper must
+# never hold the caller's stdout/stderr open, or under $(...) the capture
+# would block on EOF until the sleeper dies. An EXIT trap makes the watchdog
+# kill its own sleep, so no lingerer survives the call either. Only the
+# watchdog creates the .timedout flag, so a command that exits 137/143 on
+# its own is never misreported as a timeout (a sub-millisecond kill race
+# against a recycled PID is inherent to shell timeouts and accepted).
+claim_net() {
+  local to="${CLAIM_NET_TIMEOUT:-120}"
+  case "$to" in
+    ""|0) "$@"; return $? ;;
+    *[!0-9]*) to=120 ;;
+  esac
+  local pid wpid rc=0 flag timedout=0
+  flag="$(mktemp /tmp/claim_net.XXXXXX)" || return 1
+  rm -f "$flag" "$flag.timedout"
+  "$@" & pid=$!
+  ( sleep "$to" & sp=$!
+    trap 'kill -9 $sp 2>/dev/null' EXIT
+    wait "$sp" 2>/dev/null
+    [ -e "$flag" ] || { kill -9 "$pid" 2>/dev/null; : > "$flag.timedout"; }
+  ) </dev/null >/dev/null 2>&1 & wpid=$!
+  wait "$pid" 2>/dev/null || rc=$?
+  : > "$flag"
+  kill "$wpid" 2>/dev/null || true
+  wait "$wpid" 2>/dev/null || true
+  if [ -e "$flag.timedout" ]; then timedout=1; fi
+  rm -f "$flag" "$flag.timedout"
+  if [ "$timedout" = 1 ]; then return 124; fi
+  return "$rc"
+}
 LEDGER_REL="docs/development/CLAIMS_LEDGER.md"
 JSONL_REL="claims/claims.jsonl"
 
@@ -330,7 +368,7 @@ sync_branch() {
       # fetch rewrites FETCH_HEAD, which would destroy the very commit the
       # caller pointed at (the managed-transport workflow passes FETCH_HEAD).
       info "CLAIM_PUSH_MODE=none — verifying against CLAIM_UPSTREAM_REF=$CLAIM_UPSTREAM_REF (no fetch)"
-    elif GIT_TERMINAL_PROMPT=0 git fetch origin "$branch" 2>/dev/null; then
+    elif claim_net git fetch origin "$branch" 2>/dev/null; then
       UPSTREAM_FETCH_OK=1
     else
       info "CLAIM_PUSH_MODE=none — no authenticated fetch; staking requires CLAIM_UPSTREAM_REF"
@@ -341,7 +379,7 @@ sync_branch() {
   # a genuine network failure surfaces at the push, which push_loop handles.
   # The verification outcome is recorded either way: a failed fetch leaves
   # origin/$branch unverified, and a record must not append against it.
-  if git fetch origin "$branch" 2>/dev/null; then
+  if claim_net git fetch origin "$branch" 2>/dev/null; then
     UPSTREAM_FETCH_OK=1
   elif git rev-parse --verify -q "origin/$branch" >/dev/null; then
     info "fetch failed (no credentials?) — origin/$branch may be stale"
@@ -391,7 +429,7 @@ push_needs_credentials() {
 # push loop: push, and on failure fetch/rebase/resolve iteratively until clean.
 # Before every retry, check_competitor is run; a non-zero return means YIELD.
 push_loop() {
-  local branch root attempt check_fn err_file
+  local branch root attempt check_fn err_file push_rc timeouts=0 timed_out=0
   check_fn="$1"
   root="$(git rev-parse --show-toplevel)"
   branch="$(git rev-parse --abbrev-ref HEAD)"
@@ -402,9 +440,27 @@ push_loop() {
   # would abort with "err_file: unbound variable"
   trap "rm -f '$err_file'" RETURN
   for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
-    if git push -u origin HEAD 2>"$err_file"; then
+    push_rc=0
+    claim_net git push -u origin HEAD 2>"$err_file" || push_rc=$?
+    if [ "$push_rc" = 0 ]; then
       info "push clean on attempt $attempt — claim recorded at the recorder's office"
       return 0
+    fi
+    # A hung remote must not burn MAX_ATTEMPTS slow retries: three timeouts in
+    # a row abort the loop, while a lone timeout falls through to the normal
+    # fetch/rebase recovery below (the no-divergence refusal is skipped — a
+    # timeout is not a rejection, so origin still being an ancestor is normal).
+    if [ "$push_rc" = 124 ]; then
+      timeouts=$((timeouts + 1))
+      timed_out=1
+      if [ "$timeouts" -ge 3 ]; then
+        cat "$err_file" >&2
+        die "push timed out 3 times in a row (${CLAIM_NET_TIMEOUT:-120}s each) — the network or remote is down, resolve manually"
+      fi
+      info "push timed out after ${CLAIM_NET_TIMEOUT:-120}s (attempt $attempt) — syncing with origin and retrying"
+    else
+      timeouts=0
+      timed_out=0
     fi
     if push_needs_credentials "$err_file"; then
       cat "$err_file" >&2
@@ -416,8 +472,10 @@ push_loop() {
       cat "$err_file" >&2
       die "push still failing after $MAX_ATTEMPTS attempts — resolve manually"
     fi
-    info "push rejected (attempt $attempt) — syncing with origin and retrying"
-    git fetch origin "$branch" || die "git fetch failed mid-push-loop"
+    if [ "$timed_out" = 0 ]; then
+      info "push rejected (attempt $attempt) — syncing with origin and retrying"
+    fi
+    claim_net git fetch origin "$branch" || die "git fetch failed mid-push-loop"
     if ! git rev-parse --verify -q "origin/$branch" >/dev/null; then
       cat "$err_file" >&2; die "origin/$branch missing — push error is not a sync conflict"
     fi
@@ -426,7 +484,7 @@ push_loop() {
       yield_rollback
       return 2
     fi
-    if git merge-base --is-ancestor "origin/$branch" HEAD; then
+    if [ "$timed_out" = 0 ] && git merge-base --is-ancestor "origin/$branch" HEAD; then
       cat "$err_file" >&2
       die "push rejected but no upstream divergence — inspect $err_file"
     fi
@@ -846,6 +904,9 @@ Environment: CLAIM_SYNC_ATTEMPTS (default 20) bounds the push/rebase loop.
              without it.
              CLAIM_GATE=off — skip the fast repo gate before a record commits.
              CLAIM_LOCK=off — skip the per-clone append lock.
+             CLAIM_NET_TIMEOUT=<secs> — bound every network git op
+             (fetch/push, default 120, 0 disables); a hung op aborts with
+             124, and three consecutive push timeouts abort the push loop.
 EOF
 }
 
