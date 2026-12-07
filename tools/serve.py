@@ -1408,8 +1408,6 @@ class Handler(SimpleHTTPRequestHandler):
                   "background:linear-gradient(180deg,#2a3542,#202b38);color:#e8edf2}"
                   " button:hover,[type=submit]:hover,[type=button]:hover{filter:brightness(1.15)}"
                   " button:active,[type=submit]:active{transform:translateY(1px)}"
-                  " input[value=save]{background:linear-gradient(180deg,#3b6fd4,#2c55a5);"
-                  "border-color:#24447f;color:#fff;font-weight:700}"
                   " button[data-copy]{border-color:#3b6fd4;color:#cfe0ff}"
                   " input[value=delete],button[data-del]{background:transparent;"
                   "border-color:#b3261e;color:#ff9d94}"
@@ -2556,7 +2554,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'var go=function(){ef.__autoT=null;'
                  'window.__shotsLiveSave(ef,function(d){'
                  't.setAttribute("data-sync",(d&&d.ok)?"saved":"error");'
-                 'window.__shotsEditorStatus((d&&d.ok)?"Saved":"Autosave failed - will retry on Save");});};'
+                 'window.__shotsEditorStatus((d&&d.ok)?"Saved":"Autosave failed - keep typing to retry");});};'
                  'if(now){go();}else{ef.__autoT=setTimeout(go,700);}};'
                  'window.__shotsCaptionSave=function(){'
                  'var c=document.getElementById("frame-caption");if(!c)return;'
@@ -2866,7 +2864,7 @@ class Handler(SimpleHTTPRequestHandler):
                 'if(d&&d.ok){window.__shotsMarkEditClose();}'
                 'else{var em=(d&&d.error)?d.error:"no response";'
                 'if(ta){ta.setAttribute("data-sync","error");ta.title=em;}'
-                'window.__shotsEditorStatus("Save failed: "+em+" - tap Save to retry");}});'
+                'window.__shotsEditorStatus("Save failed: "+em+" - keep typing to retry");}});'
                 'else f.submit();});'
                 '})();</script>'
                 '<h2%s id=marks-list>Marks (%d)</h2><div class=table-wrap%s><table><tr><th>mark</th><th>pixels</th>'
@@ -2924,7 +2922,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _shots_editor(self, img, enote):
         # CLAIM-1078: bottom text editor replacing the Marks list while open.
-        # No-JS posts kind=update; JS wires Save/Cancel without reload. The
+        # No-JS posts kind=update; JS autosaves on type/blur, Cancel closes. The
         # form id must NOT carry data-edit (count/repaint only see row forms).
         esc = html.escape(img, quote=True)
         if enote is None:
@@ -2935,7 +2933,6 @@ class Handler(SimpleHTTPRequestHandler):
                     '<input type=hidden name=id value="">'
                     '<textarea id=mark-editor-text name=text></textarea>'
                     '<div class=mark-editor-actions>'
-                    '<input type=submit value=save>'
                     '<span id=mark-editor-status role=status></span>'
                     '<a href="#marks-list" id=mark-editor-cancel>Cancel</a>'
                     '</div></form></section>') % (esc,)
@@ -2947,7 +2944,6 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=hidden name=id value="%d">'
                 '<textarea id=mark-editor-text name=text>%s</textarea>'
                 '<div class=mark-editor-actions>'
-                '<input type=submit value=save>'
                 '<span id=mark-editor-status role=status></span>'
                 '<a href="/shots/view?img=%s#marks-list" id=mark-editor-cancel data-mark-cancel>Cancel</a>'
                 '</div></form></section>') % (

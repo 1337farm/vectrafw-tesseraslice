@@ -169,9 +169,9 @@ check('no tap-to-move path left (no move kind, no disp helper, CLAIM-1032)',
   !serve.includes('bad move coords'));
 check('update orders + clamps rect corners to the frame',
   /x0, x1, y0, y1 = min\(x0, x1\), max\(x0, x1\), min\(y0, y1\), max\(y0, y1\)/.test(serve));
-check('every mark row carries raw text + hidden edit form (geometry + save live in editor, CLAIM-1033/1078)',
+check('every mark row carries raw text + hidden edit form (geometry lives in the editor, no save button, CLAIM-1033/1078/1094)',
   serve.includes('_shots_edit') && serve.includes('name=text') &&
-  serve.includes('value=save') && serve.includes('type=hidden name=x0') &&
+  !serve.includes('value=save') && serve.includes('type=hidden name=x0') &&
   !serve.includes('type=number name=x0') && !serve.includes('type=number name=x1') &&
   !serve.includes('type=number name=y0') && !serve.includes('type=number name=y1'));
 check('no tap-to-move leftovers: no move buttons, form, or arming state (CLAIM-1032)',
@@ -423,9 +423,9 @@ check('pre-note box and its heading are gone: draw first, Edit writes the note b
   serve.includes('then tap Edit on its row to write the note below'));
 check('no single-line note input left', !serve.includes('input type=text id=cmt-text') &&
   !serve.includes('id=cmt-text size='));
-check('button theme ships: pill buttons, primary save, danger delete, accent copy (CLAIM-1032)',
+check('button theme ships: pill buttons, danger delete, accent copy (save styling retired, CLAIM-1032/1094)',
   serve.includes('SHOTS_CSS3') && serve.includes('SHOTS_CSS2 + self.SHOTS_CSS3') &&
-  serve.includes('border-radius:999px') && serve.includes('input[value=save]') &&
+  serve.includes('border-radius:999px') && !serve.includes('input[value=save]') &&
   serve.includes('button[data-del]') && serve.includes('button[data-copy]'));
 check('multiline note box is styled dark with vertical resize (CLAIM-1032)',
   serve.includes('#cmt-text') && serve.includes('min-height:88px') &&
@@ -690,9 +690,9 @@ check('fit repaints overlays after resize',
     return a >= 0 && b > a && serve.slice(a, b).includes('__shotsRepaintAll'); })());
 check('shown-size wording is honest',
   serve.includes('shown up to') && !serve.includes('shown %d px wide'));
-check('note text saves from the bottom editor, Save stays as fallback (CLAIM-1049/1078)',
+check('note text autosaves from the bottom editor, no save button (CLAIM-1049/1078/1094)',
   serve.includes('__shotsAutoText') && serve.includes('__shotsAutosave') &&
-  serve.includes('form[data-edit]') && serve.includes('value=save'));
+  serve.includes('form[data-edit]') && !serve.includes('value=save'));
 check('live echo skips the focused field while typing',
   serve.includes('document.activeElement!==ti') && serve.includes('document.activeElement!==ta'));
 check('frame caption box removed from review; sidecar API retained for legacy files (CLAIM-1076)',
@@ -838,11 +838,15 @@ check('postLive failures reach the callback; list refresh keeps an errored edito
 // promise failures are reported. The status line shows Saving/Saved or the
 // failure reason with a retry hint; unhandled rejections are posted to the
 // client telemetry endpoint like window.onerror already does.
-check('bottom editor shows save status text, cleared on open (CLAIM-1093)',
+check('bottom editor shows save status text, cleared on open (CLAIM-1093/1094)',
   serve.includes('id=mark-editor-status') &&
   serve.includes('__shotsEditorStatus("Saving...")') &&
-  serve.includes('tap Save to retry') &&
+  serve.includes('keep typing to retry') &&
   serve.includes('window.__shotsEditorStatus("")'));
+check('bottom editor has no save button: form + textarea + status + Cancel only (CLAIM-1094)',
+  serve.includes('id=mark-editor-form') && serve.includes('id=mark-editor-text') &&
+  serve.includes('id=mark-editor-status') && serve.includes('id=mark-editor-cancel') &&
+  !serve.includes('<input type=submit value=save>'));
 check('unhandled promise rejections are logged to client telemetry (CLAIM-1093)',
   serve.includes('unhandledrejection') &&
   serve.includes('file:"promise"'));
