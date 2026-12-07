@@ -3914,4 +3914,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1092 on 2026-12-07
+**Note**: VERIFIED: review Edit buttons opened nothing - window.__shotsMarkEdit threw ReferenceError editF is not defined (editF lived only in the live-block IIFE, mark-edit block is a separate IIFE). Fix: local function editF in the mark-edit script (serve.py:2796), byte-identical to canonical. Evidence: live-page vm repro THREW before, opens editor after (returns form, hidden=false, textarea filled, focus); all 9 script elements node --check clean; 5 shots suites exit 0 (review 206 oks incl new CLAIM-1092 pin, actions, drag_ctl, live_flow, noscroll); validate ALL GREEN (pins 12/12 docs 7/17 catalog 12/12; smoke HOST-BLOCKED recorded gate continuing); push 66da42c..30c0f45 on origin/main. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (30c0f45)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
