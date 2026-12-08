@@ -4139,4 +4139,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/index.html
 
+### VERIFICATION: CLAIM-1112 on 2026-12-08
+**Note**: VERIFIED live phone (Android Chrome 158, portrait 360px + short-wide 708x320): Full->Normal + Min->Normal restore split (vpverify 360x320), user confirmed. Fixes: (1) transition suppressed on mode exit, then all height animations removed; (2) canvas absolute inset-0 breaking flex feedback loop (parH 2305->2901); (3) min-height min(320px,62dvh). Temp tracing reverted. Also green: viewport_modes, hybrid_fallback, dom_refs, validate ALL GREEN. | Gate: [node viewer/tests/viewport_return_test.js] -> exit 0 (PASS: maximized 3D view returns to split screen on both drivers (CLAIM-1111))
+**Verified-against**: origin/main (a429308)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
