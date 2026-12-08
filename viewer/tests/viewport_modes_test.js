@@ -10,6 +10,7 @@ const path = require('path');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const native = fs.readFileSync(path.join(__dirname, '..', 'viewer_native.js'), 'utf8');
+const legacy = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 
 let failures = 0;
 function check(name, cond) {
@@ -91,5 +92,20 @@ check('RO observer delegates to sendViewportSize (single resize owner)',
   /var sz = function \(\) \{\s*\n(?:.*\n)*?.*sendViewportSize\(s\);\s*\n\s*\};/.test(native)
   && !/var sz = function[\s\S]{0,400}W\.viz_resize/.test(native));
 
+// 7. CLAIM-1111: the legacy/WebGL fallback driver (LAN + phones, no
+// navigator.gpu) had the same return-to-split wedge the native path already
+// fixed: rAF + 150ms syncs both sample the 250ms transition mid-flight, so a
+// dropped final RO delivery stranded the renderer at a near-fullscreen size
+// while the tabs showed split. Fix = native parity: converge poll +
+// guaranteed late sync + body scroll lock in setViewportHeightMode.
+check('legacy converges via poll-until-stable (convergeViewportHeightSize)',
+  legacy.includes('convergeViewportHeightSize') && /setViewportHeightMode[\s\S]*convergeViewportHeightSize/.test(legacy));
+check('legacy converge polls on a timer until the box stops changing',
+  /stable < 2 && guard < 15/.test(legacy));
+check('legacy mode switch schedules one guaranteed late sync',
+  /vpLateTimer = setTimeout/.test(legacy) && /, 1200\)/.test(legacy));
+check('legacy locks body scroll while vp-full owns the screen',
+  /classList\.toggle\('vp-full-open', mode === 'full'\)/.test(legacy));
+
 if (failures) process.exit(1);
-console.log('PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009/1013/1019)');
+console.log('PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009/1013/1019/1111)');

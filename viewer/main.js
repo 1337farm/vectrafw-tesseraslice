@@ -4853,6 +4853,32 @@ document.getElementById('btn-step-prev').addEventListener('click', () => {
   }
 });
 
+// CLAIM-1111: converge the WebGL surface after a mode switch (parity with the
+// native convergeViewportSize). The old rAF + 150ms re-syncs both sample the
+// 250ms height transition mid-flight; when the final ResizeObserver delivery
+// is dropped (RO-loop skip) nothing re-syncs after the box settles, so the
+// renderer + canvas inline style freeze at a near-fullscreen size while the
+// tabs show split ("maximized will not go back"). Poll until the box is
+// stable, plus one guaranteed late sync past the transition.
+let vpConvergeTimer = 0;
+let vpLateTimer = 0;
+function convergeViewportHeightSize() {
+  if (vpConvergeTimer) { clearTimeout(vpConvergeTimer); vpConvergeTimer = 0; }
+  let lastW = -1, lastH = -1, stable = 0, guard = 0;
+  const step = () => {
+    updateViewportSize();
+    const w = container.clientWidth || window.innerWidth;
+    const h = container.clientHeight || 400;
+    if (w !== lastW || h !== lastH) { lastW = w; lastH = h; stable = 0; }
+    else { stable += 1; }
+    requestRender();
+    guard += 1;
+    if (stable < 2 && guard < 15) { vpConvergeTimer = setTimeout(step, 80); }
+    else { vpConvergeTimer = 0; }
+  };
+  step();
+}
+
 // 3D Viewport Height Mode Switcher
 function setViewportHeightMode(mode) {
   const vp = document.getElementById('viewport-container');
@@ -4873,6 +4899,11 @@ function setViewportHeightMode(mode) {
     }
   }
 
+  // CLAIM-1111: lock body scroll while the fixed overlay owns the screen
+  // (parity with the native path) — on phones the URL-bar show/hide resizes
+  // dvh behind the overlay and used to strand the canvas at a stale height.
+  try { document.body.classList.toggle('vp-full-open', mode === 'full'); } catch (_) {}
+
   // Trigger smooth resize and render refresh
   requestAnimationFrame(() => {
     updateViewportSize();
@@ -4882,6 +4913,13 @@ function setViewportHeightMode(mode) {
       requestRender();
     }, 150);
   });
+  convergeViewportHeightSize();
+  if (vpLateTimer) { clearTimeout(vpLateTimer); vpLateTimer = 0; }
+  vpLateTimer = setTimeout(() => {
+    vpLateTimer = 0;
+    updateViewportSize();
+    requestRender();
+  }, 1200);
 }
 
 const btnVpMin = document.getElementById('btn-vp-min');
