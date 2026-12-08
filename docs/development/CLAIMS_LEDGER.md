@@ -4068,4 +4068,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1105 on 2026-12-07
+**Note**: Viewer boots with plate presented before stream resolves. renderViewportNow after updateViewportSize in DCL boot; pin (e) in foreground_repaint_test. Verified-against origin/main 6e490ad. | Gate: [node viewer/tests/foreground_repaint_test.js] -> exit 0 (PASS: foreground re-present contract met - restore paths re-present synchronously)
+**Verified-against**: origin/main (c6ed333)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
