@@ -1312,6 +1312,26 @@
         TelemetryLog('error', 'vpverify ' + id + ' full=' + vf + ' min=' + vm +
           ' cont=[' + Math.round(vr.left) + ',' + Math.round(vr.top) + ',' +
           Math.round(vr.width) + 'x' + Math.round(vr.height) + ']');
+        // CLAIM-1112 round 2 (temporary): the box freezes at full height with
+        // the classes gone and no transition — dump the resolved styles that
+        // could force it (position/height/min-height/flex/top), the inline
+        // style attr, canvas backing store, and parent/sidebar heights.
+        try {
+          var cs = window.getComputedStyle ? window.getComputedStyle(container) : null;
+          var parH = 0, sibH = 0;
+          try { parH = container.parentNode ? container.parentNode.clientHeight : -1; } catch (_) {}
+          try {
+            var sib = document.getElementById('sidebar');
+            sibH = sib ? sib.clientHeight : -1;
+          } catch (_) {}
+          TelemetryLog('error', 'vpstyle ' + id +
+            ' pos=' + (cs && cs.position) + ' h=' + (cs && cs.height) +
+            ' minH=' + (cs && cs.minHeight) + ' flex=' + (cs && (cs.flex || cs.flexGrow + '/' + cs.flexShrink + '/' + cs.flexBasis)) +
+            ' top=' + (cs && cs.top) + ' inline=[' + (container.getAttribute ? (container.getAttribute('style') || '') : '') + ']' +
+            ' canvas=' + (canvas ? (canvas.width + 'x' + canvas.height) : 'none') +
+            ' parH=' + parH + ' sibH=' + sibH +
+            ' scrollH=' + (document.documentElement ? document.documentElement.scrollHeight : -1));
+        } catch (_) {}
       } catch (_) {}
     }, 600);
     // CLAIM-1005: lock body scroll while the fixed overlay owns the screen
