@@ -824,7 +824,12 @@
         width: 100%;
         height: 50vh;
         height: 50dvh;
-        min-height: 320px;
+        /* CLAIM-1112: the flat 320px clamp fills short-wide screens
+           (e.g. 708x320 landscape: 50dvh=160 -> clamped to 320 = the whole
+           viewport), so no split is visible and the full-area canvas
+           (touch-action:none) leaves no touch-scroll start point. Cap the
+           clamp at 62dvh so the sidebar always peeks and the page scrolls. */
+        min-height: min(320px, 62dvh);
         position: sticky;
         top: 0;
         z-index: 20;
