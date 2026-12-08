@@ -1575,7 +1575,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 33
+    SHOTS_CSS_VER = 34
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1979,6 +1979,24 @@ class Handler(SimpleHTTPRequestHandler):
                    "body:is(.shots-gallery,.shots-view) .shots-toolbar button{font-size:11px}"
                    " body:is(.shots-gallery,.shots-view) .shots-toolbar input[type=search]{min-height:20px;font-size:11px}")
 
+    # CLAIM-1102: the gallery thumb shimmer stops lying after load (owner:
+    # the top card paints a "loading" bar though its image is loaded). The
+    # .shot-thumb gradient ran shots-skel infinite with no load hook to ever
+    # clear it, and the min-height:70px reserve plus aspect-ratio:auto plus
+    # contain leave a gap strip under short/wide thumbs where the sweep plays
+    # forever. Pure-CSS fix, no JS: the sweep runs 3 iterations (~4.2s,
+    # covering real loads) then fill-mode forwards parks the final flat
+    # keyframe, so the rest state is plain card color. The reduced-motion
+    # kill is re-asserted after, since the later animation shorthand would
+    # otherwise re-enable it. Appended after SHOTS_CSS32 so every earlier
+    # fence matches verbatim. Dependency-free inline CSS only, no remote
+    # URLs anywhere here.
+    SHOTS_CSS33 = (" .shot-thumb{background:#1c2530;animation:shots-skel 1.4s linear 3;animation-fill-mode:forwards}"
+                   " @keyframes shots-skel{from{background-image:linear-gradient(100deg,#1c2530 40%,#232f3d 50%,#1c2530 60%);background-size:200% 100%;background-position:180% 0}"
+                   "80%{background-image:linear-gradient(100deg,#1c2530 40%,#232f3d 50%,#1c2530 60%);background-size:200% 100%;background-position:-20% 0}"
+                   "to{background-image:none;background-color:#1c2530}}"
+                   " @media(prefers-reduced-motion:reduce){.shot-thumb{animation:none}}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -2074,7 +2092,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")

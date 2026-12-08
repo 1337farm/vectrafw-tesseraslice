@@ -746,7 +746,7 @@ check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('body.shots-view .mark-edit-open{width:12px') &&
   serve.includes('.mark-edit-open{width:18px'));
 check('review still serves the current style token',
-  serve.includes('SHOTS_CSS_VER = 33'));
+  serve.includes('SHOTS_CSS_VER = 34'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -796,7 +796,7 @@ check('mark-row Edit/Delete render as one matched adjacent pair (CLAIM-1091)',
 check('header help button is halved and the title bar is shorter (CLAIM-1091)',
   serve.includes('SHOTS_CSS30') &&
   serve.includes('self.SHOTS_CSS29 + self.SHOTS_CSS30') &&
-  serve.includes('SHOTS_CSS_VER = 33') &&
+  serve.includes('SHOTS_CSS_VER = 34') &&
   serve.includes('#shots-help{min-height:0') &&
   serve.includes('width:22px;height:22px') &&
   serve.includes('body.shots-view .shots-toolbar{padding:.15em .4em'));
@@ -819,6 +819,16 @@ check('toolbar chrome is one shared block on both pages (CLAIM-1100)',
   serve.includes('body:is(.shots-gallery,.shots-view) .shots-toolbar{"') &&
   serve.includes('padding:.15em .4em;margin-bottom:.4em;align-items:center}') &&
   serve.includes('body:is(.shots-gallery,.shots-view) .shots-toolbar .shots-title{font-size:11px}'));
+// CLAIM-1102: the gallery thumb shimmer stops after load (owner: top card
+// paints a loading bar though its image is loaded). The sweep runs 3
+// iterations then fill-mode forwards parks a flat rest state; the
+// reduced-motion kill is re-asserted after the later animation shorthand.
+check('thumb shimmer is finite with a flat rest state (CLAIM-1102)',
+  serve.includes('SHOTS_CSS33') &&
+  serve.includes('self.SHOTS_CSS32 + self.SHOTS_CSS33') &&
+  serve.includes('animation:shots-skel 1.4s linear 3;animation-fill-mode:forwards') &&
+  serve.includes('to{background-image:none;background-color:#1c2530}}') &&
+  serve.includes('@media(prefers-reduced-motion:reduce){.shot-thumb{animation:none}}'));
 check('bottom note editor replaces the list while open (CLAIM-1078)',
   serve.includes('id=mark-editor') &&
   serve.includes('id=mark-editor-form') &&
@@ -938,7 +948,7 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 33') &&
+  serve.includes('SHOTS_CSS_VER = 34') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));
