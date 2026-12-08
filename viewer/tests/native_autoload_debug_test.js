@@ -30,6 +30,9 @@ check('formatter coerces foreign values with their type',
 // 2. The autoload failure that read "undefined" is routed through it.
 check('native autoload failure is formatted, not err.message',
   native.includes("native autoload failed: ' + fmtErr3d(err)"));
+check('autoload overlay detail is formatted too (a bare rejection must not throw inside the handler)',
+  native.includes("'Model fetch failed: ' + fmtErr3d(err)") &&
+  !native.includes("'Model fetch failed: ' + err.message"));
 check('manual file-open failure is formatted too',
   native.includes("native load failed: ' + fmtErr3d(err)"));
 check('legacy fallback fetch failure is formatted too',

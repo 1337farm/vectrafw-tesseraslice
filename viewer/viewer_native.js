@@ -552,7 +552,7 @@
       stage3d('slot-ok', name + ' -> ' + slotRes + ' maxLayer=' + maxLayer);
       TelemetryLog('info', 'native: loaded ' + name);
     }).catch(function (err) {
-      showError('Model fetch failed \u2014 tap for details', 'Model fetch failed: ' + err.message);
+      showError('Model fetch failed \u2014 tap for details', 'Model fetch failed: ' + fmtErr3d(err));
       TelemetryLog('error', 'native autoload failed: ' + fmtErr3d(err));
       try {
         var full3d = 'Model fetch failed: ' + fmtErr3d(err);
