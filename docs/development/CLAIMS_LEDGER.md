@@ -4133,4 +4133,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (df3bd29)
 **Verified**: true
 
+### CLAIM-1112: Viewer vp-full stuck on Android native path (CLAIM-1111 fixed the unloaded legacy driver)
+**Status**: CLAIMED
+**Date**: 2026-12-08
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/index.html
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
