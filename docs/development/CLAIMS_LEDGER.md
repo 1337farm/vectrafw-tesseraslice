@@ -4073,4 +4073,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (c6ed333)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1106 on 2026-12-07
+**Note**: Filename-stamp labels render in server-local day via calendar.timegm + time.localtime (new import calendar); mtime fallback gmtime->localtime. Pinned in shots_review_test. Gate shots_review_test PASS; py_compile tools/serve.py clean. Verified-against origin/main c6ed333. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (351280e)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
