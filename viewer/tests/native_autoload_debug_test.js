@@ -35,6 +35,8 @@ check('autoload overlay detail is formatted too (a bare rejection must not throw
   !native.includes("'Model fetch failed: ' + err.message"));
 check('manual file-open failure is formatted too',
   native.includes("native load failed: ' + fmtErr3d(err)"));
+check('native success clears the streaming badge (ready message, like the WebGL fallback)',
+  native.includes("Native ready \\u2014") && native.includes('layers)'));
 check('legacy fallback fetch failure is formatted too',
   native.includes("hybrid: fallback model fetch failed: ' + fmtErr3d(err)"));
 

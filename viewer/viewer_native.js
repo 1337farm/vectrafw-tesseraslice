@@ -401,6 +401,7 @@
     setLayer(maxLayer, 1.0);
     try { if (W.viz_camera_fit) { W.viz_camera_fit(); renderNow(); } } catch (e) {}
     window.__viewerReady = { file: lastFileName, layers: n, native: NATIVE_BUILD };
+    showLoading('Native ready \u2014 ' + (fileName || lastFileName) + ' (' + n + ' layers)');
     return res;
   }
   window.loadAndDisplayFile = loadBytesAsModel;
