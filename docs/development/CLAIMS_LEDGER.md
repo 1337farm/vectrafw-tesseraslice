@@ -4040,4 +4040,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1103 on 2026-12-07
+**Note**: Gallery thumb shimmer stops exactly on image load via delegated onload class swap. SHOTS_CSS34 parks .shot-thumb.is-loaded flat at once; hook in gallery IIFE covers load + complete/naturalWidth>0 cached/SPA cases; finite sweep stays as no-JS fallback. Live serves shots-css:35, all 3 served script blocks node --check clean, full battery 27/27 green, push gate ALL GREEN. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -c "import py_compile; py_compile.compile('tools/serve.py', doraise=True)"] -> exit 0
+**Verified-against**: origin/main (4a9c8fe)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
