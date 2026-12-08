@@ -4084,4 +4084,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/tests/shots_actions_test.js,viewer/tests/shots_drag_ctl_test.js,viewer/tests/shots_live_flow_test.js,viewer/tests/shots_noscroll_test.js
 
+### VERIFICATION: CLAIM-1107 on 2026-12-07
+**Note**: Four shots live suites self-provision scratch PNGs (hand-rolled valid PNG: signature+IHDR+zlib IDAT+IEND, 160x120 RGB noise, tens of KB) instead of copying benchy fixtures; live_flow provisions the fixture path only when deleted. Scratch + sidecars removed in finally. Hermetic proof: all four PASS with every committed fixture moved off disk. Battery 29/29. Landed 4046d8f, pushed to origin/main. | Gate: [tools/node/bin/node viewer/tests/shots_actions_test.js] -> exit 0 (PASS: shots delete + inline edit flow live (CLAIM-1042)) | Gate: [tools/node/bin/node viewer/tests/shots_drag_ctl_test.js] -> exit 0 (PASS: shots unified drag controller (CLAIM-1041)) | Gate: [tools/node/bin/node viewer/tests/shots_noscroll_test.js] -> exit 0 (PASS: shots no-scroll layouts + reachable grips (CLAIM-1044)) | Gate: [tools/node/bin/node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037))
+**Verified-against**: origin/main (4046d8f)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
