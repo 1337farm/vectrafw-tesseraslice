@@ -313,17 +313,68 @@
     } catch (_) {}
   }
 
+  // CLAIM-1108: the phone 3D load failed with "native autoload failed:
+  // undefined" — a thrown non-Error (or bare rejection) has no .message,
+  // and the per-URL fetch helper swallowed which path failed. fmtErr3d never
+  // prints "undefined" (stack -> message -> String + typeof); stage3d keeps
+  // a ring of timestamped load stages that ride into the error overlay and
+  // telemetry; ?debug3d=1 pins a live stage panel to the page for screenshots.
+  function fmtErr3d(err) {
+    try {
+      if (err === null || err === undefined) return '(empty rejection, typeof ' + typeof err + ')';
+      if (err.stack) return String(err.stack);
+      if (err.message) return String(err.message);
+      return String(err) + ' (typeof ' + typeof err + ')';
+    } catch (f) { return '(unformattable error: ' + f + ')'; }
+  }
+  var DEBUG3D = (function () {
+    try { return /[?&]debug3d=1(?:&|$)/.test(window.location.search); } catch (_) { return false; }
+  })();
+  var stages3d = [];
+  window.__debug3d = { stages: stages3d, fmtErr: fmtErr3d };
+  function renderDebug3d() {
+    try {
+      // CLAIM-1108: the host pre element ships in index.html (dom_refs pins
+      // every referenced id) hidden; the flag only reveals and fills it.
+      var el = document.getElementById('debug3d-panel');
+      if (!el) {
+        el = document.createElement('pre');
+        el.id = 'debug3d-panel';
+        document.body.appendChild(el);
+      }
+      el.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:10000;max-width:92vw;max-height:38vh;overflow:auto;background:rgba(10,14,20,0.92);color:#7df9a8;font:11px/1.5 monospace;padding:8px 10px;border:1px solid #00d26a;border-radius:8px;white-space:pre-wrap;display:block;';
+      el.textContent = stages3d.join(String.fromCharCode(10));
+    } catch (_) {}
+  }
+  function stage3d(name, detail) {
+    try {
+      var line = new Date().toISOString() + ' 3D[' + name + ']' + (detail ? ' ' + detail : '');
+      stages3d.push(line);
+      if (stages3d.length > 120) stages3d.shift();
+      if (window.Telemetry && Telemetry.log) Telemetry.log('info', 'native: ' + line);
+      else if (window.console && console.log) console.log('native: ' + line);
+      if (DEBUG3D) renderDebug3d();
+    } catch (_) {}
+  }
+
   function fetchFileWithFallbacks(paths) {
     return new Promise(function (resolve, reject) {
       var i = 0;
       (function next() {
         if (i >= paths.length) return reject(new Error('All fallback paths failed: ' + paths.join(', ')));
         var p = paths[i++];
+        stage3d('fetch-try', p);
         fetch(p, { cache: 'no-store' }).then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
+          if (!r.ok) {
+            stage3d('fetch-status', p + ' -> HTTP ' + r.status);
+            throw new Error('HTTP ' + r.status);
+          }
           return r.arrayBuffer();
-        }).then(function (buf) { resolve({ path: p, buffer: buf }); }, next)
-        .catch(next);
+        }).then(function (buf) {
+          stage3d('fetch-ok', p + ' ' + ((buf && buf.byteLength) || 0) + 'B');
+          resolve({ path: p, buffer: buf });
+        }, function (e) { stage3d('fetch-fail', p + ' ' + fmtErr3d(e)); next(); })
+        .catch(function (e) { stage3d('fetch-fail', p + ' ' + fmtErr3d(e)); next(); });
       })();
     });
   }
@@ -392,7 +443,7 @@
         try { showLoading('WebGL fallback ready — ' + name); } catch (_) {}
         TelemetryLog('info', 'hybrid: legacy WebGL booted with ' + name);
       }).catch(function (err) {
-        TelemetryLog('error', 'hybrid: fallback model fetch failed: ' + (err && err.message || err));
+        TelemetryLog('error', 'hybrid: fallback model fetch failed: ' + fmtErr3d(err));
       });
     } catch (e) { TelemetryLog('error', 'hybrid: fallback autoload failed: ' + e); }
   }
@@ -493,12 +544,22 @@
     var paths = virParam ? [virParam] : ['/target/benchy.vir', 'benchy.vir', '/benchy.vir', '/viewer/benchy.vir', 'viewer/benchy.vir'];
     var name = virParam ? String(virParam).split('/').pop() : 'benchy.vir';
     showLoading('Streaming native spline stream ' + name + '...');
+    stage3d('autoload-start', name + ' via [' + paths.join(', ') + ']');
     fetchFileWithFallbacks(paths).then(function (r) {
-      loadBytesAsModel(name, r.buffer);
+      stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
+      stage3d('slot-begin', name);
+      var slotRes = loadBytesAsModel(name, r.buffer);
+      stage3d('slot-ok', name + ' -> ' + slotRes + ' maxLayer=' + maxLayer);
       TelemetryLog('info', 'native: loaded ' + name);
     }).catch(function (err) {
       showError('Model fetch failed \u2014 tap for details', 'Model fetch failed: ' + err.message);
-      TelemetryLog('error', 'native autoload failed: ' + err.message);
+      TelemetryLog('error', 'native autoload failed: ' + fmtErr3d(err));
+      try {
+        var full3d = 'Model fetch failed: ' + fmtErr3d(err);
+        full3d += ' || stages: ' + stages3d.join(' | ');
+        lastErrorFull = full3d;
+        TelemetryLog('error', 'native autoload stages: ' + stages3d.join(' | '));
+      } catch (fullErr) {}
     });
   }
 
@@ -592,7 +653,7 @@
       showLoading('Loading ' + f.name + '...');
       f.arrayBuffer().then(function (buf) {
         loadBytesAsModel(f.name, buf);
-      }).catch(function (err) { showError('Load failed \u2014 tap for details', 'Load failed: ' + err.message); TelemetryLog('error', 'native load failed: ' + err.message); });
+      }).catch(function (err) { showError('Load failed \u2014 tap for details', 'Load failed: ' + err.message); TelemetryLog('error', 'native load failed: ' + fmtErr3d(err)); });
     });
     var bl = $('btn-load-benchy-vir');
     if (bl) bl.addEventListener('click', function () { autoload(); });

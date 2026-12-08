@@ -972,7 +972,7 @@
   <!-- Native viewer (CLAIM-955 cutover): self-written DOM + Rust WASM renderer
        (viewer_native.js + viewer/pkg/*). Legacy stack (generated three.js bundle,
        tube_shader.js, main.js, wgpu_bridge.js) retained on disk, unloaded. -->
-  <script src="./viewer_native.js?v=1029" defer></script>
+  <script src="./viewer_native.js?v=1108" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are
@@ -1476,6 +1476,9 @@
 
     </div>
   </div>
+
+  <!-- CLAIM-1108: ?debug3d=1 stage host — hidden until the driver reveals it. -->
+  <pre id="debug3d-panel" style="display:none"></pre>
 
 </body>
 </html>
