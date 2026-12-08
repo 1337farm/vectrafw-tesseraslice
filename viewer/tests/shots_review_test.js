@@ -746,7 +746,7 @@ check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('body.shots-view .mark-edit-open{width:12px') &&
   serve.includes('.mark-edit-open{width:18px'));
 check('review still serves the current style token',
-  serve.includes('SHOTS_CSS_VER = 35'));
+  serve.includes('SHOTS_CSS_VER = 36'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -796,7 +796,7 @@ check('mark-row Edit/Delete render as one matched adjacent pair (CLAIM-1091)',
 check('header help button is halved and the title bar is shorter (CLAIM-1091)',
   serve.includes('SHOTS_CSS30') &&
   serve.includes('self.SHOTS_CSS29 + self.SHOTS_CSS30') &&
-  serve.includes('SHOTS_CSS_VER = 35') &&
+  serve.includes('SHOTS_CSS_VER = 36') &&
   serve.includes('#shots-help{min-height:0') &&
   serve.includes('width:22px;height:22px') &&
   serve.includes('body.shots-view .shots-toolbar{padding:.15em .4em'));
@@ -842,6 +842,15 @@ check('thumb shimmer stops exactly on image load (CLAIM-1103)',
   serve.includes('span.shot-thumb img') &&
   serve.includes('classList.add(\\"is-loaded\\")') &&
   serve.includes('naturalWidth'));
+// CLAIM-1104: one-column thumbs fill the pool width (owner: the CSS22
+// 180px cols-1 cap shrinks single-column frames). Same selector, later
+// block wins: cap off, auto margins off.
+check('one-column thumbs fill the pool width (CLAIM-1104)',
+  serve.includes('SHOTS_CSS35') &&
+  serve.includes('self.SHOTS_CSS34 + self.SHOTS_CSS35') &&
+  serve.includes('.cards.cols-1 .shot-thumb{max-width:none') &&
+  serve.includes('margin-left:0;margin-right:0') &&
+  serve.includes('SHOTS_CSS_VER = 36'));
 check('bottom note editor replaces the list while open (CLAIM-1078)',
   serve.includes('id=mark-editor') &&
   serve.includes('id=mark-editor-form') &&
@@ -961,7 +970,7 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 35') &&
+  serve.includes('SHOTS_CSS_VER = 36') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));
