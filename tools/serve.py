@@ -32,6 +32,7 @@ Usage:
   # then open http://localhost:8081/viewer/
 """
 import argparse
+import calendar
 import gzip
 import html
 import json
@@ -725,6 +726,10 @@ def sanitize_shot(name):
 # viewer-snapshot-2026-12-05T02-34-44-028Z-page.png (dashed + millis).
 # Parsed server-side so the line renders with JS disabled; files without a
 # stamp fall back to the file mtime. Format: "Dec 4, 2026, 9:35 PM".
+# CLAIM-1106: the stamp is UTC wall-clock (trailing Z) but the app is read
+# where the frames are taken — displaying it verbatim turns evening
+# captures into the next day. Interpret as a UTC epoch and render
+# server-local wall-clock; same format string, correct day.
 SHOT_STAMP_RES = (
     re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-\d+Z"),
     re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})Z"),
@@ -744,7 +749,13 @@ def shot_stamp_label(fn, mtime=None):
     if y is None:
         if mtime is None:
             return ""
-        t = time.gmtime(mtime)
+        t = time.localtime(mtime)
+        y, mo, d, hh, mm = t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min
+    else:
+        try:
+            t = time.localtime(calendar.timegm((y, mo, d, hh, mm, 0, 0, 0, 0)))
+        except (OverflowError, ValueError):
+            return ""
         y, mo, d, hh, mm = t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min
     if not (1 <= mo <= 12 and 1 <= d <= 31 and hh < 24 and mm < 60):
         return ""

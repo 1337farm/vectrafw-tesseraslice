@@ -300,6 +300,15 @@ check('stamp format is a human date+time line',
   serve.includes('"%s %d, %d, %d:%02d %s"'));
 check('12-hour clock pinned (0h->12 AM, 12h->12 PM, 13h->1 PM)',
   serve.includes('hh % 12 or 12'));
+// CLAIM-1106: stamps are UTC (trailing Z) but the app is read where the
+// frames are taken — verbatim display turns evening captures into the
+// next day. Filename stamps convert via UTC epoch to server-local wall
+// clock; the mtime fallback uses localtime too. Same format string.
+check('stamp shows the local day, not UTC (CLAIM-1106)',
+  serve.includes('calendar.timegm((y, mo, d, hh, mm, 0, 0, 0, 0))') &&
+  serve.includes('time.localtime(calendar.timegm') &&
+  serve.includes('time.localtime(mtime)') &&
+  !serve.includes('time.gmtime(mtime)'));
 check('gallery cards render the capture date line',
   /_shots_gallery[\s\S]*?shot_stamp_label[\s\S]*?shot-date/.test(serve));
 check('review page renders the capture date line',
