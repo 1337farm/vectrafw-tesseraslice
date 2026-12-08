@@ -4122,4 +4122,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (7521cda)
 **Verified**: true
 
+### CLAIM-1111: Viewer vp-full maximized 3D view will not return to split screen
+**Status**: CLAIMED
+**Date**: 2026-12-07
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/viewport_modes_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
