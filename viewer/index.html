@@ -303,7 +303,13 @@
       height: 100vh;
       height: 100dvh;
       overflow: hidden;
-      transition: height 0.25s cubic-bezier(0.4, 0, 0.2, 1), min-height 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+      /* CLAIM-1112: no height/min-height animation on ANY mode switch.
+         The 250ms transition made entering min glide while leaving a mode
+         snapped (JS-suppressed) — inconsistent, and on Android Chrome the
+         transition out of the fixed overlay / clamped-min box is what
+         froze Full/Min->Normal. Every switch now commits the final box in
+         the same task (JS also forces a reflow + 600ms verify). */
+      transition: none;
     }
     #webgl-canvas {
       /* CLAIM-1112: out-of-flow canvas. While in-flow, the canvas backing
