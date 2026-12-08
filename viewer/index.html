@@ -306,6 +306,16 @@
       transition: height 0.25s cubic-bezier(0.4, 0, 0.2, 1), min-height 0.25s cubic-bezier(0.4, 0, 0.2, 1);
     }
     #webgl-canvas {
+      /* CLAIM-1112: out-of-flow canvas. While in-flow, the canvas backing
+         store (e.g. 360x594 after a vp-full excursion) fed its intrinsic
+         size into the column-flex layout: the content-sized parent grew by
+         the excess and flex-basis:0%+grow handed it back, so Full->Normal
+         froze at full height with the mode classes gone. Absolute removes
+         the canvas from flex sizing; the box is then purely flex + the
+         min-height clamp (320px split / 48px min / full-bleed overlay). */
+      position: absolute;
+      top: 0;
+      left: 0;
       width: 100%;
       height: 100%;
       display: block;
@@ -972,7 +982,7 @@
   <!-- Native viewer (CLAIM-955 cutover): self-written DOM + Rust WASM renderer
        (viewer_native.js + viewer/pkg/*). Legacy stack (generated three.js bundle,
        tube_shader.js, main.js, wgpu_bridge.js) retained on disk, unloaded. -->
-  <script src="./viewer_native.js?v=1113" defer></script>
+  <script src="./viewer_native.js?v=1114" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are
