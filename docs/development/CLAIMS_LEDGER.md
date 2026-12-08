@@ -4095,4 +4095,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/native_autoload_debug_test.js
 
+### VERIFICATION: CLAIM-1108 on 2026-12-07
+**Note**: viewer_native.js autoload path reports stages (autoload-start, fetch-try/status/fail/ok, bytes, slot-begin/ok) via Telemetry; fmtErr3d (stack->message->String+typeof) replaces all err.message reads on the load path so failures never print undefined; stage ring dumps into the tap-for-details overlay and telemetry; ?debug3d=1 reveals a static-host stage panel; driver cache-bust v=1108. Pin test 21 checks green; battery 30/30. Landed 6afe2ed, pushed to origin/main. | Gate: [tools/node/bin/node viewer/tests/native_autoload_debug_test.js] -> exit 0 (PASS: 3D autoload stages + formatted errors + debug panel (CLAIM-1108)) | Gate: [tools/node/bin/node viewer/tests/dom_refs_test.js] -> exit 0 (PASS: no dangling DOM references (null-element error class blocked)) | Gate: [tools/node/bin/node viewer/tests/hybrid_fallback_test.js] -> exit 0 (PASS: hybrid WebGL fallback fenced (CLAIM-1029))
+**Verified-against**: origin/main (6afe2ed)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
