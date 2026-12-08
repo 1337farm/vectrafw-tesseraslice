@@ -4051,4 +4051,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1104 on 2026-12-07
+**Note**: One-column gallery thumbs fill the pool width. SHOTS_CSS35 re-declares the cols-1 selector with max-width:none and zero auto-margins, winning over the CSS22 180px cap by coming last; grid column already full width and img width:100pc upstream. Live serves shots-css:36 with the uncap rule present, review suite PASS incl. new 1104 pin, full battery 27/27 green, push gate ALL GREEN. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -c "import py_compile; py_compile.compile('tools/serve.py', doraise=True)"] -> exit 0
+**Verified-against**: origin/main (6067ae7)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
