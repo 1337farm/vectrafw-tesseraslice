@@ -4111,4 +4111,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (f272e23)
 **Verified**: true
 
+### CLAIM-1110: Black viewport, no user-visible error: surface fallback-chain failures
+**Status**: CLAIMED
+**Date**: 2026-12-07
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/main.js,viewer/tests/hybrid_fallback_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
