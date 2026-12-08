@@ -4128,4 +4128,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/viewport_modes_test.js
 
+### VERIFICATION: CLAIM-1111 on 2026-12-07
+**Note**: VERIFIED: legacy/WebGL fallback setViewportHeightMode gains native parity (convergeViewportHeightSize poll-until-stable + guaranteed 1200ms late sync + body vp-full-open lock). Root cause: rAF + 150ms syncs both sampled the 250ms height transition mid-flight; a dropped final RO delivery stranded renderer + canvas style at near-fullscreen ([390,554] reproduced) while tabs showed split. Red-first: new viewer/tests/viewport_return_test.js failed 3 checks pre-fix, 25/25 green post-fix (incl 12 native round-trip pins); 4 CLAIM-1111 static pins added to viewport_modes_test.js. Gates: viewer battery 30/30; validate --fast GREEN; full pre-push gate ALL GREEN (pins 12/12, oracle PASS, smoke HOST-BLOCKED recorded); commit df3bd29 pushed origin/main 87aafdf..df3bd29. | Gate: [tools/node/bin/node viewer/tests/viewport_return_test.js] -> exit 0 (PASS: maximized 3D view returns to split screen on both drivers (CLAIM-1111)) | Gate: [tools/node/bin/node viewer/tests/viewport_modes_test.js] -> exit 0 (PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009/1013/1019/1111))
+**Verified-against**: origin/main (df3bd29)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
