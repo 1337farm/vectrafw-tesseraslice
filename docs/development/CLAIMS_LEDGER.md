@@ -4117,4 +4117,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/main.js,viewer/tests/hybrid_fallback_test.js
 
+### VERIFICATION: CLAIM-1110 on 2026-12-07
+**Note**: Black viewport with no user-visible error: 4 silent swallows now report at the generating site. renderNow catch paints badge overlay (deduped by message); viz_layer_count throw routes into autoload catch; fallback model-fetch + autoload-guard catches paint overlay. Evidence: hybrid_fallback + native_autoload_debug green incl 4 new pins; battery 30/30; validate ALL GREEN; push 7521cda on origin/main. | Gate: [tools/node/bin/node viewer/tests/hybrid_fallback_test.js] -> exit 0 (PASS: hybrid WebGL fallback fenced (CLAIM-1029))
+**Verified-against**: origin/main (7521cda)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
