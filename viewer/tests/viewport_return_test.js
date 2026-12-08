@@ -25,6 +25,12 @@ const FULL = { w: 390, h: 844 };    // vp-full overlay box
 const MINH = 48;
 
 let failures = 0;
+// node <16 has no global `performance`, but the vm context below captures
+// this binding at creation (pre-existing red on HEAD: ReferenceError at
+// context setup, before any check ran — same failure with a clean tree).
+let performance;
+try { performance = require('perf_hooks').performance; }
+catch (_) { performance = { now: () => Date.now() }; }
 function check(name, cond, extra) {
   if (cond) console.log('ok   - ' + name);
   else { console.error('FAIL - ' + name + (extra ? ' :: ' + extra : '')); failures++; }
@@ -232,6 +238,23 @@ async function partNative() {
   check('native Escape removes vp-full', !H.container.classList.contains('vp-full'));
   const s3 = boxOf(H.container);
   check('native Escape restores split box', s3.w === SPLIT.w && s3.h === SPLIT.h, JSON.stringify(s3));
+
+  // CLAIM-1112: Min -> Normal (second portrait-only wedge from the phone).
+  click('btn-vp-min');
+  H.flushRAF();
+  await sleep(400);
+  check('native Min adds vp-min', H.container.classList.contains('vp-min'));
+  const sm = boxOf(H.container);
+  check('native Min box is the compact bar', sm.w === SPLIT.w && sm.h === MINH, JSON.stringify(sm));
+  click('btn-vp-normal');
+  H.flushRAF(); H.flushRAF(); // nested rAF restores the author transition
+  await sleep(1600); // past converge polls + 600ms verify + 1200ms late sync
+  check('native Normal removes vp-min', !H.container.classList.contains('vp-min'));
+  check('native Min->Normal restores the author transition (no stuck inline none)',
+    H.container.style.transition === '' || H.container.style.transition === undefined,
+    JSON.stringify(H.container.style.transition));
+  const sm2 = boxOf(H.container);
+  check('native Min->Normal restores split box', sm2.w === SPLIT.w && sm2.h === SPLIT.h, JSON.stringify(sm2));
 }
 
 // ---------- Part B: legacy path (main.js, WebGL fallback on LAN/phones) ----------

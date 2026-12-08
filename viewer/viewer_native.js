@@ -1212,15 +1212,108 @@
     step();
   }
 
+  // DIAG-CLAIM-1112 (temporary, revert before close): report every tab tap
+  // + button/container geometry to telemetry so the live phone tells us
+  // whether the tap reaches the handler and what covers the buttons.
+  function vpDiag(tag) {
+    try {
+      var vw = 0, vh = 0, full = 0, cont = 'none', parts = [];
+      try { vw = window.innerWidth || 0; vh = window.innerHeight || 0; } catch (_) {}
+      try { full = (container && container.classList.contains('vp-full')) ? 1 : 0; } catch (_) {}
+      try {
+        if (container && container.getBoundingClientRect) {
+          var cr = container.getBoundingClientRect();
+          cont = Math.round(cr.left) + ',' + Math.round(cr.top) + ',' + Math.round(cr.width) + 'x' + Math.round(cr.height);
+        }
+      } catch (_) {}
+      ['btn-vp-min', 'btn-vp-normal', 'btn-vp-full'].forEach(function (bid) {
+        try {
+          var b = $(bid);
+          if (!b) { parts.push(bid + '=missing'); return; }
+          var r = (b.getBoundingClientRect) ? b.getBoundingClientRect() : null;
+          var pe = '', cover = '';
+          try { pe = window.getComputedStyle(b).pointerEvents; } catch (_) {}
+          try {
+            if (r && document.elementFromPoint) {
+              var el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+              cover = !el ? 'none' : ((el === b || (b.contains && b.contains(el))) ? 'self' : ('#' + (el.id || '?')));
+            }
+          } catch (_) {}
+          parts.push(bid + '=' + (b.classList.contains('active') ? 'A' : '-') + ',' +
+            (r ? (Math.round(r.left) + ',' + Math.round(r.top) + ',' + Math.round(r.width) + 'x' + Math.round(r.height)) : 'norect') +
+            ',pe=' + pe + ',hit=' + cover);
+        } catch (_) { parts.push(bid + '=err'); }
+      });
+      // DIAG-1112 must ride the error channel: Telemetry.log only POSTs
+      // level==='error' to /api/log (warn stays on the on-page console).
+      TelemetryLog('error', 'vpdiag ' + tag + ' full=' + full + ' vw=' + vw + 'x' + vh +
+        ' cont=[' + cont + '] ' + parts.join(' '));
+    } catch (_) {}
+  }
+
   function setViewportMode(id) {
     var modes = { 'btn-vp-min': 'vp-min', 'btn-vp-normal': '', 'btn-vp-full': 'vp-full' };
-    if (!container) return;
+    if (!container) { try { vpDiag('tap-enter-nullcontainer ' + id); } catch (_) {} return; }
+    try { vpDiag('tap-enter ' + id); } catch (_) {}
+    // CLAIM-1112: portrait-only Full/Min->Normal wedge. The trace shows the
+    // classList.remove executes (full=0) but the used box stays frozen at the
+    // old size (708px after Full, 48px after Min) long past the 250ms CSS
+    // height/min-height transition — the restored transition starting from a
+    // fixed-overlay (auto/top+bottom-stretch) or clamped-min box never
+    // completes on this Chrome build (position flips fixed->sticky in the
+    // same style change, containing block changes mid-transition). Entering
+    // a mode animates fine; leaving one must NOT animate: suppress the
+    // transition around the class swap and commit the final box with a
+    // synchronous reflow, then restore the author transition two frames
+    // later so future switches can animate again.
+    var leavingMode = false;
+    try { leavingMode = container.classList.contains('vp-min') || container.classList.contains('vp-full'); } catch (_) {}
+    var prevTransition = '';
+    if (leavingMode) {
+      try {
+        prevTransition = container.style.transition;
+        container.style.transition = 'none';
+        void container.offsetHeight; // commit suppression before the swap
+      } catch (_) {}
+    }
     container.classList.remove('vp-min', 'vp-full');
     if (modes[id]) container.classList.add(modes[id]);
+    try { void container.offsetHeight; } catch (_) {} // commit final box now
+    if (leavingMode) {
+      var restoreTrans = function () {
+        try {
+          if (prevTransition) container.style.transition = prevTransition;
+          else if (container.style.removeProperty) container.style.removeProperty('transition');
+          else container.style.transition = '';
+        } catch (_) {}
+      };
+      if (window.requestAnimationFrame) window.requestAnimationFrame(function () { window.requestAnimationFrame(restoreTrans); });
+      else setTimeout(restoreTrans, 50);
+    }
     ['btn-vp-min', 'btn-vp-normal', 'btn-vp-full'].forEach(function (o) {
       var ob = $(o);
       if (ob) ob.classList.toggle('active', o === id);
     });
+    try { vpDiag('tap-exit ' + id); } catch (_) {}
+    // CLAIM-1112: end-state proof + self-heal. 600ms past the swap (past any
+    // residual 250ms transition), reflow, re-sync the WASM surface, and log
+    // the live box so the phone trace proves split restored (or still stuck).
+    // Token-guarded: rapid re-taps only verify the latest mode.
+    var verifyToken = (setViewportMode.__tok = (setViewportMode.__tok || 0) + 1);
+    setTimeout(function () {
+      if (setViewportMode.__tok !== verifyToken) return;
+      try {
+        void container.offsetHeight;
+        var vs = sizeCanvas();
+        sendViewportSize(vs);
+        var vr = container.getBoundingClientRect();
+        var vf = container.classList.contains('vp-full') ? 1 : 0;
+        var vm = container.classList.contains('vp-min') ? 1 : 0;
+        TelemetryLog('error', 'vpverify ' + id + ' full=' + vf + ' min=' + vm +
+          ' cont=[' + Math.round(vr.left) + ',' + Math.round(vr.top) + ',' +
+          Math.round(vr.width) + 'x' + Math.round(vr.height) + ']');
+      } catch (_) {}
+    }, 600);
     // CLAIM-1005: lock body scroll while the fixed overlay owns the screen
     // (phone URL-bar show/hide resizes dvh mid-gesture and used to strand the
     // canvas at a stale height); always release on the way back to split view.
@@ -1559,6 +1652,7 @@
     // CLAIM-1005: the only Escape-to-exit path lived in the unloaded legacy
     // main.js — dead code in production. Native owns it now so there is always
     // a way back from vp-full to the split layout (buttons + Escape).
+    try { vpDiag('wire-tabs'); } catch (_) {}
     if (!document.__vpEscWired) {
       document.__vpEscWired = true;
       document.addEventListener('keydown', function (e) {
