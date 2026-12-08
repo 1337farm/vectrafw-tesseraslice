@@ -309,6 +309,23 @@ check("(d) webglcontextrestored handler path renders synchronously",
     restoredSync.length > 0 ? "'webglcontextrestored' handler path calls renderer.render synchronously" :
       "'webglcontextrestored' handler only flags needsRender/requestRender - must call renderer.render synchronously");
 
+// (e) CLAIM-1105: boot presents the build plate first, always. The DCL
+// boot calls updateViewportSize() (setSize clears the GL buffer, wiping
+// the module-eval plate present) then awaits the stream — the viewport
+// stays black until the fetch resolves. The boot must present
+// synchronously before the fetch starts.
+const dclIdx = js.indexOf('DOMContentLoaded');
+const bootSlice = dclIdx >= 0 ? js.slice(dclIdx, dclIdx + 1500) : '';
+const bootOk = dclIdx >= 0
+  && bootSlice.includes('renderViewportNow()')
+  && bootSlice.indexOf('renderViewportNow()') < bootSlice.indexOf('fetchFileWithFallbacks');
+check('(e) boot presents the plate synchronously before the stream fetch',
+  bootOk,
+  bootOk ? 'boot re-presents synchronously before fetchFileWithFallbacks' :
+  dclIdx < 0 ? "no 'DOMContentLoaded' boot handler found" :
+    !bootSlice.includes('renderViewportNow()') ? 'boot never re-presents after updateViewportSize (cleared buffer stays black until stream resolves)' :
+      'boot re-present lands after the stream fetch starts');
+
 if (failures > 0) {
   console.log(`FAIL: foreground re-present contract NOT met (${failures} assertion(s) failed) - black canvas after minimize/restore still possible`);
   process.exit(1);

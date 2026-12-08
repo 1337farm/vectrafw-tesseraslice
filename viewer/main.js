@@ -6002,6 +6002,12 @@ window.addEventListener('DOMContentLoaded', () => {
   // (fallbackAutoload in viewer_native.js). Yield to avoid a double load.
   if (window.__hybridDriver) return;
   updateViewportSize();
+  // CLAIM-1105: plate first, always. updateViewportSize() reassigns the
+  // canvas backing store, which clears the GL buffer — the module-eval
+  // tick-1 plate present is wiped here and nothing re-presents until the
+  // stream resolves, so the viewport sits black behind "Streaming".
+  // Present synchronously: bed + grid + axes are already in the scene.
+  renderViewportNow();
   updateLegendUI('role');
   // ?vir=/path/to/file.vir autoloads a server-sliced file; otherwise default
   // to the canonical benchy stream.
