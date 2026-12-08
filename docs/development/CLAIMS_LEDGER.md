@@ -4106,4 +4106,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/main.js,viewer/viewer_native.js,viewer/tests/native_autoload_test.js
 
+### VERIFICATION: CLAIM-1109 on 2026-12-07
+**Note**: Triage: all 11 phone editF errors predate CLAIM-1092 fix (latest 00:06 EST vs fix 00:15 EST Dec 7), zero recurrence; current view page VM-evaluates clean. Phone native autoload failed: undefined (22:20 EST Dec 7) predates CLAIM-1108 formatter; fixed last throwing instance: autoload catch used bare err.message (TypeError on undefined, masking real error and freezing badge on Streaming) now fmtErr3d. Native success never cleared streaming badge (only WebGL fallback had ready text); loadBytesAsModel now sets Native ready + layers. Evidence: battery 30/30; validate ALL GREEN; pushes 36b9cf4 + f272e23 on origin/main. | Gate: [tools/node/bin/node viewer/tests/native_autoload_debug_test.js] -> exit 0 (PASS: 3D autoload stages + formatted errors + debug panel (CLAIM-1108))
+**Verified-against**: origin/main (f272e23)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
