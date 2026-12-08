@@ -17,7 +17,58 @@ var vm = require('vm');
 
 var REPO = path.join(__dirname, '..', '..');
 var SERVE = path.join(REPO, 'tools', 'serve.py');
-var IMG = 'benchy_default.png';
+var IMG_DIR = path.join(REPO, 'tools', 'shots', 'img');
+var NOTES_DIR = path.join(REPO, 'tools', 'shots', 'notes');
+var IMG = 'scratch_noscroll.png';
+// CLAIM-1107: hermetic scratch frame — the suite provisions its own PNG (valid
+// signature + IHDR + zlib IDAT + IEND; 160x120 RGB noise, tens of KB so the
+// served-bytes assertions hold) so a deleted gallery fixture can no longer red
+// the gate. Removed in the finally below along with any mark sidecar.
+function writeScratchPngTo(name) {
+  var fs = require('fs'), zlib = require('zlib');
+  var W = 160, H = 120, rowLen = 1 + W * 3, raw = Buffer.alloc(H * rowLen);
+  var seed = 0x9e3779b9, i, y;
+  for (i = 0; i < raw.length; i++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    raw[i] = (seed >> 16) & 0xff;
+  }
+  for (y = 0; y < H; y++) raw[y * rowLen] = 0;
+  var T = [];
+  for (i = 0; i < 256; i++) {
+    var c = i, k;
+    for (k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    T[i] = c >>> 0;
+  }
+  function crc32(buf) {
+    var cd = 0xffffffff, j;
+    for (j = 0; j < buf.length; j++) cd = T[(cd ^ buf[j]) & 0xff] ^ (cd >>> 8);
+    return (cd ^ 0xffffffff) >>> 0;
+  }
+  function chunk(type, data) {
+    var len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+    var body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    var crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body), 0);
+    return Buffer.concat([len, body, crc]);
+  }
+  var ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4);
+  ihdr[8] = 8; ihdr[9] = 2;
+  var png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0))
+  ]);
+  fs.writeFileSync(path.join(IMG_DIR, name), png);
+}
+function removeScratchPng() {
+  var fs = require('fs');
+  try {
+    if (fs.existsSync(path.join(IMG_DIR, IMG))) fs.unlinkSync(path.join(IMG_DIR, IMG));
+    var sc = path.join(NOTES_DIR, IMG + '.json');
+    if (fs.existsSync(sc)) fs.unlinkSync(sc);
+  } catch (e) { /* best effort */ }
+}
 var PORT = 18246;
 
 // CLAIM-1055: hang hardening shared by the live suites — every request
@@ -146,6 +197,7 @@ async function main() {
     }
     check('review server answers on temp port', ready);
     if (!ready) { _dumpStderrTail(); throw new Error('server never came up'); }
+    writeScratchPngTo(IMG); // CLAIM-1107: provision the frame before any page reads it
     var gal = await httpGet('/shots/');
     var view = await httpGet('/shots/view?img=' + encodeURIComponent(IMG));
     check('gallery 200', gal.status === 200);
@@ -334,6 +386,7 @@ async function main() {
       eb2.style.left === '122px' && eb2.style.top === '27px');
   } finally {
     try { proc.kill(); } catch (e) { /* already dead or never spawned */ }
+    removeScratchPng(); // CLAIM-1107: hermetic frame + sidecar leave no trace
   }
 }
 

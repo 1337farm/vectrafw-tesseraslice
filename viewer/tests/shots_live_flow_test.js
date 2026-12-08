@@ -26,6 +26,47 @@ var SCRATCH = 'scratch_flow.png';
 // fixture image — the owner live-tests on this repo, so ambient sidecars
 // must not shift truth assertions or be clobbered by gate cleanup.
 var WORK = 'scratch_flow_work.png';
+// CLAIM-1107: hermetic base frame — hand-rolled PNG (valid signature + IHDR +
+// zlib IDAT + IEND; 160x120 RGB noise) used to provision the gallery fixture
+// path when the owner deleted it, so the copy-based legs below never depend
+// on a committed file. Same bytes the other live suites self-provision.
+function writeScratchPngTo(name) {
+  var fsz = require('fs'), zlib = require('zlib');
+  var W = 160, H = 120, rowLen = 1 + W * 3, raw = Buffer.alloc(H * rowLen);
+  var seed = 0x9e3779b9, i, y;
+  for (i = 0; i < raw.length; i++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    raw[i] = (seed >> 16) & 0xff;
+  }
+  for (y = 0; y < H; y++) raw[y * rowLen] = 0;
+  var T = [];
+  for (i = 0; i < 256; i++) {
+    var c = i, k;
+    for (k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    T[i] = c >>> 0;
+  }
+  function crc32(buf) {
+    var cd = 0xffffffff, j;
+    for (j = 0; j < buf.length; j++) cd = T[(cd ^ buf[j]) & 0xff] ^ (cd >>> 8);
+    return (cd ^ 0xffffffff) >>> 0;
+  }
+  function chunk(type, data) {
+    var len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+    var body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    var crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body), 0);
+    return Buffer.concat([len, body, crc]);
+  }
+  var ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4);
+  ihdr[8] = 8; ihdr[9] = 2;
+  var png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0))
+  ]);
+  fsz.writeFileSync(path.join(IMG_DIR, name), png);
+}
 var PORT = 18233;
 
 // CLAIM-1055: hang hardening shared by the live suites — every request
@@ -365,6 +406,13 @@ async function main() {
     backup = fs.readFileSync(sidecar, 'utf8');
     fs.writeFileSync(sidecar + '.bak1035', backup);
   }
+  // CLAIM-1107: provision the base frame when the fixture is gone; the
+  // finally below removes the provisioned file (and sidecar) again.
+  var provisionedFixture = false;
+  if (!fs.existsSync(path.join(IMG_DIR, IMG))) {
+    writeScratchPngTo(IMG);
+    provisionedFixture = true;
+  }
   fs.copyFileSync(path.join(IMG_DIR, IMG), path.join(IMG_DIR, WORK));
   if (await _probePortSquatter()) {
     console.error('FAIL - port ' + PORT + ' already answers; refusing to test against a stale server.');
@@ -666,6 +714,12 @@ async function main() {
   } finally {
     try { proc.kill(); } catch (e) { /* already dead */ }
     try {
+      if (provisionedFixture) {
+        if (fs.existsSync(path.join(IMG_DIR, IMG))) fs.unlinkSync(path.join(IMG_DIR, IMG));
+        if (fs.existsSync(path.join(NOTES_DIR, IMG + '.json'))) {
+          fs.unlinkSync(path.join(NOTES_DIR, IMG + '.json'));
+        }
+      }
       var allScratch = [SCRATCH, WORK].concat(typeof GALA === 'string' ? [GALA, GALB] : []);
       allScratch.forEach(function (sx) {
         if (fs.existsSync(path.join(IMG_DIR, sx))) fs.unlinkSync(path.join(IMG_DIR, sx));
