@@ -1575,7 +1575,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 34
+    SHOTS_CSS_VER = 35
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -1997,6 +1997,15 @@ class Handler(SimpleHTTPRequestHandler):
                    "to{background-image:none;background-color:#1c2530}}"
                    " @media(prefers-reduced-motion:reduce){.shot-thumb{animation:none}}")
 
+    # CLAIM-1103 onload kill: the finite sweep (SHOTS_CSS33) is only a
+    # fallback now. A delegated hook in the gallery inline IIFE below adds
+    # .is-loaded to span.shot-thumb the moment its img fires load (or is
+    # already complete with naturalWidth>0 on cached/SPA-swapped renders),
+    # and this rule parks the thumb flat immediately instead of waiting out
+    # the ~4.2s sweep. Later equal-specificity rule wins; no-JS clients keep
+    # the finite sweep. Dependency-free inline CSS only, no remote URLs.
+    SHOTS_CSS34 = (" .shot-thumb.is-loaded{animation:none;background:#1c2530;background-image:none}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -2092,7 +2101,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2242,6 +2251,11 @@ class Handler(SimpleHTTPRequestHandler):
                  'var cv=1;try{if(window.localStorage)cv=parseInt(window.localStorage.getItem(\"__shotsCols\"),10)||1;}catch(_){cv=1;}'
                  'colsApply(cv);'
                  'if(cs&&cs.addEventListener)cs.addEventListener(\"input\",function(){colsApply(cs.value);});'
+                 'var ti=document.querySelectorAll(\"span.shot-thumb img\");'
+                 'for(var k=0;k<ti.length;k++){(function(im){'
+                 'function done(){if(im.parentNode&&im.parentNode.classList)im.parentNode.classList.add(\"is-loaded\");}'
+                 'if(im.complete&&im.naturalWidth>0){done();}'
+                 'else if(im.addEventListener){im.addEventListener(\"load\",done);}})(ti[k]);}'
                  '})();</script>') % (
                     len(items), "\n".join(cards) if cards else "<p class=shots-empty><i>no frames yet — upload a frame above</i></p>", opts)
         self._shots_page("shots", body, cls="shots-gallery")
