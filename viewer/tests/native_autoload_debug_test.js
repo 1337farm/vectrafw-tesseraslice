@@ -33,6 +33,11 @@ check('native autoload failure is formatted, not err.message',
 check('autoload overlay detail is formatted too (a bare rejection must not throw inside the handler)',
   native.includes("'Model fetch failed: ' + fmtErr3d(err)") &&
   !native.includes("'Model fetch failed: ' + err.message"));
+check('first-present render failure paints the badge (black viewport is never silent)',
+  native.includes("showError('Render failed") &&
+  native.includes("'Render failed: ' + fmtErr3d(e)"));
+check('layer-count failure throws into the autoload catch (no silent empty model)',
+  native.includes("throw new Error('Layer count failed: ' + fmtErr3d(lcErr))"));
 check('manual file-open failure is formatted too',
   native.includes("native load failed: ' + fmtErr3d(err)"));
 check('native success clears the streaming badge (ready message, like the WebGL fallback)',

@@ -57,6 +57,13 @@ check('fallback wires the snapshot button to a same-task legacy render',
 check('fallback snapshot uploads the same shot field to /shots/upload',
   /fd\.append\('shot'/.test(native) && native.includes("'/shots/upload'"));
 
+// 4b. Fallback failures are badge-visible (a black viewport is never silent).
+check('fallback model-fetch failure paints the badge overlay, not just telemetry',
+  native.includes("showError('Model fetch failed") &&
+  native.includes("'WebGL fallback fetch failed: ' + fmtErr3d(err)"));
+check('fallback autoload guard paints the overlay too',
+  native.includes("showError('Renderer failed") &&
+  native.includes("'WebGL fallback autoload failed: ' + fmtErr3d(e)"));
 // 5. No remote URLs anywhere in the fallback path (vendored-only rule).
 check('no remote http(s) URL in the fallback loader',
   !/loadLegacyScript\('https?:\/\//.test(native) &&

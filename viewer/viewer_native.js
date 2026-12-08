@@ -292,7 +292,7 @@
       if (W && ready) syncHud(W.viz_render_now());
     } catch (e) {
       var msg = String((e && e.message) || e);
-      if (msg !== lastRenderErr) { lastRenderErr = msg; TelemetryLog('error', 'renderNow: ' + msg); }
+      if (msg !== lastRenderErr) { lastRenderErr = msg; TelemetryLog('error', 'renderNow: ' + msg); showError('Render failed \u2014 tap for details', 'Render failed: ' + fmtErr3d(e)); }
     }
   }
 
@@ -390,7 +390,7 @@
     booted = true;
     clearError();
     var n = 0;
-    try { n = W.viz_layer_count(); } catch (_) {}
+    try { n = W.viz_layer_count(); } catch (lcErr) { throw new Error('Layer count failed: ' + fmtErr3d(lcErr)); }
     maxLayer = Math.max(0, n - 1); curLayer = maxLayer; curIntra1000 = 1000;
     setSliderMax(maxLayer);
     var s = $('layer-slider'), vs = $('v-layer-slider'), intra = $('intralayer-slider');
@@ -445,8 +445,9 @@
         TelemetryLog('info', 'hybrid: legacy WebGL booted with ' + name);
       }).catch(function (err) {
         TelemetryLog('error', 'hybrid: fallback model fetch failed: ' + fmtErr3d(err));
+        showError('Model fetch failed \u2014 tap for details', 'WebGL fallback fetch failed: ' + fmtErr3d(err));
       });
-    } catch (e) { TelemetryLog('error', 'hybrid: fallback autoload failed: ' + e); }
+    } catch (e) { TelemetryLog('error', 'hybrid: fallback autoload failed: ' + e); showError('Renderer failed \u2014 tap for details', 'WebGL fallback autoload failed: ' + fmtErr3d(e)); }
   }
   function wireFallbackShot() {
     // WebGL canvases composite (unlike black WebGPU readbacks), so a
