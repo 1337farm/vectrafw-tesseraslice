@@ -4018,4 +4018,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (4a4641b)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1101 on 2026-12-07
+**Note**: SPA preflight allowlist covers X-SPA/X-Requested-With: fetches with those headers preflighted against an allowlist that omitted them, so every data-spa nav fell back to location.href hard loads (verified: OPTIONS 204 without header coverage + user-observed hard URLs). One-line end_headers fix; server ignores X-SPA and reads X-Requested-With for JSON-vs-303. Evidence: live OPTIONS grants both headers, review suite PASS incl. new pin, 27/27 viewer suites green, push gate ALL GREEN (smoke HOST-BLOCKED). | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [python3 -c "import py_compile; py_compile.compile('tools/serve.py', doraise=True)"] -> exit 0
+**Verified-against**: origin/main (521239d)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
