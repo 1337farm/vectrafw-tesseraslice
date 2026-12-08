@@ -4089,4 +4089,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (4046d8f)
 **Verified**: true
 
+### CLAIM-1108: Viewer 3D load path reports stages and never-undefined errors plus a debug panel
+**Status**: CLAIMED
+**Date**: 2026-12-07
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/native_autoload_debug_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
