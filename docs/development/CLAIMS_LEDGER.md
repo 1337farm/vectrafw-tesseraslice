@@ -4232,4 +4232,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_sheet_test.js
 
+### CLAIM-1121: v2 plate: kill residual aa_fade plus rebuild viewer/pkg so phone gets the no-fade shader
+**Status**: CLAIMED
+**Date**: 2026-12-08
+**Author**: AUTO
+**Files**: crates/tessera-render/src/plate_v2.wgsl,crates/tessera-render/src/v2.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
