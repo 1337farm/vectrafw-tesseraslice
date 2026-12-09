@@ -304,23 +304,35 @@ function makeWorld() {
   var xb = El('button'); xb.setAttribute('data-del', ''); xb.textContent = 'Delete';
   xf.appendChild(xb);
   frame.appendChild(xf);
-  var wrap = El('div'); wrap.className = 'table-wrap'; wrap._classes.add('table-wrap');
-  body.appendChild(wrap);
-  var table = El('table'); wrap.appendChild(table);
-  var tr = El('tr'); table.appendChild(tr);
-  var c0 = El('td'); c0.textContent = '#1 rect'; tr.appendChild(c0);
-  var c1 = El('td'); c1.textContent = '(20,20)-(100,60) px'; tr.appendChild(c1);
-  var c2 = El('td'); tr.appendChild(c2);
+  // CLAIM-1120: marks live in .mark-cards as article.mark-card cards (id +
+  // preview + .mark-geom readout on the left, delete + kind=update form on
+  // the right). Mirrors _shots_card: the edit form keeps the hidden
+  // geometry inputs and a textarea[name=text].
+  var mc = El('div'); mc.className = 'mark-cards';
+  body.appendChild(mc);
+  var card = El('article'); card.className = 'mark-card';
+  card.setAttribute('id', 'mark-1');
+  card.setAttribute('data-id', '1');
+  card.setAttribute('data-w', '200');
+  card.setAttribute('data-h', '100');
+  mc.appendChild(card);
+  var cmain = El('div'); cmain.className = 'mark-card-main'; card.appendChild(cmain);
+  var mid = El('span'); mid.textContent = '#1 rect'; cmain.appendChild(mid);
+  var gm = El('span'); gm.className = 'mark-geom';
+  gm.textContent = '(20,20)-(100,60) px'; cmain.appendChild(gm);
+  var cside = El('div'); cside.className = 'mark-card-side'; card.appendChild(cside);
   var ef = El('form'); ef.setAttribute('data-edit', '1');
   ef.action = '/shots/annotate';
   ef.appendChild(makeInput('img', IMG));
   ef.appendChild(makeInput('kind', 'update'));
   ef.appendChild(makeInput('id', '1'));
-  var ti = makeInput('text', 't0'); c2.appendChild(ef); ef.appendChild(ti);
   ef.appendChild(makeInput('x0', '20'));
   ef.appendChild(makeInput('y0', '20'));
   ef.appendChild(makeInput('x1', '100'));
   ef.appendChild(makeInput('y1', '60'));
+  var ta = El('textarea'); ta.setAttribute('name', 'text'); ta.value = 't0';
+  ef.appendChild(ta);
+  cside.appendChild(ef);
   function byId(id) {
     var found = null;
     (function walk(n) {
@@ -460,7 +472,7 @@ async function main() {
     check('no overlay rects remain after delete', gone);
     check('delete zeroes the count and inserts the empty state',
       w1.h2.textContent === 'Marks (0)' &&
-      w1.doc.querySelector('.shots-empty') !== null);
+      w1.doc.querySelector('.mark-cards p.shots-empty') !== null);
     check('delete never reloads or navigates',
       s1.reloads.length === 0 && s1.sb.location.href === '');
 

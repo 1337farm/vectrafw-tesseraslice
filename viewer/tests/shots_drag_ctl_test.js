@@ -311,26 +311,31 @@ async function main() {
     xf.appendChild(makeInput('id', '1'));
     xf.style.left = '36px'; xf.style.top = '12px';
     frame.appendChild(xf);
-    var eb = El('button'); eb.className = 'mark-edit-open';
-    eb.setAttribute('data-edit-open', '1');
-    eb.style.left = '22px'; eb.style.top = '12px';
-    frame.appendChild(eb);
-    var wrap = El('div'); wrap.className = 'table-wrap'; body.appendChild(wrap);
-    var table = El('table'); wrap.appendChild(table);
-    var tr = El('tr'); table.appendChild(tr);
-    var c0 = El('td'); c0.textContent = '#1 rect'; tr.appendChild(c0);
-    var c1 = El('td'); c1.textContent = '(20,20)-(100,60) px'; tr.appendChild(c1);
-    var c2 = El('td'); tr.appendChild(c2);
+    // CLAIM-1120: marks live in .mark-cards as article.mark-card cards — the
+    // edit form keeps the hidden geometry inputs, the readout is the
+    // card's .mark-geom span (no table td, no pencil button).
+    var mc = El('div'); mc.className = 'mark-cards'; body.appendChild(mc);
+    var card = El('article'); card.className = 'mark-card';
+    card.setAttribute('id', 'mark-1');
+    card.setAttribute('data-id', '1');
+    card.setAttribute('data-w', '200');
+    card.setAttribute('data-h', '100');
+    mc.appendChild(card);
+    var cmain = El('div'); cmain.className = 'mark-card-main'; card.appendChild(cmain);
+    var mid = El('span'); mid.textContent = '#1 rect'; cmain.appendChild(mid);
+    var gm = El('span'); gm.className = 'mark-geom';
+    gm.textContent = '(20,20)-(100,60) px'; cmain.appendChild(gm);
+    var cside = El('div'); cside.className = 'mark-card-side'; card.appendChild(cside);
     var ef = El('form'); ef.setAttribute('data-edit', '1');
     ef.appendChild(makeInput('img', IMG));
     ef.appendChild(makeInput('kind', 'update'));
     ef.appendChild(makeInput('id', '1'));
-    ef.appendChild(makeInput('text', 't0'));
     ef.appendChild(makeInput('x0', '20'));
     ef.appendChild(makeInput('y0', '20'));
     ef.appendChild(makeInput('x1', '100'));
     ef.appendChild(makeInput('y1', '60'));
-    c2.appendChild(ef);
+    var ta0 = El('textarea'); ta0.name = 'text'; ta0.value = 't0'; ef.appendChild(ta0);
+    cside.appendChild(ef);
     var cmt = El('textarea'); cmt.setAttribute('id', 'cmt-text'); cmt.value = 'note!';
     body.appendChild(cmt);
     var draw = El('form'); draw.setAttribute('id', 'draw-form');
@@ -409,7 +414,7 @@ async function main() {
       function v(n) { return parseInt(ef.querySelector('input[name=' + n + ']').value, 10); }
       return { x0: v('x0'), y0: v('y0'), x1: v('x1'), y1: v('y1') };
     }
-    function pxCells() { return c1.textContent; }
+    function pxCells() { return gm.textContent; }
     function noIdRects() {
       return frame.querySelectorAll('.rect').filter(function (e) {
         return e.getAttribute('data-id') === null;
@@ -428,9 +433,8 @@ async function main() {
       rect.style.width === '50px' && rect.style.height === '30px');
     check('row pixels readout follows the drag live',
       pxCells() === '(20,20)-(120,80) px');
-    check('x button and pencil track the rect live during the drag',
-      xf.style.left === '46px' && xf.style.top === '12px' &&
-      eb.style.left === '32px' && eb.style.top === '12px');
+    check('x button tracks the rect live during the drag',
+      xf.style.left === '46px' && xf.style.top === '12px');
     var nPost = posts.length;
     fire('doc', 'pointerup', { target: frame, clientX: 60, clientY: 40 });
     await tick(); await tick();
@@ -568,8 +572,8 @@ async function main() {
       var qi = allXf[xi].querySelector('input[name=id]');
       if (qi && String(qi.value) === '1') { tXf = allXf[xi]; break; }
     }
-    var tEb = liveFrame.querySelector('button.mark-edit-open[data-edit-open="1"]');
-    check('tap targets exist on the live frame', !!tRect && !!tLbl && !!tXf && !!tEb);
+    // CLAIM-1120: pencil buttons are gone; the tap shows the x-button only.
+    check('tap targets exist on the live frame', !!tRect && !!tLbl && !!tXf);
     function rec(el) {
       var s = {};
       el.classList = {
@@ -581,15 +585,15 @@ async function main() {
         contains: function (c) { return !!s[c]; }
       };
     }
-    rec(tRect); rec(tLbl); rec(tXf); rec(tEb); rec(body);
+    rec(tRect); rec(tLbl); rec(tXf); rec(body);
     fire('doc', 'click', { target: tRect });
-    check('tap selects the rect and reveals its trashcan + pencil',
+    check('tap selects the rect and reveals its trashcan',
       tRect.classList.contains('selected') && tLbl.classList.contains('selected') &&
-      tXf.classList.contains('show') && tEb.classList.contains('show'));
+      tXf.classList.contains('show'));
     fire('doc', 'click', { target: tRect });
-    check('re-tap deselects and hides the buttons again',
+    check('re-tap deselects and hides the button again',
       !tRect.classList.contains('selected') && !tLbl.classList.contains('selected') &&
-      !tXf.classList.contains('show') && !tEb.classList.contains('show'));
+      !tXf.classList.contains('show'));
   } finally {
     try { proc.kill(); } catch (e) { /* already dead or never spawned */ }
     removeScratchPng(); // CLAIM-1107: hermetic frame + sidecar leave no trace

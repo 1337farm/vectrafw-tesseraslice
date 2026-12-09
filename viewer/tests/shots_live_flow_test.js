@@ -461,13 +461,12 @@ async function main() {
     frame.setAttribute('data-s', '1');
     body.appendChild(frame);
     var h2 = El('h2'); h2.textContent = 'Marks (0)'; body.appendChild(h2);
-    var wrap = El('div'); wrap.className = 'table-wrap'; body.appendChild(wrap);
-    var table = El('table'); wrap.appendChild(table);
-    var erow = El('tr'); table.appendChild(erow);
-    var ecell = El('td');
-    ecell.setAttribute('colspan', '3'); ecell.className = 'shots-empty';
-    var none = El('i'); none.textContent = 'none yet'; ecell.appendChild(none);
-    erow.appendChild(ecell);
+    var mc = El('div'); mc.className = 'mark-cards'; body.appendChild(mc);
+    // CLAIM-1120: the empty state is a bare p.shots-empty in .mark-cards
+    // (no table/tr/td); creates/deletes add/remove article.mark-card cards.
+    var erow = El('p'); erow.className = 'shots-empty';
+    var none = El('i'); none.textContent = 'none yet'; erow.appendChild(none);
+    mc.appendChild(erow);
     var cmt = El('textarea');
     cmt.setAttribute('id', 'cmt-text'); cmt.value = 'probe note here';
     body.appendChild(cmt);
@@ -540,8 +539,8 @@ async function main() {
     check('rendered rect carries 8 grips', grips.length === 8);
     var edits = doc.querySelectorAll('form[data-edit]');
     check('rendered row carries one edit form', edits.length === 1);
-    check('empty-state row is gone after create',
-      table.querySelector('td.shots-empty') === null);
+    check('empty-state paragraph is gone after create',
+      mc.querySelector('p.shots-empty') === null);
     var t1 = await truth(WORK);
     check('truth holds the new rect with drawn coords + comment',
       t1.notes.length === 1 && t1.notes[0].kind === 'rect' &&
@@ -551,7 +550,7 @@ async function main() {
     var nid = t1.notes[0].id;
 
     // ---- save: edit the row text, live-save re-renders from truth ----
-    var ti = edits[0].querySelector('input[name=text]');
+    var ti = edits[0].querySelector('textarea[name=text]');
     ti.value = 'renamed-by-save';
     sandbox.__shotsLiveSave(edits[0]);
     var t2 = await waitTruth(function (t) {
@@ -568,7 +567,7 @@ async function main() {
       if (doc.querySelectorAll('form[data-edit]').length !== 0) return null;
       var hs = doc.querySelectorAll('h2');
       if (hs.length !== 1 || hs[0].textContent !== 'Marks (0)') return null;
-      if (!table.querySelector('td.shots-empty')) return null;
+      if (!mc.querySelector('p.shots-empty')) return null;
       return true;
     }, 'delete clears to empty-state');
     check('delete returns the review to empty-state (overlay+rows gone, count 0)', true);

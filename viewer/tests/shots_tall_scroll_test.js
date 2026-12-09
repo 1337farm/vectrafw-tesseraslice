@@ -183,7 +183,7 @@ async function main() {
       view.text.indexOf('(pointer:fine)') >= 0 &&
       view.text.indexOf('__shotsDrawSet(!coarse||fine)') >= 0);
     check('touch help names the Draw toggle',
-      view.text.indexOf('tap Draw above the notes') >= 0);
+      view.text.indexOf('tap Draw above the picture to annotate') >= 0);
     check('desktop keeps the bounded contained marks list',
       view.text.indexOf('body.shots-view .table-wrap{overflow-y:auto;max-height:38vh;') >= 0);
     check('phones unbind the marks list into the single scrolling column',

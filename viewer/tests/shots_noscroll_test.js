@@ -336,15 +336,14 @@ async function main() {
     var w = sb3.window.__shotsFit();
     check('fit shrinks frame to viewport height (867px)',
       w === 867 && frame.style.width === '867px');
-    check('fit bounds side panel below the fold (290px)',
-      side.style.maxHeight === '290px');
+    check('fit leaves the side panel unclamped (bottom sheet floats above)',
+      !side.style.maxHeight);
 
     // ---- FIT slice: resize repaint tracks the live scale ----
     var r2 = mkEl({});
     var l2 = mkEl({});
     var xf = mkEl({});
     xf.querySelector = function () { return { value: '3' }; };
-    var eb2 = mkEl({ 'data-edit-open': '3' });
     var ef = {
       querySelector: function (sel) {
         var vals = { 'input[name=id]': '3', 'input[name=x0]': '100', 'input[name=y0]': '50',
@@ -361,7 +360,6 @@ async function main() {
     };
     frameB.querySelectorAll = function (sel) {
       if (sel === 'form.mark-x') return [xf];
-      if (sel === 'button.mark-edit-open') return [eb2];
       return [];
     };
     var sb4 = {
@@ -380,10 +378,9 @@ async function main() {
     check('repaint tracks live scale (rect 100x50@0.5)',
       r2.style.left === '50px' && r2.style.top === '25px' &&
       r2.style.width === '100px' && r2.style.height === '50px');
-    check('repaint moves label, x-button and pencil with the rect',
+    check('repaint moves label and x-button with the rect',
       l2.style.left === '52px' && l2.style.top === '27px' &&
-      xf.style.left === '136px' && xf.style.top === '27px' &&
-      eb2.style.left === '122px' && eb2.style.top === '27px');
+      xf.style.left === '136px' && xf.style.top === '27px');
   } finally {
     try { proc.kill(); } catch (e) { /* already dead or never spawned */ }
     removeScratchPng(); // CLAIM-1107: hermetic frame + sidecar leave no trace

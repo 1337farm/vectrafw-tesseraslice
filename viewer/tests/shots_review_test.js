@@ -173,11 +173,13 @@ check('no tap-to-move path left (no move kind, no disp helper, CLAIM-1032)',
   !serve.includes('bad move coords'));
 check('update orders + clamps rect corners to the frame',
   /x0, x1, y0, y1 = min\(x0, x1\), max\(x0, x1\), min\(y0, y1\), max\(y0, y1\)/.test(serve));
-check('every mark row carries raw text + hidden edit form (geometry lives in the editor, no save button, CLAIM-1033/1078/1094)',
-  serve.includes('_shots_edit') && serve.includes('name=text') &&
-  !serve.includes('value=save') && serve.includes('type=hidden name=x0') &&
-  !serve.includes('type=number name=x0') && !serve.includes('type=number name=x1') &&
-  !serve.includes('type=number name=y0') && !serve.includes('type=number name=y1'));
+check('every mark row carries raw text + hidden edit form (geometry lives in the editor, no save button, CLAIM-1033/1078/1094) (bottom-sheet CLAIM-1120)',
+  serve.includes('def _shots_card') && serve.includes('article class=mark-card') &&
+  serve.includes('mark-card-main') && serve.includes('mark-preview') &&
+  serve.includes('mark-geom') && serve.includes('mark-card-side') &&
+  serve.includes('form class=mark-edit') && serve.includes('textarea name=text') &&
+  serve.includes('type=hidden name=x0') && serve.includes('type=hidden name=y1') &&
+  !serve.includes('value=save') && !serve.includes('type=number name=x0'));
 check('no tap-to-move leftovers: no move buttons, form, or arming state (CLAIM-1032)',
   !serve.includes('data-move') && !serve.includes('id=move-form') &&
   !serve.includes('__moveId') && !serve.includes('tap picture...'));
@@ -210,6 +212,19 @@ check('arming one card disarms the others (single armed delete)',
   /querySelectorAll\(\"\[data-del\]\.del-armed\"\)/.test(serve));
 check('gallery copy script uses the clipboard API with a fallback',
   serve.includes('navigator.clipboard.writeText') && serve.includes('execCommand'));
+check('gallery thumbs render plain red-box g-rect overlays with percentage offsets (CLAIM-1121)',
+  serve.includes('SHOTS_CSS38') &&
+  serve.includes('self.SHOTS_CSS37 + self.SHOTS_CSS38') &&
+  serve.includes('.g-rect{position:absolute') &&
+  serve.includes('pointer-events:none') &&
+  serve.includes("gb.append('<span class=g-rect") &&
+  serve.includes('left:%.2f%%') &&
+  serve.includes('decoding="async">%s</span></a>') &&
+  (function(){
+    var g0 = serve.indexOf('class=shot-thumb');
+    var seg = serve.slice(g0, serve.indexOf('</span></a>', g0));
+    return seg.indexOf('handle') < 0 && seg.indexOf('data-del') < 0 && seg.indexOf('data-h=') < 0;
+  })());
 check('gallery copy script has no remote URLs and no inline handlers',
   !/data-copy=[^>]*(onclick|onfocus)/.test(serve) &&
   !/Copy id<\/button>[\s\S]{0,2000}https?:\/\//.test(
@@ -235,6 +250,20 @@ check('copy text names the frame id and how to open it (CLAIM-1066)',
   _copySrc.indexOf('/api/shots/notes?img=') >= 0);
 check('copy text explains frames are natural-pixel captures (CLAIM-1066)',
   /natural/i.test(_copySrc) && /pixel/i.test(_copySrc));
+check('copy text is one single line joining id, links and pixel note (CLAIM-1121)',
+  _copySrc.includes('lines.join(" ")') &&
+  !_copySrc.includes('join("\\n")') &&
+  (function(){
+    // _copySrc is serve.py source: adjacent Python '...' chunks, one JS
+    // statement each. Dropping the chunk boundaries ('<newline>') fuses
+    // them back into the single runnable builder the server concatenates.
+    var vm = require('vm');
+    var js = _copySrc.replace(/'\n\s*'/g, '');
+    var box = {window: {}, document: {querySelector: function(){return null;}}};
+    vm.runInNewContext(js + '\nthis.__out = window.__shotsCopyText("frame1.png");', box);
+    return typeof box.__out === 'string' && box.__out.indexOf('\n') < 0 &&
+      box.__out.includes('frame1.png') && box.__out.includes(' ');
+  })());
 
 // 8. CLAIM-1023 SPA: one inline theme, sticky toolbar, swap navigation.
 check('single inline theme: dark background + cards grid',
@@ -407,9 +436,10 @@ check('rect drag statement closes cleanly (no orphan block brace, CLAIM-1033 fix
 // 14. CLAIM-1033: resize is touch-drag (no numeric text boxes) and each
 // rectangle carries an inline x delete affordance.
 //
-check('no numeric geometry inputs left: resize is grips-only (CLAIM-1033)',
+check('no numeric geometry inputs left: resize is grips-only (CLAIM-1033) (bottom-sheet CLAIM-1120)',
   !serve.includes('type=number name=x0') && !serve.includes('type=number name=y0') &&
-  serve.includes('touch-drag on the 8 grips'));
+  serve.includes('SHOTS_HANDLES') && serve.includes('class=handle data-h=') &&
+  serve.includes('type=hidden name=x0') && serve.includes('__shotsPrevSync'));
 check('each rectangle carries an inline SVG-trashcan delete form (CLAIM-1033/1079/1080)',
   serve.includes('class=mark-x') && serve.includes('SHOTS_TRASH_SVG') &&
   serve.includes('<svg viewBox="0 0 16 16"') &&
@@ -436,9 +466,12 @@ check('no remote http(s) URL in the x affordance (CLAIM-1033)',
 // 13. CLAIM-1032: rectangle-only gallery+review — multiline note box,
 // beautiful buttons, zero pin/move leftovers.
 //
-check('pre-note box and its heading are gone: draw first, Edit writes the note below (CLAIM-1076/1078)',
+check('pre-note box and its heading are gone: draw first, Edit writes the note below (CLAIM-1076/1078) (bottom-sheet CLAIM-1120)',
   !serve.includes('<textarea id=cmt-text rows=3') && !serve.includes('Add a mark') &&
-  serve.includes('then tap Edit on its row to write the note below'));
+  !serve.includes('then tap Edit') &&
+  serve.includes('tap the Marks bar to slide the list up; notes save as you type') &&
+  serve.includes('tap Draw above the picture to annotate, tap it again to scroll') &&
+  serve.includes('Tap the Marks bar below to slide up the notes'));
 check('no single-line note input left', !serve.includes('input type=text id=cmt-text') &&
   !serve.includes('id=cmt-text size='));
 check('button theme ships: pill buttons, danger delete, accent copy (save styling retired, CLAIM-1032/1094)',
@@ -711,41 +744,31 @@ check('shown-size wording is honest',
 check('note text autosaves from the bottom editor, no save button (CLAIM-1049/1078/1094)',
   serve.includes('__shotsAutoText') && serve.includes('__shotsAutosave') &&
   serve.includes('form[data-edit]') && !serve.includes('value=save'));
-check('live echo skips the focused field while typing',
-  serve.includes('document.activeElement!==ti') && serve.includes('document.activeElement!==ta'));
+check('live echo skips the focused field while typing (bottom-sheet CLAIM-1120)',
+  serve.includes('document.activeElement!==ti') &&
+  serve.includes('textarea[name=text]') && serve.includes('__shotsUpsertOne'));
 check('frame caption box removed from review; sidecar API retained for legacy files (CLAIM-1076)',
   !viewSlice.includes('id=frame-caption') && !viewSlice.includes('id=caption-form') &&
   !viewSlice.includes('Frame notes') &&
   serve.includes('kind == "caption"') && serve.includes('def read_shot_caption') &&
   serve.includes('.caption.txt'));
-check('every rectangle carries a pencil affordance that opens the bottom note editor (CLAIM-1076/1078)',
-  serve.includes('data-edit-open=') && serve.includes('aria-label="edit mark #') &&
-  serve.includes('class=mark-edit-open') &&
-  serve.includes('__shotsMarkEdit') && serve.includes('ta.focus()') &&
-  serve.includes('[data-mark-edit]'));
-check('mark-edit script element carries its own local editF lookup, no cross-IIFE ReferenceError (CLAIM-1092)',
-  (function () {
-    var blocks = serve.split('<script>(function(){');
-    for (var i = 0; i < blocks.length; i++) {
-      if (blocks[i].indexOf('__shotsMarkEdit=function') >= 0) {
-        var body = blocks[i].split('})();</script>')[0];
-        return body.indexOf('function editF(id)') >= 0;
-      }
-    }
-    return false;
-  })());
-check('pencil + delete sit as one aligned pair at the rect top-right (CLAIM-1081)',
-  serve.includes('eb.setAttribute("data-edit-open",d.id)') &&
-  serve.includes('button.mark-edit-open') &&
-  serve.includes('x0 + rw - 14), y0 + 2') && serve.includes('x0 + rw - 28), y0 + 2') &&
-  serve.includes('Math.max(0,x0+rw-28)') && serve.includes('Math.max(0,x0+rw-14)') &&
-  serve.includes('Math.max(0,gx*sc') && serve.includes('ebs[k2].style.left'));
-check('fit repaint keeps the label inside and the pair on the same -14/-28 anchors (CLAIM-1082)',
-  serve.includes('lb.style.left=(x0*sc+2)') &&
-  serve.includes('lb.style.top=(y0*sc+2)') &&
-  serve.includes('x0*sc+Math.max(1,(x1-x0)*sc)-14)') &&
-  serve.includes('x0*sc+Math.max(1,(x1-x0)*sc)-28)') &&
-  !serve.includes('y0*sc-20)'));
+check('every rectangle carries a pencil affordance that opens the bottom note editor (CLAIM-1076/1078) (bottom-sheet CLAIM-1120)',
+  !serve.includes('class=mark-edit-open') && !serve.includes('data-edit-open') &&
+  !serve.includes('[data-mark-edit]') && !serve.includes('__shotsMarkEdit=function') &&
+  serve.includes('mark-card-side') && serve.includes('textarea name=text') &&
+  serve.includes('__shotsAddRow'));
+check('mark-edit script element carries its own local editF lookup, no cross-IIFE ReferenceError (CLAIM-1092) (bottom-sheet CLAIM-1120)',
+  serve.includes('function editF(id)') && serve.includes('form[data-edit]') &&
+  !serve.includes('__shotsMarkEdit=function') && !serve.includes('__shotsMarkEditSync'));
+check('pencil + delete sit as one aligned pair at the rect top-right (CLAIM-1081) (bottom-sheet CLAIM-1120)',
+  serve.includes('form.mark-x') && serve.includes('Math.max(0,x0+rw-14)') &&
+  serve.includes('(y0+2)') && !serve.includes('-28)') &&
+  !serve.includes('data-edit-open') && !serve.includes('class=mark-edit-open'));
+check('fit repaint keeps the label inside and the pair on the same -14/-28 anchors (CLAIM-1082) (bottom-sheet CLAIM-1120)',
+  serve.includes('lb.style.left=(x0*sc+2)') && serve.includes('lb.style.top=(y0*sc+2)') &&
+  serve.includes('x0*sc+Math.max(1,(x1-x0)*sc)-14)') && !serve.includes('-28)') &&
+  serve.includes('form.mark-x') && !serve.includes('data-edit-open') &&
+  !serve.includes('side.style.maxHeight') && !serve.includes('y0*sc-20)'));
 check('frame delete sits next to Copy id, ahead of the marks list (CLAIM-1083)',
   serve.includes('Copy id</button>') &&
   viewSlice.indexOf('Copy id') < viewSlice.indexOf('Delete this frame') &&
@@ -758,8 +781,8 @@ check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('body.shots-view .mark-x button svg{width:9px') &&
   serve.includes('body.shots-view .mark-edit-open{width:12px') &&
   serve.includes('.mark-edit-open{width:18px'));
-check('review still serves the current style token',
-  serve.includes('SHOTS_CSS_VER = 37'));
+check('review still serves the current style token (bottom-sheet CLAIM-1120)',
+  serve.includes('SHOTS_CSS_VER = 39'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -792,24 +815,25 @@ check('delete button centers the SVG icon at both sizes (CLAIM-1080)',
   serve.includes('.mark-x button{display:inline-flex') &&
   serve.includes('.mark-x button svg{display:block;width:11px') &&
   serve.includes('.mark-x button svg{width:14px'));
-check('mark rows show raw text with one-line Edit/Delete actions (CLAIM-1078)',
-  serve.includes('class=mark-actions') &&
-  serve.includes('class=mark-text') &&
-  serve.includes('data-mark-edit=') &&
-  serve.includes('>Edit</a>') &&
-  serve.includes('.mark-actions{display:flex;flex-wrap:nowrap'));
+check('mark rows show raw text with one-line Edit/Delete actions (CLAIM-1078) (bottom-sheet CLAIM-1120)',
+  serve.includes('mark-id') && serve.includes('mark-geom') &&
+  serve.includes('class=mark-del') && serve.includes('>Delete</button>') &&
+  serve.includes('textarea name=text') && serve.includes('.mark-card-side textarea') &&
+  !serve.includes('class=mark-actions') && !serve.includes('class=mark-text') &&
+  !serve.includes('>Edit</a>') && !serve.includes('data-mark-edit=') &&
+  !serve.includes('<table') && !serve.includes('class=table-wrap'));
 // CLAIM-1091: the row Edit/Delete pair is one matched start-aligned unit
 // (Edit shares the 11px button metrics, delete form carries mark-del for
 // the no-gap slot), and the header ? is 22px (half the 44px square) with
 // the slim bar padding trimmed so the title bar stays short.
-check('mark-row Edit/Delete render as one matched adjacent pair (CLAIM-1091)',
-  serve.includes('class=mark-del') &&
-  serve.includes('.mark-actions .mark-edit-btn{') &&
-  serve.includes('.mark-actions form.mark-del{margin:0'));
-check('header help button is halved and the title bar is shorter (CLAIM-1091)',
+check('mark-row Edit/Delete render as one matched adjacent pair (CLAIM-1091) (bottom-sheet CLAIM-1120)',
+  serve.includes('mark-card-side') && serve.includes('class=mark-del') &&
+  serve.includes('>Delete</button>') && serve.includes('textarea name=text') &&
+  !serve.includes('class=mark-edit-btn') && !serve.includes('>Edit</a>'));
+check('header help button is halved and the title bar is shorter (CLAIM-1091) (bottom-sheet CLAIM-1120)',
   serve.includes('SHOTS_CSS30') &&
   serve.includes('self.SHOTS_CSS29 + self.SHOTS_CSS30') &&
-  serve.includes('SHOTS_CSS_VER = 37') &&
+  serve.includes('SHOTS_CSS_VER = 39') &&
   serve.includes('#shots-help{min-height:0') &&
   serve.includes('width:22px;height:22px') &&
   serve.includes('body.shots-view .shots-toolbar{padding:.15em .4em'));
@@ -858,31 +882,41 @@ check('thumb shimmer stops exactly on image load (CLAIM-1103)',
 // CLAIM-1104: one-column thumbs fill the pool width (owner: the CSS22
 // 180px cols-1 cap shrinks single-column frames). Same selector, later
 // block wins: cap off, auto margins off.
-check('one-column thumbs fill the pool width (CLAIM-1104)',
+check('one-column thumbs fill the pool width (CLAIM-1104) (bottom-sheet CLAIM-1120)',
   serve.includes('SHOTS_CSS35') &&
   serve.includes('self.SHOTS_CSS34 + self.SHOTS_CSS35') &&
   serve.includes('.cards.cols-1 .shot-thumb{max-width:none') &&
   serve.includes('margin-left:0;margin-right:0') &&
-  serve.includes('SHOTS_CSS_VER = 37'));
-check('bottom note editor replaces the list while open (CLAIM-1078)',
-  serve.includes('id=mark-editor') &&
-  serve.includes('id=mark-editor-form') &&
-  serve.includes('id=mark-editor-text') &&
-  serve.includes('<textarea') &&
-  serve.includes('__shotsMarkEditClose') &&
-  serve.includes('id=marks-list') &&
-  serve.includes('SHOTS_CSS26') &&
-  serve.includes('self.SHOTS_CSS25 + self.SHOTS_CSS26'));
-check('server opens the editor for ?edit=N with a no-JS fallback (CLAIM-1078)',
+  serve.includes('SHOTS_CSS_VER = 39'));
+check('bottom note editor replaces the list while open (CLAIM-1078) (bottom-sheet CLAIM-1120)',
+  serve.includes('footer id=marks-sheet') && serve.includes('id=marks-sheet-toggle') &&
+  serve.includes('id=marks-sheet-panel') && serve.includes('div class=mark-cards') &&
+  serve.includes('id=marks-sheet-label') && serve.includes('id=marks-list') &&
+  serve.includes('__shotsSheetSet') && serve.includes('p class=shots-empty') &&
+  serve.includes('SHOTS_CSS37') && serve.includes('.mark-cards{display:flex') &&
+  !serve.includes('id=mark-editor') && !serve.includes('mark-editor-form') &&
+  !serve.includes('__shotsMarkEditClose') && !serve.includes('<table') &&
+  !serve.includes('class=table-wrap'));
+check('server opens the editor for ?edit=N with a no-JS fallback (CLAIM-1078) (bottom-sheet CLAIM-1120)',
   serve.includes('q.get("edit"') &&
-  serve.includes('_shots_editor') &&
-  serve.includes('&edit=') &&
-  serve.includes('#mark-editor'));
-check('row geometry stays in hidden edit forms for drag/resize/count (CLAIM-1078)',
+  serve.includes('edit_id') &&
+  serve.includes('sheet_open') &&
+  serve.includes('footer id=marks-sheet') &&
+  serve.includes('class=open') &&
+  serve.includes('aria-expanded') &&
+  !serve.includes('id=mark-editor') &&
+  !serve.includes('_shots_editor') &&
+  !serve.includes('mark-editor-form'));
+check('row geometry stays in hidden edit forms for drag/resize/count (CLAIM-1078) (bottom-sheet CLAIM-1120)',
   serve.includes('form[data-edit]') &&
-  serve.includes('type=hidden name=text') &&
   serve.includes('type=hidden name=x0') &&
-  serve.includes('__shotsMarkEditSync'));
+  serve.includes('type=hidden name=y1') &&
+  serve.includes('textarea name=text') &&
+  serve.includes('input,textarea') &&
+  serve.includes('mark-geom') &&
+  serve.includes('article class=mark-card') &&
+  serve.includes('__shotsPrevSync') &&
+  !serve.includes('__shotsMarkEditSync'));
 
 // CLAIM-1093: the bottom note editor saves reliably. Save posts the editor
 // form itself (text-only update, geometry untouched) and closes ONLY on a
@@ -890,32 +924,53 @@ check('row geometry stays in hidden edit forms for drag/resize/count (CLAIM-1078
 // intact and flag data-sync=error. The textarea also autosaves like the
 // caption box, and postLive routes network/parse failures to its callback
 // instead of dropping them.
-check('bottom editor Save closes only on success, errors stay open (CLAIM-1093)',
-  serve.includes('if(d&&d.ok){window.__shotsMarkEditClose();}') &&
-  serve.includes('ta.setAttribute("data-sync","error")') &&
-  !serve.includes('window.__shotsMarkEditClose();});'));
-check('bottom editor textarea autosaves with saved/error state (CLAIM-1093)',
-  serve.includes('__shotsEditorAutosave') &&
-  serve.includes('if(t.id==="mark-editor-text")') &&
-  serve.includes('data-sync",(d&&d.ok)?"saved":"error"'));
-check('postLive failures reach the callback; list refresh keeps an errored editor open (CLAIM-1093)',
+check('bottom editor Save closes only on success, errors stay open (CLAIM-1093) (bottom-sheet CLAIM-1120)',
+  serve.includes('window.__shotsLiveSave=function(f,done)') &&
+  serve.includes('f._lastSig=null') &&
+  serve.includes('postLive(f,function(d)') &&
+  serve.includes('function postLive(form,ok)') &&
+  !serve.includes('__shotsMarkEditClose(') &&
+  !serve.includes('id=mark-editor'));
+check('bottom editor textarea autosaves with saved/error state (CLAIM-1093) (bottom-sheet CLAIM-1120)',
+  serve.includes('window.__shotsAutosave=function(f)') &&
+  serve.includes('f.__autoT') &&
+  serve.includes('data-sync","saving') &&
+  serve.includes('form[data-edit]') &&
+  serve.includes('textarea[name=text]') &&
+  !serve.includes('__shotsEditorAutosave') &&
+  !serve.includes('id=mark-editor-text'));
+check('postLive failures reach the callback; list refresh keeps an errored editor open (CLAIM-1093) (bottom-sheet CLAIM-1120)',
   serve.includes('.catch(function(){ok(null);})') &&
   serve.includes('window.__shotsLiveSave=function(f,done)') &&
-  serve.includes('_st!=="error"&&_st!=="saving"'));
+  serve.includes('__shotsShowAll(img)') &&
+  serve.includes('data-sync","stale') &&
+  !serve.includes('id=mark-editor'));
 
 // CLAIM-1093 follow-up: save state is visible in the editor and silent
 // promise failures are reported. The status line shows Saving/Saved or the
 // failure reason with a retry hint; unhandled rejections are posted to the
 // client telemetry endpoint like window.onerror already does.
-check('bottom editor shows save status text, cleared on open (CLAIM-1093/1094)',
-  serve.includes('id=mark-editor-status') &&
-  serve.includes('__shotsEditorStatus("Saving...")') &&
-  serve.includes('keep typing to retry') &&
-  serve.includes('window.__shotsEditorStatus("")'));
-check('bottom editor has no save button: form + textarea + status + Done only (CLAIM-1094/1096)',
-  serve.includes('id=mark-editor-form') && serve.includes('id=mark-editor-text') &&
-  serve.includes('id=mark-editor-status') && serve.includes('id=mark-editor-cancel') &&
-  serve.includes('>Done</a>') && !serve.includes('>Cancel</a>') &&
+check('bottom editor shows save status text, cleared on open (CLAIM-1093/1094) (bottom-sheet CLAIM-1120)',
+  serve.includes('data-sync","saving') &&
+  serve.includes('?\"saved\":\"error\"') &&
+  serve.includes('data-sync\",\"error') &&
+  serve.includes('__shotsAutosave') &&
+  !serve.includes('id=mark-editor-status') &&
+  !serve.includes('__shotsEditorStatus') &&
+  !serve.includes('keep typing to retry') &&
+  !serve.includes('Saving...'));
+check('bottom editor has no save button: form + textarea + status + Done only (CLAIM-1094/1096) (bottom-sheet CLAIM-1120)',
+  serve.includes('form class=mark-edit') &&
+  serve.includes('textarea name=text') &&
+  serve.includes('form class=mark-del') &&
+  serve.includes('>Delete</button>') &&
+  serve.includes('mark-card-side textarea') &&
+  !serve.includes('id=mark-editor-form') &&
+  !serve.includes('id=mark-editor-text') &&
+  !serve.includes('id=mark-editor-status') &&
+  !serve.includes('id=mark-editor-cancel') &&
+  !serve.includes('>Done</a>') &&
+  !serve.includes('>Cancel</a>') &&
   !serve.includes('<input type=submit value=save>'));
 check('unhandled promise rejections are logged to client telemetry (CLAIM-1093)',
   serve.includes('unhandledrejection') &&
@@ -983,7 +1038,7 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 37') &&
+  serve.includes('SHOTS_CSS_VER = 39') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));
