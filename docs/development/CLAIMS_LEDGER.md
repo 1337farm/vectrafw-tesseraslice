@@ -4211,4 +4211,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-render/src/plate_v2.wgsl,crates/tessera-render/src/v2.rs
 
+### VERIFICATION: CLAIM-1118 on 2026-12-08
+**Note**: VERIFIED 2026-12-09: fix 0c3025e on origin/main (72dd8fe). Pre-push full gate ALL GREEN: fixture pins 12/12 tier-all, docs 7/17, catalog 12/12; runtime_nozzle_probe PASS vs canonical benchy.vir 5b1323c7; differential oracle PASS; smoke HOST-BLOCKED (env, gate-tolerated). Focused suites: shots_review/noscroll/actions/live_flow/drag_ctl PASS, py_compile OK. Fixes: Draw toggle frees touch scroll (coarse disarmed, base pan-y pinch-zoom), marks list unbinds to page scroll <=720px, 16px input floor <=720px. | Gate: [node viewer/tests/shots_tall_scroll_test.js] -> exit 0 (PASS: tall-frame touch scroll + Draw toggle (CLAIM-1118))
+**Verified-against**: origin/main (72dd8fe)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
