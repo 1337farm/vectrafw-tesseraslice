@@ -129,7 +129,7 @@ fn dither_lsb(px: u32, py: u32) -> f32 {
 }
 
 @fragment
-fn fs_main(in: VertexOutput, @builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let V = normalize(u_globals.camera_pos - in.world_pos);
     let T = normalize(in.segment_dir);
 
@@ -347,7 +347,7 @@ fn fs_main(in: VertexOutput, @builtin(position) frag_pos: vec4<f32>) -> @locatio
     // Flat bed/axes chrome: unlit legacy line color, no AO/studio response.
     if (flat_chrome) {
         if (TONEMAP_DIRECT) {
-            let dith = dither_lsb(u32(frag_pos.x), u32(frag_pos.y));
+            let dith = dither_lsb(u32(in.clip_position.x), u32(in.clip_position.y));
             return vec4<f32>(srgb_encode(aces_tonemap(albedo)) + vec3<f32>(dith), 1.0);
         }
         return vec4<f32>(albedo, 1.0);
@@ -356,7 +356,7 @@ fn fs_main(in: VertexOutput, @builtin(position) frag_pos: vec4<f32>) -> @locatio
     // (TONEMAP_DIRECT=false) emits linear color for the fullscreen pass.
     let linear_color = ambient + direct_key + sss_glow + rim_light;
     if (TONEMAP_DIRECT) {
-        let dith = dither_lsb(u32(frag_pos.x), u32(frag_pos.y));
+        let dith = dither_lsb(u32(in.clip_position.x), u32(in.clip_position.y));
         return vec4<f32>(srgb_encode(aces_tonemap(linear_color)) + vec3<f32>(dith), 1.0);
     }
     return vec4<f32>(linear_color, 1.0);

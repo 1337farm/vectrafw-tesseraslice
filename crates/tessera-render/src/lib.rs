@@ -425,6 +425,28 @@ mod tests {
     }
 
     #[test]
+    fn shaders_pass_full_naga_validation() {
+        // CLAIM-1113: parse-only tests missed a duplicate @builtin(position)
+        // on fs_main (added by the CLAIM-1024 dither): parse succeeds, but
+        // device.create_shader_module validation rejects it, so every native
+        // boot failed and the phone showed data + a black viewport. Run the
+        // same full validation the GPU driver applies, for both shaders.
+        for (name, src) in [
+            ("slicer_pbr.wgsl", SHADER_WGSL),
+            ("tonemap.wgsl", TONEMAP_WGSL),
+        ] {
+            let module = naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{name} parses: {e:?}"));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name} passes full validation: {e:?}"));
+        }
+    }
+
+    #[test]
     fn seam_ao_groove_floor_stays_readable() {
         // Pins the micro-groove occlusion floors in `slicer_pbr.wgsl`
         // (CLAIM-1002): the layer-bottom groove floor must stay >= 0.65 so
@@ -817,8 +839,8 @@ mod tests {
             .count();
         assert_eq!(direct_dithers, 2, "both direct encode sites");
         assert!(
-            SHADER_WGSL.contains("@builtin(position) frag_pos"),
-            "fragment pixel coords for the hash"
+            SHADER_WGSL.contains("dither_lsb(u32(in.clip_position.x), u32(in.clip_position.y))"),
+            "fragment pixel coords come from the VertexOutput position (a second @builtin(position) param is invalid WGSL: CLAIM-1113)"
         );
         assert!(
             TONEMAP_WGSL.contains("dither_lsb(u32(in.pos.x), u32(in.pos.y))"),
