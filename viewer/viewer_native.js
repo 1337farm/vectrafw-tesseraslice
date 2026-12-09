@@ -1663,15 +1663,25 @@
   function wireBuildVersion() {
     var el = $('build-version');
     if (!el || !window.fetch) return;
+    // Last-resort stamp: the API can be missing (plain static server) or
+    // unreachable — never leave the "…" placeholder standing.
+    function stampFallback() {
+      try {
+        if (el.textContent === '…' && document.lastModified) {
+          el.textContent = 'local · ' + document.lastModified;
+          el.title = 'Local file timestamp (no build API reached)';
+        }
+      } catch (_) {}
+    }
     try {
       fetch('/api/version', { cache: 'no-store' }).then(function (r) {
         if (!r || !r.ok) return null;
         return r.json();
       }).then(function (v) {
-        if (!v || !v.commit || v.commit === 'unknown') return;
+        if (!v || !v.commit || v.commit === 'unknown') { stampFallback(); return; }
         el.textContent = 'g' + v.commit + (v.dirty ? '*' : '') + ' \u00B7 ' + v.built_utc;
-      }).catch(function () {});
-    } catch (_) {}
+      }).catch(function () { stampFallback(); });
+    } catch (_) { stampFallback(); }
   }
 
   document.addEventListener('DOMContentLoaded', function () {

@@ -58,6 +58,8 @@ check1116('no version string left inside the h1 title (it truncated there)',
 check1116('native fetches /api/version and stamps build-version',
   native1116.includes('/api/version') && native1116.includes("$('build-version')"));
 check1116('serve.py routes GET /api/version', serve1116.includes('"/api/version"'));
+check1116('native falls back to the local file timestamp when the API is missing (never "…")',
+  native1116.includes('stampFallback') && native1116.includes('document.lastModified'));
 check1116('serve.py build identity is git-derived with an unknown fallback',
   serve1116.includes('BUILD_VERSION') && serve1116.includes('rev-parse') && serve1116.includes('"unknown"'));
 if (fails1116) process.exit(1);
