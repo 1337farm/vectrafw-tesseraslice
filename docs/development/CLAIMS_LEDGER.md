@@ -4249,4 +4249,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (45ce837)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1122 on 2026-12-08
+**Note**: gallery % g-rect red boxes only, zero handles/labels/controls; copy-id text single line; full shots suite + validate.sh ALL GREEN (b373f5d) | Gate: [node viewer/tests/shots_gallery_boxes_test.js] -> exit 0 (PASS: gallery red boxes only + single-line copy (CLAIM-1121))
+**Verified-against**: origin/main (781bac4)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
