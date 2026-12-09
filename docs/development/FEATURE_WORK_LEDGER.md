@@ -225,3 +225,8 @@ These are consolidated milestones, not a second claim registry. Follow the cited
 - **Verified/superseded/anomaly handling:** the JSONL has no literal SUPERSEDED-class current row. Markdown-only CLAIM-314 is explicitly SUPERSEDED at `CLAIMS_LEDGER.md:1105-1111`, is absent from the JSONL denominator, and is not reopened. CLAIM-317 is likewise absent from JSONL despite Markdown verification, while CLAIM-332 remains CLAIMED in JSONL despite later Markdown verification and is one of the 96 stale/contradicted rows; these preserved mirror anomalies are documented at `LEDGER_CLEANUP_PLAN.md:169-175`. `claims_cli stale <days>` lists all CLAIMED rows and is not a freshness oracle (`docs/CLAIMS_CLI.md:85-86`).
 
 For source-by-source retention, supersession, exclusions, and execution checks, see `LEDGER_CLEANUP_PLAN.md`.
+
+## 2026-12-08 — shots view batch landed (CLAIM-1120 sheet + CLAIM-1122 gallery/copy)
+- View page: fixed bottom-sheet footer with one card per mark (id + cropped preview left, Delete + inline textarea right); image fits under header; table/pencil/#mark-editor removed. Commit `b373f5d`.
+- Gallery: plain percentage red-box overlays only, no handles/labels/controls. Copy-id clipboard text is single-line.
+- Evidence: all 8 shots suites green (review 222 ok; new shots_sheet_test + shots_gallery_boxes_test), `tools/validate.sh` ALL GREEN, live on LAN :8081. Both claims recorded VERIFIED via `tools/claim.sh`.
