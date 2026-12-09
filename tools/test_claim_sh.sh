@@ -19,6 +19,8 @@
 #   * the protocol doc stays in sync with claim.sh's env vars and exit codes
 #   * next_free_id counts entry headings only (prose mentions do not allocate)
 #   * the default git mode still pushes to a writable remote
+#   * BROKEN- defect ids stake and record through both mirrors (the md side
+#     used to reject the prefix while jadd accepted it, wedging the mirrors)
 #
 # Everything runs in a throwaway repo with no system rustc on PATH (claim.sh
 # must discover the repo-local wrapper) and no network, except the optional
@@ -196,6 +198,14 @@ expect_file "$LEDGER" "Gate: [true] -> exit 0" "the addendum carries the gate co
 expect_file "$LEDGER" "**Verified-against**: " "the addendum records the verified ref"
 expect_count "$JSONL" 2 "JSONL has stake + record revisions"
 note_hash="$(git -C "$REPO" hash-object "$LEDGER")"
+
+echo "--- broken ids: stake writes both mirrors, record verifies ---"
+out="$(run_claim none "" stake BROKEN-100 "Defect entry" --files a)"; rc=$?
+expect_rc 4 "$rc" "none-mode BROKEN stake exits 4"
+expect_file "$LEDGER" "### BROKEN-100" "BROKEN stake appends the md heading"
+out="$(run_claim none "" record BROKEN-100 --note "fixed" --gate 'true')"; rc=$?
+expect_rc 4 "$rc" "BROKEN record with a passing --gate exits 4"
+expect_file "$LEDGER" "### VERIFICATION: BROKEN-100" "BROKEN record appends the addendum"
 
 echo "--- evidence: a failing gate records nothing ---"
 before_hash="$(git hash-object "$LEDGER")"

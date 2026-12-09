@@ -37,15 +37,25 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
     let mut current: Option<Claim> = None;
 
     for line in text.lines() {
-        if line.starts_with("### CLAIM-") {
+        // BROKEN- defect entries share the entry format (CLAIM-1128 era: the
+        // md side rejected the prefix while jadd accepted it, wedging the
+        // mirrors — jsonl-only row, record refusing "not in the registry").
+        let prefix = if line.starts_with("### CLAIM-") {
+            Some("CLAIM-")
+        } else if line.starts_with("### BROKEN-") {
+            Some("BROKEN-")
+        } else {
+            None
+        };
+        if let Some(prefix) = prefix {
             if let Some(c) = current.take() {
                 claims.push(c);
             }
-            let rest = line.trim_start_matches("### CLAIM-").trim();
+            let rest = line.trim_start_matches("### ").trim_start_matches(prefix).trim();
             let mut parts = rest.splitn(2, ':');
             let id_num = parts.next().unwrap_or("").trim().to_string();
             let title = parts.next().unwrap_or("").trim().to_string();
-            let id = format!("CLAIM-{}", id_num);
+            let id = format!("{}{}", prefix, id_num);
             current = Some(Claim {
                 id,
                 title,
@@ -848,8 +858,8 @@ fn run() {
                 return;
             }
             let id = args[2].to_uppercase();
-            if !id.starts_with("CLAIM-") {
-                eprintln!("ID must start with CLAIM-");
+            if !id.starts_with("CLAIM-") && !id.starts_with("BROKEN-") {
+                eprintln!("ID must start with CLAIM- or BROKEN-");
                 return;
             }
             // collect title tokens until first '--'
