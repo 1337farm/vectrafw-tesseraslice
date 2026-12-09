@@ -4173,4 +4173,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/index.html,viewer/viewer_native.js,tools/serve.py
 
+### VERIFICATION: CLAIM-1116 on 2026-12-08
+**Note**: dynamic build label live: serve.py /api/version (git short hash + commit UTC + dirty flag, unknown fallback); title v263 retired to id=build-version placeholder stamped at boot, silent without API; 5 new pins green; viewer battery 31/31; live probe returned serving HEAD; pushed aca6ba4, push gate ALL GREEN (smoke HOST-BLOCKED as usual locally). | Gate: [node viewer/tests/dom_refs_test.js] -> exit 0 (PASS: no dangling DOM references (null-element error class blocked))
+**Verified-against**: origin/main (aca6ba4)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
