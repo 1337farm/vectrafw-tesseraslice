@@ -209,6 +209,10 @@
   var W = null;            // wasm pkg exports
   var ready = false;       // viz_init_gpu resolved
   var booted = false;      // first model loaded
+  // BROKEN-1125: cold-start stamps (ms, performance.now). t0 falls at
+  // DOMContentLoaded; first-frame/model-ready pings are one-shot
+  // error-level so the phone's bring-up split lands in client.log.
+  var coldT0 = 0, coldGpuMs = -1, coldFetchMs = -1, veilHidden = false;
   var playing = false;
   var speed = 1.0;
   var looping = false;
@@ -315,6 +319,16 @@
     // Report the first occurrence of each distinct error via telemetry.
     try {
       if (W && ready) syncHud(W.viz_render_now());
+      // BROKEN-1125: the boot veil paints at first contentful paint and
+      // must die on the first PRESENTED frame — not at init resolve (the
+      // surface can still be blank then) and not at model load (the plate
+      // is already 3D). One-shot, idempotent, inside the success path so
+      // a failed render never hides the loading state.
+      if (!veilHidden) {
+        veilHidden = true;
+        try { var v = $('native-boot-veil'); if (v) v.style.display = 'none'; } catch (_) {}
+        try { TelemetryLog('error', 'cold-start first-frame ' + Math.round(performance.now() - coldT0) + 'ms (gpu-ready ' + coldGpuMs + 'ms)'); } catch (_) {}
+      }
     } catch (e) {
       var msg = String((e && e.message) || e);
       if (msg !== lastRenderErr) { lastRenderErr = msg; TelemetryLog('error', 'renderNow: ' + msg); showError('Render failed \u2014 tap for details', 'Render failed: ' + fmtErr3d(e)); }
@@ -382,21 +396,49 @@
     } catch (_) {}
   }
 
-  function fetchFileWithFallbacks(paths) {
+  function fetchFileWithFallbacks(paths, opt) {
+    // BROKEN-1125: opt.cache lets the browser cache the STATIC boot
+    // fixture (benchy.vir, 8MB) instead of re-downloading it over phone
+    // WiFi on every reload. Explicit ?vir= URLs stay no-store: they can
+    // point at just-sliced output.
+    var allowCache = !!(opt && opt.cache);
     return new Promise(function (resolve, reject) {
       var i = 0;
       (function next() {
         if (i >= paths.length) return reject(new Error('All fallback paths failed: ' + paths.join(', ')));
         var p = paths[i++];
+        var label = String(p).split('/').pop() || 'model';
         stage3d('fetch-try', p);
-        fetch(p, { cache: 'no-store' }).then(function (r) {
+        var tF0 = 0;
+        try { tF0 = performance.now(); } catch (_) {}
+        fetch(p, allowCache ? {} : { cache: 'no-store' }).then(function (r) {
           if (!r.ok) {
             stage3d('fetch-status', p + ' -> HTTP ' + r.status);
             throw new Error('HTTP ' + r.status);
           }
-          return r.arrayBuffer();
+          // BROKEN-1125: stream progress into the badge so a slow link
+          // reads as progress, never a stall. No reader or no length
+          // header -> single arrayBuffer() exactly as before.
+          var total = 0;
+          try { total = parseInt(r.headers.get('content-length') || '0', 10) || 0; } catch (_) {}
+          if (!r.body || !r.body.getReader || !total) return r.arrayBuffer();
+          var reader = r.body.getReader(), chunks = [], got = 0;
+          var pump = function () {
+            return reader.read().then(function (part) {
+              if (part.done) {
+                var buf = new Uint8Array(got), off = 0, k;
+                for (k = 0; k < chunks.length; k++) { buf.set(chunks[k], off); off += chunks[k].length; }
+                return buf.buffer;
+              }
+              chunks.push(part.value); got += part.value.length;
+              try { showLoading('Streaming ' + label + ' ' + Math.min(99, Math.round(got / total * 100)) + '%'); } catch (_) {}
+              return pump();
+            });
+          };
+          return pump();
         }).then(function (buf) {
           stage3d('fetch-ok', p + ' ' + ((buf && buf.byteLength) || 0) + 'B');
+          try { coldFetchMs = Math.round(performance.now() - tF0); } catch (_) {}
           resolve({ path: p, buffer: buf });
         }, function (e) { stage3d('fetch-fail', p + ' ' + fmtErr3d(e)); next(); })
         .catch(function (e) { stage3d('fetch-fail', p + ' ' + fmtErr3d(e)); next(); });
@@ -428,6 +470,7 @@
     window.__viewerReady = { file: lastFileName, layers: n, native: NATIVE_BUILD };
     showLoading('Native ready \u2014 ' + (fileName || lastFileName) + ' (' + n + ' layers)');
     dbg3dPing('model:' + (fileName || lastFileName) + ':' + n);
+    try { TelemetryLog('error', 'cold-start model-ready ' + Math.round(performance.now() - coldT0) + 'ms (fetch ' + coldFetchMs + 'ms, ' + n + ' layers)'); } catch (_) {}
     return res;
   }
   window.loadAndDisplayFile = loadBytesAsModel;
@@ -465,7 +508,7 @@
     var name = virParam ? String(virParam).split('/').pop() : 'benchy.vir';
     try { showLoading('WebGL fallback: streaming ' + name + '...'); } catch (_) {}
     try {
-      window.fetchFileWithFallbacks(paths).then(function (r) {
+      window.fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
         window.loadAndDisplayFile(name, r.buffer);
         try { showLoading('WebGL fallback ready — ' + name); } catch (_) {}
         TelemetryLog('info', 'hybrid: legacy WebGL booted with ' + name);
@@ -512,6 +555,10 @@
   function bootLegacyGL(reason) {
     if (window.__hybridBooted) return;
     window.__hybridBooted = true;
+    // BROKEN-1125: the boot veil belongs to the native path. The vendored
+    // WebGL stack paints the same canvas on its own schedule — leaving the
+    // veil up would bury legacy 3D under a permanent spinner.
+    try { var bv = $('native-boot-veil'); if (bv) bv.style.display = 'none'; veilHidden = true; } catch (_) {}
     // Set BEFORE main.js evals so its DOMContentLoaded autoload yields to
     // fallbackAutoload below (DCL has usually fired already by then).
     window.__hybridDriver = true;
@@ -554,6 +601,7 @@
       return W.viz_init_gpu('webgl-canvas', sz.w, sz.h);
     }).then(function (info) {
       ready = true;
+      try { coldGpuMs = Math.round(performance.now() - coldT0); } catch (_) {}
       TelemetryLog('info', 'native wgpu backend ready: ' + info);
       window.__nativeWasm = W;
       // CLAIM-1115: ?v2=1 selects the plate-only probe renderer (no PBR,
@@ -578,7 +626,7 @@
     var name = virParam ? String(virParam).split('/').pop() : 'benchy.vir';
     showLoading('Streaming native spline stream ' + name + '...');
     stage3d('autoload-start', name + ' via [' + paths.join(', ') + ']');
-    fetchFileWithFallbacks(paths).then(function (r) {
+    fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
       stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
       stage3d('slot-begin', name);
       var slotRes = loadBytesAsModel(name, r.buffer);
@@ -1685,6 +1733,7 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
+    try { coldT0 = performance.now(); } catch (_) {}
     // CLAIM-1029: hybrid viewer — without navigator.gpu the native path can
     // never present (insecure LAN origin or no WebGPU). Stand down ALL
     // native wiring and boot the vendored WebGL stack on the same
