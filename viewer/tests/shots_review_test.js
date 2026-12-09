@@ -344,8 +344,11 @@ check('stamp shows the local day, not UTC (CLAIM-1106)',
   !serve.includes('time.gmtime(mtime)'));
 check('gallery cards render the capture date line',
   /_shots_gallery[\s\S]*?shot_stamp_label[\s\S]*?shot-date/.test(serve));
-check('review page renders the capture date line',
-  /_shots_view[\s\S]*?shot_stamp_label[\s\S]*?shot-date/.test(serve));
+check('review head is buttons-only, identity lives in the panel (1131)',
+  serve.includes("'<div id=marks-sheet-head>'") &&
+  serve.includes("'<button type=button data-copy=") &&
+  serve.includes("'<div id=marks-sheet-panel>' + sheet_upd + sheet_file + '<h2") &&
+  !serve.includes('<div id=marks-sheet-head><span'));
 
 // 11. CLAIM-1025 mobile layout: viewport meta, small-screen toolbar/cards,
 // 44px touch targets + 16px inputs (no iOS focus zoom), coarse-pointer
@@ -718,24 +721,21 @@ check('CSS9 ships dialog plus backdrop plus phone tightening and joins the conca
   serve.includes('.shots-hint'));
 
 // CLAIM-1048 copy-id usefulness: visible id plus how-to-read titles.
-// CLAIM-1126 header consolidation: the frame identity (name + Copy id +
-// Lock + Delete) lives once in the slide-up sheet head; the details
-// summary keeps only date + JSON + hint, with no shot-id code repeat.
-// CLAIM-1129: the head is one row -- date + name + Copy + Lock +
-// Delete; the date moved down from the details summary (which keeps
-// only the updated stamp as its label).
+// CLAIM-1126 header consolidation: the frame identity lived once in the
+// slide-up sheet head; CLAIM-1131 strips the head to buttons only
+// (Copy id + Lock + Delete) and moves the name into the panel under
+// the updated stamp, with no shot-id code repeat anywhere.
+// CLAIM-1129: the head was one row -- date + name + Copy + Lock +
+// Delete; CLAIM-1131 deletes the head date (duplicate of the panel
+// stamp) and moves the name inside the panel card.
 // CLAIM-1130: the updated stamp leaves the top entirely -- no details
 // block; the stamp renders as the sheet panel first line above Marks,
 // with hint + JSON tucked at the panel bottom.
-check('sheet head owns the frame identity, no shot-id repeat',
-  viewSlice.includes('<div id=marks-sheet-head>') &&
-  viewSlice.includes('<div id=marks-sheet-head><span class=shot-date>') &&
-  viewSlice.includes('<span class=frame-name>') &&
-  !viewSlice.includes('<summary><span class=shot-date>') &&
-  viewSlice.indexOf('<div id=marks-sheet-head>') <
-    viewSlice.indexOf('<span class=shot-date>') &&
-  viewSlice.indexOf('<span class=shot-date>') <
-    viewSlice.indexOf('<span class=frame-name>') &&
+check('sheet head is buttons-only, panel owns the identity',
+  viewSlice.includes("'<div id=marks-sheet-head>'") &&
+  viewSlice.includes("'<button type=button data-copy=") &&
+  !viewSlice.includes('<div id=marks-sheet-head><span') &&
+  viewSlice.includes("sheet_file + '<h2") &&
   viewSlice.includes('The frame id is the image filename') &&
   viewSlice.includes('?img= links') &&
   !viewSlice.includes('<code class=shot-id') &&
@@ -800,7 +800,7 @@ check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('body.shots-view .mark-edit-open{width:12px') &&
   serve.includes('.mark-edit-open{width:18px'));
 check('review still serves the current style token (bottom-sheet CLAIM-1120)',
-  serve.includes('SHOTS_CSS_VER = 44'));
+  serve.includes('SHOTS_CSS_VER = 45'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -851,7 +851,7 @@ check('mark-row Edit/Delete render as one matched adjacent pair (CLAIM-1091) (bo
 check('header help button is halved and the title bar is shorter (CLAIM-1091) (bottom-sheet CLAIM-1120)',
   serve.includes('SHOTS_CSS30') &&
   serve.includes('self.SHOTS_CSS29 + self.SHOTS_CSS30') &&
-  serve.includes('SHOTS_CSS_VER = 44') &&
+  serve.includes('SHOTS_CSS_VER = 45') &&
   serve.includes('#shots-help{min-height:0') &&
   serve.includes('width:22px;height:22px') &&
   serve.includes('body.shots-view .shots-toolbar{padding:.15em .4em'));
@@ -905,7 +905,7 @@ check('one-column thumbs fill the pool width (CLAIM-1104) (bottom-sheet CLAIM-11
   serve.includes('self.SHOTS_CSS34 + self.SHOTS_CSS35') &&
   serve.includes('.cards.cols-1 .shot-thumb{max-width:none') &&
   serve.includes('margin-left:0;margin-right:0') &&
-  serve.includes('SHOTS_CSS_VER = 44'));
+  serve.includes('SHOTS_CSS_VER = 45'));
 check('bottom note editor replaces the list while open (CLAIM-1078) (bottom-sheet CLAIM-1120)',
   serve.includes('footer id=marks-sheet') && serve.includes('id=marks-sheet-toggle') &&
   serve.includes('id=marks-sheet-panel') && serve.includes('div class=mark-cards') &&
@@ -1029,10 +1029,10 @@ check('identity head sits atop the sheet panel, heading hidden',
   serve.includes('self.SHOTS_CSS11 + self.SHOTS_CSS12') &&
   serve.includes('.frame-bar{display:flex;flex-wrap:nowrap') &&
   !serve.includes('<details class=frame-meta>') &&
-  serve.includes("'<div id=marks-sheet-panel>' + sheet_upd + '<h2") &&
+  serve.includes("'<div id=marks-sheet-panel>' + sheet_upd + sheet_file + '<h2") &&
   serve.includes("'<div class=mark-cards>%s</div>' + hint_html + json_html") &&
   serve.includes('<div id=marks-sheet-head>') &&
-  serve.includes('<span class=frame-name>') &&
+  serve.includes('class=sheet-file') &&
   serve.includes('Delete this frame') && !serve.includes('<code class=shot-id') &&
   !serve.includes('<div class=side-actions>') &&
   !serve.includes('<p class=frame-actions>') &&
@@ -1063,7 +1063,7 @@ check('sheet head owns identity, heading hidden, controls compact (CLAIM-1126)',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 44') &&
+  serve.includes('SHOTS_CSS_VER = 45') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));

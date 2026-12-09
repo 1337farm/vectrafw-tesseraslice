@@ -166,11 +166,8 @@ async function main() {
     check('footer sheet shell served',
       view.text.indexOf('<footer id=marks-sheet') >= 0 &&
       view.text.indexOf('id=marks-sheet-toggle') >= 0 &&
-      view.text.indexOf('<div id=marks-sheet-head>') >= 0 &&
-      view.text.indexOf('<div id=marks-sheet-head><span class=shot-date>') >= 0 &&
-      view.text.indexOf('<span class=frame-name>') >= 0 &&
-      view.text.indexOf('<span class=shot-date>') <
-        view.text.indexOf('<span class=frame-name>') &&
+      view.text.indexOf('<div id=marks-sheet-head><button type=button data-copy=') >= 0 &&
+      view.text.indexOf('<div id=marks-sheet-head><span') < 0 &&
       view.text.indexOf('id=marks-sheet-label') >= 0 &&
       view.text.indexOf('id=marks-sheet-panel') >= 0 &&
       view.text.indexOf('id=marks-list') >= 0 &&
@@ -178,9 +175,12 @@ async function main() {
     check('updated stamp is the panel first line, no top details (1130)',
       view.text.indexOf('<details class=frame-meta>') < 0 &&
       view.text.indexOf('class=sheet-updated') >= 0 &&
+      view.text.indexOf('class=sheet-file') >= 0 &&
       view.text.indexOf('id=marks-sheet-panel') <
         view.text.indexOf('class=sheet-updated') &&
       view.text.indexOf('class=sheet-updated') <
+        view.text.indexOf('class=sheet-file') &&
+      view.text.indexOf('class=sheet-file') <
         view.text.indexOf('id=marks-list'));
     check('sheet is a fixed bottom overlay that never takes layout height',
       css.indexOf('#marks-sheet{position:fixed;') >= 0 &&

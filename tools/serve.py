@@ -1613,7 +1613,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 44
+    SHOTS_CSS_VER = 45
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -2180,6 +2180,17 @@ class Handler(SimpleHTTPRequestHandler):
     # SHOTS_CSS42 so every earlier fence matches verbatim.
     SHOTS_CSS43 = (" .sheet-updated{font-size:10px;color:#9aa7b4;white-space:nowrap;margin:.2em 0}")
 
+    # BROKEN-1131: the Lock toggle wired itself with getElementById at
+    # parse time, before the footer markup exists on a full load, so the
+    # button silently did nothing and touch phones stayed locked (no
+    # drag/select). Wiring is now delegated (works pre-DOMContentLoaded)
+    # with a ready-state label re-sync; the no-JS draw form keeps
+    # margin:0 so the emptied review side collapses to zero height.
+    # Appended after SHOTS_CSS43 so every earlier fence matches verbatim.
+    SHOTS_CSS44 = (" #draw-form{margin:0}"
+                   " .sheet-file{font-size:11px;color:#e8edf2;white-space:nowrap;overflow:hidden;"
+                   "text-overflow:ellipsis;margin:.2em 0}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -2275,7 +2286,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36 + self.SHOTS_CSS37 + self.SHOTS_CSS38 + self.SHOTS_CSS39 + self.SHOTS_CSS40 + self.SHOTS_CSS41 + self.SHOTS_CSS42 + self.SHOTS_CSS43, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36 + self.SHOTS_CSS37 + self.SHOTS_CSS38 + self.SHOTS_CSS39 + self.SHOTS_CSS40 + self.SHOTS_CSS41 + self.SHOTS_CSS42 + self.SHOTS_CSS43 + self.SHOTS_CSS44, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2494,8 +2505,8 @@ class Handler(SimpleHTTPRequestHandler):
                 cards.append(self._shots_card(img, n, w, h))
             else:
                 cards.append(self._shots_card(img, n, w, h))
-        # CLAIM-1023: server-rendered capture date (works with JS disabled).
-        stamp = shot_stamp_label(img, os.path.getmtime(p))
+        # CLAIM-1023: the capture date is gallery-only now (BROKEN-1131
+        # drops the view head date + name; identity lives in the panel).
         # CLAIM-1087: the latest update date (image mtime vs notes sidecar
         # mtime) renders as the sheet panel first line so a glance proves
         # the deploy is live. CLAIM-1098: the toolbar crumb is the short
@@ -2509,6 +2520,7 @@ class Handler(SimpleHTTPRequestHandler):
             pass
         upd = shot_stamp_label("", latest)
         sheet_upd = ('<p class=sheet-updated>updated %s</p>' % html.escape(upd)) if upd else ''
+        sheet_file = ('<p class=sheet-file>%s</p>' % html.escape(img))
         hint_html = ('<p class=shots-hint>Tap the Marks bar below to slide up the notes. Drag a rectangle on the picture (tap Lock in the Marks bar first to unlock on touch screens); tap ? for help.</p>')
         json_html = ('<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>' % html.escape(img, quote=True))
         crumb = "review"
@@ -2521,7 +2533,7 @@ class Handler(SimpleHTTPRequestHandler):
                 'changes save on release, instantly, with no page reload. '
                  'On touch screens the picture is locked -- tap Lock in the Marks bar below the picture to unlock and annotate, tap it again to lock. '
                 'Tap Delete twice on its card to delete it. Tapping a rectangle selects it and opens its note for editing. '
-                'The frame id is the image filename shown in the Marks bar — use it in ?img= links.</p>'
+                'The frame id is the image filename shown at the top of the Marks panel — use it in ?img= links.</p>'
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
@@ -2938,9 +2950,12 @@ class Handler(SimpleHTTPRequestHandler):
                  'var coarse=false,fine=true;'
                  'try{if(window.matchMedia){coarse=window.matchMedia("(pointer:coarse)").matches;fine=window.matchMedia("(pointer:fine)").matches;}}catch(_){}'
                  'window.__shotsLockSet(coarse&&!fine);'
-                 'var tg=document.getElementById("lock-toggle");'
-                 'if(tg&&!tg.__wired){tg.__wired=1;'
-                 'tg.addEventListener("click",function(){window.__shotsLockSet(!window.__shotsLocked());});}'
+                 'document.addEventListener("click",function(e){'
+                 'var tg=e.target&&e.target.closest?e.target.closest("#lock-toggle"):null;'
+                 'if(tg&&window.__shotsLockSet)window.__shotsLockSet(!window.__shotsLocked());});'
+                 'function shotsLockSync(){if(window.__shotsLocked&&window.__shotsLockSet)window.__shotsLockSet(window.__shotsLocked());}'
+                 'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",shotsLockSync);'
+                 'else shotsLockSync();'
                  'fb.addEventListener("pointerdown",function(e){'
                  'if(e.button>0)return;' 'if(window.__shotsLocked&&window.__shotsLocked())return;'
                  'var t=e.target;'
@@ -3099,9 +3114,9 @@ class Handler(SimpleHTTPRequestHandler):
                 '<span class=sheet-grip aria-hidden=true></span>'
                 '<span id=marks-sheet-label>Marks (%d)</span>'
                 '<span class=sheet-chev aria-hidden=true>\u25b2</span></button>'
-                '<div id=marks-sheet-head><span class=shot-date>%s</span> <span class=frame-name>%s</span> '
+                '<div id=marks-sheet-head>'
                 '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> ' '<button type=button id=lock-toggle aria-pressed="false">Lock: off</button> ' '<form class=frame-del action="/shots/delete" method="post">' '<input type=hidden name=img value="%s">' '<button type=button data-del>Delete this frame</button></form></div>'
-                '<div id=marks-sheet-panel>' + sheet_upd + '<h2 id=marks-list>Marks (%d)</h2>'
+                '<div id=marks-sheet-panel>' + sheet_upd + sheet_file + '<h2 id=marks-list>Marks (%d)</h2>'
                 '<div class=mark-cards>%s</div>' + hint_html + json_html + '</div></footer>') % (
                     w, h, dw, s,
                     html.escape(img, quote=True),
@@ -3111,7 +3126,7 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(img),
                     html.escape(img, quote=True),
                     sheet_open, sheet_aria, len(notes),
-                    html.escape(stamp), html.escape(img), html.escape(img, quote=True),
+                    html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     len(notes),
                     "\n".join(cards) if cards else "<p class=shots-empty><i>none yet</i></p>")

@@ -135,9 +135,10 @@ async function main() {
   var serve = fs.readFileSync(SERVE, 'utf8');
 
   // ---- static pins (no server needed) ----
-  check('SHOTS_CSS43 ships in the view bundle (1130 stamp in panel)',
-    serve.indexOf('SHOTS_CSS43') >= 0 &&
-    serve.indexOf('+ self.SHOTS_CSS42 + self.SHOTS_CSS43, cls, shell') >= 0);
+  check('SHOTS_CSS44 ships in the view bundle (1131 lock delegation)',
+    serve.indexOf('SHOTS_CSS44') >= 0 &&
+    serve.indexOf('+ self.SHOTS_CSS43 + self.SHOTS_CSS44, cls, shell') >= 0 &&
+    serve.indexOf('#draw-form{margin:0}') >= 0);
   check('lock CSS: unlocked annotates, locked scrolls, lock toggle red',
     serve.indexOf('#shot-frame:not(.locked){touch-action:none}') >= 0 &&
     serve.indexOf('#shot-frame.locked{touch-action:pan-y}') >= 0 &&
@@ -153,6 +154,10 @@ async function main() {
     serve.indexOf('__shotsDrawArmed') < 0);
   check('coarse touch starts locked, fine pointers stay unlocked',
     serve.indexOf('__shotsLockSet(coarse&&!fine)') >= 0);
+  check('lock toggle is delegated, label re-syncs after parse (1131)',
+    serve.indexOf('closest("#lock-toggle")') >= 0 &&
+    serve.indexOf('DOMContentLoaded",shotsLockSync') >= 0 &&
+    serve.indexOf('tg.__wired') < 0);
   check('locked gate runs before any drag is created',
     serve.indexOf('__shotsLocked&&window.__shotsLocked())return;') >= 0 &&
     serve.indexOf('__shotsLocked&&window.__shotsLocked())return;') <
