@@ -4358,4 +4358,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (17a7723)
 **Verified**: true
 
+### BROKEN-1131: View drag dead + leftover top DOM + footer button cleanup
+**Status**: CLAIMED
+**Date**: 2026-12-09
+**Author**: AUTO
+**Files**: tools/serve.py
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
