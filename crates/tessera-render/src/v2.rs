@@ -182,17 +182,11 @@ pub fn band_cov(s_mm: f32, w_mm: f32) -> f32 {
     smoothstep(-fw, fw, s_mm)
 }
 
-/// Screen-space fade mirror of the shader's `aa_fade`: 1 while a cell
-/// spans 2px or more, 0 once it drops below ~1.5px/cell — sub-pixel lines
-/// fade instead of shimmering.
-pub fn aa_fade(w_cells: f32) -> f32 {
-    1.0 - smoothstep(0.35, 0.65, w_cells)
-}
-
 /// Per-axis coverage mirror of the shader's `axis_cov`: folded distance
-/// from the cell coordinate with its own screen-space width.
+/// from the cell coordinate with its own screen-space width. No fade
+/// (CLAIM-1121): full strength at any width.
 pub fn axis_cov(g_cells: f32, w_cells: f32) -> f32 {
-    line_cov((wfract(g_cells - 0.5) - 0.5).abs(), w_cells) * aa_fade(w_cells)
+    line_cov((wfract(g_cells - 0.5) - 0.5).abs(), w_cells)
 }
 
 /// Minor-grid line coverage (0..1) at bed coords for a screen-space line
@@ -345,12 +339,11 @@ mod tests {
         // Zero screen width still terminates (max(w, eps), no div-by-zero).
         assert_eq!(grid_minor_weight(20.0, 25.0, 0.0), 1.0);
         assert_eq!(grid_minor_weight(25.0, 35.0, 0.0), 0.0);
-        // Sub-pixel cells fade instead of shimmering: w = 0.5 -> half,
-        // w >= 0.65 -> gone even exactly on a line.
-        let half = grid_minor_weight(20.0, 25.0, 0.5);
-        assert!((half - 0.5).abs() < 1e-5, "far fade midpoint, got {half}");
-        assert_eq!(grid_minor_weight(20.0, 25.0, 1.0), 0.0);
-        assert_eq!(grid_major_weight(50.0, 33.0, 1.0), 0.0);
+        // Sub-pixel cells hold full strength too (CLAIM-1121, no fade):
+        // w = 1.0 on a line is still 1.0; shimmer beats washout.
+        assert_eq!(grid_minor_weight(20.0, 25.0, 0.5), 1.0);
+        assert_eq!(grid_minor_weight(20.0, 25.0, 1.0), 1.0);
+        assert_eq!(grid_major_weight(50.0, 33.0, 1.0), 1.0);
     }
 
     #[test]

@@ -43,7 +43,7 @@ fn vs_main(@location(0) pos: vec3<f32>) -> VertexOut {
 fn axis_cov(g: f32) -> f32 {
     let w = fwidth(g);
     let d = abs(fract(g - 0.5) - 0.5);
-    return line_cov(d, w) * aa_fade(w);
+    return line_cov(d, w);
 }
 
 // Coverage of a hairline at cell-distance `d` with screen-space width `w`
@@ -54,12 +54,9 @@ fn line_cov(d: f32, w: f32) -> f32 {
     return 1.0 - smoothstep(0.0, fw, d);
 }
 
-// Screen-space fade: once a cell covers less than ~2px (`w` = fwidth of
-// the cell-distance > 0.5), its line is sub-pixel and can only shimmer —
-// fade it out before the far field can moire, instead of drawing noise.
-fn aa_fade(w: f32) -> f32 {
-    return 1.0 - smoothstep(0.35, 0.65, w);
-}
+// No screen-space fade (CLAIM-1121): every line holds full strength at any
+// distance or angle. Sub-pixel far-field cells may shimmer instead of
+// moire-fading, per the no-fade preference: coverage is truth, not comfort.
 // feathered over +/-1.5px exactly like the lines.
 // Coverage of a filled band whose signed distance is `s` (positive inside),
 // feathered over +/-1.5px exactly like the lines.
@@ -81,8 +78,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     let minor = max(axis_cov(in.world.x / 10.0), axis_cov(in.world.y / 10.0));
     let major = max(axis_cov(in.world.x / 50.0), axis_cov(in.world.y / 50.0));
-    // CLAIM-1119: no distance fade — lines hold full strength to the far
-    // edge. Sub-pixel shimmer is handled by aa_fade alone; fog is out.
+    // CLAIM-1119/1121: no distance fade, no sub-pixel fade — lines hold
+    // full strength to the far edge at any angle.
     let line_col = mix(vec3<f32>(0.10, 0.12, 0.18), vec3<f32>(1.0, 0.55, 0.12), major);
     col = mix(col, line_col, clamp(minor + major, 0.0, 1.0));
 
