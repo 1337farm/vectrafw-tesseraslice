@@ -4381,4 +4381,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/viz.rs,viewer/viewer_native.js,viewer/tests/boot_veil_test.js
 
+### BROKEN-1132: Footer mark-card Delete to bottom-right corner
+**Status**: CLAIMED
+**Date**: 2026-12-09
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_sheet_test.js,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
