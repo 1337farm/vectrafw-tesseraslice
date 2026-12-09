@@ -81,15 +81,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     let minor = max(axis_cov(in.world.x / 10.0), axis_cov(in.world.y / 10.0));
     let major = max(axis_cov(in.world.x / 50.0), axis_cov(in.world.y / 50.0));
-    // Staggered distance fade (analytic, monotonic — the backstop the
-    // screen-space fade cannot give): minors dissolve first, then majors,
-    // both to plane color well before the far edge. Near-field framing
-    // (dist < ~120 mm) keeps full lines; zoom-outs lean on aa_fade.
-    let dist = length(in.world - u.camera_pos);
-    let minor_dist = 1.0 - smoothstep(110.0, 170.0, dist);
-    let major_dist = 1.0 - smoothstep(140.0, 200.0, dist);
-    let line_col = mix(vec3<f32>(0.10, 0.12, 0.18), vec3<f32>(1.0, 0.55, 0.12), major * major_dist);
-    col = mix(col, line_col, clamp(minor * minor_dist + major * major_dist, 0.0, 1.0));
+    // CLAIM-1119: no distance fade — lines hold full strength to the far
+    // edge. Sub-pixel shimmer is handled by aa_fade alone; fog is out.
+    let line_col = mix(vec3<f32>(0.10, 0.12, 0.18), vec3<f32>(1.0, 0.55, 0.12), major);
+    col = mix(col, line_col, clamp(minor + major, 0.0, 1.0));
 
     // Orange border band inside the plate edge (signed distance, AA edge).
     let b = max(abs(px), abs(py)) - 108.5;

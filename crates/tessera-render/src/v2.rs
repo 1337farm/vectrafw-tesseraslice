@@ -38,17 +38,6 @@ pub const GRID_MAJOR_MM: f32 = 50.0;
 pub const BORDER_INNER_MM: f32 = 108.5;
 /// Half-width of the center cross arms in mm.
 pub const CROSS_HALF_MM: f32 = 0.7;
-/// Staggered distance fade (mm): minors dissolve first, then majors, both
-/// to plane color before the far edge. Mirrors the shader's smoothsteps.
-pub const MINOR_FADE_NEAR_MM: f32 = 110.0;
-pub const MINOR_FADE_FAR_MM: f32 = 170.0;
-pub const MAJOR_FADE_NEAR_MM: f32 = 140.0;
-pub const MAJOR_FADE_FAR_MM: f32 = 200.0;
-
-/// Distance fade mirror: 1 inside `near`, 0 past `far`, Hermite between.
-pub fn dist_fade(dist_mm: f32, near_mm: f32, far_mm: f32) -> f32 {
-    1.0 - smoothstep(near_mm, far_mm, dist_mm)
-}
 
 /// V2 plate shader source.
 pub const PLATE_V2_WGSL: &str = include_str!("plate_v2.wgsl");
@@ -208,7 +197,7 @@ pub fn axis_cov(g_cells: f32, w_cells: f32) -> f32 {
 
 /// Minor-grid line coverage (0..1) at bed coords for a screen-space line
 /// width `w_cells` (what the shader feeds from `fwidth`), mirroring the
-/// shader core (no distance fade here: fade is view-dependent).
+/// shader core exactly (CLAIM-1119: the shader applies no distance fade).
 pub fn grid_minor_weight(x_mm: f32, y_mm: f32, w_cells: f32) -> f32 {
     axis_cov(x_mm / GRID_CELL_MM, w_cells).max(axis_cov(y_mm / GRID_CELL_MM, w_cells))
 }
@@ -321,23 +310,16 @@ mod tests {
     }
 
     #[test]
-    fn distance_fade_staggers_minor_before_major() {
-        // Near framing keeps full lines.
-        assert_eq!(dist_fade(94.0, MINOR_FADE_NEAR_MM, MINOR_FADE_FAR_MM), 1.0);
-        assert_eq!(dist_fade(94.0, MAJOR_FADE_NEAR_MM, MAJOR_FADE_FAR_MM), 1.0);
-        // Minors dissolve first: gone by 170 while majors still read.
-        assert_eq!(dist_fade(170.0, MINOR_FADE_NEAR_MM, MINOR_FADE_FAR_MM), 0.0);
-        let maj = dist_fade(170.0, MAJOR_FADE_NEAR_MM, MAJOR_FADE_FAR_MM);
-        assert!(maj > 0.0 && maj < 1.0, "majors mid-fade at 170, got {maj}");
-        // Majors nearly gone at the far plate corners (~185): under 5%.
-        let far = dist_fade(185.0, MAJOR_FADE_NEAR_MM, MAJOR_FADE_FAR_MM);
-        assert!(far < 0.2, "majors nearly gone at far corners, got {far}");
-        // Monotonic between.
-        let (a, b) = (
-            dist_fade(200.0, MINOR_FADE_NEAR_MM, MINOR_FADE_FAR_MM),
-            dist_fade(150.0, MINOR_FADE_NEAR_MM, MINOR_FADE_FAR_MM),
-        );
-        assert!(a < b, "fade grows with distance: {a} < {b}");
+    fn grid_holds_full_strength_at_far_edge() {
+        // CLAIM-1119: no distance fade — an on-line point at the far
+        // corner reads exactly like one by the camera. Same width both.
+        let w = 0.04;
+        assert_eq!(grid_minor_weight(180.0, 25.0, w), 1.0);
+        assert_eq!(grid_minor_weight(20.0, 25.0, w), 1.0);
+        assert_eq!(grid_major_weight(150.0, 33.0, w), 1.0);
+        assert_eq!(grid_major_weight(50.0, 33.0, w), 1.0);
+        // Cell centers stay empty far away too (no fog lifting them).
+        assert_eq!(grid_minor_weight(185.0, 195.0, w), 0.0);
     }
 
     #[test]
