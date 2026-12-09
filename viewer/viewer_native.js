@@ -446,14 +446,43 @@
     });
   }
 
-  function loadBytesAsModel(fileName, arrayBuffer) {
-    if (!W || !ready) return 'wasm not ready';
+  // CLAIM-1128: chunked `.vir` parse — download already streamed above;
+  // the parse itself is now sliced into <=64-layer polls with a
+  // setTimeout(0) yield between them, so plate/JS/DOM/3D stay alive while
+  // layers slot in. `begin` clears the slot to the empty plate first.
+  function loadBytesAsModelChunked(fileName, arrayBuffer, done) {
     var bytes = new Uint8Array(arrayBuffer);
-    var res = W.viz_load_slot(0, fileName || 'stream.vir', bytes);
+    var beginRes, total = 0;
+    try {
+      beginRes = W.viz_load_slot_begin(0, fileName || 'stream.vir', bytes);
+    } catch (e) {
+      return done(e);
+    }
+    try { total = (JSON.parse(beginRes).total || 0); } catch (_) {}
+    if (!total) return done(new Error('chunked begin returned no layers: ' + beginRes));
     lastFileName = fileName || lastFileName;
     setText('hud-file-name', lastFileName);
     var pill = $('hud-file-name-pill');
     if (pill) pill.textContent = lastFileName;
+    var tP0 = 0;
+    try { tP0 = performance.now(); } catch (_) {}
+    (function poll() {
+      var r;
+      try {
+        r = JSON.parse(W.viz_load_slot_poll(0, 16));
+      } catch (e) { return done(e); }
+      syncHudFromLoad(r.hud);
+      if (!r.done) {
+        try { showLoading('Loading layers ' + (r.loaded || 0) + '/' + (r.total || total)); } catch (_) {}
+        setTimeout(poll, 0);
+        return;
+      }
+      try { TelemetryLog('error', 'cold-start chunked-parse ' + Math.round(performance.now() - tP0) + 'ms (' + r.layers + ' layers)'); } catch (_) {}
+      done(null, r);
+    })();
+  }
+
+  function syncHudFromLoad(hudText) {
     booted = true;
     clearError();
     var n = 0;
@@ -468,10 +497,32 @@
     setLayer(maxLayer, 1.0);
     try { if (W.viz_camera_fit) { W.viz_camera_fit(); renderNow(); } } catch (e) {}
     window.__viewerReady = { file: lastFileName, layers: n, native: NATIVE_BUILD };
-    showLoading('Native ready \u2014 ' + (fileName || lastFileName) + ' (' + n + ' layers)');
-    dbg3dPing('model:' + (fileName || lastFileName) + ':' + n);
+    showLoading('Native ready \u2014 ' + lastFileName + ' (' + n + ' layers)');
+    dbg3dPing('model:' + lastFileName + ':' + n);
     try { TelemetryLog('error', 'cold-start model-ready ' + Math.round(performance.now() - coldT0) + 'ms (fetch ' + coldFetchMs + 'ms, ' + n + ' layers)'); } catch (_) {}
-    return res;
+    return hudText;
+  }
+
+  function loadBytesAsModel(fileName, arrayBuffer) {
+    if (!W || !ready) return 'wasm not ready';
+    var isVir = /\.vir$/i.test(fileName || '') || (arrayBuffer && arrayBuffer.byteLength >= 4 && String.fromCharCode.apply(null, new Uint8Array(arrayBuffer, 0, 4)) === 'VIRC');
+    if (isVir && W.viz_load_slot_begin && W.viz_load_slot_poll) {
+      // Async chunked path: return a promise; callers that need sync
+      // (file picker) chain on it. autoload below handles the promise.
+      return new Promise(function (resolve, reject) {
+        loadBytesAsModelChunked(fileName, arrayBuffer, function (e, r) {
+          if (e) return reject(e);
+          try { resolve(syncHudFromLoad(r.hud)); } catch (ex) { reject(ex); }
+        });
+      });
+    }
+    var bytes = new Uint8Array(arrayBuffer);
+    var res = W.viz_load_slot(0, fileName || 'stream.vir', bytes);
+    lastFileName = fileName || lastFileName;
+    setText('hud-file-name', lastFileName);
+    var pill2 = $('hud-file-name-pill');
+    if (pill2) pill2.textContent = lastFileName;
+    return syncHudFromLoad(res);
   }
   window.loadAndDisplayFile = loadBytesAsModel;
 
@@ -629,7 +680,15 @@
     fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
       stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
       stage3d('slot-begin', name);
+      // CLAIM-1128: chunked path returns a promise (yields between polls);
+      // the atomic path returns a string. Handle both.
       var slotRes = loadBytesAsModel(name, r.buffer);
+      if (slotRes && typeof slotRes.then === 'function') {
+        return slotRes.then(function (hudText) {
+          stage3d('slot-ok', name + ' -> chunked maxLayer=' + maxLayer);
+          TelemetryLog('info', 'native: loaded ' + name + ' (chunked)');
+        });
+      }
       stage3d('slot-ok', name + ' -> ' + slotRes + ' maxLayer=' + maxLayer);
       TelemetryLog('info', 'native: loaded ' + name);
     }).catch(function (err) {
@@ -733,7 +792,7 @@
       if (!f) return;
       showLoading('Loading ' + f.name + '...');
       f.arrayBuffer().then(function (buf) {
-        loadBytesAsModel(f.name, buf);
+        Promise.resolve(loadBytesAsModel(f.name, buf)).catch(function (err) { showError('Load failed \u2014 tap for details', 'Load failed: ' + err.message); TelemetryLog('error', 'native load failed: ' + fmtErr3d(err)); });
       }).catch(function (err) { showError('Load failed \u2014 tap for details', 'Load failed: ' + err.message); TelemetryLog('error', 'native load failed: ' + fmtErr3d(err)); });
     });
     var bl = $('btn-load-benchy-vir');

@@ -58,4 +58,14 @@ check('explicit ?vir= URLs stay no-store (just-sliced output)',
 check('streaming progress writes % into the badge while bytes arrive',
   native.indexOf('getReader') !== -1 && /Streaming ' \+ label/.test(native));
 
+// 5. CLAIM-1128: the parse never looks stalled either — chunked yields.
+check('chunked parse uses begin/poll/abort with yields between chunks',
+  native.indexOf('viz_load_slot_begin') !== -1 &&
+  native.indexOf('viz_load_slot_poll') !== -1 &&
+  native.indexOf('setTimeout(poll, 0)') !== -1);
+check('chunked badge shows layer progress (Loading layers x/y)',
+  /Loading layers ' \+/.test(native));
+check('atomic gcode path preserved when begin/poll absent',
+  native.indexOf('viz_load_slot(0,') !== -1);
+
 process.exit(failures ? 1 : 0);

@@ -57,9 +57,55 @@ impl FlatLayer {
 pub fn flatten_vir(bytes: &[u8]) -> Result<Vec<FlatLayer>, String> {
     let reader = VirReader::open(bytes).map_err(|e| format!("vir open: {e:?}"))?;
     let n = reader.layer_count();
-    let mut layers = Vec::with_capacity(n as usize);
-    let mut prev_z_mm = 0.0f32;
-    for li in 0..n {
+    let (mut layers, _) = flatten_layer_range(&reader, 0, n, None)?;
+    // Render-order contract: index 0 = bottom layer (bed first). The slicer
+    // writes layers in print order, but sort by elevation so the invariant
+    // holds even for a container whose entries were not stored in order —
+    // anything that renders layers one at a time iterates bottom-to-top.
+    layers.sort_by(|a, b| {
+        a.z_mm
+            .partial_cmp(&b.z_mm)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Ok(layers)
+}
+
+/// Parse one layer range `[start, start+count)` of a `.vir` container, in
+/// file order with NO z-sort. Chunked loaders call this per range, concat
+/// the ranges in file order, and z-sort once at the end — identical to
+/// [`flatten_vir`] when the ranges tile `[0, n)`. Ranges are clamped; an
+/// empty range yields no layers. The elevation delta of the first layer
+/// is seeded from entry `start - 1` (first layer of the file keeps the
+/// historical own-z rule).
+pub fn flatten_vir_range(
+    bytes: &[u8],
+    start: u32,
+    count: u32,
+) -> Result<Vec<FlatLayer>, String> {
+    let reader = VirReader::open(bytes).map_err(|e| format!("vir open: {e:?}"))?;
+    let n = reader.layer_count();
+    let start = start.min(n);
+    let count = count.min(n - start);
+    let prev = if start == 0 {
+        None
+    } else {
+        reader.layer_entry(start - 1).map(|e| e.z_nm as f32 / 1e6)
+    };
+    let (layers, _) = flatten_layer_range(&reader, start, count, prev)?;
+    Ok(layers)
+}
+
+/// Shared per-layer packet loop behind [`flatten_vir`] and
+/// [`flatten_vir_range`]. Returns the layers plus the running `prev_z_mm`.
+fn flatten_layer_range(
+    reader: &VirReader,
+    start: u32,
+    count: u32,
+    prev_z_in: Option<f32>,
+) -> Result<(Vec<FlatLayer>, f32), String> {
+    let mut layers = Vec::with_capacity(count as usize);
+    let mut prev_z_mm = prev_z_in.unwrap_or(0.0f32);
+    for li in start..start + count {
         let entry = reader
             .layer_entry(li)
             .ok_or_else(|| format!("vir: no entry for layer {li}"))?;
@@ -169,16 +215,7 @@ pub fn flatten_vir(bytes: &[u8]) -> Result<Vec<FlatLayer>, String> {
             bbox_max,
         });
     }
-    // Render-order contract: index 0 = bottom layer (bed first). The slicer
-    // writes layers in print order, but sort by elevation so the invariant
-    // holds even for a container whose entries were not stored in order —
-    // anything that renders layers one at a time iterates bottom-to-top.
-    layers.sort_by(|a, b| {
-        a.z_mm
-            .partial_cmp(&b.z_mm)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    Ok(layers)
+    Ok((layers, prev_z_mm))
 }
 
 /// Union bounds over a layer slice (for camera fit).
@@ -359,5 +396,38 @@ mod tests {
         let layers = flatten_vir(&shuffled).expect("flatten shuffled");
         let zs: Vec<f32> = layers.iter().map(|l| l.z_mm).collect();
         assert_eq!(zs, vec![0.228, 0.456, 0.684]);
+    }
+
+    #[test]
+    fn flatten_range_tiles_atomic_when_chunked() {
+        // CLAIM-1128: chunked loader parity — ranges tile [0, n), concat in
+        // file order, z-sort once == atomic flatten_vir.
+        let bytes = container_with_layers(&[
+            (200000, vec![straight_packet(0.0, 10.0, 1, 0.084)]),
+            (400000, vec![straight_packet(0.0, 12.0, 4, 0.084)]),
+            (600000, vec![straight_packet(0.0, 14.0, 1, 0.084)]),
+            (800000, vec![straight_packet(0.0, 16.0, 1, 0.084)]),
+            (1000000, vec![straight_packet(0.0, 18.0, 1, 0.084)]),
+        ]);
+        let atomic = flatten_vir(&bytes).expect("atomic");
+        let mut tiled = Vec::new();
+        for start in [0u32, 2, 4] {
+            let count = if start == 4 { 1 } else { 2 };
+            tiled.extend(flatten_vir_range(&bytes, start, count).expect("range"));
+        }
+        assert_eq!(tiled.len(), atomic.len());
+        tiled.sort_by(|a, b| {
+            a.z_mm
+                .partial_cmp(&b.z_mm)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (t, a) in tiled.iter().zip(atomic.iter()) {
+            assert!((t.z_mm - a.z_mm).abs() < 1e-6);
+            assert_eq!(t.instances.len(), a.instances.len());
+            assert_eq!(t.playback.len(), a.playback.len());
+        }
+        // Clamp: start/count past the end yield no layers, never a panic.
+        assert!(flatten_vir_range(&bytes, 99, 10).expect("clamp").is_empty());
+        assert!(flatten_vir_range(&bytes, 5, 10).expect("clamp-end").is_empty());
     }
 }

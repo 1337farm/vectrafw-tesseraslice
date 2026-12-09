@@ -1,7 +1,7 @@
 //! Shared model: load `.vir` (via crate `flatten`) or `.gcode` (own parser)
 //! into per-layer segment lists with durations, and locate(t) for playback.
 
-use crate::flatten::flatten_vir;
+use crate::flatten::{flatten_vir, flatten_vir_range, FlatLayer};
 
 /// One printed segment (extruded bead or travel move) within a layer.
 /// The `line` field is deprecated — HUD text is now formatted on demand from
@@ -79,10 +79,30 @@ pub fn load_file(path: &str, bytes: &[u8]) -> Result<Model, String> {
 
 pub fn load_vir(path: &str, bytes: &[u8]) -> Result<Model, String> {
     let flat = flatten_vir(bytes)?;
+    let layers = flat_layers_to_records(&flat);
+    Ok(assemble_vir_model(path, layers))
+}
+
+/// One chunk of `.vir` layers as [`Layer`] records with `t0 = 0` (running
+/// times are assigned by [`assemble_vir_model`] after the final z-sort).
+/// Used by the chunked WASM loader; `load_vir` above is the atomic path
+/// through the same helpers so both agree exactly.
+pub fn vir_layer_records(bytes: &[u8], start: u32, count: u32) -> Result<Vec<Layer>, String> {
+    let flat = flatten_vir_range(bytes, start, count)?;
+    Ok(flat_layers_to_records(&flat))
+}
+
+/// Total layer count of a `.vir` container (0 on invalid input — the
+/// chunked loader surfaces the real parse error from `vir_layer_records`).
+pub fn vir_layer_count(bytes: &[u8]) -> u32 {
+    tessera_export::vir_container::VirReader::open(bytes)
+        .map(|r| r.layer_count())
+        .unwrap_or(0)
+}
+
+fn flat_layers_to_records(flat: &[FlatLayer]) -> Vec<Layer> {
     let mut layers = Vec::with_capacity(flat.len());
-    let mut t0 = 0.0f32;
-    let (mut bmin, mut bmax) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
-    for fl in &flat {
+    for fl in flat {
         let mut segs = Vec::new();
         for playback in &fl.playback {
             let s = playback.start_pos;
@@ -95,27 +115,43 @@ pub fn load_vir(path: &str, bytes: &[u8]) -> Result<Model, String> {
                 _line_reserved: 0, // was index into Layer::lines; no longer used
                 role: playback.role,
             });
-            for p in [s, e] {
+        }
+        layers.push(Layer {
+            z: fl.z_mm,
+            segs,
+            t0: 0.0,
+        });
+    }
+    layers
+}
+
+/// Assemble [`Layer`] records into a [`Model`]: stable z-sort (bottom
+/// layer first — same contract as `flatten_vir`), running `t0`, 2D bbox
+/// union over segment endpoints, total duration. Sorting is stable so
+/// equal-z layers keep file order.
+pub fn assemble_vir_model(name: &str, mut layers: Vec<Layer>) -> Model {
+    layers.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
+    let (mut bmin, mut bmax) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    let mut t0 = 0.0f32;
+    for l in layers.iter_mut() {
+        l.t0 = t0;
+        t0 += l.dur();
+        for s in &l.segs {
+            for p in [s.a, s.b] {
                 for ax in 0..2 {
                     bmin[ax] = bmin[ax].min(p[ax]);
                     bmax[ax] = bmax[ax].max(p[ax]);
                 }
             }
         }
-        layers.push(Layer {
-            z: fl.z_mm,
-            segs,
-            t0,
-        });
-        t0 += layers.last().unwrap().dur();
     }
-    Ok(Model {
-        name: path.to_string(),
+    Model {
+        name: name.to_string(),
         total_dur: t0,
         layers,
         bbox_min: bmin,
         bbox_max: bmax,
-    })
+    }
 }
 
 pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
@@ -604,5 +640,93 @@ mod tests {
         for l in &m.layers {
             assert!(!l.segs.is_empty());
         }
+    }
+
+    fn straight_vir_packet(x1: f32, role: u8) -> vectra_core::vectra_ir::VectraIrQuinticSplinePacket {
+        let mut pkt = vectra_core::vectra_ir::VectraIrQuinticSplinePacket {
+            poly_x: [0.0, x1, 0.0, 0.0, 0.0, 0.0],
+            poly_y: [0.0; 6],
+            poly_z: [0.2, 0.0, 0.0, 0.0, 0.0, 0.0],
+            area_poly: [0.084, 0.0, 0.0, 0.0],
+            duration_ticks: 4,
+            target_extruder_mm: 1.0,
+            target_hotend_temp_c: 210.0,
+            part_fan_pwm: 0,
+            reserved_pad: role,
+            feedforward_flags: vectra_core::vectra_ir::FeedforwardEventFlags(0),
+            crc32c: 0,
+        };
+        pkt.seal();
+        pkt
+    }
+
+    fn five_layer_vir() -> Vec<u8> {
+        let mut w = tessera_export::vir_container::VirWriter::new();
+        for (i, x1) in [10.0, 12.0, 14.0, 16.0, 18.0].iter().enumerate() {
+            w.push_layer(200000 * (i as u64 + 1), 0, &[straight_vir_packet(*x1, 1)]);
+        }
+        w.finish()
+    }
+
+    fn assert_models_equal(a: &Model, b: &Model) {
+        assert_eq!(a.layers.len(), b.layers.len(), "layer count");
+        assert!((a.total_dur - b.total_dur).abs() < 1e-4, "total_dur");
+        for (la, lb) in a.layers.iter().zip(b.layers.iter()) {
+            assert!((la.z - lb.z).abs() < 1e-6, "z");
+            assert!((la.t0 - lb.t0).abs() < 1e-4, "t0");
+            assert_eq!(la.segs.len(), lb.segs.len(), "segs");
+            for (sa, sb) in la.segs.iter().zip(lb.segs.iter()) {
+                assert_eq!(sa.a, sb.a);
+                assert_eq!(sa.b, sb.b);
+                assert_eq!(sa.role, sb.role);
+                assert!((sa.dur - sb.dur).abs() < 1e-6);
+            }
+        }
+        assert_eq!(a.bbox_min, b.bbox_min);
+        assert_eq!(a.bbox_max, b.bbox_max);
+    }
+
+    #[test]
+    fn vir_chunked_records_assemble_identical_to_atomic() {
+        // CLAIM-1128: chunked path (records per range + assemble) must equal
+        // the atomic load_vir on layers/z/t0/total_dur/segs/bbox.
+        let bytes = five_layer_vir();
+        let atomic = load_vir("a.vir", &bytes).unwrap();
+        assert_eq!(vir_layer_count(&bytes), 5);
+        for chunk in [1u32, 2, 7, 100] {
+            let mut recs = Vec::new();
+            let mut start = 0u32;
+            while start < 5 {
+                recs.extend(vir_layer_records(&bytes, start, chunk).unwrap());
+                start += chunk;
+            }
+            let chunked = assemble_vir_model("a.vir", recs);
+            assert_models_equal(&atomic, &chunked);
+        }
+    }
+
+    #[test]
+    fn vir_chunked_partial_assemble_is_prefix_consistent() {
+        // A partial prefix assembles to the first k atomic layers (sorted
+        // bottom-to-top, t0 running from 0) so mid-load repaints are valid.
+        let bytes = five_layer_vir();
+        let atomic = load_vir("a.vir", &bytes).unwrap();
+        let recs = vir_layer_records(&bytes, 0, 2).unwrap();
+        let partial = assemble_vir_model("a.vir", recs);
+        assert_eq!(partial.layers.len(), 2);
+        assert_models_equal(&partial, &assemble_vir_model("a.vir", {
+            let mut r = Vec::new();
+            r.extend(vir_layer_records(&bytes, 0, 2).unwrap());
+            r
+        }));
+        assert!((partial.layers[0].z - atomic.layers[0].z).abs() < 1e-6);
+        assert_eq!(partial.layers[0].t0, 0.0);
+    }
+
+    #[test]
+    fn vir_records_reject_invalid_and_clamp_empty() {
+        assert!(load_vir("bad.vir", &[0u8; 10]).is_err());
+        assert!(vir_layer_records(&five_layer_vir(), 99, 10).unwrap().is_empty());
+        assert_eq!(vir_layer_count(&[0u8; 10]), 0);
     }
 }

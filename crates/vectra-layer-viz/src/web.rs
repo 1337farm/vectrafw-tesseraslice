@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::model::{load_file, Model};
+use crate::model::{assemble_vir_model, load_file, vir_layer_count, vir_layer_records, Layer, Model};
 use crate::viz::{self, Panel, VizGpu};
 
 struct App {
@@ -51,6 +51,20 @@ struct App {
 
 thread_local! {
     static APP: RefCell<Option<App>> = RefCell::new(None);
+    /// CLAIM-1128: chunked `.vir` load state. `bytes` is an owned copy of
+    /// the fetched container (the JS-passed slice cannot outlive one
+    /// wasm_bindgen call); `recs` accumulates per-range [`Layer`] records
+    /// in file order. `slot` pins which panel the chunks belong to.
+    static PENDING_VIR: RefCell<Option<PendingVir>> = RefCell::new(None);
+}
+
+struct PendingVir {
+    slot: usize,
+    name: String,
+    bytes: Vec<u8>,
+    next: u32,
+    total: u32,
+    recs: Vec<Layer>,
 }
 
 fn err(s: impl Into<String>) -> JsValue {
@@ -474,6 +488,98 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
         })
     });
     Ok(format!("{format:?}"))
+}
+
+#[wasm_bindgen]
+pub fn viz_load_slot_begin(slot: u32, name: String, bytes: &[u8]) -> Result<String, JsValue> {
+    // CLAIM-1128: chunked `.vir` load. Non-vir bytes (and tiny containers)
+    // stay on the atomic path so gcode behavior is unchanged; vir bytes are
+    // copied, the slot is cleared to the empty plate, and JS polls chunks.
+    let is_vir = name.ends_with(".vir") || bytes.starts_with(b"VIRC");
+    if !is_vir {
+        return viz_load_slot(slot, name, bytes);
+    }
+    let total = vir_layer_count(bytes);
+    if total == 0 {
+        // Not a parseable container — run the atomic path so its real
+        // error reaches JS instead of hanging on empty polls.
+        return viz_load_slot(slot, name, bytes);
+    }
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let slot = (slot as usize).min(app.models.len() - 1);
+        app.models[slot] = None;
+        app.model_gen = app.model_gen.wrapping_add(1);
+        app.layer_idx = 0;
+        app.t_frac = 0.0;
+        render(app)?;
+        PENDING_VIR.with(|p| {
+            *p.borrow_mut() = Some(PendingVir {
+                slot,
+                name: name.clone(),
+                bytes: bytes.to_vec(),
+                next: 0,
+                total,
+                recs: Vec::with_capacity(total as usize),
+            })
+        });
+        Ok(format!("{{\"layers\":0,\"total\":{total},\"done\":0,\"hud\":\"{}\"}}", hud(app)))
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_load_slot_poll(slot: u32, chunk: u32) -> Result<String, JsValue> {
+    // Parse one layer range, repaint the partial plate, yield back to JS.
+    // Returns {done, loaded, total, layers, hud}. Each poll parses at most
+    // `chunk` layers (clamped 1..64) so no single call blocks the main
+    // thread for more than a few ms; JS schedules the next poll with
+    // setTimeout(0) so DOM/3D stay alive between chunks.
+    let chunk = chunk.clamp(1, 64);
+    let (name, bytes, next, total) = PENDING_VIR.with(|p| {
+        p.borrow()
+            .as_ref()
+            .map(|pend| (pend.name.clone(), pend.bytes.clone(), pend.next, pend.total))
+            .ok_or_else(|| err("no pending load"))
+    })?;
+    let _js_slot = (slot as usize).min(1);
+    let recs = vir_layer_records(&bytes, next, chunk).map_err(err)?;
+    let loaded = (next + recs.len() as u32).min(total);
+    let done = loaded >= total;
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        PENDING_VIR.with(|p| {
+            let mut p = p.borrow_mut();
+            if let Some(pend) = p.as_mut() {
+                pend.recs.extend(recs);
+                pend.next = loaded;
+                let slot = pend.slot.min(_js_slot);
+                let model = assemble_vir_model(&name, pend.recs.clone());
+                let n = model.layers.len();
+                let dur = model.total_dur;
+                app.models[slot] = Some(model);
+                app.model_gen = app.model_gen.wrapping_add(1);
+                if done {
+                    *p = None;
+                }
+                render(app)?;
+                Ok(format!(
+                    "{{\"layers\":{n},\"total_dur\":{dur:.1},\"loaded\":{loaded},\"total\":{total},\"done\":{},\"hud\":\"{}\"}}",
+                    done as u8,
+                    hud(app)
+                ))
+            } else {
+                Err(err("no pending load"))
+            }
+        })
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_load_slot_abort() -> Result<String, JsValue> {
+    PENDING_VIR.with(|p| *p.borrow_mut() = None);
+    Ok("aborted".to_string())
 }
 
 #[wasm_bindgen]
