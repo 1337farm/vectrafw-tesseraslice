@@ -4327,4 +4327,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,crates/vectra-layer-viz/src/web.rs
 
+### VERIFICATION: CLAIM-1126 on 2026-12-09
+**Note**: Sheet header owns frame identity: side-actions row + shot-id repeat removed; head (name+Copy+Lock+Delete) between toggle and panel; peek 82px via SHOTS_CSS40, VER 41. Commit c166f49 batch with 1127/1129 (same lines); shots gate 9/9 green (review 222, sheet 18, tall 19, focus_lock 28, gallery 10, live_flow 29, noscroll 33, actions 18, drag 31); push-gate validate ALL GREEN (smoke HOST-BLOCKED env). | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 (PASS: bottom-sheet marks footer + cards (CLAIM-1120))
+**Verified-against**: origin/main (c166f49)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
