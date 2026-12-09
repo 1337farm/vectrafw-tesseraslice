@@ -4216,4 +4216,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (72dd8fe)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1119 on 2026-12-08
+**Note**: v2 plate distance fade removed: plate_v2.wgsl mixes at full coverage, v2.rs fade consts gone, 46/46 green; headless no-fade proof /tmp/v2-nofade.png full-strength near-far; pushed 6b2bfc6 | Gate: [cargo test -p tessera-render] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (72dd8fe)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
