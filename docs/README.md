@@ -116,9 +116,12 @@ covers their *identity* in 0.2 s. The fast pass runs with
 `--release-only`: if `target/release/vectra-cli` is missing or stale it prints an
 explicit SKIP, because the commit-level gate must never start a cargo build and
 an old binary would verify pins against code that is no longer in the tree.
-Staleness is a **content fingerprint** of the slicer inputs — every
-`crates/**/*.rs`, `crates/**/Cargo.toml`, `Cargo.toml`, `Cargo.lock` and, when
-present, `.cargo/config.toml` and the `rust-toolchain*` files — recorded beside
+Staleness is a **content fingerprint** of the slicer inputs — the `*.rs` and
+`Cargo.toml` files of the normal+build dependency closure of `vectra-cli`
+(resolved via `cargo metadata --offline`, so renderer-only crates such as
+`tessera-render`/`vectra-layer-viz` never force a rebuild), plus `Cargo.toml`,
+`Cargo.lock` and, when present, `.cargo/config.toml` and the `rust-toolchain*`
+files — recorded beside
 the binary (`vectra-cli.sources.md5`, written whenever the tooling uses or builds
 it, or by `sh tools/fixtures.sh stamp`), not an mtime: a checkout or archive restore
 stamps every source with "now" and would otherwise make a fresh binary look

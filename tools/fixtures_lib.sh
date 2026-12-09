@@ -104,14 +104,69 @@ _fixtures_tmp() {
   echo "${TMPDIR:-/tmp}/fixtures_lib.$$"
 }
 
-# Cheap stand-in for a build fingerprint: print the first slicer source newer
-# than the given binary (empty when it is up to date). A binary older than its
-# inputs can "verify" pins against code that is no longer in the tree.
+# Directories (repo-relative) whose files can change the release slicer binary:
+# the normal+build dependency closure of vectra-cli. Render-only crates
+# (tessera-render, vectra-layer-viz) and other members outside the closure can
+# never make a current binary look stale - cargo itself reports the binary
+# Fresh through their changes (CLAIM-1114) - so they are not fingerprinted.
+# Fail-closed: when cargo or python3 is missing, or metadata fails, fall back
+# to the whole crates/ tree (the old strict set), never to an empty set.
+# Memoized per shell: one metadata pass no matter how many pins the gate
+# verifies in this process.
+fixtures_slicer_dirs() {
+  if [ -n "${_FIXTURES_SLICER_DIRS:-}" ]; then
+    printf '%s\n' "$_FIXTURES_SLICER_DIRS"
+    return 0
+  fi
+  _repo="$(fixtures_repo_dir)"
+  _sd=""
+  if command -v cargo >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    if _sd=$(cd "$_repo" && cargo metadata --offline --format-version 1 2>/dev/null | python3 -c 'import json,os,sys
+m=json.load(sys.stdin)
+pkgs={p["id"]:p for p in m["packages"]}
+res={n["id"]:n for n in m["resolve"]["nodes"]}
+cli=[p["id"] for p in m["packages"] if p["name"]=="vectra-cli"]
+if not cli: sys.exit(1)
+seen=set(); stack=[cli[0]]
+while stack:
+    pid=stack.pop()
+    if pid in seen: continue
+    seen.add(pid)
+    node=res.get(pid)
+    if node is None: continue
+    for d in node["deps"]:
+        kinds={k.get("kind") for k in d.get("dep_kinds",[])}
+        if kinds and kinds<=set(["dev"]): continue
+        stack.append(d["pkg"])
+root=os.getcwd()
+for pid in sorted(seen):
+    mp=pkgs[pid]["manifest_path"]
+    if mp.startswith(root+os.sep): print(os.path.relpath(os.path.dirname(mp),root))' 2>/dev/null) && [ -n "$_sd" ]; then
+      :
+    else
+      _sd=""
+    fi
+  fi
+  if [ -z "$_sd" ]; then
+    _sd="crates"
+  fi
+  _FIXTURES_SLICER_DIRS="$_sd"
+  printf '%s\n' "$_sd"
+}
+
+# Cheap stand-in for a build fingerprint: print the first slicer-closure source
+# newer than the given binary (empty when it is up to date). A binary older
+# than its inputs can "verify" pins against code that is no longer in the tree.
 fixtures_newer_source() {
   _cli="$1"
   [ -f "$_cli" ] || return 0
   _repo="$(fixtures_repo_dir)"
-  _f=$(find "$_repo/crates" -newer "$_cli" \( -name '*.rs' -o -name 'Cargo.toml' \) -print -quit 2>/dev/null)
+  _f=""
+  for _d in $(fixtures_slicer_dirs); do
+    [ -d "$_repo/$_d" ] || continue
+    _f=$(find "$_repo/$_d" -newer "$_cli" \( -name '*.rs' -o -name 'Cargo.toml' \) -print -quit 2>/dev/null)
+    [ -n "$_f" ] && break
+  done
   if [ -z "$_f" ] && [ "$_repo/Cargo.toml" -nt "$_cli" ]; then
     _f="$_repo/Cargo.toml"
   fi
@@ -130,9 +185,12 @@ fixtures_newer_source() {
 # first; mtimes are only the fallback when no fingerprint was ever recorded.
 # Bump when the digest formula changes: a stamp written by an older formula is
 # then ignored (mtime fallback) instead of being read as "different sources".
-# v2 (CLAIM-987): same file set, collapsed from one md5sum+cut fork-pair
-# per file to one batched md5sum pass sorted by path.
-FIXTURES_STAMP_VERSION=v2
+# v3 (CLAIM-1114): same extensions, but only the normal+build dependency
+# closure of vectra-cli (fixtures_slicer_dirs) instead of every crate:
+# render-only members (tessera-render, vectra-layer-viz) cannot change the
+# release slicer binary - cargo reports it Fresh through their changes - so
+# demanding a rebuild for them blocked pushes on unrelated renderer work.
+FIXTURES_STAMP_VERSION=v3
 
 fixtures_cli_stamp() {
   echo "$1.sources.md5"
@@ -163,7 +221,10 @@ fixtures_source_digest() {
     # sort -k2 re-orders by path so xargs batching can never change the digest;
     # with no input files xargs runs md5sum once on /dev/null (never hangs).
     {
-      find crates -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -print
+      for _d in $(fixtures_slicer_dirs); do
+        [ -d "$_d" ] || continue
+        find "$_d" -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -print
+      done
       printf '%s\n' Cargo.toml Cargo.lock
       # Toolchain and cargo config change the binary without touching a crate.
       for _extra in .cargo/config.toml rust-toolchain.toml rust-toolchain; do
