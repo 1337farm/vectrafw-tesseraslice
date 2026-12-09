@@ -4194,4 +4194,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (81f7804)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1116 on 2026-12-08
+**Note**: follow-up layout fix: superscript truncated the full hash+timestamp, so build identity moved to its own header third line (.build-line, gray tabular); h1 plain again, .version-exp retired; pins updated; pushed 2afe3c1, push gate ALL GREEN. | Gate: [node viewer/tests/dom_refs_test.js] -> exit 0 (PASS: no dangling DOM references (null-element error class blocked))
+**Verified-against**: origin/main (d6408ad)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
