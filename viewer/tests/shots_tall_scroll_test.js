@@ -4,8 +4,8 @@
 // #shot-frame carried touch-action:none plus an unconditional draw-armed
 // class, while the page itself is locked (overflow:hidden by design).
 // The frame/img base is now pan-y pinch-zoom (vertical scrolls reach the
-// grid scroller) with a Draw toggle restoring none for annotation; coarse
-// pointers start disarmed, fine pointers stay armed.
+// grid scroller) with a Lock toggle restoring none for annotation; coarse
+// pointers start locked, fine pointers stay unlocked.
 //
 // Live: spawns the real server, fetches the view page for a tall portrait
 // scratch frame, and asserts the served cascade + markup + script parse.
@@ -166,24 +166,28 @@ async function main() {
       resolveDecls(css, '.rect')['touch-action'] === 'none');
     check('grips keep touch-action none (precise resize)',
       resolveDecls(css, '.handle')['touch-action'] === 'none');
+    check('unlocked frame disables touch scroll for annotation',
+      resolveDecls(css, '#shot-frame:not(.locked)')['touch-action'] === 'none');
+    check('locked frame pans vertically',
+      resolveDecls(css, '#shot-frame.locked')['touch-action'] === 'pan-y');
 
-    // Draw toggle: present in the side actions, wired to the frame class.
-    check('Draw toggle button in side actions',
-      view.text.indexOf('id=draw-toggle') >= 0 &&
+    // Lock toggle: present in the side actions, wired to the frame class.
+    check('Lock toggle button in side actions',
+      view.text.indexOf('id=lock-toggle') >= 0 &&
       view.text.indexOf('aria-pressed') >= 0 &&
-      view.text.indexOf('Draw: on') >= 0 &&
-      view.text.indexOf('Draw: off') >= 0);
+      view.text.indexOf('Lock: off') >= 0 &&
+      view.text.indexOf('Lock: on') >= 0);
     check('toggle sits before the frame delete form',
-      view.text.indexOf('id=draw-toggle') < view.text.indexOf('<form class=frame-del'));
-    check('draw-mode setter + reader shipped',
-      view.text.indexOf('__shotsDrawSet') >= 0 &&
-      view.text.indexOf('__shotsDrawArmed') >= 0);
-    check('coarse pointers start in scroll mode, fine pointers stay armed',
+      view.text.indexOf('id=lock-toggle') < view.text.indexOf('<form class=frame-del'));
+    check('lock-mode setter + reader shipped',
+      view.text.indexOf('__shotsLockSet') >= 0 &&
+      view.text.indexOf('__shotsLocked') >= 0);
+    check('coarse pointers start locked, fine pointers stay unlocked',
       view.text.indexOf('(pointer:coarse)') >= 0 &&
       view.text.indexOf('(pointer:fine)') >= 0 &&
-      view.text.indexOf('__shotsDrawSet(!coarse||fine)') >= 0);
-    check('touch help names the Draw toggle',
-      view.text.indexOf('tap Draw above the picture to annotate') >= 0);
+      view.text.indexOf('__shotsLockSet(coarse&&!fine)') >= 0);
+    check('touch help names the Lock toggle',
+      view.text.indexOf('tap Lock above the picture to unlock and annotate') >= 0);
     check('desktop keeps the bounded contained marks list',
       view.text.indexOf('body.shots-view .table-wrap{overflow-y:auto;max-height:38vh;') >= 0);
     check('phones unbind the marks list into the single scrolling column',
@@ -210,7 +214,7 @@ async function main() {
 
 main().then(function () {
   if (failures) process.exit(1);
-  console.log('PASS: tall-frame touch scroll + Draw toggle (CLAIM-1118)');
+  console.log('PASS: tall-frame touch scroll + Lock toggle (CLAIM-1118/1123)');
 }, function (e) {
   console.error('HARNESS-FAIL', e);
   process.exit(1);

@@ -1612,7 +1612,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 39
+    SHOTS_CSS_VER = 40
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -2137,6 +2137,12 @@ class Handler(SimpleHTTPRequestHandler):
     SHOTS_CSS38 = (" .shot-thumb{position:relative;display:inline-block}"
                    " .g-rect{position:absolute;border:2px solid #e33;box-sizing:border-box;pointer-events:none}")
 
+    SHOTS_CSS39 = (" #shot-frame:not(.locked){touch-action:none}"
+                   " #shot-frame:not(.locked) img{touch-action:none;cursor:crosshair}"
+                   " #shot-frame.locked{touch-action:pan-y}"
+                   " #shot-frame.locked img{touch-action:pan-y;cursor:default}"
+                   " #lock-toggle[aria-pressed=true]{border-color:#e33;color:#fff}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -2232,7 +2238,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36 + self.SHOTS_CSS37 + self.SHOTS_CSS38, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36 + self.SHOTS_CSS37 + self.SHOTS_CSS38 + self.SHOTS_CSS39, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2466,8 +2472,8 @@ class Handler(SimpleHTTPRequestHandler):
                 '<p>Drag a rectangle around the spot on the picture, then write its note in the card below -- tap the Marks bar to slide the list up; notes save as you type. '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
                 'changes save on release, instantly, with no page reload. '
-                 'On touch screens the picture scrolls -- tap Draw above the picture to annotate, tap it again to scroll. '
-                'Tap the trashcan twice on a rectangle (or Delete twice on its card) to delete it. '
+                 'On touch screens the picture is locked -- tap Lock above the picture to unlock and annotate, tap it again to lock. '
+                'Tap Delete twice on its card to delete it. Tapping a rectangle selects it and opens its note for editing. '
                 'The frame id is the image filename shown beside Copy id — use it in ?img= links.</p>'
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
@@ -2475,11 +2481,11 @@ class Handler(SimpleHTTPRequestHandler):
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '</section><section class=review-side>'
                 '<div class=side-actions><span class=frame-name>%s</span> '
-                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> ' '<button type=button id=draw-toggle aria-pressed="true">Draw: on</button> ' '<form class=frame-del action="/shots/delete" method="post">' '<input type=hidden name=img value="%s">' '<button type=button data-del>Delete this frame</button></form></div>'
+                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> ' '<button type=button id=lock-toggle aria-pressed="false">Lock: off</button> ' '<form class=frame-del action="/shots/delete" method="post">' '<input type=hidden name=img value="%s">' '<button type=button data-del>Delete this frame</button></form></div>'
                 '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
                 '<span class=shot-date>%s</span>' + upd_span + '</summary>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
-                '<p class=shots-hint>Tap the Marks bar below to slide up the notes. Drag a rectangle on the picture (tap Draw first on touch screens); tap ? for help.</p>'
+                '<p class=shots-hint>Tap the Marks bar below to slide up the notes. Drag a rectangle on the picture (tap Lock first to unlock on touch screens); tap ? for help.</p>'
                 '<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p></details>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
@@ -2724,7 +2730,7 @@ class Handler(SimpleHTTPRequestHandler):
 'var im=f.querySelector("input[name=img]");var img=im?im.value:"";'
 'var ie=f.querySelector("input[name=id]");var fid=ie?ie.value:"";'
 'postLive(f,function(d){'
-'if(d&&d.ok)__shotsDropOne(fid);else __shotsShowAll(img);});};'
+'if(d&&d.ok){__shotsDropOne(fid);if(window.__shotsSheetSet)window.__shotsSheetSet(true);}else __shotsShowAll(img);});};'
 'window.__shotsFrameDel=function(f){'
 'var go=function(){if(window.__shotsGo)window.__shotsGo("/shots/");'
 'else location.href="/shots/";};'
@@ -2880,22 +2886,22 @@ class Handler(SimpleHTTPRequestHandler):
                  '}'
                  'var drag=null;'
                  'window.__shotsBindFrame=function(){var fb=frm();if(!fb||fb.__markBound)return;fb.__markBound=1;'
-                 'window.__shotsDrawSet=function(on){'
+                 'window.__shotsLockSet=function(on){'
                  'var fb2=frm();if(!fb2)return on;'
-                 'if(fb2.classList){if(on)fb2.classList.add("draw-armed");else fb2.classList.remove("draw-armed");}'
-                 'var t=document.getElementById("draw-toggle");'
-                 'if(t){t.setAttribute("aria-pressed",on?"true":"false");t.textContent=on?"Draw: on":"Draw: off";}'
+                 'if(fb2.classList){if(on)fb2.classList.add("locked");else fb2.classList.remove("locked");}'
+                 'var t=document.getElementById("lock-toggle");'
+                 'if(t){t.setAttribute("aria-pressed",on?"true":"false");t.textContent=on?"Lock: on":"Lock: off";}'
                  'return on;};'
-                 'window.__shotsDrawArmed=function(){'
-                 'var fb3=frm();return !!(fb3&&fb3.classList&&fb3.classList.contains("draw-armed"));};'
+                 'window.__shotsLocked=function(){'
+                 'var fb3=frm();return !!(fb3&&fb3.classList&&fb3.classList.contains("locked"));};'
                  'var coarse=false,fine=true;'
                  'try{if(window.matchMedia){coarse=window.matchMedia("(pointer:coarse)").matches;fine=window.matchMedia("(pointer:fine)").matches;}}catch(_){}'
-                 'window.__shotsDrawSet(!coarse||fine);'
-                 'var tg=document.getElementById("draw-toggle");'
+                 'window.__shotsLockSet(coarse&&!fine);'
+                 'var tg=document.getElementById("lock-toggle");'
                  'if(tg&&!tg.__wired){tg.__wired=1;'
-                 'tg.addEventListener("click",function(){window.__shotsDrawSet(!window.__shotsDrawArmed());});}'
+                 'tg.addEventListener("click",function(){window.__shotsLockSet(!window.__shotsLocked());});}'
                  'fb.addEventListener("pointerdown",function(e){'
-                 'if(e.button>0)return;'
+                 'if(e.button>0)return;' 'if(window.__shotsLocked&&window.__shotsLocked())return;'
                  'var t=e.target;'
                  'if(t&&t.closest&&t.closest("input,textarea,button,form.mark-x,.lbl[data-lbl]"))return;'
                  'var fr=frm();if(!fr)return;'
@@ -3011,17 +3017,31 @@ class Handler(SimpleHTTPRequestHandler):
                 'var t=rc||lb;if(!t)return;'
                 'var id=t.getAttribute("data-id")||t.getAttribute("data-lbl");'
                 'var was=t.classList.contains("selected");clearSel();'
-                'if(was)return;'
+                'var __dbl=window.__shotsLastTap&&window.__shotsLastTap.id===id&&'
+                'Date.now()-window.__shotsLastTap.t<400;'
+                'window.__shotsLastTap={id:id,t:Date.now()};'
+                'if(was&&!__dbl)return;'
                 'var fr=document.getElementById("shot-frame");if(!fr)return;'
                 'var o=fr.querySelector(\'.rect[data-id="\'+id+\'"]\');if(o)o.classList.add("selected");'
                 'var l=fr.querySelector(\'.lbl[data-lbl="\'+id+\'"]\');if(l)l.classList.add("selected");'
                 'var xfs=fr.querySelectorAll("form.mark-x");'
                 'for(var k=0;k<xfs.length;k++){var q=xfs[k].querySelector("input[name=id]");'
-                'if(q&&String(q.value)===String(id))xfs[k].classList.add("show");}'
+                'if(q&&String(q.value)===String(id)&&!(window.__shotsLocked&&window.__shotsLocked()))xfs[k].classList.add("show");}'
+                 'if(window.__shotsSheetSet)window.__shotsSheetSet(true);'
+                 'var card=document.getElementById("mark-"+id);'
+                 'if(card){if(card.scrollIntoView)try{card.scrollIntoView({block:"nearest"});}catch(_){}'
+                 'var ta=card.querySelector("textarea[name=text]");if(ta&&ta.focus)ta.focus();}'
                 '});'
                 '})();</script>'
                 '<script>(function(){'
-                'if(window.__shotsSheet)return;window.__shotsSheet=1;'
+                'if(window.__shotsCardFocus)return;window.__shotsCardFocus=1;'
+                 'document.addEventListener("click",function(e){'
+                 'var card=e.target&&e.target.closest?e.target.closest("article.mark-card"):null;if(!card)return;'
+                 'if(e.target&&e.target.closest&&e.target.closest("input,textarea,button,select,a"))return;'
+                 'var ta=card.querySelector("textarea[name=text]");if(ta&&ta.focus)ta.focus();});'
+                 '})();</script>'
+                 '<script>(function(){'
+                 'if(window.__shotsSheet)return;window.__shotsSheet=1;'
 'window.__shotsSheetSet=function(open){'
 'var sh=document.getElementById("marks-sheet");if(!sh)return open;'
 'var want=(open===undefined)?!sh.classList.contains("open"):!!open;'
@@ -3111,16 +3131,20 @@ class Handler(SimpleHTTPRequestHandler):
                     nid, esc, nid, geom, nid, txt)
 
 
-    def _shots_redirect(self, img):
+    def _shots_redirect(self, img, edit=None):
+        q = ("&edit=" + str(edit)) if edit else ""
+        qh = ("&amp;edit=" + str(edit)) if edit else ""
+        url = "/shots/view?img=" + img + q
+        ue = html.escape(img, quote=True) + qh
         doc = ("<!DOCTYPE html><html><head><meta http-equiv=refresh content=\"0;url="
                "/shots/view?img=%s\"></head><body><a href=\"/shots/view?img=%s\">"
                "saved &mdash; back to the frame</a></body></html>") % (
-                   html.escape(img, quote=True), html.escape(img, quote=True))
+                   ue, ue)
         raw = doc.encode()
         self.send_response(303)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Location", "/shots/view?img=" + img)
+        self.send_header("Location", url)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -3232,9 +3256,10 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError:
                 nid = 0
             delete_shot_note(img, nid)
+            first = [m.get("id") for m in read_shot_notes(img)]
             if self._shots_wants_json():
                 return self._json(200, {"ok": True, "id": nid})
-            return self._shots_redirect(img)
+            return self._shots_redirect(img, edit=first[0] if first else None)
         if kind == "update":
             # CLAIM-1014/1015: edit one mark's text and/or geometry in
             # place. Geometry arrives in natural px (the row form shows

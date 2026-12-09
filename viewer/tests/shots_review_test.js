@@ -455,7 +455,7 @@ check('x paints above the rect layer so taps reach it (CLAIM-1070)',
 check('x posts kind=delete for its own mark id (CLAIM-1033)',
   serve.includes('type=hidden name=id value=') && serve.includes('kind == "delete"'));
 check('x help is inline next to the grip instructions (CLAIM-1033)',
-  serve.includes('Tap the trashcan twice on a rectangle'));
+  serve.includes('Tap Delete twice on its card to delete it'));
 check('overlay buttons are half-size circles with a coarse-pointer enlargement (CLAIM-1033/1079)',
   serve.includes('.mark-x button') && serve.includes('border-radius:50%') &&
   serve.includes('body.shots-view .mark-x button{width:15px') &&
@@ -470,7 +470,7 @@ check('pre-note box and its heading are gone: draw first, Edit writes the note b
   !serve.includes('<textarea id=cmt-text rows=3') && !serve.includes('Add a mark') &&
   !serve.includes('then tap Edit') &&
   serve.includes('tap the Marks bar to slide the list up; notes save as you type') &&
-  serve.includes('tap Draw above the picture to annotate, tap it again to scroll') &&
+  serve.includes('tap Lock above the picture to unlock and annotate, tap it again to lock') &&
   serve.includes('Tap the Marks bar below to slide up the notes'));
 check('no single-line note input left', !serve.includes('input type=text id=cmt-text') &&
   !serve.includes('id=cmt-text size='));
@@ -707,7 +707,7 @@ check('gallery keeps slim bar plus count plus cards, help lives in the dialog',
   gallerySlice.includes('id=shots-help-dlg'));
 check('review compresses help to one hint line, full text in dialog',
   viewSlice.includes('shots-hint') &&
-  viewSlice.includes('Tap the trashcan twice on a rectangle') &&
+  viewSlice.includes('Tap Delete twice on its card to delete it') &&
   viewSlice.includes('with no page reload') &&
   !viewSlice.includes('<i>type a note'));
 check('CSS9 ships dialog plus backdrop plus phone tightening and joins the concat',
@@ -782,7 +782,7 @@ check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('body.shots-view .mark-edit-open{width:12px') &&
   serve.includes('.mark-edit-open{width:18px'));
 check('review still serves the current style token (bottom-sheet CLAIM-1120)',
-  serve.includes('SHOTS_CSS_VER = 39'));
+  serve.includes('SHOTS_CSS_VER = 40'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -833,7 +833,7 @@ check('mark-row Edit/Delete render as one matched adjacent pair (CLAIM-1091) (bo
 check('header help button is halved and the title bar is shorter (CLAIM-1091) (bottom-sheet CLAIM-1120)',
   serve.includes('SHOTS_CSS30') &&
   serve.includes('self.SHOTS_CSS29 + self.SHOTS_CSS30') &&
-  serve.includes('SHOTS_CSS_VER = 39') &&
+  serve.includes('SHOTS_CSS_VER = 40') &&
   serve.includes('#shots-help{min-height:0') &&
   serve.includes('width:22px;height:22px') &&
   serve.includes('body.shots-view .shots-toolbar{padding:.15em .4em'));
@@ -887,7 +887,7 @@ check('one-column thumbs fill the pool width (CLAIM-1104) (bottom-sheet CLAIM-11
   serve.includes('self.SHOTS_CSS34 + self.SHOTS_CSS35') &&
   serve.includes('.cards.cols-1 .shot-thumb{max-width:none') &&
   serve.includes('margin-left:0;margin-right:0') &&
-  serve.includes('SHOTS_CSS_VER = 39'));
+  serve.includes('SHOTS_CSS_VER = 40'));
 check('bottom note editor replaces the list while open (CLAIM-1078) (bottom-sheet CLAIM-1120)',
   serve.includes('footer id=marks-sheet') && serve.includes('id=marks-sheet-toggle') &&
   serve.includes('id=marks-sheet-panel') && serve.includes('div class=mark-cards') &&
@@ -1038,7 +1038,7 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 39') &&
+  serve.includes('SHOTS_CSS_VER = 40') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));

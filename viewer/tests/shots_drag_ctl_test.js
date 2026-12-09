@@ -591,7 +591,12 @@ async function main() {
       tRect.classList.contains('selected') && tLbl.classList.contains('selected') &&
       tXf.classList.contains('show'));
     fire('doc', 'click', { target: tRect });
-    check('re-tap deselects and hides the button again',
+    check('rapid re-tap keeps the selection (double-tap refocus, CLAIM-1125)',
+      tRect.classList.contains('selected') && tLbl.classList.contains('selected') &&
+      tXf.classList.contains('show'));
+    await new Promise(function (r) { setTimeout(r, 500); });
+    fire('doc', 'click', { target: tRect });
+    check('spaced re-tap deselects and hides the button again',
       !tRect.classList.contains('selected') && !tLbl.classList.contains('selected') &&
       !tXf.classList.contains('show'));
   } finally {
