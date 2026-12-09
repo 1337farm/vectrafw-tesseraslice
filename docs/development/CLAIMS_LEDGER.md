@@ -4244,4 +4244,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_gallery_boxes_test.js
 
+### VERIFICATION: CLAIM-1120 on 2026-12-08
+**Note**: bottom-sheet footer + cards; review/tall/actions/noscroll/drag/live suites also green, validate.sh ALL GREEN (b373f5d) | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 (PASS: bottom-sheet marks footer + cards (CLAIM-1120))
+**Verified-against**: origin/main (45ce837)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
