@@ -4162,4 +4162,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-render/src/lib.rs
 
+### VERIFICATION: CLAIM-1115 on 2026-12-08
+**Note**: v2 plate fixed to Z-up bed (z=0, x/y 0..220; Y-up quad was edge-on/invisible). headless --v2 360x318: avg lum 138.3, inspect confirms bright plate+grid+orange border+red/green cross. viz 85+15+8, wasm check clean, viewer 31/31, push gate ALL GREEN. pushed 89c0635. pkg glue regenerated (gitignored). phone test pending: /viewer/?v2=1 | Gate: [cargo test -p tessera-render] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (89c0635)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
