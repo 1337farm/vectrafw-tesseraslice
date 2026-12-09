@@ -4167,4 +4167,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (89c0635)
 **Verified**: true
 
+### CLAIM-1116: Dynamic build-identity version label, replace hardcoded v263
+**Status**: CLAIMED
+**Date**: 2026-12-08
+**Author**: AUTO
+**Files**: viewer/index.html,viewer/viewer_native.js,tools/serve.py
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
