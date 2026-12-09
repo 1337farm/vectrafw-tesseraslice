@@ -47,6 +47,15 @@ pub struct VizGpu {
     pub tube_vb: wgpu::Buffer,
     pub tube_ib: wgpu::Buffer,
     pub tube_count: u32,
+    /// V2 plate pipeline + quad (CLAIM-1115): plate-only visibility probe.
+    /// Shares the tube `Globals` bind-group layout (the v2 shader reads only
+    /// the `view_proj` prefix).
+    pub plate_pipeline: wgpu::RenderPipeline,
+    pub plate_vb: wgpu::Buffer,
+    pub plate_ib: wgpu::Buffer,
+    pub plate_count: u32,
+    /// When true, frames draw only the v2 plate (no tubes, no bg triangle).
+    pub v2: bool,
     /// Orbit camera state, shared by the wgpu viewport so the JS side can drive
     /// pan/zoom/fit without THREE.OrbitControls.
     pub camera: crate::camera::OrbitCamera,
@@ -399,6 +408,25 @@ pub fn init(
         contents: bytemuck::cast_slice(&tube.indices),
         usage: wgpu::BufferUsages::INDEX,
     });
+    // V2 plate quad (CLAIM-1115): static geometry, uploaded once like the
+    // unit tube; per-frame cost is one indexed draw per panel.
+    let (plate_verts, plate_indices) = tessera_render::v2::plate_quad();
+    let plate_pipeline = tessera_render::v2::create_plate_pipeline(
+        &device,
+        format,
+        cfg.msaa_count(),
+        &tube_bgl,
+    );
+    let plate_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("plate-v2-vb"),
+        contents: bytemuck::cast_slice(&plate_verts),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let plate_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("plate-v2-ib"),
+        contents: bytemuck::cast_slice(&plate_indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
     VizGpu {
         device,
         queue,
@@ -409,6 +437,11 @@ pub fn init(
         tube_vb,
         tube_ib,
         tube_count: tube.indices.len() as u32,
+        plate_pipeline,
+        plate_vb,
+        plate_ib,
+        plate_count: plate_indices.len() as u32,
+        v2: false,
         camera,
         samples: cfg.msaa_count(),
     }
@@ -431,6 +464,11 @@ impl VizGpu {
     }
 
     /// Mirror `OrbitCamera::fit_to_bbox`.
+    /// V2 visibility probe (CLAIM-1115): when on, frames draw only the
+    /// bright plate (no tubes, no bg triangle). Persists until switched off.
+    pub fn set_v2(&mut self, on: bool) {
+        self.v2 = on;
+    }
     pub fn camera_fit_to_bbox(&mut self, min: [f32; 3], max: [f32; 3]) {
         self.camera.fit_to_bbox(min, max);
     }
@@ -827,6 +865,71 @@ pub fn encode_frame(
             pass.set_vertex_buffer(1, panel_bufs[i].slice(..));
             pass.draw_indexed(0..g.tube_count, 0, 0..p.instances.len() as u32);
         }
+    }
+}
+
+/// V2 frame (CLAIM-1115): clear to deep blue, then one plate draw per panel
+/// viewport. The clear is deliberately NOT black: "cleared but empty"
+/// must read differently from "nothing was ever presented". Reuses each
+/// panel's `Globals` bind group (camera fit is shared with v1), so the
+/// plate appears in exactly the v1 viewpoint.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_v2_frame(
+    g: &VizGpu,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+    panels: &[Panel],
+    globals_bgs: &[wgpu::BindGroup],
+) {
+    let (color_view, resolve_target, depth_view): (
+        &wgpu::TextureView,
+        Option<&wgpu::TextureView>,
+        &wgpu::TextureView,
+    ) = match aa {
+        Some((c, d)) => (c, Some(target), d),
+        None => (target, None, depth),
+    };
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("layer-viz-v2"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: color_view,
+            resolve_target,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: 0.03,
+                    g: 0.05,
+                    b: 0.13,
+                    a: 1.0,
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth_view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_vertex_buffer(0, g.plate_vb.slice(..));
+    pass.set_index_buffer(g.plate_ib.slice(..), wgpu::IndexFormat::Uint32);
+    for (i, p) in panels.iter().enumerate() {
+        let (x, y, w, h) = p.viewport;
+        if w < 1.0 || h < 1.0 {
+            continue;
+        }
+        pass.set_viewport(x, y, w, h, 0.0, 1.0);
+        pass.set_pipeline(&g.plate_pipeline);
+        pass.set_bind_group(0, &globals_bgs[i], &[]);
+        pass.draw_indexed(0..g.plate_count, 0, 0..1);
     }
 }
 

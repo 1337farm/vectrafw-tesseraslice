@@ -4,7 +4,7 @@
 //!
 //! Usage: layer-viz-headless <file1.vir|file1.gcode> [file2] [--layer N]
 //!        [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm]
-//!        [--w 1280] [--h 720] [--no-resume]
+//!        [--w 1280] [--h 720] [--no-resume] [--v2]
 
 use std::future::Future;
 use std::pin::Pin;
@@ -61,7 +61,7 @@ fn arg(name: &str, default: &str) -> String {
 
 fn usage(program: &str) -> String {
     format!(
-        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume]\n\
+        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume] [--v2]\n\
          Renders one frame of one layer (1-2 panels) offscreen via wgpu and writes a PPM P6 image.\n\
          exit codes: 0 = ok, 1 = usage/IO/lock/map error, 2 = no GPU adapter (environmental, not a bug; agent next-steps on stderr, contract in crates/vectra-layer-viz/RECOVERY.md)\n\
          resume: checkpoints in $LVH_STATE_DIR or ~/.local/state/layer-viz-headless\n\
@@ -136,6 +136,8 @@ fn run() -> i32 {
     let out = arg("--out", "/tmp/opencode/layer_viz.ppm");
     let w: u32 = arg("--w", "1280").parse().unwrap_or(1280);
     let h: u32 = arg("--h", "720").parse().unwrap_or(720);
+    // V2 visibility probe (CLAIM-1115): plate-only frame instead of tubes.
+    let v2 = args.iter().any(|a| a == "--v2");
 
     let data1 = match std::fs::read(&f1) {
         Ok(d) => d,
@@ -184,7 +186,7 @@ fn run() -> i32 {
     // cannot use degrades to a plain run with a warning — persistence must
     // never fail a render.
     let intent = format!(
-        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h}",
+        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h} v2:{v2}",
         file_sig(&f1),
         f2.as_deref()
             .map(file_sig)
@@ -499,17 +501,30 @@ fn run() -> i32 {
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
     let aa_ref = aa.as_ref().map(|t| (&t.color, &t.depth));
-    viz::encode_frame(
-        &g,
-        &mut enc,
-        &view,
-        &depth_view,
-        aa_ref,
-        &panels,
-        &panel_bufs,
-        &globals_bgs,
-        &bg_bgs,
-    );
+    if v2 {
+        g.set_v2(true);
+        viz::encode_v2_frame(
+            &g,
+            &mut enc,
+            &view,
+            &depth_view,
+            aa_ref,
+            &panels,
+            &globals_bgs,
+        );
+    } else {
+        viz::encode_frame(
+            &g,
+            &mut enc,
+            &view,
+            &depth_view,
+            aa_ref,
+            &panels,
+            &panel_bufs,
+            &globals_bgs,
+            &bg_bgs,
+        );
+    }
 
     let bpp = 4u32;
     let unpadded = w * bpp;

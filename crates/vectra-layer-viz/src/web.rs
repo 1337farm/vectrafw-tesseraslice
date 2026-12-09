@@ -311,9 +311,15 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
     let aa = app.aa.as_ref().map(|t| (&t.color, &t.depth));
-    viz::encode_frame(
-        &app.gpu, &mut enc, &view, &app.depth, aa, &panels, &bufs, &gbs, &bbs,
-    );
+    if app.gpu.v2 {
+        viz::encode_v2_frame(
+            &app.gpu, &mut enc, &view, &app.depth, aa, &panels, &gbs,
+        );
+    } else {
+        viz::encode_frame(
+            &app.gpu, &mut enc, &view, &app.depth, aa, &panels, &bufs, &gbs, &bbs,
+        );
+    }
     app.gpu.queue.submit(Some(enc.finish()));
     app.gpu.queue.present(frame);
     Ok(())
@@ -487,6 +493,19 @@ pub fn viz_load_slot(slot: u32, name: String, bytes: &[u8]) -> Result<String, Js
             "{{\"layers\":{n},\"total_dur\":{dur:.1},\"hud\":\"{}\"}}",
             hud(app)
         ))
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_set_renderer_v2(on: bool) -> Result<String, JsValue> {
+    // V2 visibility probe (CLAIM-1115): plate-only frame. HUD is untouched
+    // (JS parses layer counts out of it), the flag persists until cleared.
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.gpu.set_v2(on);
+        render(app)?;
+        Ok(hud(app))
     })
 }
 

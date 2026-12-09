@@ -10,6 +10,7 @@ pub mod frustum;
 pub mod instance;
 pub mod sweep;
 pub mod tube;
+pub mod v2;
 
 pub use frustum::{aabb_visible, frustum_planes};
 pub use instance::{
@@ -434,6 +435,7 @@ mod tests {
         for (name, src) in [
             ("slicer_pbr.wgsl", SHADER_WGSL),
             ("tonemap.wgsl", TONEMAP_WGSL),
+            ("plate_v2.wgsl", v2::PLATE_V2_WGSL),
         ] {
             let module = naga::front::wgsl::parse_str(src)
                 .unwrap_or_else(|e| panic!("{name} parses: {e:?}"));

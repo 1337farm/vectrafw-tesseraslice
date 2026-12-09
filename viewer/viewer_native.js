@@ -549,6 +549,10 @@
       ready = true;
       TelemetryLog('info', 'native wgpu backend ready: ' + info);
       window.__nativeWasm = W;
+      // CLAIM-1115: ?v2=1 selects the plate-only probe renderer (no PBR,
+      // no tonemap) so the phone can discriminate surface/present faults
+      // from scene-content faults. Set before first present.
+      try { if (/[?&]v2=1(?:&|$)/.test(window.location.search) && W.viz_set_renderer_v2) W.viz_set_renderer_v2(true); } catch (_) {}
       dbg3dPing('boot:' + info);
       fitAndPresent();
       autoload();
