@@ -4266,4 +4266,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-render/src/plate_v2.wgsl,crates/tessera-render/src/v2.rs
 
+### VERIFICATION: CLAIM-1121 on 2026-12-08
+**Note**: VERIFIED: pushed origin/main (86d29d7..d43d831). tessera-render 47/47 ok at commit time; pre-push validate ALL GREEN 12/12 + docs 7/17 + catalog 12/12. Phone telemetry: far grid full strength. Repo gate red is neighbor's dirty tools/serve.py:3139 SyntaxError (uncommitted CLAIM-1120 work, not my files; my tree areas clean). | Gate: [cargo test -p tessera-render] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (d43d831)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
