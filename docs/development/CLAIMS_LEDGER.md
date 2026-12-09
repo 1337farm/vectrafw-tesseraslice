@@ -4321,4 +4321,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_sheet_test.js
 
+### BROKEN-1125: Reload flashes 3D then 1-3s black then 3D again on phone
+**Status**: CLAIMED
+**Date**: 2026-12-09
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,crates/vectra-layer-viz/src/web.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
