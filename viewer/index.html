@@ -87,12 +87,13 @@
       margin-top: 3px;
       letter-spacing: 0.02em;
     }
-    .header h1 .version-exp {
-      font-size: 0.55em;
-      vertical-align: super;
+    .header .build-line {
+      font-size: 0.72rem;
       color: var(--text-muted);
+      margin-top: 3px;
       letter-spacing: 0.04em;
       font-weight: 400;
+      font-variant-numeric: tabular-nums;
     }
 
     .content {
@@ -1043,8 +1044,9 @@
   <div id="app-container">
     <div id="sidebar">
       <div class="header">
-        <h1>🚀 VectraFW Thermal HIL Slicer <span class="version-exp" id="build-version" title="Build identity (commit + timestamp, served live by tools/serve.py /api/version)">…</span></h1>
+        <h1>🚀 VectraFW Thermal HIL Slicer</h1>
         <div class="subtitle">Physics-Based Kinodynamics & Live Spline Stream</div>
+        <div class="build-line" id="build-version" title="Build identity (commit + timestamp, served live by tools/serve.py /api/version)">…</div>
       </div>
 
       <div class="content">

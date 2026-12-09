@@ -1639,7 +1639,7 @@
     }
   }
 
-  // CLAIM-1116: build identity in the title superscript. tools/serve.py
+  // CLAIM-1116: build identity as the header's third line. tools/serve.py
   // stamps /api/version from the serving tree's git HEAD (short hash +
   // commit UTC + dirty flag), so a phone screenshot of the title proves
   // which build rendered it. Plain static file servers have no API — the
