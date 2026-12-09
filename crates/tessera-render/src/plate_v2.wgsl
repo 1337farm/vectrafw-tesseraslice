@@ -80,8 +80,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let major = max(axis_cov(in.world.x / 50.0), axis_cov(in.world.y / 50.0));
     // CLAIM-1119/1121: no distance fade, no sub-pixel fade — lines hold
     // full strength to the far edge at any angle.
-    let line_col = mix(vec3<f32>(0.10, 0.12, 0.18), vec3<f32>(1.0, 0.55, 0.12), major);
-    col = mix(col, line_col, clamp(minor + major, 0.0, 1.0));
+    // CLAIM-1124: layered composite — black minors first, then orange majors
+    // with their OWN coverage over the top. The old single blend keyed the
+    // edge color off major coverage (orange fading to BLACK), so at 1x the
+    // major's rim popped discrete black/orange stairs even overhead. Now an
+    // orange rim always fades to what lies underneath (bed or minor).
+    // Knockout: where the orange core is solid the minor underneath is
+    // suppressed, so crossings never nick black pixels out of the orange.
+    let kept = minor * (1.0 - major);
+    col = mix(col, vec3<f32>(0.10, 0.12, 0.18), kept);
+    col = mix(col, vec3<f32>(1.0, 0.55, 0.12), major);
 
     // Orange border band inside the plate edge (signed distance, AA edge).
     let b = max(abs(px), abs(py)) - 108.5;

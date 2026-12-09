@@ -201,6 +201,32 @@ pub fn grid_major_weight(x_mm: f32, y_mm: f32, w_cells: f32) -> f32 {
     axis_cov(x_mm / GRID_MAJOR_MM, w_cells).max(axis_cov(y_mm / GRID_MAJOR_MM, w_cells))
 }
 
+/// Plate palette mirrors of the shader's literal display colors.
+pub const BED_RGB: [f32; 3] = [0.75, 0.73, 0.70];
+pub const MINOR_RGB: [f32; 3] = [0.10, 0.12, 0.18];
+pub const MAJOR_RGB: [f32; 3] = [1.0, 0.55, 0.12];
+
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+/// Layered plate composite mirror of the shader core (CLAIM-1124): black
+/// minors first, orange majors over with their own coverage. Sequential
+/// source-over of opaque colors nests to mix(mix(bed, dark, kept), orange,
+/// major) with the minor knocked out under the orange core
+/// (kept = minor*(1-major)), so crossings never nick black out of orange.
+/// The pre-1124 single blend keyed the edge color off major coverage —
+/// orange fading to BLACK — so at 1x an orange rim popped discrete
+/// black/orange stairs even viewed overhead.
+pub fn composite_grid(minor_cov: f32, major_cov: f32) -> [f32; 3] {
+    let kept = minor_cov * (1.0 - major_cov);
+    mix3(mix3(BED_RGB, MINOR_RGB, kept), MAJOR_RGB, major_cov)
+}
+
 /// Border-band coverage (0..1): signed distance from the 108.5 mm edge.
 pub fn border_weight(x_mm: f32, y_mm: f32, w_mm: f32) -> f32 {
     let b = (x_mm - PLATE_CENTER_MM)
@@ -314,6 +340,39 @@ mod tests {
         assert_eq!(grid_major_weight(50.0, 33.0, w), 1.0);
         // Cell centers stay empty far away too (no fog lifting them).
         assert_eq!(grid_minor_weight(185.0, 195.0, w), 0.0);
+    }
+
+    #[test]
+    fn layered_composite_fades_orange_to_bed_not_black() {
+        // Orange rim (half cover) over bare bed: pure bed-orange mix.
+        let rim = composite_grid(0.0, 0.5);
+        for (i, e) in [0.875, 0.64, 0.41].iter().enumerate() {
+            assert!((rim[i] - e).abs() < 1e-6, "rim[{i}] = {}, want {e}", rim[i]);
+        }
+        // Crossing (both full): knockout leaves pure orange, zero dark nick.
+        let cross = composite_grid(1.0, 1.0);
+        for (i, e) in MAJOR_RGB.iter().enumerate() {
+            assert!((cross[i] - e).abs() < 1e-6, "cross[{i}] = {}, want {e}", cross[i]);
+        }
+        // Rim beside a live minor (minor=1, major=0.5): the minor survives
+        // at half under the translucent orange — [0.7125, 0.4875, 0.28].
+        let edge = composite_grid(1.0, 0.5);
+        for (i, e) in [0.7125, 0.4875, 0.28].iter().enumerate() {
+            assert!((edge[i] - e).abs() < 1e-6, "edge[{i}] = {}, want {e}", edge[i]);
+        }
+        // Full major over a minor center: pure orange wins, no dark residue.
+        let full = composite_grid(1.0, 1.0);
+        for (i, e) in MAJOR_RGB.iter().enumerate() {
+            assert!((full[i] - e).abs() < 1e-6, "full[{i}] = {}, want {e}", full[i]);
+        }
+        // Bare bed: untouched.
+        assert_eq!(composite_grid(0.0, 0.0), BED_RGB);
+        // The pre-1124 single blend darkened this same rim pixel —
+        // mix(bed, mix(dark, orange, 0.5), 0.5) = [0.65, 0.5325, 0.425] —
+        // pin the daylight between them (L1 > 0.3) so the fringe can't return.
+        let old = [0.65, 0.5325, 0.425];
+        let daylight: f32 = (0..3).map(|i| (rim[i] - old[i]).abs()).sum();
+        assert!(daylight > 0.3, "rim converged on old blend: {daylight}");
     }
 
     #[test]
