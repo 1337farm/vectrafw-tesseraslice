@@ -4156,4 +4156,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/fixtures_lib.sh
 
+### CLAIM-1115: v2 renderer plate-first: black viewport with healthy boot pings
+**Status**: CLAIMED
+**Date**: 2026-12-08
+**Author**: AUTO
+**Files**: crates/tessera-render/src/lib.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
