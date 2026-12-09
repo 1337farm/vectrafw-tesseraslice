@@ -4370,4 +4370,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/web.rs,viewer/viewer_native.js,viewer/tests/boot_veil_test.js
 
+### VERIFICATION: BROKEN-1131 on 2026-12-09
+**Note**: Lock toggle dead on full loads (getElementById before footer markup existed): delegated click + DOMContentLoaded label sync; touch phones can unlock and drag/select again. Emptied review side collapses via #draw-form margin 0. Head buttons-only (date+name out, filename into panel under updated). VER 45, live :8081 verified. | Gate: [node viewer/tests/shots_focus_lock_test.js] -> exit 0 | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 | Gate: [node viewer/tests/shots_focus_lock_test.js] -> exit 0 (PASS: sheet stays open, tap-card focuses, lock replaces draw (CLAIM-1123); double-tap refocuses (CLAIM-1125)) | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 (PASS: bottom-sheet marks footer + cards (CLAIM-1120))
+**Verified-against**: origin/main (e3f544c)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
