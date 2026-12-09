@@ -4205,4 +4205,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### CLAIM-1119: v2 plate: remove distance fade/fog, keep analytic AA
+**Status**: CLAIMED
+**Date**: 2026-12-08
+**Author**: AUTO
+**Files**: crates/tessera-render/src/plate_v2.wgsl,crates/tessera-render/src/v2.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
