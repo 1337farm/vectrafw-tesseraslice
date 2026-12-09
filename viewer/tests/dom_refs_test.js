@@ -41,4 +41,25 @@ if (missing.length) {
   process.exit(1);
 }
 console.log(`ok   - all ${refs.size} DOM id refs (main.js: ${mainRefs.size}, viewer_native.js: ${nativeCount}) exist in index.html (${ids.size} ids)`);
+// CLAIM-1116: the hardcoded vNNN superscript is retired. The title carries
+// a live build identity (git short hash + commit UTC from /api/version)
+// so a phone screenshot proves which build rendered it.
+const serve1116 = fs.readFileSync(path.join(__dirname, '..', '..', 'tools', 'serve.py'), 'utf8');
+const native1116 = fs.readFileSync(nativePath, 'utf8');
+let fails1116 = 0;
+function check1116(name, cond) {
+  if (cond) console.log('ok   - ' + name);
+  else { console.error('FAIL - ' + name); fails1116++; }
+}
+check1116('title version span has id=build-version (native stamps it)',
+  /<span class="version-exp" id="build-version"/.test(html));
+check1116('no hardcoded vNNN version string left in the title',
+  !/version-exp">v\d+<\//.test(html));
+check1116('native fetches /api/version and stamps build-version',
+  native1116.includes('/api/version') && native1116.includes("$('build-version')"));
+check1116('serve.py routes GET /api/version', serve1116.includes('"/api/version"'));
+check1116('serve.py build identity is git-derived with an unknown fallback',
+  serve1116.includes('BUILD_VERSION') && serve1116.includes('rev-parse') && serve1116.includes('"unknown"'));
+if (fails1116) process.exit(1);
+
 console.log('PASS: no dangling DOM references (null-element error class blocked)');

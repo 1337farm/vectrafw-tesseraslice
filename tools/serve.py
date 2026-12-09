@@ -64,6 +64,30 @@ MAX_UPLOAD = 256 * 1024 * 1024
 SLICE_TIMEOUT_S = 900
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
+# CLAIM-1116: build identity for the viewer title superscript. Derived once
+# at startup from the serving tree's git HEAD (short hash + commit time in
+# UTC + dirty flag); falls back to "unknown" off-git (exported tarball) so
+# /api/version never 500s. A phone screenshot of the title then proves
+# exactly which build rendered it. Stdlib only (time is already imported).
+def _build_version():
+    try:
+        h = subprocess.run(["git", "rev-parse", "--short=12", "HEAD"],
+                           cwd=REPO, capture_output=True, text=True, timeout=10)
+        t = subprocess.run(["git", "log", "-1", "--format=%ct"],
+                           cwd=REPO, capture_output=True, text=True, timeout=10)
+        d = subprocess.run(["git", "status", "--porcelain"],
+                           cwd=REPO, capture_output=True, text=True, timeout=10)
+        if h.returncode != 0 or t.returncode != 0:
+            raise RuntimeError("git HEAD unreadable")
+        stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(int(t.stdout.strip())))
+        return {"commit": h.stdout.strip(), "built_utc": stamp,
+                "dirty": bool(d.stdout.strip())}
+    except Exception:
+        return {"commit": "unknown", "built_utc": "unknown", "dirty": False}
+
+
+BUILD_VERSION = _build_version()
+
 # Shots review (CLAIM-1008): hosted render frames + pixel-anchored review.
 # Images live in tools/shots/img/ (served statically); every mark the user
 # places is appended to tools/shots/notes/<img>.json (sidecar) — originals
@@ -999,6 +1023,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Location", "/viewer/")
             self.end_headers()
             return
+        if u.path == "/api/version":
+            return self._json(200, BUILD_VERSION)
         if u.path == "/api/logs":
             try:
                 tail = int(q.get("tail", ["200"])[0] or 200)

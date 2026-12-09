@@ -1639,6 +1639,26 @@
     }
   }
 
+  // CLAIM-1116: build identity in the title superscript. tools/serve.py
+  // stamps /api/version from the serving tree's git HEAD (short hash +
+  // commit UTC + dirty flag), so a phone screenshot of the title proves
+  // which build rendered it. Plain static file servers have no API — the
+  // "…" placeholder then stays, and any fetch failure is silent by
+  // design (a version stamp must never break the 3D boot).
+  function wireBuildVersion() {
+    var el = $('build-version');
+    if (!el || !window.fetch) return;
+    try {
+      fetch('/api/version', { cache: 'no-store' }).then(function (r) {
+        if (!r || !r.ok) return null;
+        return r.json();
+      }).then(function (v) {
+        if (!v || !v.commit || v.commit === 'unknown') return;
+        el.textContent = 'g' + v.commit + (v.dirty ? '*' : '') + ' \u00B7 ' + v.built_utc;
+      }).catch(function () {});
+    } catch (_) {}
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     // CLAIM-1029: hybrid viewer — without navigator.gpu the native path can
     // never present (insecure LAN origin or no WebGPU). Stand down ALL
@@ -1649,6 +1669,7 @@
       bootLegacyGL('navigator.gpu missing');
       return;
     }
+    wireBuildVersion();
     wireControls();
     wireGestures();
     wireResize();
