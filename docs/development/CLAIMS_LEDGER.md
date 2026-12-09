@@ -4353,4 +4353,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1130 on 2026-12-09
+**Note**: Updated stamp moves into slide-up sheet first line: frame-meta details block deleted, review side keeps only the sr-only h1; stamp renders as panel first line (sheet-updated, SHOTS_CSS43, VER 44), hint + JSON ride at panel bottom. Commit 17a7723, pushed to origin/main. review 222/222 + sheet PASS (incl live panel-first pin) + gallery + focus_lock (concat tail CSS43) green; live :8099 VER 44, rendered order panel>stamp>Marks>cards>hint, zero frame-meta. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 (PASS: bottom-sheet marks footer + cards (CLAIM-1120))
+**Verified-against**: origin/main (17a7723)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
