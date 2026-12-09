@@ -171,8 +171,8 @@ async function main() {
     check('locked frame pans vertically',
       resolveDecls(css, '#shot-frame.locked')['touch-action'] === 'pan-y');
 
-    // Lock toggle: present in the side actions, wired to the frame class.
-    check('Lock toggle button in side actions',
+    // Lock toggle: present in the sheet head, wired to the frame class.
+    check('Lock toggle button in sheet head',
       view.text.indexOf('id=lock-toggle') >= 0 &&
       view.text.indexOf('aria-pressed') >= 0 &&
       view.text.indexOf('Lock: off') >= 0 &&
@@ -187,7 +187,7 @@ async function main() {
       view.text.indexOf('(pointer:fine)') >= 0 &&
       view.text.indexOf('__shotsLockSet(coarse&&!fine)') >= 0);
     check('touch help names the Lock toggle',
-      view.text.indexOf('tap Lock above the picture to unlock and annotate') >= 0);
+      view.text.indexOf('tap Lock in the Marks bar below the picture to unlock and annotate') >= 0);
     check('desktop keeps the bounded contained marks list',
       view.text.indexOf('body.shots-view .table-wrap{overflow-y:auto;max-height:38vh;') >= 0);
     check('phones unbind the marks list into the single scrolling column',

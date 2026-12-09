@@ -470,7 +470,7 @@ check('pre-note box and its heading are gone: draw first, Edit writes the note b
   !serve.includes('<textarea id=cmt-text rows=3') && !serve.includes('Add a mark') &&
   !serve.includes('then tap Edit') &&
   serve.includes('tap the Marks bar to slide the list up; notes save as you type') &&
-  serve.includes('tap Lock above the picture to unlock and annotate, tap it again to lock') &&
+  serve.includes('tap Lock in the Marks bar below the picture to unlock and annotate, tap it again to lock') &&
   serve.includes('Tap the Marks bar below to slide up the notes'));
 check('no single-line note input left', !serve.includes('input type=text id=cmt-text') &&
   !serve.includes('id=cmt-text size='));
@@ -718,10 +718,25 @@ check('CSS9 ships dialog plus backdrop plus phone tightening and joins the conca
   serve.includes('.shots-hint'));
 
 // CLAIM-1048 copy-id usefulness: visible id plus how-to-read titles.
-check('review shows the frame id next to Copy id with a how-to-read title',
-  viewSlice.includes('<code class=shot-id') &&
-  viewSlice.includes('frame id = image filename') &&
-  viewSlice.includes('?img= links'));
+// CLAIM-1126 header consolidation: the frame identity (name + Copy id +
+// Lock + Delete) lives once in the slide-up sheet head; the details
+// summary keeps only date + JSON + hint, with no shot-id code repeat.
+// CLAIM-1129: the head is one row -- date + name + Copy + Lock +
+// Delete; the date moved down from the details summary (which keeps
+// only the updated stamp as its label).
+check('sheet head owns the frame identity, no shot-id repeat',
+  viewSlice.includes('<div id=marks-sheet-head>') &&
+  viewSlice.includes('<div id=marks-sheet-head><span class=shot-date>') &&
+  viewSlice.includes('<span class=frame-name>') &&
+  !viewSlice.includes('<summary><span class=shot-date>') &&
+  viewSlice.indexOf('<div id=marks-sheet-head>') <
+    viewSlice.indexOf('<span class=shot-date>') &&
+  viewSlice.indexOf('<span class=shot-date>') <
+    viewSlice.indexOf('<span class=frame-name>') &&
+  viewSlice.includes('The frame id is the image filename') &&
+  viewSlice.includes('?img= links') &&
+  !viewSlice.includes('<code class=shot-id') &&
+  !serve.includes('<code class=shot-id'));
 check('copy buttons carry explanatory titles',
   serve.includes('title="copies the frame filename id"') &&
   viewSlice.includes('title="copies the frame filename id"'));
@@ -769,7 +784,7 @@ check('fit repaint keeps the label inside and the pair on the same -14/-28 ancho
   serve.includes('x0*sc+Math.max(1,(x1-x0)*sc)-14)') && !serve.includes('-28)') &&
   serve.includes('form.mark-x') && !serve.includes('data-edit-open') &&
   !serve.includes('side.style.maxHeight') && !serve.includes('y0*sc-20)'));
-check('frame delete sits next to Copy id, ahead of the marks list (CLAIM-1083)',
+check('frame delete sits next to Copy id in the sheet head, ahead of the marks list (CLAIM-1083/1126)',
   serve.includes('Copy id</button>') &&
   viewSlice.indexOf('Copy id') < viewSlice.indexOf('Delete this frame') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
@@ -782,7 +797,7 @@ check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('body.shots-view .mark-edit-open{width:12px') &&
   serve.includes('.mark-edit-open{width:18px'));
 check('review still serves the current style token (bottom-sheet CLAIM-1120)',
-  serve.includes('SHOTS_CSS_VER = 40'));
+  serve.includes('SHOTS_CSS_VER = 43'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -833,7 +848,7 @@ check('mark-row Edit/Delete render as one matched adjacent pair (CLAIM-1091) (bo
 check('header help button is halved and the title bar is shorter (CLAIM-1091) (bottom-sheet CLAIM-1120)',
   serve.includes('SHOTS_CSS30') &&
   serve.includes('self.SHOTS_CSS29 + self.SHOTS_CSS30') &&
-  serve.includes('SHOTS_CSS_VER = 40') &&
+  serve.includes('SHOTS_CSS_VER = 43') &&
   serve.includes('#shots-help{min-height:0') &&
   serve.includes('width:22px;height:22px') &&
   serve.includes('body.shots-view .shots-toolbar{padding:.15em .4em'));
@@ -887,7 +902,7 @@ check('one-column thumbs fill the pool width (CLAIM-1104) (bottom-sheet CLAIM-11
   serve.includes('self.SHOTS_CSS34 + self.SHOTS_CSS35') &&
   serve.includes('.cards.cols-1 .shot-thumb{max-width:none') &&
   serve.includes('margin-left:0;margin-right:0') &&
-  serve.includes('SHOTS_CSS_VER = 40'));
+  serve.includes('SHOTS_CSS_VER = 43'));
 check('bottom note editor replaces the list while open (CLAIM-1078) (bottom-sheet CLAIM-1120)',
   serve.includes('footer id=marks-sheet') && serve.includes('id=marks-sheet-toggle') &&
   serve.includes('id=marks-sheet-panel') && serve.includes('div class=mark-cards') &&
@@ -999,25 +1014,27 @@ check('gallery shows full uncropped thumbs with compact one-row buttons',
   serve.includes('.card-actions button{min-height:38px;'));
 
 // CLAIM-1052 preview condense + rect-body drag re-anchor + thumb inner scroll.
-// CLAIM-1075: the top is just toolbar + preview — filename + Copy id +
-// Delete this frame live with the collapsed details at the top of the notes
-// column (the bottom scroll area), in normal flow. The h1 stays in the DOM
+// CLAIM-1075: the top is just toolbar + preview; the h1 stays in the DOM
 // screen-reader-only so skip-link focus, tab title, and SPA title sync keep
 // working; the frame-bottom bar is gone.
-check('identity row + details sit atop the notes column, heading hidden',
+// CLAIM-1126: the identity row (name + Copy id + Lock + Delete) moved
+// into the slide-up sheet head, visible in the 82px peek; the collapsed
+// details keep date + JSON + hint only.
+check('identity head sits atop the sheet panel, heading hidden',
   serve.includes('SHOTS_CSS12') &&
   serve.includes('self.SHOTS_CSS11 + self.SHOTS_CSS12') &&
   serve.includes('.frame-bar{display:flex;flex-wrap:nowrap') &&
   serve.includes('<details class=frame-meta>') &&
-  serve.includes('<div class=side-actions>') &&
+  serve.includes('<div id=marks-sheet-head>') &&
   serve.includes('<span class=frame-name>') &&
-  serve.includes('Delete this frame') && serve.includes('<code class=shot-id') &&
+  serve.includes('Delete this frame') && !serve.includes('<code class=shot-id') &&
+  !serve.includes('<div class=side-actions>') &&
   !serve.includes('<p class=frame-actions>') &&
   !serve.includes('<p class=frame-bottom>') &&
   viewSlice.indexOf('<section class=review-side>') <
-    viewSlice.indexOf('<div class=side-actions>') &&
-  viewSlice.indexOf('<div class=side-actions>') <
-    viewSlice.indexOf('<details class=frame-meta>'));
+    viewSlice.indexOf('<div id=marks-sheet-head>') &&
+  viewSlice.indexOf('<div id=marks-sheet-head>') <
+    viewSlice.indexOf('id=marks-sheet-panel'));
 // CLAIM-1071: no duplicate back link (toolbar already has Frames).
 // CLAIM-1072: the oversized view controls are halved.
 // CLAIM-1074: headers sit at the compact 11px scale, gallery thumbs shrink.
@@ -1025,7 +1042,9 @@ check('identity row + details sit atop the notes column, heading hidden',
 // the top h1 is screen-reader-only, identity + details live in the side.
 // CLAIM-1081: frame-del briefly left the side-actions row for the page bottom.
 // CLAIM-1083: frame-del is back in the side-actions row, right after Copy id.
-check('side actions in normal flow, heading hidden, controls compact',
+// CLAIM-1126: identity moves to the sheet head (peek-visible); the old
+// .side-actions CSS stays in the bundle harmlessly.
+check('sheet head owns identity, heading hidden, controls compact (CLAIM-1126)',
   serve.includes('SHOTS_CSS23') &&
   serve.includes('self.SHOTS_CSS22 + self.SHOTS_CSS23') &&
   serve.includes('.side-actions .frame-del{position:static;margin:0}') &&
@@ -1038,7 +1057,7 @@ check('side actions in normal flow, heading hidden, controls compact',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 40') &&
+  serve.includes('SHOTS_CSS_VER = 43') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));
@@ -1046,11 +1065,11 @@ check('side actions in normal flow, heading hidden, controls compact',
 // <form> anywhere in the served pages — <form> is not phrasing content, so
 // the parser closes the <p> early and ejects the form from its flex row,
 // which made Delete-this-frame exist in HTML yet paint zero pixels.
-// The side-actions row is a <div> so the form stays a flex item.
+// The sheet head is a <div> so the form stays a flex item.
 check('no paragraph wraps a form (parser would eject it from the row)',
-  !serve.includes('<p class=side-actions>') &&
-  serve.includes('<div class=side-actions>') &&
-  serve.indexOf('<div class=side-actions>') <
+  !serve.includes('<p id=marks-sheet-head>') &&
+  serve.includes('<div id=marks-sheet-head>') &&
+  serve.indexOf('<div id=marks-sheet-head>') <
     serve.indexOf('<form class=frame-del') &&
   serve.indexOf('<form class=frame-del') <
     serve.indexOf('</form></div>'));

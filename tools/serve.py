@@ -1612,7 +1612,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 40
+    SHOTS_CSS_VER = 43
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -2086,7 +2086,8 @@ class Handler(SimpleHTTPRequestHandler):
                    "body.shots-view #frame-caption{font-size:16px}}")
 
     # CLAIM-1120 bottom-sheet marks: the Marks table becomes a fixed
-    # footer sheet (collapsed to a 47px handle; tapping it slides the
+    # footer sheet (collapsed to an 82px peek: 47px toggle + 35px identity
+    # head; tapping it slides the
     # panel up over the image, which never reserves height for it), and
     # each mark becomes a card -- id + cropped range preview on the
     # left, delete + inline note on the right. Edit buttons and the
@@ -2142,6 +2143,35 @@ class Handler(SimpleHTTPRequestHandler):
                    " #shot-frame.locked{touch-action:pan-y}"
                    " #shot-frame.locked img{touch-action:pan-y;cursor:default}"
                    " #lock-toggle[aria-pressed=true]{border-color:#e33;color:#fff}")
+
+    # CLAIM-1126: frame identity lives in the slide-up head -- the
+    # sheet header owns name + Copy id + Lock + Delete, visible in
+    # the 82px peek (47px toggle + 35px nowrap head row). The old
+    # .side-actions rules stay (harmless) so earlier fences match.
+    SHOTS_CSS40 = (" #marks-sheet{transform:translateY(calc(100% - 82px))}"
+                   " #marks-sheet-head{display:flex;flex-wrap:nowrap;gap:.4em;align-items:center;"
+                   "min-height:35px;padding:0 .8em}"
+                   " #marks-sheet-head .frame-name{flex:1 1 auto;min-width:0;font-size:11px;color:#9aa7b4;"
+                   "overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+                   " #marks-sheet-head button{background:#3a4656;color:#fff;border:1px solid #4a586a;"
+                   "border-radius:6px}"
+                   " #marks-sheet-head .frame-del{position:static;margin:0}")
+
+    # CLAIM-1127: gallery note texts expand in place -- the N-notes
+    # affordance is a native <details> disclosure (zero JS, no-JS
+    # safe), listing every note text under the frame summary.
+    SHOTS_CSS41 = (" .frame-notes{margin:.15em 0 0}"
+                   " .frame-notes>summary{cursor:pointer}"
+                   " .frame-notes-list{margin:.2em 0;padding-left:1.2em;font-size:11px;color:#e8edf2}"
+                   " .frame-notes-list li{margin:.1em 0;overflow-wrap:anywhere}")
+
+    # CLAIM-1129: one-row sheet head -- date + name + Copy + Lock +
+    # Delete share a single nowrap line (date pulled down from the
+    # details box; name ellipsizes; buttons compact) so the 82px
+    # peek holds on phones.
+    SHOTS_CSS42 = (" #marks-sheet-head{overflow:hidden}"
+                   " #marks-sheet-head .shot-date{flex:0 0 auto;font-size:10px;color:#9aa7b4;white-space:nowrap}"
+                   " #marks-sheet-head button{font-size:11px;white-space:nowrap;padding:.15em .45em}")
 
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
@@ -2238,7 +2268,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36 + self.SHOTS_CSS37 + self.SHOTS_CSS38 + self.SHOTS_CSS39, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36 + self.SHOTS_CSS37 + self.SHOTS_CSS38 + self.SHOTS_CSS39 + self.SHOTS_CSS40 + self.SHOTS_CSS41 + self.SHOTS_CSS42, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2259,19 +2289,25 @@ class Handler(SimpleHTTPRequestHandler):
             # (shot_stamp_label) and data-spa links for swap navigation.
             stamp = shot_stamp_label(it["img"], os.path.getmtime(
                 os.path.join(SHOTS_IMG_DIR, it["img"])))
+            _ns = read_shot_notes(it["img"])
             gb = []
             if it["w"] > 0 and it["h"] > 0:
-                for _n in read_shot_notes(it["img"]):
+                for _n in _ns:
                     if _n.get("kind") == "rect":
                         gb.append('<span class=g-rect style="left:%.2f%%;top:%.2f%%;width:%.2f%%;height:%.2f%%"></span>' % (_n["x0"] * 100.0 / it["w"], _n["y0"] * 100.0 / it["h"], (_n["x1"] - _n["x0"]) * 100.0 / it["w"], (_n["y1"] - _n["y0"]) * 100.0 / it["h"]))
             gb = "".join(gb)
+            tls = "".join(
+                '<li>#%d \u2014 %s</li>' % (_n.get("id", 0),
+                    html.escape(str(_n.get("text", ""))))
+                for _n in _ns if _n.get("text"))
             cards.append(
                 '<div class=thumb><a data-spa class=shot-link href="/shots/view?img=%s">'
                 '<span class=shot-thumb>'
                 '<img src="/tools/shots/img/%s" width="320" alt="%s" loading="eager" decoding="async">%s</span></a>'
                 '<div class=shot-meta><a data-spa href="/shots/view?img=%s">%s</a> '
                 '<span class=shot-date>%s</span> '
-                '<span class=shot-dims>%dx%d px, %d notes</span></div>'
+                '<details class=frame-notes><summary class=shot-dims>%dx%d px, %d notes</summary>'
+                '<ul class=frame-notes-list>%s</ul></details></div>'
                 '<div class=card-actions>'
                 '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> '
                 '<form action="/shots/delete" method="post" '
@@ -2286,7 +2322,7 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(it["img"], quote=True), html.escape(it["img"], quote=True),
                     html.escape(it["img"]), gb, html.escape(it["img"], quote=True),
                     html.escape(it["img"]), html.escape(stamp),
-                    it["w"], it["h"], it["notes"],
+                    it["w"], it["h"], it["notes"], tls,
                     html.escape(it["img"]), html.escape(it["img"], quote=True)))
         # CLAIM-1087: native autocomplete for the toolbar filter — one
         # <option> per frame id; no JS, works with the existing wireFilter.
@@ -2472,20 +2508,17 @@ class Handler(SimpleHTTPRequestHandler):
                 '<p>Drag a rectangle around the spot on the picture, then write its note in the card below -- tap the Marks bar to slide the list up; notes save as you type. '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
                 'changes save on release, instantly, with no page reload. '
-                 'On touch screens the picture is locked -- tap Lock above the picture to unlock and annotate, tap it again to lock. '
+                 'On touch screens the picture is locked -- tap Lock in the Marks bar below the picture to unlock and annotate, tap it again to lock. '
                 'Tap Delete twice on its card to delete it. Tapping a rectangle selects it and opens its note for editing. '
-                'The frame id is the image filename shown beside Copy id — use it in ?img= links.</p>'
+                'The frame id is the image filename shown in the Marks bar — use it in ?img= links.</p>'
                 '<button type=button id=shots-help-close>Close</button></dialog>'
                 '<div class=review-grid><section class=review-frame>'
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '</section><section class=review-side>'
-                '<div class=side-actions><span class=frame-name>%s</span> '
-                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> ' '<button type=button id=lock-toggle aria-pressed="false">Lock: off</button> ' '<form class=frame-del action="/shots/delete" method="post">' '<input type=hidden name=img value="%s">' '<button type=button data-del>Delete this frame</button></form></div>'
-                '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
-                '<span class=shot-date>%s</span>' + upd_span + '</summary>'
+                '<details class=frame-meta><summary>' + upd_span + '</summary>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
-                '<p class=shots-hint>Tap the Marks bar below to slide up the notes. Drag a rectangle on the picture (tap Lock first to unlock on touch screens); tap ? for help.</p>'
+                '<p class=shots-hint>Tap the Marks bar below to slide up the notes. Drag a rectangle on the picture (tap Lock in the Marks bar first to unlock on touch screens); tap ? for help.</p>'
                 '<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p></details>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
@@ -3058,6 +3091,8 @@ class Handler(SimpleHTTPRequestHandler):
                 '<span class=sheet-grip aria-hidden=true></span>'
                 '<span id=marks-sheet-label>Marks (%d)</span>'
                 '<span class=sheet-chev aria-hidden=true>\u25b2</span></button>'
+                '<div id=marks-sheet-head><span class=shot-date>%s</span> <span class=frame-name>%s</span> '
+                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> ' '<button type=button id=lock-toggle aria-pressed="false">Lock: off</button> ' '<form class=frame-del action="/shots/delete" method="post">' '<input type=hidden name=img value="%s">' '<button type=button data-del>Delete this frame</button></form></div>'
                 '<div id=marks-sheet-panel><h2 id=marks-list>Marks (%d)</h2>'
                 '<div class=mark-cards>%s</div></div></footer>') % (
                     w, h, dw, s,
@@ -3068,11 +3103,10 @@ class Handler(SimpleHTTPRequestHandler):
                     html.escape(img),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),
-                    html.escape(img),
-                    html.escape(stamp), html.escape(img),
+                    sheet_open, sheet_aria, len(notes),
+                    html.escape(stamp), html.escape(img), html.escape(img, quote=True),
                     html.escape(img, quote=True),
-                    html.escape(img, quote=True),
-                    sheet_open, sheet_aria, len(notes), len(notes),
+                    len(notes),
                     "\n".join(cards) if cards else "<p class=shots-empty><i>none yet</i></p>")
         self._shots_page(img, body, crumb, cls="shots-view")
 

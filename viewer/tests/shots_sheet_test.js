@@ -1,7 +1,8 @@
 'use strict';
 // CLAIM-1120: bottom-sheet marks footer with one card per mark.
 // The Marks table/rows, pencil buttons and bottom #mark-editor are gone:
-// the view page serves a fixed footer#marks-sheet (collapsed to a 47px bar,
+// the view page serves a fixed footer#marks-sheet (collapsed to an 82px
+// peek: 47px toggle + 35px identity head, slides up OVER the image)
 // slides up OVER the image) whose .mark-cards list holds one article per
 // mark -- id + cropped range preview on the left, Delete + inline textarea
 // on the right. The image fits the page under the header toolbar and never
@@ -165,13 +166,18 @@ async function main() {
     check('footer sheet shell served',
       view.text.indexOf('<footer id=marks-sheet') >= 0 &&
       view.text.indexOf('id=marks-sheet-toggle') >= 0 &&
+      view.text.indexOf('<div id=marks-sheet-head>') >= 0 &&
+      view.text.indexOf('<div id=marks-sheet-head><span class=shot-date>') >= 0 &&
+      view.text.indexOf('<span class=frame-name>') >= 0 &&
+      view.text.indexOf('<span class=shot-date>') <
+        view.text.indexOf('<span class=frame-name>') &&
       view.text.indexOf('id=marks-sheet-label') >= 0 &&
       view.text.indexOf('id=marks-sheet-panel') >= 0 &&
       view.text.indexOf('id=marks-list') >= 0 &&
       view.text.indexOf('class=mark-cards') >= 0);
     check('sheet is a fixed bottom overlay that never takes layout height',
       css.indexOf('#marks-sheet{position:fixed;') >= 0 &&
-      css.indexOf('translateY(calc(100% - 47px))') >= 0);
+      css.indexOf('translateY(calc(100% - 82px))') >= 0);
     check('sheet panel is its own bounded scroller',
       css.indexOf('#marks-sheet-panel{max-height:68dvh;overflow-y:auto;') >= 0);
     check('image grid is a flex column with the toolbar ordered above the frame',

@@ -171,6 +171,13 @@ async function main() {
       css.indexOf('.g-rect{position:absolute;border:2px solid #e33;') >= 0 &&
       css.indexOf('pointer-events:none') >= 0);
 
+    // CLAIM-1127: the N-notes affordance is a native <details> disclosure
+    // (zero JS) listing every note text under the frame summary.
+    check('N-notes expands note texts via details disclosure',
+      gal.text.indexOf('<details class=frame-notes>') >= 0 &&
+      gal.text.indexOf('<summary class=shot-dims>200x100 px, 1 notes</summary>') >= 0 &&
+      gal.text.indexOf('<li>#1 \u2014 gallery box</li>') >= 0 &&
+      gal.text.indexOf('.frame-notes>summary{cursor:pointer}') >= 0);
     // Copy-id text is one line: execute the served builder, no newline out.
     var fn = /window\.__shotsCopyText=function\(id\)\{[\s\S]*?\};/.exec(gal.text);
     check('copy builder served', !!fn);
