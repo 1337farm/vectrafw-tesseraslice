@@ -65,6 +65,12 @@ check('chunked parse uses begin/poll/abort with yields between chunks',
   native.indexOf('setTimeout(poll, 0)') !== -1);
 check('chunked badge shows layer progress (Loading layers x/y)',
   /Loading layers ' \+/.test(native));
+check('chunked polls carry the begin load id and stale loops stop silently',
+  /viz_load_slot_poll\(0, 16, lid\)/.test(native) &&
+  native.indexOf('r.stale') !== -1 &&
+  native.indexOf('beginRes).lid') !== -1);
+check('intermediate polls only repaint (no per-chunk HUD/camera/telemetry reset)',
+  (native.match(/syncHudFromLoad\(r\.hud\)/g) || []).length === 1);
 check('atomic gcode path preserved when begin/poll absent',
   native.indexOf('viz_load_slot(0,') !== -1);
 

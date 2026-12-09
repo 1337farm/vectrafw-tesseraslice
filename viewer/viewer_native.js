@@ -466,12 +466,16 @@
     if (pill) pill.textContent = lastFileName;
     var tP0 = 0;
     try { tP0 = performance.now(); } catch (_) {}
+    var lid = 0;
+    try { lid = (JSON.parse(beginRes).lid || 0); } catch (_) {}
     (function poll() {
       var r;
       try {
-        r = JSON.parse(W.viz_load_slot_poll(0, 16));
+        r = JSON.parse(W.viz_load_slot_poll(0, 16, lid));
       } catch (e) { return done(e); }
-      syncHudFromLoad(r.hud);
+      // A newer load superseded this loop (stale id): stop silently — the
+      // winning loop owns the badge and the completion ping from here on.
+      if (r && r.stale) return;
       if (!r.done) {
         try { showLoading('Loading layers ' + (r.loaded || 0) + '/' + (r.total || total)); } catch (_) {}
         setTimeout(poll, 0);

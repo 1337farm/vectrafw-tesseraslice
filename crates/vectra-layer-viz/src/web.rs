@@ -56,9 +56,16 @@ thread_local! {
     /// wasm_bindgen call); `recs` accumulates per-range [`Layer`] records
     /// in file order. `slot` pins which panel the chunks belong to.
     static PENDING_VIR: RefCell<Option<PendingVir>> = RefCell::new(None);
+    /// CLAIM-1128 audit: monotonic load id. Each `begin` bumps it; `poll`
+    /// carries the id it was given and gets `stale:1` back when a newer
+    /// load superseded it, so an older JS poll loop stops silently instead
+    /// of stealing the new load's chunks (which used to surface as a bogus
+    /// "Load failed: no pending load" on the file that actually won).
+    static NEXT_GEN: std::cell::Cell<u32> = std::cell::Cell::new(1);
 }
 
 struct PendingVir {
+    gen: u32,
     slot: usize,
     name: String,
     bytes: Vec<u8>,
@@ -514,8 +521,14 @@ pub fn viz_load_slot_begin(slot: u32, name: String, bytes: &[u8]) -> Result<Stri
         app.layer_idx = 0;
         app.t_frac = 0.0;
         render(app)?;
+        let gen = NEXT_GEN.with(|g| {
+            let gen = g.get();
+            g.set(gen.wrapping_add(1));
+            gen
+        });
         PENDING_VIR.with(|p| {
             *p.borrow_mut() = Some(PendingVir {
+                gen,
                 slot,
                 name: name.clone(),
                 bytes: bytes.to_vec(),
@@ -524,26 +537,35 @@ pub fn viz_load_slot_begin(slot: u32, name: String, bytes: &[u8]) -> Result<Stri
                 recs: Vec::with_capacity(total as usize),
             })
         });
-        Ok(format!("{{\"layers\":0,\"total\":{total},\"done\":0,\"hud\":\"{}\"}}", hud(app)))
+        Ok(format!("{{\"layers\":0,\"total\":{total},\"done\":0,\"lid\":{gen},\"hud\":\"{}\"}}", hud(app)))
     })
 }
 
 #[wasm_bindgen]
-pub fn viz_load_slot_poll(slot: u32, chunk: u32) -> Result<String, JsValue> {
+pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, JsValue> {
     // Parse one layer range, repaint the partial plate, yield back to JS.
-    // Returns {done, loaded, total, layers, hud}. Each poll parses at most
-    // `chunk` layers (clamped 1..64) so no single call blocks the main
-    // thread for more than a few ms; JS schedules the next poll with
-    // setTimeout(0) so DOM/3D stay alive between chunks.
+    // Returns {done, loaded, total, layers, lid, hud} — or {stale:1} when a
+    // newer `begin` superseded this loop (the old loop must stop silently).
+    // Each poll parses at most `chunk` layers (clamped 1..64) so no single
+    // call blocks the main thread for more than a few ms; JS schedules the
+    // next poll with setTimeout(0) so DOM/3D stay alive between chunks.
+    // Audit note: bytes are borrowed in a short scope and parsed AFTER the
+    // borrow drops — the old code cloned the whole 8 MB container per poll.
     let chunk = chunk.clamp(1, 64);
-    let (name, bytes, next, total) = PENDING_VIR.with(|p| {
+    let (gen_ok, next, total) = PENDING_VIR.with(|p| {
         p.borrow()
             .as_ref()
-            .map(|pend| (pend.name.clone(), pend.bytes.clone(), pend.next, pend.total))
+            .map(|pend| (gen == 0 || pend.gen == gen, pend.next, pend.total))
             .ok_or_else(|| err("no pending load"))
     })?;
-    let _js_slot = (slot as usize).min(1);
-    let recs = vir_layer_records(&bytes, next, chunk).map_err(err)?;
+    if !gen_ok {
+        return Ok("{\"stale\":1}".to_string());
+    }
+    let recs = PENDING_VIR.with(|p| {
+        let borrowed = p.borrow();
+        let pend = borrowed.as_ref().ok_or_else(|| err("no pending load"))?;
+        vir_layer_records(&pend.bytes, next, chunk).map_err(err)
+    })?;
     let loaded = (next + recs.len() as u32).min(total);
     let done = loaded >= total;
     APP.with(|c| {
@@ -552,9 +574,13 @@ pub fn viz_load_slot_poll(slot: u32, chunk: u32) -> Result<String, JsValue> {
         PENDING_VIR.with(|p| {
             let mut p = p.borrow_mut();
             if let Some(pend) = p.as_mut() {
+                if gen != 0 && pend.gen != gen {
+                    return Ok("{\"stale\":1}".to_string());
+                }
+                let name = pend.name.clone();
                 pend.recs.extend(recs);
                 pend.next = loaded;
-                let slot = pend.slot.min(_js_slot);
+                let slot = pend.slot;
                 let model = assemble_vir_model(&name, pend.recs.clone());
                 let n = model.layers.len();
                 let dur = model.total_dur;
