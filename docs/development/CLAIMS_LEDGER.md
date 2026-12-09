@@ -4332,4 +4332,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (c166f49)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1127 on 2026-12-09
+**Note**: Gallery N-notes becomes a native details disclosure listing every note text (SHOTS_CSS41, frame-notes, VER 42); zero JS. Commit c166f49 batched with 1126/1129 (same lines). gallery_boxes 10/10 green; live VER 43 serves frame-notes disclosure. | Gate: [node viewer/tests/shots_gallery_boxes_test.js] -> exit 0 (PASS: gallery red boxes only + single-line copy) | Gate: [node viewer/tests/shots_gallery_boxes_test.js] -> exit 0 (PASS: gallery red boxes only + single-line copy (CLAIM-1121))
+**Verified-against**: origin/main (71a59a3)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
