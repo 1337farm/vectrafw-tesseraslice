@@ -4364,4 +4364,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py
 
+### CLAIM-1131: Chunked-load audit fixes: load-generation guard, no per-poll HUD reset, no per-poll container clone
+**Status**: CLAIMED
+**Date**: 2026-12-09
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/web.rs,viewer/viewer_native.js,viewer/tests/boot_veil_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
