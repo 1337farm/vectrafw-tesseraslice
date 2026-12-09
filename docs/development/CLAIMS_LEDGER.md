@@ -4375,4 +4375,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (e3f544c)
 **Verified**: true
 
+### CLAIM-1132: Plate-first paint: centered bed at boot, progressive chunked boat, no camera jump
+**Status**: CLAIMED
+**Date**: 2026-12-09
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/viz.rs,viewer/viewer_native.js,viewer/tests/boot_veil_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
