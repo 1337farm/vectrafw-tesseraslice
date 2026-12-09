@@ -237,6 +237,24 @@
     return { w: w, h: h };
   }
 
+  // TEMP CLAIM-1113 diag (revert before close): one-shot error-level pings
+  // so phone render state lands in target/logs/client.log (only
+  // console.error/warn + Telemetry error-level POST to /api/log).
+  // Reports backing store vs CSS box, computed style, what covers the
+  // canvas center, gpu presence, and the Rust HUD text.
+  var dbg3dSent = {};
+  function dbg3dPing(tag) {
+    try {
+      if (dbg3dSent[tag]) return; dbg3dSent[tag] = 1;
+      var cw = (canvas && canvas.width) || -1, ch = (canvas && canvas.height) || -1;
+      var bw = (container && container.clientWidth) || -1, bh = (container && container.clientHeight) || -1;
+      var cs = ''; try { var c = window.getComputedStyle(canvas); cs = c.display + '/' + c.position + '/' + c.width + 'x' + c.height; } catch (_) {}
+      var hit = ''; try { var r = canvas.getBoundingClientRect(); var el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); hit = el ? ((el.id || el.tagName) + '.' + String(el.className || '')) : 'none'; } catch (e) { hit = 'efp-err'; }
+      var hud = '?'; try { hud = (W && W.viz_hud_text) ? String(W.viz_hud_text()).slice(0, 120) : '?'; } catch (e) { hud = 'hud-err'; }
+      console.error('native: dbg3d-1113 ' + tag + ' canvas=' + cw + 'x' + ch + ' box=' + bw + 'x' + bh + ' css=' + cs + ' hit=' + hit + ' gpu=' + ((navigator && navigator.gpu) ? 1 : 0) + ' dpr=' + (window.devicePixelRatio || 1) + ' maxLayer=' + maxLayer + ' hud=' + hud);
+    } catch (_) {}
+  }
+
   function setText(id, v) { var el = $(id); if (el) el.textContent = v; }
   function setSliderMax(v) {
     var s = $('layer-slider'), vs = $('v-layer-slider');
@@ -402,6 +420,7 @@
     try { if (W.viz_camera_fit) { W.viz_camera_fit(); renderNow(); } } catch (e) {}
     window.__viewerReady = { file: lastFileName, layers: n, native: NATIVE_BUILD };
     showLoading('Native ready \u2014 ' + (fileName || lastFileName) + ' (' + n + ' layers)');
+    dbg3dPing('model:' + (fileName || lastFileName) + ':' + n);
     return res;
   }
   window.loadAndDisplayFile = loadBytesAsModel;
@@ -530,6 +549,7 @@
       ready = true;
       TelemetryLog('info', 'native wgpu backend ready: ' + info);
       window.__nativeWasm = W;
+      dbg3dPing('boot:' + info);
       fitAndPresent();
       autoload();
     }).catch(bootFailed);
