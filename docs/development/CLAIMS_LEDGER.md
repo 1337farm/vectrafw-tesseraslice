@@ -4221,4 +4221,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (72dd8fe)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1116 on 2026-12-08
+**Note**: ellipsis addendum: stale :8081 serve.py 404ing /api/version killed and restarted; wireBuildVersion stampFallback uses local file timestamp so build line never stands at ellipsis; pushed 72dd8fe | Gate: [node viewer/tests/dom_refs_test.js] -> exit 0 (PASS: no dangling DOM references (null-element error class blocked))
+**Verified-against**: origin/main (b7761a3)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
