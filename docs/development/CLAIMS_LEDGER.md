@@ -4277,4 +4277,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_focus_lock_test.js
 
+### VERIFICATION: CLAIM-1123 on 2026-12-08
+**Note**: VERIFIED: pushed origin/main (904bfb5). 9/9 shots suites green; validate.sh ALL GREEN (smoke host-blocked, env-only). Sheet stays open on delete (live + no-JS &edit), tap-card focuses note, lock toggle replaces draw. | Gate: [node viewer/tests/shots_focus_lock_test.js] -> exit 0 (PASS: sheet stays open, tap-card focuses, lock replaces draw (CLAIM-1123); double-tap refocuses (CLAIM-1125))
+**Verified-against**: origin/main (904bfb5)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
