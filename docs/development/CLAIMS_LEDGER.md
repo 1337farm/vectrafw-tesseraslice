@@ -4254,4 +4254,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (781bac4)
 **Verified**: true
 
+### CLAIM-1123: Sheet stays open on delete, tap-card focuses note, lock replaces draw toggle
+**Status**: CLAIMED
+**Date**: 2026-12-08
+**Author**: AUTO
+**Files**: tools/serve.py
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
