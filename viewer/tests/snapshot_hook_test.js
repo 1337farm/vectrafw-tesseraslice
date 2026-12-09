@@ -143,5 +143,19 @@ check('composite paints the canvas bitmap before the DOM raster (overlays on top
 check('composite clears the viewport-container background in the clone (transparent hole)',
   /clone\.querySelector\('#viewport-container'\)[\s\S]{0,200}transparent/.test(native));
 
+// 12. CLAIM-1117: CLAIM-1030 was not enough — the DOM raster still paints
+// the BODY background (#0c0e14) across the whole page, including over the
+// 3D rect, reburying the bitmap. Every painting ancestor (html/body/app
+// shell) must go transparent, and the 2D canvas pre-fills the live page
+// color so margins match while the 3D rect stays a true hole.
+check('composite clears html/body/app-container backgrounds in the clone (true hole)',
+  /clone\.style\.setProperty\('background', 'transparent'/.test(native) &&
+  /clone\.querySelector\('body'\)[\s\S]{0,200}transparent/.test(native) &&
+  /clone\.querySelector\('#app-container'\)[\s\S]{0,200}transparent/.test(native));
+check('composite pre-fills the live page color before the bitmap (margins match)',
+  /getComputedStyle\(document\.body\)\.backgroundColor[\s\S]{0,200}fillRect/.test(native));
+check('bitmap still paints before the DOM raster (overlays stay on top)',
+  /fillRect[\s\S]{0,2000}drawImage\(canvas[\s\S]{0,200}g\.drawImage\(img/.test(native));
+
 if (failures) process.exit(1);
 console.log('PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017)');

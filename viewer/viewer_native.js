@@ -1452,6 +1452,15 @@
       // and affects only the canvas-covered rect, so overlays still draw.
       try { var cc = clone.querySelector('#webgl-canvas'); if (cc) cc.style.visibility = 'hidden'; } catch (_) {}
       try { var vc = clone.querySelector('#viewport-container'); if (vc) vc.style.setProperty('background', 'transparent', 'important'); } catch (_) {}
+      // CLAIM-1117: CLAIM-1030 cleared #viewport-container but the DOM
+      // raster still paints the BODY background (#0c0e14) across the whole
+      // page — including over the 3D rect, reburying the bitmap the
+      // transparent container exposed. Clear every ancestor that paints
+      // behind the canvas (html/body/app shell); the sidebar keeps its own
+      // opaque card background so UI chrome still rasterizes.
+      try { clone.style.setProperty('background', 'transparent', 'important'); } catch (_) {}
+      try { var cbody = clone.querySelector('body'); if (cbody) cbody.style.setProperty('background', 'transparent', 'important'); } catch (_) {}
+      try { var capc = clone.querySelector('#app-container'); if (capc) capc.style.setProperty('background', 'transparent', 'important'); } catch (_) {}
       var cfields = clone.querySelectorAll('input[type=text], textarea');
       for (var k = 0; k < live.length && k < cfields.length; k++) {
         cfields[k].setAttribute('value', live[k].value);
@@ -1470,6 +1479,12 @@
           c.height = Math.round(H * dpr);
           var g = c.getContext('2d');
           if (!g) { restore(); cb(null); return; }
+          // CLAIM-1117: the clone is transparent wherever the page
+          // background showed, so pre-fill the live page color first —
+          // margins match and only the 3D rect stays a true hole.
+          var pageBgFill = '#0c0e14';
+          try { pageBgFill = window.getComputedStyle(document.body).backgroundColor || pageBgFill; } catch (_) {}
+          try { g.fillStyle = pageBgFill; g.fillRect(0, 0, c.width, c.height); } catch (_) {}
           g.scale(dpr, dpr);
           // CLAIM-1028: paint the 3D bitmap FIRST, then the DOM raster (which
           // carries the HUD/topbar overlays) over it. Previous order buried
