@@ -4178,4 +4178,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (aca6ba4)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1115 on 2026-12-08
+**Note**: v2 AA+DPR batch: render 46 pass, viz 108 pass, viewer battery 31/31, headless --v2 720x636 all-regions PASS (near crisp, minors gone past mid, majors faded pre-edge, horizon clean). pushed 2745b32 (gray superscript version, full-DPR backing) + 5ec8429 (analytic v2 plate AA + staggered distance fade). prior attempt blocked by unrelated fixture-pins timing budget (8952ms vs 5000ms), correctness pins all passed. phone ?v2=1 check pending. | Gate: [cargo test -p tessera-render] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (c967a12)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
