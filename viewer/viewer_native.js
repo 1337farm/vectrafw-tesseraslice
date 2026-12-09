@@ -226,6 +226,13 @@
     var w = (container && container.clientWidth) || window.innerWidth || 800;
     var h = (container && container.clientHeight) || 400;
     w = Math.max(1, w); h = Math.max(1, h);
+    // Full-density backing store: CSS pixels * DPR (capped at 2 — phones
+    // report 3x but the extra MSAA-resolve cost buys nothing visible on a
+    // 360px-wide canvas). The canvas is out-of-flow with width/height 100%,
+    // so the backing store never feeds layout; viz_resize gets physical
+    // pixels and the browser stops upscaling a 1x buffer (the old softness).
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var pw = Math.max(1, Math.round(w * dpr)), ph = Math.max(1, Math.round(h * dpr));
     // CLAIM-1013: writing canvas.width/height resets the GL drawing buffer,
     // so only write when the box actually changed. The old unconditional
     // write cleared the buffer on every RO fire and every converge poll step,
@@ -233,8 +240,8 @@
     // viz_resize surface reconfigure restressed the mobile GPU mid-transition
     // (RO-loop error bursts in client.log) and wedged full->split at a stale
     // size. Unchanged box => untouched buffer => no repaint owed.
-    if (canvas && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
-    return { w: w, h: h };
+    if (canvas && (canvas.width !== pw || canvas.height !== ph)) { canvas.width = pw; canvas.height = ph; }
+    return { w: pw, h: ph, cssW: w, cssH: h };
   }
 
   // TEMP CLAIM-1113 diag (revert before close): one-shot error-level pings

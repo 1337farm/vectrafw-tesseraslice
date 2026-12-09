@@ -62,7 +62,7 @@ check('no lone 60ms mid-transition sync remains', !/},\s*60\)/.test(native));
 // the wgpu surface up to 15x per transition; the mobile GPU never settled.
 // Fix = write/send only on change + cover URL-bar dvh drift afterwards.
 check('sizeCanvas only rewrites the backing store when the box changed',
-  /canvas\.width !== w \|\| canvas\.height !== h/.test(native));
+  /canvas\.width !== pw \|\| canvas\.height !== ph/.test(native));
 check('converge routes every step through the deduped send (no repaint storm)',
   /sendViewportSize\(s\);/.test(native)
   && /s\.w === lastSentW && s\.h === lastSentH\) return/.test(native));
