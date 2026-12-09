@@ -4337,4 +4337,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (71a59a3)
 **Verified**: true
 
+### VERIFICATION: BROKEN-1125 on 2026-12-09
+**Note**: VERIFIED 7095e25: boot veil + cached fixture + streaming %; veil 19/19 incl 3 CLAIM-1128 chunked-parse assertions; phone cold-start first-frame 292-419ms, model-ready 2019-2305ms, msaa 4x | Gate: [node viewer/tests/boot_veil_test.js] -> exit 0 (ok   - atomic gcode path preserved when begin/poll absent)
+**Verified-against**: origin/main (71a59a3)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
