@@ -4387,4 +4387,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_sheet_test.js,viewer/tests/shots_review_test.js
 
+### VERIFICATION: BROKEN-1132 on 2026-12-09
+**Note**: Footer mark-card Delete pill moves off the top of the note box to the card bottom-right corner via CSS order (mark-edit order 1, mark-del order 2 + align-self flex-end); DOM order unchanged so server markup and live __shotsAddRow agree. VER 46, live :8081 verified serving shots-css:46 + CSS45 rule. | Gate: [node viewer/tests/shots_focus_lock_test.js] -> exit 0 | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 | Gate: [node viewer/tests/shots_focus_lock_test.js] -> exit 0 (PASS: sheet stays open, tap-card focuses, lock replaces draw (CLAIM-1123); double-tap refocuses (CLAIM-1125)) | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 (PASS: bottom-sheet marks footer + cards (CLAIM-1120))
+**Verified-against**: origin/main (e7fd629)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
