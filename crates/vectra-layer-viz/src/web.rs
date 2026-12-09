@@ -332,11 +332,14 @@ fn hud(app: &App) -> String {
             let li = app.layer_idx.min(m.layers.len() - 1);
             let line = viz::current_line(m, li, app.t_frac);
             format!(
-                "layer {}/{} · t={:.0}% · {}",
+                "layer {}/{} · t={:.0}% · {} · {}",
                 li + 1,
                 m.layers.len(),
                 app.t_frac * 100.0,
-                line.chars().take(120).collect::<String>()
+                line.chars().take(120).collect::<String>(),
+                // CLAIM-1124: negotiated MSAA level rides the HUD into
+                // telemetry, so every frame states its own density.
+                viz::msaa_tag(app.gpu.samples)
             )
         }
         _ => "no model loaded".to_string(),

@@ -246,15 +246,42 @@ pub fn pick_samples(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> u32
     let flags = feats.flags;
     let ok4 = flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4)
         && flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
+    let ok2 = flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X2)
+        && flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
+    resolve_samples(ok4, ok2, force_single_sample())
+}
+
+/// Pure sample-count policy (CLAIM-1124): 4x when the adapter offers
+/// multisample render + resolve for the surface format, else 2x, else 1x.
+/// `force1` is the LVH_FORCE_SAMPLES=1 diagnostic override, so a desktop
+/// headless run can reproduce a phone-class 1x adapter for proof frames.
+/// Derivation: prefer the widest supported MSAA level; resolve support is
+/// mandatory (no resolve target exists otherwise). Truth table pinned below.
+pub fn resolve_samples(ok4: bool, ok2: bool, force1: bool) -> u32 {
+    if force1 {
+        return 1;
+    }
     if ok4 {
         return 4;
     }
-    let ok2 = flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X2)
-        && flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
     if ok2 {
         return 2;
     }
     1
+}
+
+/// Diagnostic override: LVH_FORCE_SAMPLES=1 pins single-sample rendering.
+/// Headless-only proof aid (mirrors a phone-class adapter); the served
+/// viewer never sets it.
+pub fn force_single_sample() -> bool {
+    std::env::var("LVH_FORCE_SAMPLES").ok().as_deref() == Some("1")
+}
+
+/// HUD density tag (CLAIM-1124): the negotiated MSAA level, so telemetry
+/// states each frame's own density (devicePixelRatio rides in the JS dbg
+/// line; the sample count lives here in Rust).
+pub fn msaa_tag(samples: u32) -> String {
+    format!("msaa={samples}x")
 }
 
 /// Multisampled color + depth views for one frame when `samples > 1`.
@@ -940,6 +967,25 @@ mod tests {
 
     fn def_cam() -> crate::camera::OrbitCamera {
         crate::camera::OrbitCamera::default()
+    }
+
+    #[test]
+    fn hud_density_tag_names_msaa_level() {
+        assert_eq!(msaa_tag(4), "msaa=4x");
+        assert_eq!(msaa_tag(2), "msaa=2x");
+        assert_eq!(msaa_tag(1), "msaa=1x");
+    }
+
+    #[test]
+    fn sample_policy_prefers_widest_supported_msaa() {
+        // CLAIM-1124 truth table: resolve support mandatory, widest wins,
+        // diagnostic override pins 1x (phone-class proof frames).
+        assert_eq!(resolve_samples(true, true, false), 4);
+        assert_eq!(resolve_samples(true, false, false), 4);
+        assert_eq!(resolve_samples(false, true, false), 2);
+        assert_eq!(resolve_samples(false, false, false), 1);
+        assert_eq!(resolve_samples(true, true, true), 1);
+        assert_eq!(resolve_samples(false, false, true), 1);
     }
 
     fn make_model() -> Model {
