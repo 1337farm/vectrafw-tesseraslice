@@ -4287,4 +4287,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (7095e25)
 **Verified**: true
 
+### CLAIM-1126: Sheet header owns frame identity: name+Copy+Lock+Delete move into slide-up head
+**Status**: CLAIMED
+**Date**: 2026-12-08
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_focus_lock_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
