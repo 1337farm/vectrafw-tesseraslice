@@ -4342,4 +4342,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (71a59a3)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1129 on 2026-12-09
+**Note**: Sheet head single row: capture-date stamp moves from details summary into the slide-up head row (date + name + Copy + Lock + Delete, compact 11px, nowrap + ellipsis; summary keeps updated stamp). SHOTS_CSS42, VER 43. Commit c166f49 batched with 1126/1127 (same lines). review 222 + sheet 18 green; live VER 43 one-row head. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS) | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 (PASS) | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 (PASS: bottom-sheet marks footer + cards (CLAIM-1120))
+**Verified-against**: origin/main (ca1cf49)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
