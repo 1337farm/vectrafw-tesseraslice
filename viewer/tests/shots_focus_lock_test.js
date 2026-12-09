@@ -135,9 +135,9 @@ async function main() {
   var serve = fs.readFileSync(SERVE, 'utf8');
 
   // ---- static pins (no server needed) ----
-  check('SHOTS_CSS42 ships in the view bundle (1129 one-row head)',
-    serve.indexOf('SHOTS_CSS42') >= 0 &&
-    serve.indexOf('+ self.SHOTS_CSS41 + self.SHOTS_CSS42, cls, shell') >= 0);
+  check('SHOTS_CSS43 ships in the view bundle (1130 stamp in panel)',
+    serve.indexOf('SHOTS_CSS43') >= 0 &&
+    serve.indexOf('+ self.SHOTS_CSS42 + self.SHOTS_CSS43, cls, shell') >= 0);
   check('lock CSS: unlocked annotates, locked scrolls, lock toggle red',
     serve.indexOf('#shot-frame:not(.locked){touch-action:none}') >= 0 &&
     serve.indexOf('#shot-frame.locked{touch-action:pan-y}') >= 0 &&

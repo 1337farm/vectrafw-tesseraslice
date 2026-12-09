@@ -1593,9 +1593,10 @@ class Handler(SimpleHTTPRequestHandler):
                    " .card-actions button{min-height:38px;padding:.3em .8em;font-size:14px;"
                    "white-space:nowrap}")
 
-    # CLAIM-1052 preview condense: the frame id + date collapse into a
-    # <details class=frame-meta> (closed by default) and the nav/delete
-    # actions sit in one flex row. Appended after SHOTS_CSS11 so every
+    # CLAIM-1052 preview condense: the frame id + date collapsed into a
+    # frame-meta collapsible block (closed by default); CLAIM-1130 removed
+    # the block (the stamp moved into the sheet panel) and the nav/delete
+    # actions sit in the sheet head. Appended after SHOTS_CSS11 so every
     # earlier fence matches verbatim.
     SHOTS_CSS12 = (" .frame-bar{display:flex;flex-wrap:nowrap;align-items:center;gap:.6em}"
                    " .frame-bar form{flex:0 0 auto;margin:0}"
@@ -1612,7 +1613,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 43
+    SHOTS_CSS_VER = 44
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -2173,6 +2174,12 @@ class Handler(SimpleHTTPRequestHandler):
                    " #marks-sheet-head .shot-date{flex:0 0 auto;font-size:10px;color:#9aa7b4;white-space:nowrap}"
                    " #marks-sheet-head button{font-size:11px;white-space:nowrap;padding:.15em .45em}")
 
+    # CLAIM-1130: the updated stamp moves into the slide-up sheet panel
+    # as its first line (10px muted, nowrap) -- the review top keeps
+    # only the sr-only h1, no collapsible block. Appended after
+    # SHOTS_CSS42 so every earlier fence matches verbatim.
+    SHOTS_CSS43 = (" .sheet-updated{font-size:10px;color:#9aa7b4;white-space:nowrap;margin:.2em 0}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -2268,7 +2275,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36 + self.SHOTS_CSS37 + self.SHOTS_CSS38 + self.SHOTS_CSS39 + self.SHOTS_CSS40 + self.SHOTS_CSS41 + self.SHOTS_CSS42, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36 + self.SHOTS_CSS37 + self.SHOTS_CSS38 + self.SHOTS_CSS39 + self.SHOTS_CSS40 + self.SHOTS_CSS41 + self.SHOTS_CSS42 + self.SHOTS_CSS43, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2489,17 +2496,21 @@ class Handler(SimpleHTTPRequestHandler):
                 cards.append(self._shots_card(img, n, w, h))
         # CLAIM-1023: server-rendered capture date (works with JS disabled).
         stamp = shot_stamp_label(img, os.path.getmtime(p))
-        # CLAIM-1087: the details summary carries the latest update date
-        # (image mtime vs notes sidecar mtime) so a glance proves the deploy
-        # is live. CLAIM-1098: the toolbar crumb is the short shared "review"
-        # title (gallery shows "shots") — one _shots_page shell, same row.
+        # CLAIM-1087: the latest update date (image mtime vs notes sidecar
+        # mtime) renders as the sheet panel first line so a glance proves
+        # the deploy is live. CLAIM-1098: the toolbar crumb is the short
+        # shared "review" title (gallery shows "shots") — one _shots_page
+        # shell, same row. CLAIM-1130: no top details block; the review
+        # side keeps only the sr-only h1, hint + JSON ride in the panel.
         latest = os.path.getmtime(p)
         try:
             latest = max(latest, os.path.getmtime(os.path.join(SHOTS_NOTES_DIR, img + ".json")))
         except OSError:
             pass
         upd = shot_stamp_label("", latest)
-        upd_span = ' <span class=shot-updated>updated %s</span>' % html.escape(upd) if upd else ''
+        sheet_upd = ('<p class=sheet-updated>updated %s</p>' % html.escape(upd)) if upd else ''
+        hint_html = ('<p class=shots-hint>Tap the Marks bar below to slide up the notes. Drag a rectangle on the picture (tap Lock in the Marks bar first to unlock on touch screens); tap ? for help.</p>')
+        json_html = ('<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>' % html.escape(img, quote=True))
         crumb = "review"
         body = ('<dialog id=shots-help-dlg><h2>Frame help</h2>'
                 '<p>natural %dx%d px, shown up to %d px wide (fits screen; scale %.4f). '
@@ -2516,10 +2527,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<div class=frame id="shot-frame" data-s="%.4f" data-w="%d" data-h="%d" style="width:%dpx">'
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '</section><section class=review-side>'
-                '<details class=frame-meta><summary>' + upd_span + '</summary>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
-                '<p class=shots-hint>Tap the Marks bar below to slide up the notes. Drag a rectangle on the picture (tap Lock in the Marks bar first to unlock on touch screens); tap ? for help.</p>'
-                '<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p></details>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=rectbox>'
@@ -3093,15 +3101,14 @@ class Handler(SimpleHTTPRequestHandler):
                 '<span class=sheet-chev aria-hidden=true>\u25b2</span></button>'
                 '<div id=marks-sheet-head><span class=shot-date>%s</span> <span class=frame-name>%s</span> '
                 '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> ' '<button type=button id=lock-toggle aria-pressed="false">Lock: off</button> ' '<form class=frame-del action="/shots/delete" method="post">' '<input type=hidden name=img value="%s">' '<button type=button data-del>Delete this frame</button></form></div>'
-                '<div id=marks-sheet-panel><h2 id=marks-list>Marks (%d)</h2>'
-                '<div class=mark-cards>%s</div></div></footer>') % (
+                '<div id=marks-sheet-panel>' + sheet_upd + '<h2 id=marks-list>Marks (%d)</h2>'
+                '<div class=mark-cards>%s</div>' + hint_html + json_html + '</div></footer>') % (
                     w, h, dw, s,
                     html.escape(img, quote=True),
                     s, w, h, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
                     html.escape(img),
-                    html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     sheet_open, sheet_aria, len(notes),
                     html.escape(stamp), html.escape(img), html.escape(img, quote=True),

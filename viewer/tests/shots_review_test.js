@@ -412,10 +412,10 @@ check('filter input offers native autocomplete (datalist of frame ids)',
   serve.includes('list=shots-frames') &&
   gallerySlice.includes('<datalist id=shots-frames>') &&
   gallerySlice.includes('<option value='));
-check('review toolbar crumb is the short shared title, update date lives in details (CLAIM-1087/1098)',
+check('review updated stamp lives in the sheet panel, no top details (CLAIM-1087/1098/1130)',
   serve.includes('_shots_page(img, body, crumb, cls="shots-view")') &&
-  serve.includes('crumb = "review"') && serve.includes('shot-updated') &&
-  viewSlice.includes('shot-updated'));
+  serve.includes('crumb = "review"') && serve.includes('sheet-updated') &&
+  viewSlice.includes('sheet-updated') && !serve.includes('<details class=frame-meta>'));
 check('mark rows carry no separate display-text cell (editor input is the host)',
   !serve.includes('px</td><td>%s</td>') && !serve.includes('<td>—</td><td>%s</td>'));
 check('no raw JSON dumps inside the shots pages (link out instead)',
@@ -724,6 +724,9 @@ check('CSS9 ships dialog plus backdrop plus phone tightening and joins the conca
 // CLAIM-1129: the head is one row -- date + name + Copy + Lock +
 // Delete; the date moved down from the details summary (which keeps
 // only the updated stamp as its label).
+// CLAIM-1130: the updated stamp leaves the top entirely -- no details
+// block; the stamp renders as the sheet panel first line above Marks,
+// with hint + JSON tucked at the panel bottom.
 check('sheet head owns the frame identity, no shot-id repeat',
   viewSlice.includes('<div id=marks-sheet-head>') &&
   viewSlice.includes('<div id=marks-sheet-head><span class=shot-date>') &&
@@ -797,7 +800,7 @@ check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('body.shots-view .mark-edit-open{width:12px') &&
   serve.includes('.mark-edit-open{width:18px'));
 check('review still serves the current style token (bottom-sheet CLAIM-1120)',
-  serve.includes('SHOTS_CSS_VER = 43'));
+  serve.includes('SHOTS_CSS_VER = 44'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -848,7 +851,7 @@ check('mark-row Edit/Delete render as one matched adjacent pair (CLAIM-1091) (bo
 check('header help button is halved and the title bar is shorter (CLAIM-1091) (bottom-sheet CLAIM-1120)',
   serve.includes('SHOTS_CSS30') &&
   serve.includes('self.SHOTS_CSS29 + self.SHOTS_CSS30') &&
-  serve.includes('SHOTS_CSS_VER = 43') &&
+  serve.includes('SHOTS_CSS_VER = 44') &&
   serve.includes('#shots-help{min-height:0') &&
   serve.includes('width:22px;height:22px') &&
   serve.includes('body.shots-view .shots-toolbar{padding:.15em .4em'));
@@ -902,7 +905,7 @@ check('one-column thumbs fill the pool width (CLAIM-1104) (bottom-sheet CLAIM-11
   serve.includes('self.SHOTS_CSS34 + self.SHOTS_CSS35') &&
   serve.includes('.cards.cols-1 .shot-thumb{max-width:none') &&
   serve.includes('margin-left:0;margin-right:0') &&
-  serve.includes('SHOTS_CSS_VER = 43'));
+  serve.includes('SHOTS_CSS_VER = 44'));
 check('bottom note editor replaces the list while open (CLAIM-1078) (bottom-sheet CLAIM-1120)',
   serve.includes('footer id=marks-sheet') && serve.includes('id=marks-sheet-toggle') &&
   serve.includes('id=marks-sheet-panel') && serve.includes('div class=mark-cards') &&
@@ -1018,13 +1021,16 @@ check('gallery shows full uncropped thumbs with compact one-row buttons',
 // screen-reader-only so skip-link focus, tab title, and SPA title sync keep
 // working; the frame-bottom bar is gone.
 // CLAIM-1126: the identity row (name + Copy id + Lock + Delete) moved
-// into the slide-up sheet head, visible in the 82px peek; the collapsed
-// details keep date + JSON + hint only.
+// into the slide-up sheet head, visible in the 82px peek.
+// CLAIM-1130: the collapsed details block is gone; the updated stamp is
+// the sheet panel first line, hint + JSON ride at the panel bottom.
 check('identity head sits atop the sheet panel, heading hidden',
   serve.includes('SHOTS_CSS12') &&
   serve.includes('self.SHOTS_CSS11 + self.SHOTS_CSS12') &&
   serve.includes('.frame-bar{display:flex;flex-wrap:nowrap') &&
-  serve.includes('<details class=frame-meta>') &&
+  !serve.includes('<details class=frame-meta>') &&
+  serve.includes("'<div id=marks-sheet-panel>' + sheet_upd + '<h2") &&
+  serve.includes("'<div class=mark-cards>%s</div>' + hint_html + json_html") &&
   serve.includes('<div id=marks-sheet-head>') &&
   serve.includes('<span class=frame-name>') &&
   serve.includes('Delete this frame') && !serve.includes('<code class=shot-id') &&
@@ -1057,7 +1063,7 @@ check('sheet head owns identity, heading hidden, controls compact (CLAIM-1126)',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 43') &&
+  serve.includes('SHOTS_CSS_VER = 44') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));
@@ -1109,9 +1115,9 @@ check('loading thumbs reserve skeleton height (no 0-height strips)',
   serve.includes('SHOTS_CSS15') &&
   serve.includes('self.SHOTS_CSS14 + self.SHOTS_CSS15') &&
   serve.includes('.shot-thumb{min-height:70px}'));
-check('view top stack compacts (form/meta/bar margins trimmed)',
+check('view top stack compacts (form/bar margins trimmed, stamp in panel)',
   serve.includes('body.shots-view form{margin:.2em 0}') &&
-  serve.includes('body.shots-view .frame-meta{margin:.2em 0}') &&
+  serve.includes('.sheet-updated{font-size:10px') &&
   serve.includes('body.shots-view .frame-bar{margin:.3em 0;gap:.4em}') &&
   serve.includes('#shot-frame{max-width:100%}'));
 check('shots HTML opts out of the HTTP cache (fresh CSS on phones)',

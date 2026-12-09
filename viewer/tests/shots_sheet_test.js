@@ -175,6 +175,13 @@ async function main() {
       view.text.indexOf('id=marks-sheet-panel') >= 0 &&
       view.text.indexOf('id=marks-list') >= 0 &&
       view.text.indexOf('class=mark-cards') >= 0);
+    check('updated stamp is the panel first line, no top details (1130)',
+      view.text.indexOf('<details class=frame-meta>') < 0 &&
+      view.text.indexOf('class=sheet-updated') >= 0 &&
+      view.text.indexOf('id=marks-sheet-panel') <
+        view.text.indexOf('class=sheet-updated') &&
+      view.text.indexOf('class=sheet-updated') <
+        view.text.indexOf('id=marks-list'));
     check('sheet is a fixed bottom overlay that never takes layout height',
       css.indexOf('#marks-sheet{position:fixed;') >= 0 &&
       css.indexOf('translateY(calc(100% - 82px))') >= 0);
