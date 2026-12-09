@@ -4282,4 +4282,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (904bfb5)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1125 on 2026-12-08
+**Note**: VERIFIED: pushed origin/main (904bfb5). Rapid re-tap re-selects + reopens sheet + refocuses (vm red-proof vs old-toggle mutant); spaced re-tap deselects. 9/9 shots suites green; validate.sh ALL GREEN (smoke host-blocked, env-only). | Gate: [node viewer/tests/shots_drag_ctl_test.js] -> exit 0 (PASS: shots unified drag controller (CLAIM-1041))
+**Verified-against**: origin/main (7095e25)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
