@@ -4150,4 +4150,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/index.html
 
+### CLAIM-1114: fixtures fingerprint covers non-slicer crates; renderer-only change breaks push gate
+**Status**: CLAIMED
+**Date**: 2026-12-08
+**Author**: AUTO
+**Files**: tools/fixtures_lib.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
