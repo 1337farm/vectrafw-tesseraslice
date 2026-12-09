@@ -4293,4 +4293,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_focus_lock_test.js
 
+### VERIFICATION: CLAIM-1124 on 2026-12-08
+**Note**: VERIFIED: pushed origin/main (d43d831). cargo test tessera-render 47/47, layer-viz lib 87/87 at commit time; pre-push validate ALL GREEN 12/12. Phone telemetry hud msaa=4x: adapter negotiated real 4x MSAA; layered composite + minor knockout removes the black fringe at crossings. | Gate: [node viewer/tests/wgpu_viewer_test.js] -> exit 0 (All 19 wgpu viewer bridge checks passed.)
+**Verified-against**: origin/main (7095e25)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
