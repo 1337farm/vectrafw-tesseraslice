@@ -4238,4 +4238,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-render/src/plate_v2.wgsl,crates/tessera-render/src/v2.rs
 
+### CLAIM-1122: Gallery red boxes only + single-line copy id
+**Status**: CLAIMED
+**Date**: 2026-12-08
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_gallery_boxes_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
