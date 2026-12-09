@@ -4189,4 +4189,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/snapshot_hook_test.js
 
+### VERIFICATION: CLAIM-1117 on 2026-12-08
+**Note**: true-hole fix verified: clone clears html/body/app-container/viewport-container backgrounds, 2D canvas pre-fills live page color, bitmap-before-DOM order kept; snapshot_hook_test green incl 3 new pins; pushed 81f7804, push gate ALL GREEN. | Gate: [node viewer/tests/snapshot_hook_test.js] -> exit 0 (PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017))
+**Verified-against**: origin/main (81f7804)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
