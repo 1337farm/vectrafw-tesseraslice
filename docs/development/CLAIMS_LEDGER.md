@@ -4271,4 +4271,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (d43d831)
 **Verified**: true
 
+### CLAIM-1125: Double-tap rect reopens drawer and focuses note
+**Status**: CLAIMED
+**Date**: 2026-12-08
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_focus_lock_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
