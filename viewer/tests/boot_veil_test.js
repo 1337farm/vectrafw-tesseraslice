@@ -71,6 +71,9 @@ check('chunked polls carry the begin load id and stale loops stop silently',
   native.indexOf('beginRes).lid') !== -1);
 check('intermediate polls only repaint (no per-chunk HUD/camera/telemetry reset)',
   (native.match(/syncHudFromLoad\(r\.hud\)/g) || []).length === 1);
+check('first paint precedes fetch (fitAndPresent runs before autoload)',
+  native.indexOf('fitAndPresent();') !== -1 &&
+  native.indexOf('fitAndPresent();') < native.indexOf('autoload();'));
 check('atomic gcode path preserved when begin/poll absent',
   native.indexOf('viz_load_slot(0,') !== -1);
 

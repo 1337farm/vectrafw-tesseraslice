@@ -241,6 +241,36 @@ pub fn plate_instances(m: &crate::model::Model) -> Vec<tessera_render::ToolpathS
     v
 }
 
+/// Fit volume for `viz_camera_fit` (CLAIM-1132): the fixed 220 bed,
+/// expanded past the bed exactly like `plate_instances` (margin 10).
+/// Derivation: `fit_to_bbox` centers the orbit target on the volume
+/// center, so fitting the MODEL union recenters + zooms every load (the
+/// boot plate starts on the default corner target [0,0,0], then jumps).
+/// The plate is the stable frame — boot (empty), chunked polls (partial)
+/// and done (full boat) all fit this identical volume, so the first
+/// paint is already centered and later loads never move the camera.
+/// Takes raw 2D bboxes (what `Model` stores) so unit tests pin it
+/// without GPU; z is 0..0 (the bed plane dominates the fit radius).
+pub fn plate_fit_bbox(boxes: &[([f32; 2], [f32; 2])]) -> ([f32; 3], [f32; 3]) {
+    let (mut x0, mut x1) = (0.0f32, BED_SIZE_MM);
+    let (mut y0, mut y1) = (0.0f32, BED_SIZE_MM);
+    for (bmin, bmax) in boxes {
+        if bmin[0].is_finite() && bmin[0] < 0.0 {
+            x0 = x0.min(bmin[0] - PLATE_MARGIN_MM);
+        }
+        if bmax[0].is_finite() && bmax[0] > BED_SIZE_MM {
+            x1 = x1.max(bmax[0] + PLATE_MARGIN_MM);
+        }
+        if bmin[1].is_finite() && bmin[1] < 0.0 {
+            y0 = y0.min(bmin[1] - PLATE_MARGIN_MM);
+        }
+        if bmax[1].is_finite() && bmax[1] > BED_SIZE_MM {
+            y1 = y1.max(bmax[1] + PLATE_MARGIN_MM);
+        }
+    }
+    ([x0, y0, 0.0], [x1, y1, 0.0])
+}
+
 pub fn pick_samples(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> u32 {
     let feats = adapter.get_texture_format_features(format);
     let flags = feats.flags;
@@ -1559,6 +1589,44 @@ mod tests {
         assert!(
             (max_x - (300.0 + PLATE_MARGIN_MM)).abs() < 1e-4,
             "bed expands past 220 for big models, got {max_x}"
+        );
+    }
+
+    #[test]
+    fn plate_fit_bbox_empty_is_fixed_bed() {
+        // CLAIM-1132: boot fits the bed with no models loaded — the
+        // camera target lands on the plate center (110,110,0), not the
+        // default corner (0,0,0).
+        let (mn, mx) = plate_fit_bbox(&[]);
+        assert_eq!(mn, [0.0, 0.0, 0.0]);
+        assert_eq!(mx, [BED_SIZE_MM, BED_SIZE_MM, 0.0]);
+    }
+
+    #[test]
+    fn plate_fit_bbox_expands_like_plate_chrome() {
+        // Same expansion rule as plate_instances: past-bed by margin 10,
+        // in-bed models keep the exact 220 frame (no zoom creep per load).
+        let (mn, mx) = plate_fit_bbox(&[([80.0, 100.0], [140.0, 120.0])]);
+        assert_eq!((mn, mx), ([0.0, 0.0, 0.0], [220.0, 220.0, 0.0]));
+        let (mn, mx) = plate_fit_bbox(&[([-5.0, 10.0], [230.0, 200.0])]);
+        assert_eq!((mn, mx), ([-15.0, 0.0, 0.0], [240.0, 220.0, 0.0]));
+        // Non-finite bboxes never poison the fixed bed.
+        let inf = f32::INFINITY;
+        let (mn, mx) = plate_fit_bbox(&[([inf, inf], [inf, inf])]);
+        assert_eq!((mn, mx), ([0.0, 0.0, 0.0], [220.0, 220.0, 0.0]));
+    }
+
+    #[test]
+    fn prefix_of_empty_model_is_plate_only() {
+        // CLAIM-1132: the empty slot (boot, `begin`-cleared) paints exactly
+        // the plate chrome — byte-identical to plate_instances, zero beads.
+        let empty = Model::default();
+        let prefix = prefix_instances(&empty, 0);
+        let plate = plate_instances(&empty);
+        assert!(!plate.is_empty(), "plate chrome must be non-empty");
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&prefix),
+            bytemuck::cast_slice::<_, u8>(&plate),
         );
     }
 

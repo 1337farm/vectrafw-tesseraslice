@@ -127,7 +127,10 @@ fn slot_viewport(app: &App, slot: usize) -> Option<(f32, f32, f32, f32)> {
         } else {
             (0.0, h / 2.0, w, h / 2.0)
         }),
-        (Some(_), None) if slot == 0 => Some((0.0, 0.0, w, h)),
+        // CLAIM-1132: an empty slot still owns the full canvas (single
+        // plate at boot, `begin`-cleared slot) — otherwise the empty
+        // model below paints nothing and boot stays black.
+        (_, None) if slot == 0 => Some((0.0, 0.0, w, h)),
         _ => None,
     }
 }
@@ -153,10 +156,16 @@ fn build_panels(
     let mut bufs = Vec::new();
     let mut gbs = Vec::new();
     let mut bbs = Vec::new();
+    // CLAIM-1132: the empty slot paints the bare plate (not nothing), so
+    // boot's fitAndPresent shows a centered bed before any fetch resolves,
+    // and `begin` clearing the slot never flashes black. `Model::default`
+    // has an empty layer list, so prefix/suffix reduce to exactly the plate
+    // chrome (pinned in viz tests). Hoisted: one zeroed struct per frame.
+    let empty = crate::model::Model::default();
     for slot in 0..2 {
         let m: &Model = match app.models[slot].as_ref() {
             Some(m) => m,
-            None => continue,
+            None => &empty,
         };
         let vp = match slot_viewport(app, slot) {
             Some(v) => v,
@@ -177,7 +186,14 @@ fn build_panels(
         // every frame (~1.16 MB/frame, ~70 MB/s at 60 fps on benchy depth).
         let content_key = (app.model_gen, app.layer_idx, app.t_frac.to_bits());
         if app.content_keys[slot] != Some(content_key) || app.panels[slot].is_none() {
-            let suffix = viz::suffix_instances(m, app.layer_idx, app.t_frac);
+            // CLAIM-1132: a layerless (empty/plate-only) model draws no
+            // suffix — `suffix_instances` would `locate` in an empty layer
+            // table. Plate-only prefix is exact (pinned in viz tests).
+            let suffix = if m.layers.is_empty() {
+                Vec::new()
+            } else {
+                viz::suffix_instances(m, app.layer_idx, app.t_frac)
+            };
             // CLAIM-1068: reuse the cached panel's prefix (no memcpy of the
             // whole stack) — only the suffix head is replaced. A fresh
             // assemble is needed only when the prefix changed or no panel
@@ -580,6 +596,14 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
                 let name = pend.name.clone();
                 pend.recs.extend(recs);
                 pend.next = loaded;
+                // CLAIM-1132: ride the playhead on the top loaded layer so
+                // each poll paints the growing stack (prefix draws every
+                // layer below `layer_idx` fully, suffix finishes the top
+                // one at t=1). The old code left layer_idx=0, so the whole
+                // chunked load showed plate + layer 0 and the boat popped
+                // in only at done. `done` syncs the HUD to max anyway.
+                app.layer_idx = loaded.saturating_sub(1) as usize;
+                app.t_frac = 1.0;
                 let slot = pend.slot;
                 let model = assemble_vir_model(&name, pend.recs.clone());
                 let n = model.layers.len();
@@ -841,32 +865,19 @@ pub fn viz_camera_zoom_by_ratio(ratio: f32) -> Result<(), JsValue> {
     })
 }
 
-/// Fit the orbit camera to the union bbox of the loaded models, then render.
-/// Returns `"no model"` (never throws) when nothing loadable is present.
+/// Fit the orbit camera to the build plate, then render. The plate is the
+/// stable frame (CLAIM-1132): boot (empty), chunked polls (partial model)
+/// and done (full boat) all fit this identical volume, so the first paint
+/// is already centered and later loads never jump. Off-bed models expand
+/// the volume exactly like the plate chrome. Never throws.
 #[wasm_bindgen]
 pub fn viz_camera_fit() -> Result<String, JsValue> {
     APP.with(|c| {
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
-        let mut min = [f32::INFINITY; 3];
-        let mut max = [f32::NEG_INFINITY; 3];
-        for m in app.models.iter().flatten() {
-            if m.layers.is_empty() {
-                continue;
-            }
-            min[0] = min[0].min(m.bbox_min[0]);
-            min[1] = min[1].min(m.bbox_min[1]);
-            max[0] = max[0].max(m.bbox_max[0]);
-            max[1] = max[1].max(m.bbox_max[1]);
-            for l in &m.layers {
-                min[2] = min[2].min(l.z);
-                max[2] = max[2].max(l.z);
-            }
-        }
-        // No finite volume (no models, or models with no segments) -> no-model string.
-        if !(min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2]) {
-            return Ok("no model".to_string());
-        }
+        let boxes: Vec<([f32; 2], [f32; 2])> =
+            app.models.iter().flatten().map(|m| (m.bbox_min, m.bbox_max)).collect();
+        let (min, max) = viz::plate_fit_bbox(&boxes);
         app.gpu.camera_fit_to_bbox(min, max);
         render(app)?;
         Ok(hud(app))
