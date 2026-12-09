@@ -4310,4 +4310,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/model.rs,crates/vectra-layer-viz/src/flatten.rs,crates/vectra-layer-viz/src/web.rs,viewer/viewer_native.js
 
+### VERIFICATION: CLAIM-1128 on 2026-12-09
+**Note**: VERIFIED fb383ef: 91+15+8 green incl 3 chunked-parity tests; veil 19/19; viewer suite clean; validate ALL GREEN on push (smoke HOST-BLOCKED recorded, oracle passed) | Gate: [cargo test -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (fb383ef)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
