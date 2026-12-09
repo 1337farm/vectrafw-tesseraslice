@@ -28,17 +28,27 @@ pub const PLATE_CENTER_MM: f32 = 110.0;
 pub const GRID_CELL_MM: f32 = 10.0;
 /// Major grid cell in mm.
 pub const GRID_MAJOR_MM: f32 = 50.0;
-/// Half-width of a minor line in cells (~0.6 mm); mirrors the shader's
-/// `smoothstep(0.0, 0.06, ...)` edge.
-pub const GRID_LINE_HALF_CELLS: f32 = 0.06;
-/// Half-width of a major line in cells (~0.8 mm).
-pub const GRID_MAJOR_HALF_CELLS: f32 = 0.016;
+/// Anti-aliasing contract: the shader derives every line/band edge from
+/// `fwidth` coverage (`line_cov`: 1px core, 1.5px feather; `band_cov`:
+/// +/-1.5px), so edges stay smooth at any zoom or pixel density. The Rust
+/// mirrors below take the same screen-space width `w` the shader feeds from
+/// `fwidth` — in the distance's own units (cells for grid lines, mm for
+/// bands) — and the unit tests pin them at representative widths.
 /// Inner edge of the orange border band in mm.
 pub const BORDER_INNER_MM: f32 = 108.5;
 /// Half-width of the center cross arms in mm.
 pub const CROSS_HALF_MM: f32 = 0.7;
-/// Camera distance in mm at which grid lines fully fade (plate base stays).
-pub const GRID_FADE_DIST_MM: f32 = 500.0;
+/// Staggered distance fade (mm): minors dissolve first, then majors, both
+/// to plane color before the far edge. Mirrors the shader's smoothsteps.
+pub const MINOR_FADE_NEAR_MM: f32 = 110.0;
+pub const MINOR_FADE_FAR_MM: f32 = 170.0;
+pub const MAJOR_FADE_NEAR_MM: f32 = 140.0;
+pub const MAJOR_FADE_FAR_MM: f32 = 200.0;
+
+/// Distance fade mirror: 1 inside `near`, 0 past `far`, Hermite between.
+pub fn dist_fade(dist_mm: f32, near_mm: f32, far_mm: f32) -> f32 {
+    1.0 - smoothstep(near_mm, far_mm, dist_mm)
+}
 
 /// V2 plate shader source.
 pub const PLATE_V2_WGSL: &str = include_str!("plate_v2.wgsl");
@@ -148,12 +158,19 @@ pub fn create_plate_pipeline(
     })
 }
 
+/// WGSL `fract` (x - floor(x), always in [0, 1)); Rust `f32::fract` keeps
+/// the operand sign, so mirrors must use this for negative coordinates
+/// (the plate edge x = 0 maps to g - 0.5 = -0.5).
+fn wfract(x: f32) -> f32 {
+    x - x.floor()
+}
+
 /// Distance of `p_mm` from the nearest grid line, in cells: 0 on a line,
-/// 0.5 at a cell center. Rust mirror of the shader's `line_d` per axis:
+/// 0.5 at a cell center. Rust mirror of the shader's folded distance.
 /// `fract(p/cell - 0.5)` folds every cell onto [0, 1) with the line at
 /// fract = 0.5, so `|fract - 0.5|` is the cell-distance.
 pub fn grid_line_dist(p_mm: f32, cell_mm: f32) -> f32 {
-    ((p_mm / cell_mm - 0.5).fract() - 0.5).abs()
+    (wfract(p_mm / cell_mm - 0.5) - 0.5).abs()
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -162,17 +179,70 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Minor-grid line weight (0..1) at bed coords, mirroring the shader core
-/// (no distance fade here: fade is view-dependent, pinned by geometry).
-pub fn grid_minor_weight(x_mm: f32, y_mm: f32) -> f32 {
-    let m = grid_line_dist(x_mm, GRID_CELL_MM).min(grid_line_dist(y_mm, GRID_CELL_MM));
-    1.0 - smoothstep(0.0, GRID_LINE_HALF_CELLS, m)
+/// Hairline coverage mirror of the shader's `line_cov`: 1 on the line,
+/// feathering to 0 over `w * 1.5` (screen-space width in cells).
+pub fn line_cov(d_cells: f32, w_cells: f32) -> f32 {
+    1.0 - smoothstep(0.0, w_cells.max(1e-4) * 1.5, d_cells)
 }
 
-/// Major-grid (50 mm) line weight (0..1) at bed coords.
-pub fn grid_major_weight(x_mm: f32, y_mm: f32) -> f32 {
-    let m = grid_line_dist(x_mm, GRID_MAJOR_MM).min(grid_line_dist(y_mm, GRID_MAJOR_MM));
-    1.0 - smoothstep(0.0, GRID_MAJOR_HALF_CELLS, m)
+/// Filled-band coverage mirror of the shader's `band_cov`: 0 outside,
+/// 1 inside, feathered over `+/-w * 1.5` (`s` = signed distance, mm).
+pub fn band_cov(s_mm: f32, w_mm: f32) -> f32 {
+    let fw = w_mm.max(1e-4) * 1.5;
+    // smoothstep(e0, e1, x) with e0 < e1; WGSL clamps identically.
+    smoothstep(-fw, fw, s_mm)
+}
+
+/// Screen-space fade mirror of the shader's `aa_fade`: 1 while a cell
+/// spans 2px or more, 0 once it drops below ~1.5px/cell — sub-pixel lines
+/// fade instead of shimmering.
+pub fn aa_fade(w_cells: f32) -> f32 {
+    1.0 - smoothstep(0.35, 0.65, w_cells)
+}
+
+/// Per-axis coverage mirror of the shader's `axis_cov`: folded distance
+/// from the cell coordinate with its own screen-space width.
+pub fn axis_cov(g_cells: f32, w_cells: f32) -> f32 {
+    line_cov((wfract(g_cells - 0.5) - 0.5).abs(), w_cells) * aa_fade(w_cells)
+}
+
+/// Minor-grid line coverage (0..1) at bed coords for a screen-space line
+/// width `w_cells` (what the shader feeds from `fwidth`), mirroring the
+/// shader core (no distance fade here: fade is view-dependent).
+pub fn grid_minor_weight(x_mm: f32, y_mm: f32, w_cells: f32) -> f32 {
+    axis_cov(x_mm / GRID_CELL_MM, w_cells).max(axis_cov(y_mm / GRID_CELL_MM, w_cells))
+}
+
+/// Major-grid (50 mm) line coverage (0..1) at bed coords.
+pub fn grid_major_weight(x_mm: f32, y_mm: f32, w_cells: f32) -> f32 {
+    axis_cov(x_mm / GRID_MAJOR_MM, w_cells).max(axis_cov(y_mm / GRID_MAJOR_MM, w_cells))
+}
+
+/// Border-band coverage (0..1): signed distance from the 108.5 mm edge.
+pub fn border_weight(x_mm: f32, y_mm: f32, w_mm: f32) -> f32 {
+    let b = (x_mm - PLATE_CENTER_MM)
+        .abs()
+        .max((y_mm - PLATE_CENTER_MM).abs())
+        - BORDER_INNER_MM;
+    band_cov(b, w_mm)
+}
+
+/// Center-cross bar coverage (0..1): 0.7 mm half-width arms.
+pub fn cross_weight(x_mm: f32, y_mm: f32, w_mm: f32) -> f32 {
+    let c = CROSS_HALF_MM
+        - (x_mm - PLATE_CENTER_MM)
+            .abs()
+            .min((y_mm - PLATE_CENTER_MM).abs());
+    band_cov(c, w_mm)
+}
+
+/// Cross arm blend mirror (0 = Y arm green, 1 = X arm red): the shader's
+/// `band_cov(|px|-|py|)` over the diagonal arm boundary.
+pub fn cross_red_mix(x_mm: f32, y_mm: f32, w_mm: f32) -> f32 {
+    band_cov(
+        (x_mm - PLATE_CENTER_MM).abs() - (y_mm - PLATE_CENTER_MM).abs(),
+        w_mm,
+    )
 }
 
 /// Whether the shader paints the orange border band here (strictly inside
@@ -251,22 +321,63 @@ mod tests {
     }
 
     #[test]
+    fn distance_fade_staggers_minor_before_major() {
+        // Near framing keeps full lines.
+        assert_eq!(dist_fade(94.0, MINOR_FADE_NEAR_MM, MINOR_FADE_FAR_MM), 1.0);
+        assert_eq!(dist_fade(94.0, MAJOR_FADE_NEAR_MM, MAJOR_FADE_FAR_MM), 1.0);
+        // Minors dissolve first: gone by 170 while majors still read.
+        assert_eq!(dist_fade(170.0, MINOR_FADE_NEAR_MM, MINOR_FADE_FAR_MM), 0.0);
+        let maj = dist_fade(170.0, MAJOR_FADE_NEAR_MM, MAJOR_FADE_FAR_MM);
+        assert!(maj > 0.0 && maj < 1.0, "majors mid-fade at 170, got {maj}");
+        // Majors nearly gone at the far plate corners (~185): under 5%.
+        let far = dist_fade(185.0, MAJOR_FADE_NEAR_MM, MAJOR_FADE_FAR_MM);
+        assert!(far < 0.2, "majors nearly gone at far corners, got {far}");
+        // Monotonic between.
+        let (a, b) = (
+            dist_fade(200.0, MINOR_FADE_NEAR_MM, MINOR_FADE_FAR_MM),
+            dist_fade(150.0, MINOR_FADE_NEAR_MM, MINOR_FADE_FAR_MM),
+        );
+        assert!(a < b, "fade grows with distance: {a} < {b}");
+    }
+
+    #[test]
+    fn folded_distance_matches_wgsl_fract_for_negatives() {
+        // Plate edge x = 0 -> g - 0.5 = -0.5: WGSL fract gives 0.5 (on the
+        // line); Rust f32::fract would give -0.5 (far). The mirror must say 0.
+        assert_eq!(grid_line_dist(0.0, 10.0), 0.0);
+        assert_eq!(grid_line_dist(20.0, 10.0), 0.0);
+        assert_eq!(grid_line_dist(25.0, 10.0), 0.5);
+    }
+
+    #[test]
     fn minor_grid_pins_on_line_and_center() {
-        // x = 20 sits on a 10 mm line, z = 25 at a cell center: full weight.
-        assert_eq!(grid_minor_weight(20.0, 25.0), 1.0);
+        // Representative screen width: 0.04 cells -> 0.06-cell feather.
+        let w = 0.04;
+        // x = 20 sits on a 10 mm line, y = 25 at a cell center: full cover.
+        assert_eq!(grid_minor_weight(20.0, 25.0, w), 1.0);
         // Both at cell centers: no line.
-        assert_eq!(grid_minor_weight(25.0, 35.0), 0.0);
-        // 0.3 mm off the line = half the 0.06-cell edge: ~half weight.
-        let w = grid_minor_weight(20.3, 25.0);
-        assert!((w - 0.5).abs() < 1e-5, "half weight, got {w}");
+        assert_eq!(grid_minor_weight(25.0, 35.0, w), 0.0);
+        // 0.3 mm off the line = half the 0.06-cell feather: ~half cover.
+        let h = grid_minor_weight(20.3, 25.0, w);
+        assert!((h - 0.5).abs() < 1e-5, "half cover, got {h}");
+        // Zero screen width still terminates (max(w, eps), no div-by-zero).
+        assert_eq!(grid_minor_weight(20.0, 25.0, 0.0), 1.0);
+        assert_eq!(grid_minor_weight(25.0, 35.0, 0.0), 0.0);
+        // Sub-pixel cells fade instead of shimmering: w = 0.5 -> half,
+        // w >= 0.65 -> gone even exactly on a line.
+        let half = grid_minor_weight(20.0, 25.0, 0.5);
+        assert!((half - 0.5).abs() < 1e-5, "far fade midpoint, got {half}");
+        assert_eq!(grid_minor_weight(20.0, 25.0, 1.0), 0.0);
+        assert_eq!(grid_major_weight(50.0, 33.0, 1.0), 0.0);
     }
 
     #[test]
     fn major_grid_pins_on_50mm_lines() {
-        assert_eq!(grid_major_weight(50.0, 33.0), 1.0);
-        assert_eq!(grid_major_weight(25.0, 25.0), 0.0);
-        // 50 mm lines coincide with minor lines: both weights agree there.
-        assert_eq!(grid_minor_weight(50.0, 100.0), 1.0);
+        let w = 0.04;
+        assert_eq!(grid_major_weight(50.0, 33.0, w), 1.0);
+        assert_eq!(grid_major_weight(25.0, 25.0, w), 0.0);
+        // 50 mm lines coincide with minor lines: both covers agree there.
+        assert_eq!(grid_minor_weight(50.0, 100.0, w), 1.0);
     }
 
     #[test]
@@ -282,5 +393,27 @@ mod tests {
         assert!(!is_cross(50.0, 50.0));
         assert!(cross_is_red(160.0, 110.0), "X arm red (v1 X axis)");
         assert!(!cross_is_red(110.0, 160.0), "Y arm green");
+    }
+
+    #[test]
+    fn coverage_feathers_over_screen_width() {
+        // Band edges feather over +/-1.5 screen widths, symmetric.
+        let (inside, edge, outside) = (
+            border_weight(219.0, 110.0, 0.2),
+            border_weight(218.5, 110.0, 0.2),
+            border_weight(100.0, 100.0, 0.2),
+        );
+        assert_eq!(inside, 1.0);
+        assert!((edge - 0.5).abs() < 1e-5, "edge feather midpoint, got {edge}");
+        assert_eq!(outside, 0.0);
+        // Cross bar: full on the arm, gone 1 mm off, symmetric feather.
+        assert_eq!(cross_weight(160.0, 110.0, 0.2), 1.0);
+        assert_eq!(cross_weight(160.0, 112.0, 0.2), 0.0);
+        // Arm blend: 1 (red) on the X arm, 0 (green) on the Y arm,
+        // 0.5 exactly on the diagonal boundary.
+        assert_eq!(cross_red_mix(160.0, 110.0, 0.2), 1.0);
+        assert_eq!(cross_red_mix(110.0, 160.0, 0.2), 0.0);
+        let diag = cross_red_mix(150.0, 150.0, 0.2);
+        assert!((diag - 0.5).abs() < 1e-5, "diagonal midpoint, got {diag}");
     }
 }
