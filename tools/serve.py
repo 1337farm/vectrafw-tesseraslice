@@ -1613,7 +1613,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 45
+    SHOTS_CSS_VER = 46
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -2191,6 +2191,15 @@ class Handler(SimpleHTTPRequestHandler):
                    " .sheet-file{font-size:11px;color:#e8edf2;white-space:nowrap;overflow:hidden;"
                    "text-overflow:ellipsis;margin:.2em 0}")
 
+    # BROKEN-1132: the Delete pill moves off the top of the note box to
+    # the card's bottom-right corner. DOM order stays del-form/edit-form
+    # (server markup and live __shotsAddRow agree), so the flex column
+    # only re-orders visually: note first, Delete last + right-aligned.
+    # The 44px touch target is untouched. Appended after SHOTS_CSS44 so
+    # every earlier fence matches verbatim.
+    SHOTS_CSS45 = (" .mark-card-side .mark-edit{order:1}"
+                   " .mark-card-side .mark-del{order:2;align-self:flex-end;margin:0}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -2286,7 +2295,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36 + self.SHOTS_CSS37 + self.SHOTS_CSS38 + self.SHOTS_CSS39 + self.SHOTS_CSS40 + self.SHOTS_CSS41 + self.SHOTS_CSS42 + self.SHOTS_CSS43 + self.SHOTS_CSS44, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36 + self.SHOTS_CSS37 + self.SHOTS_CSS38 + self.SHOTS_CSS39 + self.SHOTS_CSS40 + self.SHOTS_CSS41 + self.SHOTS_CSS42 + self.SHOTS_CSS43 + self.SHOTS_CSS44 + self.SHOTS_CSS45, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")

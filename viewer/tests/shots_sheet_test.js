@@ -227,6 +227,11 @@ async function main() {
     check('card textareas keep the 16px no-zoom floor',
       css.indexOf('.mark-card-side textarea{') >= 0 &&
       css.indexOf('font-size:16px') >= 0);
+    check('Delete sits bottom-right of the card, note on top (BROKEN-1132)',
+      css.indexOf('.mark-card-side .mark-edit{order:1}') >= 0 &&
+      css.indexOf('.mark-card-side .mark-del{order:2;align-self:flex-end') >= 0 &&
+      view.text.indexOf('form class=mark-del') >= 0 &&
+      view.text.indexOf('<textarea name=text') >= 0);
 
     // Live layer targets the cards.
     check('live layer ships card sync (__shotsPrevSync) and textarea sig',

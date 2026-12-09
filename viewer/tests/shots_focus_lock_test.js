@@ -137,8 +137,13 @@ async function main() {
   // ---- static pins (no server needed) ----
   check('SHOTS_CSS44 ships in the view bundle (1131 lock delegation)',
     serve.indexOf('SHOTS_CSS44') >= 0 &&
-    serve.indexOf('+ self.SHOTS_CSS43 + self.SHOTS_CSS44, cls, shell') >= 0 &&
+    serve.indexOf('+ self.SHOTS_CSS44 + self.SHOTS_CSS45, cls, shell') >= 0 &&
     serve.indexOf('#draw-form{margin:0}') >= 0);
+  check('SHOTS_CSS45 moves card Delete bottom-right, note first (1132)',
+    serve.indexOf('SHOTS_CSS45') >= 0 &&
+    serve.indexOf('.mark-card-side .mark-edit{order:1}') >= 0 &&
+    serve.indexOf('.mark-card-side .mark-del{order:2;align-self:flex-end;margin:0}') >= 0 &&
+    serve.indexOf('SHOTS_CSS_VER = 46') >= 0);
   check('lock CSS: unlocked annotates, locked scrolls, lock toggle red',
     serve.indexOf('#shot-frame:not(.locked){touch-action:none}') >= 0 &&
     serve.indexOf('#shot-frame.locked{touch-action:pan-y}') >= 0 &&

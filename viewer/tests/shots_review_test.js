@@ -800,7 +800,12 @@ check('overlay buttons are 12px (18px coarse) with a 9px trashcan (CLAIM-1081)',
   serve.includes('body.shots-view .mark-edit-open{width:12px') &&
   serve.includes('.mark-edit-open{width:18px'));
 check('review still serves the current style token (bottom-sheet CLAIM-1120)',
-  serve.includes('SHOTS_CSS_VER = 45'));
+  serve.includes('SHOTS_CSS_VER = 46'));
+check('card Delete renders bottom-right, note on top (BROKEN-1132)',
+  serve.includes('SHOTS_CSS45') &&
+  serve.includes('self.SHOTS_CSS44 + self.SHOTS_CSS45') &&
+  serve.includes('.mark-card-side .mark-edit{order:1}') &&
+  serve.includes('.mark-card-side .mark-del{order:2;align-self:flex-end;margin:0}'));
 
 check('marks list scrolls internally, page never gains a scrollbar (CLAIM-1077)',
   serve.includes('SHOTS_CSS25') &&
@@ -851,7 +856,7 @@ check('mark-row Edit/Delete render as one matched adjacent pair (CLAIM-1091) (bo
 check('header help button is halved and the title bar is shorter (CLAIM-1091) (bottom-sheet CLAIM-1120)',
   serve.includes('SHOTS_CSS30') &&
   serve.includes('self.SHOTS_CSS29 + self.SHOTS_CSS30') &&
-  serve.includes('SHOTS_CSS_VER = 45') &&
+  serve.includes('SHOTS_CSS_VER = 46') &&
   serve.includes('#shots-help{min-height:0') &&
   serve.includes('width:22px;height:22px') &&
   serve.includes('body.shots-view .shots-toolbar{padding:.15em .4em'));
@@ -905,7 +910,7 @@ check('one-column thumbs fill the pool width (CLAIM-1104) (bottom-sheet CLAIM-11
   serve.includes('self.SHOTS_CSS34 + self.SHOTS_CSS35') &&
   serve.includes('.cards.cols-1 .shot-thumb{max-width:none') &&
   serve.includes('margin-left:0;margin-right:0') &&
-  serve.includes('SHOTS_CSS_VER = 45'));
+  serve.includes('SHOTS_CSS_VER = 46'));
 check('bottom note editor replaces the list while open (CLAIM-1078) (bottom-sheet CLAIM-1120)',
   serve.includes('footer id=marks-sheet') && serve.includes('id=marks-sheet-toggle') &&
   serve.includes('id=marks-sheet-panel') && serve.includes('div class=mark-cards') &&
@@ -1063,7 +1068,7 @@ check('sheet head owns identity, heading hidden, controls compact (CLAIM-1126)',
   serve.includes('.cards.cols-1 .shot-thumb{max-width:180px') &&
   serve.includes('toggle(' + bs1049 + '"cols-1' + bs1049 + '",v===1)') &&
   serve.includes('.shot-thumb{min-height:70px}') &&
-  serve.includes('SHOTS_CSS_VER = 45') &&
+  serve.includes('SHOTS_CSS_VER = 46') &&
   viewSlice.indexOf('Delete this frame') < viewSlice.indexOf('id=marks-list') &&
   serve.includes('body.shots-view [type=button]{min-height:18px') &&
   !serve.includes('&larr; all frames'));
