@@ -4315,4 +4315,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (fb383ef)
 **Verified**: true
 
+### CLAIM-1129: Sheet head single row: date joins name+Copy+Lock+Delete in the slide-up head
+**Status**: CLAIMED
+**Date**: 2026-12-09
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js,viewer/tests/shots_sheet_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
