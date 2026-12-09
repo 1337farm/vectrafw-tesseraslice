@@ -1612,7 +1612,7 @@ class Handler(SimpleHTTPRequestHandler):
     # the bundle so the SPA swap can detect a stale <head> (old CSS + new
     # markup) and fall back to a full load. Appended after SHOTS_CSS12 so
     # every earlier fence matches verbatim.
-    SHOTS_CSS_VER = 36
+    SHOTS_CSS_VER = 37
     SHOTS_CSS13 = (" .frame-bar{flex-wrap:wrap;row-gap:.4em;margin:.5em 0}"
                    " body.shots-view .shots-toolbar{margin-bottom:.6em}"
                    " body.shots-view .review-grid{margin-top:.2em}")
@@ -2050,6 +2050,41 @@ class Handler(SimpleHTTPRequestHandler):
     SHOTS_CSS35 = (" body.shots-gallery .cards.cols-1 .shot-thumb{max-width:none;"
                    "margin-left:0;margin-right:0}")
 
+    # CLAIM-1118 tall-frame touch scroll: the whole photo carried
+    # touch-action:none (the #shot-frame rule plus the unconditionally
+    # applied draw-armed class), so on tall phone screenshots every touch
+    # gesture starting on the picture was captured for rect-drawing and the
+    # locked page could never scroll. The base frame/img now allow vertical
+    # pan + pinch-zoom so scrolls reach the grid scroller (a scroll take-over
+    # fires pointercancel, which the draw handler already cleans up);
+    # draw-armed restores none + crosshair for annotation. Rect bodies and
+    # grips keep none -- small precise targets. On phones (<=720px, where the
+    # grid stacks into one scrolling column) the Marks list also unbouds:
+    # its 38vh inner scroller + overscroll contain turned every gesture
+    # starting on the list into a dead end -- the column could neither
+    # continue past the list nor scroll back. Desktop keeps the bounded
+    # list (CLAIM-1077 intent). On phones every text-entry control also
+    # drops below iOS's 16px focus-zoom threshold (gallery search 11px,
+    # toolbar/review/caption/editor inputs 13-14px), so tapping one
+    # force-zooms the page. At phone widths all text inputs and textareas
+    # floor at 16px -- buttons keep the compact scale. Later cascade wins.
+    # Dependency-free inline CSS only, no remote URLs.
+    SHOTS_CSS36 = (" #shot-frame{touch-action:pan-y pinch-zoom}"
+                   " #shot-frame img{touch-action:pan-y pinch-zoom}"
+                   " #shot-frame.draw-armed{touch-action:none}"
+                   " #shot-frame.draw-armed img{touch-action:none;cursor:crosshair}"
+                   " #draw-toggle[aria-pressed=true]{border-color:#4da3ff;color:#fff}"
+                   " @media(max-width:720px){body.shots-view .table-wrap{max-height:none;"
+                   "overflow:visible;overscroll-behavior:auto}"
+                   " @media(max-width:720px){body.shots-gallery .shots-toolbar input[type=search],"
+                   "body.shots-view .shots-toolbar input[type=search],"
+                   "body.shots-view .review-side input[type=text],"
+                   "body.shots-view .review-side input[type=number],"
+                   "body.shots-view .review-side input[name=text],"
+                   "body.shots-view .review-side textarea,"
+                   "body.shots-view #mark-editor-text,"
+                   "body.shots-view #frame-caption{font-size:16px}}")
+
     # CLAIM-1023 SPA shell: sticky toolbar (Gallery tab + live filter) plus
     # a delegated navigator. Same-server /shots links swap only
     # <main id=shots-app> via fetch, history.pushState keeps the URL, and
@@ -2145,7 +2180,7 @@ class Handler(SimpleHTTPRequestHandler):
                "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
                "<title>%s</title>"
                '<style>/*shots-css:%d*/%s</style></head><body class="%s">%s%s</body></html>') % (
-                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35, cls, shell, self.SHOTS_SPA_JS)
+                   html.escape(title), self.SHOTS_CSS_VER, self.SHOTS_CSS + self.SHOTS_CSS2 + self.SHOTS_CSS3 + self.SHOTS_CSS4 + self.SHOTS_CSS5 + self.SHOTS_CSS6 + self.SHOTS_CSS7 + self.SHOTS_CSS8 + self.SHOTS_CSS9 + self.SHOTS_CSS10 + self.SHOTS_CSS11 + self.SHOTS_CSS12 + self.SHOTS_CSS13 + self.SHOTS_CSS14 + self.SHOTS_CSS15 + self.SHOTS_CSS16 + self.SHOTS_CSS17 + self.SHOTS_CSS18 + self.SHOTS_CSS19 + self.SHOTS_CSS20 + self.SHOTS_CSS21 + self.SHOTS_CSS22 + self.SHOTS_CSS23 + self.SHOTS_CSS24 + self.SHOTS_CSS25 + self.SHOTS_CSS26 + self.SHOTS_CSS27 + self.SHOTS_CSS28 + self.SHOTS_CSS29 + self.SHOTS_CSS30 + self.SHOTS_CSS31 + self.SHOTS_CSS32 + self.SHOTS_CSS33 + self.SHOTS_CSS34 + self.SHOTS_CSS35 + self.SHOTS_CSS36, cls, shell, self.SHOTS_SPA_JS)
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2381,6 +2416,7 @@ class Handler(SimpleHTTPRequestHandler):
                 '<p>Drag a rectangle around the spot on the picture, then tap Edit on its row to write the note below; '
                 'drag a body to move it or its 8 edge and corner grips to reshape; '
                 'changes save on release, instantly, with no page reload. '
+                 'On touch screens the picture scrolls -- tap Draw above the notes to annotate, tap it again to scroll. '
                 'Tap the trashcan twice on a rectangle to delete it; tap &#9998; or Edit to open the note editor for that mark. '
                 'The frame id is the image filename shown beside Copy id — use it in ?img= links. Notes save from the editor below.</p>'
                 '<button type=button id=shots-help-close>Close</button></dialog>'
@@ -2389,11 +2425,11 @@ class Handler(SimpleHTTPRequestHandler):
                 '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
                 '</section><section class=review-side>'
                 '<div class=side-actions><span class=frame-name>%s</span> '
-                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> ' '<form class=frame-del action="/shots/delete" method="post">' '<input type=hidden name=img value="%s">' '<button type=button data-del>Delete this frame</button></form></div>'
+                '<button type=button data-copy="%s" title="copies the frame filename id">Copy id</button> ' '<button type=button id=draw-toggle aria-pressed="true">Draw: on</button> ' '<form class=frame-del action="/shots/delete" method="post">' '<input type=hidden name=img value="%s">' '<button type=button data-del>Delete this frame</button></form></div>'
                 '<details class=frame-meta><summary><code class=shot-id title="frame id = image filename; use it in ?img= links and /api/shots/notes?img= URLs">%s</code> '
                 '<span class=shot-date>%s</span>' + upd_span + '</summary>'
                 '<h1 tabindex=-1 id=shots-heading>%s</h1>'
-                '<p class=shots-hint>Tap Edit on a row to write its note. Drag a rectangle on the picture; tap ? for help.</p>'
+                '<p class=shots-hint>Tap Edit on a row to write its note. Drag a rectangle on the picture (tap Draw first on touch screens); tap ? for help.</p>'
                 '<p>JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p></details>'
                 '<form id=draw-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
@@ -2802,7 +2838,20 @@ class Handler(SimpleHTTPRequestHandler):
                  'ebs[k2].style.top=(g.y0*sc+2)+"px";}}}'
                  'var drag=null;'
                  'window.__shotsBindFrame=function(){var fb=frm();if(!fb||fb.__markBound)return;fb.__markBound=1;'
-                 'if(fb.classList)fb.classList.add("draw-armed");'
+                 'window.__shotsDrawSet=function(on){'
+                 'var fb2=frm();if(!fb2)return on;'
+                 'if(fb2.classList){if(on)fb2.classList.add("draw-armed");else fb2.classList.remove("draw-armed");}'
+                 'var t=document.getElementById("draw-toggle");'
+                 'if(t){t.setAttribute("aria-pressed",on?"true":"false");t.textContent=on?"Draw: on":"Draw: off";}'
+                 'return on;};'
+                 'window.__shotsDrawArmed=function(){'
+                 'var fb3=frm();return !!(fb3&&fb3.classList&&fb3.classList.contains("draw-armed"));};'
+                 'var coarse=false,fine=true;'
+                 'try{if(window.matchMedia){coarse=window.matchMedia("(pointer:coarse)").matches;fine=window.matchMedia("(pointer:fine)").matches;}}catch(_){}'
+                 'window.__shotsDrawSet(!coarse||fine);'
+                 'var tg=document.getElementById("draw-toggle");'
+                 'if(tg&&!tg.__wired){tg.__wired=1;'
+                 'tg.addEventListener("click",function(){window.__shotsDrawSet(!window.__shotsDrawArmed());});}'
                  'fb.addEventListener("pointerdown",function(e){'
                  'if(e.button>0)return;'
                  'var t=e.target;'
