@@ -111,6 +111,24 @@ fn validate_benchy_output(retained: usize, container_len: usize) -> Result<(), S
     Ok(())
 }
 
+fn print_global_help() {
+    println!("Usage: vectra-cli [command] [args...]");
+    println!("       vectra-cli --help | -h");
+    println!();
+    println!("Commands:");
+    println!("  demo         Run closed-loop HIL simulation and enterprise pipeline demo (default)");
+    println!("  optimize     Zero-config auto-slice with natural-language prompt (alias: auto-slice)");
+    println!("  slice        Slice an STL mesh into a .vir quintic spline container");
+    println!("  estimate     Print kinodynamic time/filament/cost estimate for an STL mesh");
+    println!("  ota-verify   Verify an AD5M .ufp OTA firmware bundle");
+    println!("  render-ui    Render all 7 UI screens to PPM files");
+    println!("  package-fw   Package an AD5M unified firmware bundle (.ufp)");
+    println!("  test-twin    Run digital-twin verification on an STL mesh");
+    println!("  shaper-tune  Run MEMS accelerometer resonance sweep and input shaper tuning");
+    println!("  daemon       Run the Linux userspace bridge daemon");
+    println!("  ledger       Audit and manage project work ledgers");
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let command = if args.len() <= 1 {
@@ -120,6 +138,10 @@ fn main() {
     };
 
     match command {
+        "-h" | "--help" | "help" => {
+            print_global_help();
+            return;
+        }
         "demo" => run_demo(),
         "optimize" | "auto-slice" => {
             if args.len() < 3 {
@@ -599,6 +621,10 @@ fn main() {
             println!("All 7 screens successfully exported.");
         }
         "package-fw" => {
+            if args.iter().skip(2).any(|a| a == "--help" || a == "-h") {
+                println!("Usage: vectra-cli package-fw <output.ufp>");
+                return;
+            }
             if args.len() < 3 {
                 eprintln!("Usage: vectra-cli package-fw <output.ufp>");
                 process::exit(1);
