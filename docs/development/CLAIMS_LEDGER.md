@@ -4419,4 +4419,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (6f89e86)
 **Verified**: true
 
+### CLAIM-1134: SLC-ROOF-L168: verify roof-anchor implementation on Benchy layer 168 (isolated CARGO_TARGET_DIR, slicer tests, byte-check, L168 audit)
+**Status**: CLAIMED
+**Date**: 2026-12-10
+**Author**: AUTO
+**Files**: docs/development/FEATURE_WORK_LEDGER.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
