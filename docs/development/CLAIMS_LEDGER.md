@@ -4414,4 +4414,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-cli/src/main.rs,docs/development/FEATURE_WORK_LEDGER.md
 
+### VERIFICATION: CLAIM-1133 on 2026-12-10
+**Note**: Landed 6f89e86 on origin/main (SLC-CLI-HELP): global -h/--help/help and side-effect-free package-fw --help/-h dispatch in crates/vectra-cli/src/main.rs + 4 process-level regression tests in crates/vectra-cli/tests/cli_help.rs. Full cargo test -p vectra-cli green; calibration-cube byte-identity verified (cube a2aaffb9952087abe4d648a9cf0e99dd, calibration_cube 29536135b4048d913bc04792768dd666); push-gate validate.sh ALL GREEN (12/12 pins, layer-viz-headless PASS). | Gate: [cargo test -p vectra-cli --test cli_help] -> exit 0 (test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s)
+**Verified-against**: origin/main (6f89e86)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
