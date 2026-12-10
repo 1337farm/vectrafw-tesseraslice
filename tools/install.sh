@@ -122,10 +122,10 @@ PSDIR="$TOOLS/prusaslicer"
 mkdir -p "$PSDIR"
 PSVER=""
 if [ -x "$PSDIR/prusa-slicer-3x" ]; then
-  PSVER="$("$PSDIR/prusa-slicer-3x" --version 2>/dev/null | head -1)"
+  PSVER="$("$PSDIR/prusa-slicer-3x" --version 2>/dev/null | head -1 || true)"
 fi
 if [ -z "$PSVER" ] && [ -x "$PSDIR/prusa-slicer" ]; then
-  PSVER="$("$PSDIR/prusa-slicer" --version 2>/dev/null | head -1)"
+  PSVER="$("$PSDIR/prusa-slicer" --version 2>/dev/null | head -1 || true)"
 fi
 if [ -n "$PSVER" ]; then
   log "prusaslicer already installed: $PSVER"
@@ -141,8 +141,8 @@ else
       mkdir -p "$FPRT/debs"
       (cd "$FPRT/debs" && apt-get install --print-uris -y flatpak ostree bubblewrap xdg-dbus-proxy 2>/dev/null \
         | grep -oE "'https?://[^']+'" | tr -d "'" > uris.txt || true
-       while read -r u; do f="$(basename "$u")"; [ -f "$f" ] || curl -sS -m 300 -O "$u"; done < uris.txt
-       for d in *.deb; do [ -f "$d" ] && dpkg -x "$d" "$FPRT/root"; done)
+       while read -r u; do f="$(basename "$u")"; [ -f "$f" ] || curl -fsSL -m 300 -O "$u" || rm -f "$f"; done < uris.txt
+       for d in *.deb; do [ -f "$d" ] && dpkg -x "$d" "$FPRT/root" 2>/dev/null || true; done)
     fi
     ARCH="$(uname -m)-linux-gnu"
     export LD_LIBRARY_PATH="$FPRT/root/usr/lib/$ARCH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -214,7 +214,8 @@ else
     x86_64)        WBGTRIPLE="x86_64-unknown-linux-gnu" ;;
     *)             WBGTRIPLE="" ;;
   esac
-  if [ -n "${WBGTRIPLE:-}" ] && curl -sS -m 180 -L \
+  mkdir -p "$WBGDIR"
+  if [ -n "${WBGTRIPLE:-}" ] && curl -fsSL -m 180 \
       -o "$WBGDIR/wbg.tgz" "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WBGVER/wasm-bindgen-$WBGVER-$WBGTRIPLE.tar.gz"; then
     mkdir -p "$WBGDIR/bin"
     tar xzf "$WBGDIR/wbg.tgz" -C "$WBGDIR" --strip-components=1 \
@@ -310,5 +311,41 @@ else
   (cd "$ESB" && npm install esbuild --no-audit --no-fund --loglevel=error 2>/dev/null) || log "WARN: esbuild install failed — viewer bundle will not build"
 fi
 
-log "DONE. Validate any time with: sh tools/validate.sh (headless smoke: node tools/smoke_viewer.cjs)
+# ------------------------------------------------------- 9. repo-local Vulkan ICDs
+# Needed by layer-viz-headless (native Rust wgpu offscreen renderer) on hosts
+# without system mesa-vulkan-drivers / libvulkan1 (e.g. headless Raspberry Pi).
+VKDIR="$TOOLS/vulkan"
+if ls /usr/share/vulkan/icd.d/*.json >/dev/null 2>&1 && ( /usr/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null || true ) | grep -q "libvulkan.so.1"; then
+  log "vulkan ICDs + libvulkan1 already present system-wide"
+elif [ -d "$VKDIR/icd" ] && ls "$VKDIR/icd"/*.json >/dev/null 2>&1; then
+  log "vulkan ICDs already installed at $VKDIR"
+else
+  log "installing repo-local Vulkan ICDs (libvulkan1 + mesa-vulkan-drivers) into $VKDIR"
+  mkdir -p "$VKDIR/debs" "$VKDIR/root" "$VKDIR/icd"
+  if command -v apt-get >/dev/null 2>&1; then
+    (
+      cd "$VKDIR/debs"
+      apt-get install --print-uris -y libvulkan1 mesa-vulkan-drivers 2>/dev/null \
+        | grep -oE "'https?://[^']+'" | tr -d "'" > uris.txt || true
+      while read -r u; do
+        f="$(basename "$u")"
+        [ -f "$f" ] || curl -fsSL -m 180 -O "$u" || echo "[install] WARN vulkan deb download failed: $u"
+      done < uris.txt
+      for d in *.deb; do [ -f "$d" ] && dpkg -x "$d" "$VKDIR/root"; done
+    )
+    if [ -d "$VKDIR/root/usr/share/vulkan/icd.d" ]; then
+      for j in "$VKDIR/root/usr/share/vulkan/icd.d"/*.json; do
+        [ -f "$j" ] || continue
+        sed "s|\"/usr/|\"$VKDIR/root/usr/|g" "$j" > "$VKDIR/icd/$(basename "$j")"
+      done
+      log "vulkan ICDs installed in $VKDIR/icd ($(ls "$VKDIR/icd"/*.json | wc -l) manifests)"
+    else
+      log "WARN: vulkan ICD extraction produced no manifests"
+    fi
+  else
+    log "WARN: apt-get not available — skipping repo-local Vulkan ICD install"
+  fi
+fi
+
+log "DONE. Validate any time with: sh tools/validate.sh (native headless: layer-viz-headless)
 Layer-viz wasm build (optimized): sh scripts/build-layer-viz-wasm.sh  # wasm-bindgen + wasm-opt -Oz"

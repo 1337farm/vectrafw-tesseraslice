@@ -362,22 +362,102 @@ if [ -f "target/benchy.vir" ] && [ -f "tests/fixtures/3d_benchy_prusa.gcode" ]; 
   tools/differential_oracle target/benchy.vir tests/fixtures/3d_benchy_prusa.gcode
 fi
 
-echo "[validate] headless smoke (phone-portrait + tablet-landscape)"
+echo "[validate] native headless wgpu render (layer-viz-headless)"
 if [ "$SKIP_VIR" = 1 ]; then
-  echo "[validate] SKIP headless smoke (no target/benchy.vir — slice needs cargo)"
-elif "$NODE" tools/smoke_viewer.cjs; then
-  echo "[validate] smoke PASS"
+  echo "[validate] SKIP native headless wgpu render (no target/benchy.vir — slice needs cargo)"
 else
-  # HOST-BLOCKED tolerance (standing order: record, don't chase): the harness
-  # writes target/logs/smoke-<ts>.json with hostBlocked:true + zero viewports
-  # when no browser can launch on this host. That is environmental, not an app
-  # verdict — the gate continues. Any real verdict (viewports attempted) stays red.
-  smoke_json="$(ls -t target/logs/smoke-*.json 2>/dev/null | head -1)"
-  if [ -n "$smoke_json" ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if (d.get('hostBlocked') and len(d.get('viewports',[]))==0) else 1)" "$smoke_json"; then
-    echo "[validate] smoke HOST-BLOCKED (recorded in $smoke_json) — continuing gate"
+  LVH_BIN=""
+  for _cand in \
+    "${CARGO_TARGET_DIR:-$ROOT/target}/debug/layer-viz-headless" \
+    "/tmp/cargo-target/debug/layer-viz-headless" \
+    "$ROOT/target/debug/layer-viz-headless" \
+    "$ROOT/target/release/layer-viz-headless"; do
+    if [ -x "$_cand" ]; then
+      LVH_BIN="$_cand"
+      break
+    fi
+  done
+  if [ -z "$LVH_BIN" ] && command -v cargo >/dev/null 2>&1; then
+    cargo build -q -p vectra-layer-viz --bin layer-viz-headless
+    for _cand in \
+      "${CARGO_TARGET_DIR:-$ROOT/target}/debug/layer-viz-headless" \
+      "/tmp/cargo-target/debug/layer-viz-headless" \
+      "$ROOT/target/debug/layer-viz-headless"; do
+      if [ -x "$_cand" ]; then
+        LVH_BIN="$_cand"
+        break
+      fi
+    done
+  fi
+  if [ -z "$LVH_BIN" ]; then
+    echo "[validate] SKIP native headless wgpu render (layer-viz-headless binary unavailable)"
   else
-    echo "[validate] smoke FAILED with app verdict — gate red" >&2
-    exit 1
+    _vk_ld="${LD_LIBRARY_PATH:-}"
+    _vk_icd="${VK_ICD_FILENAMES:-}"
+    _arch_dir="$(uname -m)-linux-gnu"
+    if [ -z "$_vk_icd" ] && [ -d "$ROOT/tools/vulkan/icd" ]; then
+      _vk_root_lib="$ROOT/tools/vulkan/root/usr/lib/$_arch_dir"
+      [ -d "$_vk_root_lib" ] && _vk_ld="$_vk_root_lib${_vk_ld:+:$_vk_ld}"
+      for _m in "$ROOT/tools/vulkan/icd/broadcom_icd.json" "$ROOT/tools/vulkan/icd/lvp_icd.json"; do
+        [ -f "$_m" ] && _vk_icd="${_vk_icd:+$_vk_icd:}$_m"
+      done
+      if [ -z "$_vk_icd" ]; then
+        for _m in "$ROOT/tools/vulkan/icd"/*.json; do
+          [ -f "$_m" ] && _vk_icd="${_vk_icd:+$_vk_icd:}$_m"
+        done
+      fi
+    fi
+    _lvh_ppm="$(mktemp "${TMPDIR:-/tmp}/layer-viz-headless.XXXXXX.ppm")"
+    _lvh_rc=0
+    LD_LIBRARY_PATH="$_vk_ld" VK_ICD_FILENAMES="$_vk_icd" \
+      "$LVH_BIN" target/benchy.vir --layer 100 --t 0.5 --out "$_lvh_ppm" --no-resume || _lvh_rc=$?
+    if [ "$_lvh_rc" -eq 0 ]; then
+      if python3 -c "
+import sys
+with open(sys.argv[1], 'rb') as f:
+    magic = f.readline().strip()
+    dims = f.readline().strip()
+    maxv = f.readline().strip()
+    data = f.read()
+w, h = map(int, dims.split())
+n = w * h
+assert magic == b'P6' and maxv == b'255' and len(data) == n * 3, f'invalid PPM: {magic} {dims} {maxv} len={len(data)}'
+non_bg = sum(1 for i in range(0, len(data), 3) if data[i] > 15 or data[i+1] > 15 or data[i+2] > 15)
+pct = 100.0 * non_bg / n
+print(f'[validate] layer-viz-headless PASS: {w}x{h} non_bg={non_bg} ({pct:.1f}%)')
+assert pct >= 1.0, f'rendered frame looks blank ({pct:.2f}% non-bg)'
+" "$_lvh_ppm"; then
+        rm -f "$_lvh_ppm"
+      else
+        rm -f "$_lvh_ppm"
+        echo "[validate] native headless wgpu render FAILED pixel check — gate red" >&2
+        exit 1
+      fi
+    elif [ "$_lvh_rc" -eq 2 ]; then
+      rm -f "$_lvh_ppm"
+      echo "[validate] native headless wgpu HOST-BLOCKED (exit 2: no Vulkan adapter) — continuing gate"
+    else
+      rm -f "$_lvh_ppm"
+      echo "[validate] native headless wgpu render FAILED (rc=$_lvh_rc) — gate red" >&2
+      exit 1
+    fi
+  fi
+fi
+
+if [ "${SMOKE_BROWSER:-0}" = 1 ]; then
+  echo "[validate] optional browser smoke (SMOKE_BROWSER=1)"
+  if [ "$SKIP_VIR" = 1 ]; then
+    echo "[validate] SKIP browser smoke (no target/benchy.vir — slice needs cargo)"
+  elif "$NODE" tools/smoke_viewer.cjs; then
+    echo "[validate] smoke PASS"
+  else
+    smoke_json="$(ls -t target/logs/smoke-*.json 2>/dev/null | head -1)"
+    if [ -n "$smoke_json" ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if (d.get('hostBlocked') and len(d.get('viewports',[]))==0) else 1)" "$smoke_json"; then
+      echo "[validate] smoke HOST-BLOCKED (recorded in $smoke_json) — continuing gate"
+    else
+      echo "[validate] smoke FAILED with app verdict — gate red" >&2
+      exit 1
+    fi
   fi
 fi
 

@@ -530,121 +530,19 @@
   }
   window.loadAndDisplayFile = loadBytesAsModel;
 
-  // --- CLAIM-1029 hybrid viewer: WebGL fallback when WebGPU cannot boot ---
-  // Insecure LAN origins (plain-http IP) hide navigator.gpu and some devices
-  // offer no adapter at all — the native path can then never present, which
-  // read as a dead black viewport. Stand down native and boot the vendored
-  // legacy three.js stack (viewer_bundle.js -> tube_shader.js -> main.js, all
-  // local, no wasm) on the same canvas/DOM/model instead. wgpu_bridge.js is
-  // deliberately excluded: it only imports the wasm pkg, inert without WebGPU.
-  function loadLegacyScript(src, isModule) {
-    return new Promise(function (resolve, reject) {
-      try {
-        var s = document.createElement('script');
-        if (isModule) s.type = 'module';
-        else { s.async = false; s.defer = false; }
-        s.src = src;
-        s.onload = function () { resolve(src); };
-        s.onerror = function () { reject(new Error('fallback script failed: ' + src)); };
-        document.head.appendChild(s);
-      } catch (e) { reject(e); }
-    });
-  }
-  function fallbackAutoload() {
-    // Mirrors main.js's own ?vir= autoload (which we suppress via
-    // __hybridDriver because DCL may already have fired before main.js
-    // evals). Uses the legacy globals: fetchFileWithFallbacks +
-    // loadAndDisplayFile + the two boot-sync calls.
-    try { if (window.updateViewportSize) window.updateViewportSize(); } catch (_) {}
-    try { if (window.updateLegendUI) window.updateLegendUI('role'); } catch (_) {}
-    var virParam = null;
-    try { virParam = new URLSearchParams(window.location.search).get('vir'); } catch (_) {}
-    var paths = virParam ? [virParam] : ['/target/benchy.vir', 'benchy.vir', '/benchy.vir', '/viewer/benchy.vir', 'viewer/benchy.vir'];
-    var name = virParam ? String(virParam).split('/').pop() : 'benchy.vir';
-    try { showLoading('WebGL fallback: streaming ' + name + '...'); } catch (_) {}
-    try {
-      window.fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
-        window.loadAndDisplayFile(name, r.buffer);
-        try { showLoading('WebGL fallback ready — ' + name); } catch (_) {}
-        TelemetryLog('info', 'hybrid: legacy WebGL booted with ' + name);
-      }).catch(function (err) {
-        TelemetryLog('error', 'hybrid: fallback model fetch failed: ' + fmtErr3d(err));
-        showError('Model fetch failed \u2014 tap for details', 'WebGL fallback fetch failed: ' + fmtErr3d(err));
-      });
-    } catch (e) { TelemetryLog('error', 'hybrid: fallback autoload failed: ' + e); showError('Renderer failed \u2014 tap for details', 'WebGL fallback autoload failed: ' + fmtErr3d(e)); }
-  }
-  function wireFallbackShot() {
-    // WebGL canvases composite (unlike black WebGPU readbacks), so a
-    // same-task synchronous legacy render + toBlob captures a valid frame.
-    var b = $('btn-shot-snapshot');
-    if (!b || b.__hybridWired) return;
-    b.__hybridWired = true;
-    b.addEventListener('click', function () {
-      if (b.__shotBusy) return;
-      b.__shotBusy = true;
-      try {
-        try { if (window.requestRender) window.requestRender(); } catch (_) {}
-        canvas.toBlob(function (blob) {
-          b.__shotBusy = false;
-          if (!blob) { try { showLoading('WebGL snapshot failed — retry'); } catch (_) {} return; }
-          var fd = new FormData();
-          fd.append('shot', blob, 'webgl-fallback.png');
-          fetch('/shots/upload', { method: 'POST', body: fd, headers: { 'Accept': 'application/json' } }).then(function (r) {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
-            return r.json();
-          }).then(function (j) {
-            var img = j && j.img;
-            try { showLoading(img ? ('Snapshot saved: ' + img) : 'Snapshot saved'); } catch (_) {}
-            if (img) { try { window.open('/shots/view?img=' + encodeURIComponent(img), '_blank'); } catch (_) {} }
-          }).catch(function (e) {
-            TelemetryLog('error', 'hybrid snapshot upload failed: ' + (e && e.message || e));
-            try { showLoading('Snapshot upload failed — is tools/serve.py still running?'); } catch (_) {}
-          });
-        }, 'image/png');
-      } catch (e) {
-        b.__shotBusy = false;
-        TelemetryLog('error', 'hybrid snapshot failed: ' + e);
-      }
-    });
-  }
-  function bootLegacyGL(reason) {
-    if (window.__hybridBooted) return;
-    window.__hybridBooted = true;
-    // BROKEN-1125: the boot veil belongs to the native path. The vendored
-    // WebGL stack paints the same canvas on its own schedule — leaving the
-    // veil up would bury legacy 3D under a permanent spinner.
+  // --- Pure Rust/WASM WebGPU boot (no Three.js fallback) ---
+  function hideBootVeil() {
     try { var bv = $('native-boot-veil'); if (bv) bv.style.display = 'none'; veilHidden = true; } catch (_) {}
-    // Set BEFORE main.js evals so its DOMContentLoaded autoload yields to
-    // fallbackAutoload below (DCL has usually fired already by then).
-    window.__hybridDriver = true;
-    TelemetryLog('warn', 'hybrid: WebGPU unavailable (' + reason + ') — booting vendored WebGL fallback');
-    try { showLoading('WebGPU unavailable — starting WebGL fallback...'); } catch (_) {}
-    loadLegacyScript('./viewer_bundle.js', true)
-      .then(function () { return loadLegacyScript('./tube_shader.js', false); })
-      .then(function () { return loadLegacyScript('./main.js', false); })
-      .then(function () { fallbackAutoload(); wireFallbackShot(); })
-      .catch(function (e) {
-        TelemetryLog('error', 'hybrid: WebGL fallback failed to load: ' + (e && e.message || e));
-        showError('Renderer failed \u2014 tap for details',
-          'Neither WebGPU (' + reason + ') nor the WebGL fallback could start: ' + (e && e.message || e));
-      });
   }
 
   // --- WASM boot: dynamic import of the regenerated pkg, then GPU init ---
   function boot() {
     showLoading('Loading native renderer...');
     var bootFailed = function (e) {
-      // CLAIM-1029: a failed native boot (no adapter, lost device, bad pkg)
-      // also falls back to WebGL — the error overlay alone left a black
-      // viewport. Guarded: if the fallback chain itself fails, its catcher
-      // shows the overlay; a second native failure must not loop back here.
-      if (!window.__hybridGL) {
-        window.__hybridGL = true;
-        bootLegacyGL('native boot failed: ' + (e && (e.message || e) || e));
-        return;
-      }
+      hideBootVeil();
+      var detail = e && (e.message || e) || e;
       showError('Renderer failed \u2014 tap for details',
-        'Native renderer failed to load: ' + (e && e.message || e));
+        'Native WebGPU renderer failed to initialize: ' + detail);
       TelemetryLog('error', 'wasm boot failed: ' + (e && (e.stack || e.message) || e));
     };
     import('./pkg/vectra_layer_viz.js').then(function (mod) {
@@ -1797,16 +1695,19 @@
 
   document.addEventListener('DOMContentLoaded', function () {
     try { coldT0 = performance.now(); } catch (_) {}
-    // CLAIM-1029: hybrid viewer — without navigator.gpu the native path can
-    // never present (insecure LAN origin or no WebGPU). Stand down ALL
-    // native wiring and boot the vendored WebGL stack on the same
-    // canvas/DOM/model instead of a black viewport.
-    if (!window.__hybridGL && !(navigator && navigator.gpu)) {
-      window.__hybridGL = true;
-      bootLegacyGL('navigator.gpu missing');
+    wireBuildVersion();
+    // Pure Rust/WASM WebGPU viewer: no Three.js fallback. When navigator.gpu is
+    // absent (e.g. non-HTTPS LAN origin or browser without WebGPU), surface a
+    // clear diagnostic overlay instead of loading legacy Three.js.
+    if (!(navigator && navigator.gpu)) {
+      hideBootVeil();
+      var reason = window.isSecureContext
+        ? 'Browser does not expose navigator.gpu (WebGPU required).'
+        : 'Page is not a secure context — WebGPU requires https:// or http://localhost.';
+      showError('WebGPU unavailable \u2014 tap for details', reason);
+      TelemetryLog('error', 'native: ' + reason);
       return;
     }
-    wireBuildVersion();
     wireControls();
     wireGestures();
     wireResize();

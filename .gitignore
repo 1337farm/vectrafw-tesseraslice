@@ -78,6 +78,7 @@ viewer/viewer_bundle.js
 # app-local build tools (installed by tools/install.sh)
 tools/esbuild/
 tools/binaryen/
+tools/vulkan/
 
 # Isolated cargo target dir for the lean-profile perf gate build (CLAIM-301)
 target-perf/

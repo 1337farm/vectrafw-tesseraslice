@@ -42,8 +42,9 @@ check('manual file-open failure is formatted too',
   native.includes("native load failed: ' + fmtErr3d(err)"));
 check('native success clears the streaming badge (ready message, like the WebGL fallback)',
   native.includes("Native ready \\u2014") && native.includes('layers)'));
-check('legacy fallback fetch failure is formatted too',
-  native.includes("hybrid: fallback model fetch failed: ' + fmtErr3d(err)"));
+check('native boot failure is formatted into the error overlay (no legacy fallback)',
+  native.includes("Native WebGPU renderer failed to initialize: ' + detail") &&
+  !native.includes('hybrid: fallback model fetch failed'));
 
 // 3. Staged load logging: start -> per-URL try/status/ok -> bytes -> slot.
 check('autoload logs its start with the tried path list',

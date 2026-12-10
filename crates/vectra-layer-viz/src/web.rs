@@ -400,9 +400,9 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = wgpu::Backends::BROWSER_WEBGPU;
     let instance = wgpu::Instance::new(desc);
-    let surface = instance
-        .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
-        .map_err(|e| err(format!("surface: {e:?}")))?;
+    // Request the WebGPU adapter BEFORE binding the canvas surface: on
+    // BROWSER_WEBGPU, create_surface calls canvas.getContext('webgpu'), which
+    // permanently locks the canvas context type even if request_adapter fails.
     // CLAIM-1003: hardware first, software fallback second (mirrors the
     // headless `main.rs` adapter_opts pattern). `force_fallback_adapter: true`
     // alone means "fallback ONLY": on a real phone GPU this forces the
@@ -411,7 +411,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     // with the fallback only when nothing else answers.
     let opts = |fallback: bool| wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
-        compatible_surface: Some(&surface),
+        compatible_surface: None,
         force_fallback_adapter: fallback,
         apply_limit_buckets: false,
     };
@@ -424,6 +424,9 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             ))
         })?,
     };
+    let surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+        .map_err(|e| err(format!("surface: {e:?}")))?;
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("layer-viz"),

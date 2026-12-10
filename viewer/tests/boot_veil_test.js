@@ -37,9 +37,9 @@ check('veil paints over the blank canvas but under the topbar chrome',
 check('native hides the veil in renderNow', native.indexOf(veilId) !== -1);
 check('veil hide is one-shot (veilHidden guard)',
   /if\s*\(!veilHidden\)/.test(native) && native.indexOf('veilHidden = true') !== -1);
-check('legacy fallback also drops the veil (vendored WebGL paints the same canvas)',
-  native.indexOf('bootLegacyGL') !== -1 &&
-  /function bootLegacyGL[\s\S]{0,600}native-boot-veil/.test(native));
+check('boot failure also drops the veil so the error overlay is visible',
+  /function hideBootVeil\([\s\S]{0,160}native-boot-veil/.test(native) &&
+  /var bootFailed = function[\s\S]{0,120}hideBootVeil\(\)/.test(native));
 check('veil hides only on the success path (after syncHud, inside try)',
   native.indexOf('syncHud(W.viz_render_now())') !== -1 &&
   native.indexOf('syncHud(W.viz_render_now())') < native.indexOf(veilId));
