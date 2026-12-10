@@ -4425,4 +4425,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: docs/development/FEATURE_WORK_LEDGER.md
 
+### VERIFICATION: CLAIM-1134 on 2026-12-10
+**Note**: SLC-ROOF-L168 verification complete (zero code diff): isolated CARGO_TARGET_DIR=/tmp/rooftarget-l168 cargo test -p tessera-slicer --lib passed 449/449 (0 failed, 1.62s); Benchy slice byte-identical to target/benchy.vir (5b1323c73a7d5075a162acc46e737f7d). Audit finding: pipeline.rs:3413 gates Perimeter::RoofAnchor + Skin::SolidTopUnder on global is_top_layer (layer+4>=211), so RoofAnchor fires on chimney top L207-209 (1 each) and NOT on cabin roof L168 (Skin::SolidTop=19, Skin::TopSurface=18, RoofAnchor=0, SolidTopUnder=0). Logged follow-up SLC-ROOF-L168-EXPOSED in FEATURE_WORK_LEDGER.md. | Gate: [cargo test -p tessera-slicer --lib] -> exit 0 (test result: ok. 449 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s)
+**Verified-against**: origin/main (41e03da)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
