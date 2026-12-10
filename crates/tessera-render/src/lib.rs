@@ -51,9 +51,9 @@ impl Default for RenderConfig {
 
 impl RenderConfig {
     /// Validated MSAA count for `MultisampleState::count`.
+    /// WebGPU only permits 1 or 4 (sample_count=2 is a validation error).
     pub fn msaa_count(&self) -> u32 {
         match self.samples {
-            2 => 2,
             4 => 4,
             _ => 1,
         }
@@ -492,8 +492,8 @@ mod tests {
             !def.tonemap_direct(),
             "HDR emits linear for the resolve pass"
         );
-        // Exotic counts fall back to 1 (unfiltered drivers reject them).
-        for (ask, want) in [(0, 1), (1, 1), (2, 2), (3, 1), (4, 4), (8, 1), (16, 1)] {
+        // Exotic counts (including 2, forbidden by WebGPU spec) fall back to 1.
+        for (ask, want) in [(0, 1), (1, 1), (2, 1), (3, 1), (4, 4), (8, 1), (16, 1)] {
             let c = RenderConfig {
                 samples: ask,
                 hdr: true,

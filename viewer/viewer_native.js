@@ -534,6 +534,12 @@
   function hideBootVeil() {
     try { var bv = $('native-boot-veil'); if (bv) bv.style.display = 'none'; veilHidden = true; } catch (_) {}
   }
+  window.__onNativeGpuError = function (msg) {
+    hideBootVeil();
+    var text = String(msg || 'Unknown WebGPU device error');
+    showError('Renderer failed \u2014 tap for details', text);
+    TelemetryLog('error', text);
+  };
 
   // --- WASM boot: dynamic import of the regenerated pkg, then GPU init ---
   function boot() {

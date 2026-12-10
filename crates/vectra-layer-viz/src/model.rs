@@ -154,6 +154,54 @@ pub fn assemble_vir_model(name: &str, mut layers: Vec<Layer>) -> Model {
     }
 }
 
+/// Incrementally append newly parsed `.vir` layers onto an existing [`Model`].
+/// Fast path (monotonic non-decreasing Z, the standard `.vir` container order):
+/// O(new_layers) — assigns running `t0`, extends `total_dur` and 2D bbox, and
+/// returns `true`. Fallback (out-of-order Z): re-sorts and recomputes `t0` +
+/// bbox cleanly, returning `false` so callers know to rebuild cached prefixes.
+pub fn append_vir_layers(model: &mut Model, mut new_layers: Vec<Layer>) -> bool {
+    if new_layers.is_empty() {
+        return true;
+    }
+    let mut last_z = model.layers.last().map(|l| l.z).unwrap_or(f32::NEG_INFINITY);
+    let mut monotonic = true;
+    for l in &new_layers {
+        if l.z < last_z {
+            monotonic = false;
+            break;
+        }
+        last_z = l.z;
+    }
+    if monotonic {
+        let mut t0 = model.total_dur;
+        if model.layers.is_empty() {
+            model.bbox_min = [f32::INFINITY; 2];
+            model.bbox_max = [f32::NEG_INFINITY; 2];
+        }
+        for l in new_layers.iter_mut() {
+            l.t0 = t0;
+            t0 += l.dur();
+            for s in &l.segs {
+                for p in [s.a, s.b] {
+                    for ax in 0..2 {
+                        model.bbox_min[ax] = model.bbox_min[ax].min(p[ax]);
+                        model.bbox_max[ax] = model.bbox_max[ax].max(p[ax]);
+                    }
+                }
+            }
+        }
+        model.total_dur = t0;
+        model.layers.extend(new_layers);
+        true
+    } else {
+        let mut all = std::mem::take(&mut model.layers);
+        all.extend(new_layers);
+        let name = std::mem::take(&mut model.name);
+        *model = assemble_vir_model(&name, all);
+        false
+    }
+}
+
 pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
     let text = String::from_utf8_lossy(bytes).to_string();
     let (mut x, mut y, mut z, mut e, mut f) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 1500.0f32);
@@ -728,5 +776,31 @@ mod tests {
         assert!(load_vir("bad.vir", &[0u8; 10]).is_err());
         assert!(vir_layer_records(&five_layer_vir(), 99, 10).unwrap().is_empty());
         assert_eq!(vir_layer_count(&[0u8; 10]), 0);
+    }
+
+    #[test]
+    fn append_vir_layers_matches_atomic_for_monotonic_and_out_of_order() {
+        let bytes = five_layer_vir();
+        let atomic = load_vir("a.vir", &bytes).unwrap();
+        let mut inc = Model {
+            name: "a.vir".into(),
+            ..Default::default()
+        };
+        for start in (0u32..5).step_by(2) {
+            let chunk = vir_layer_records(&bytes, start, 2).unwrap();
+            assert!(append_vir_layers(&mut inc, chunk), "sorted .vir must stay on fast path");
+        }
+        assert_models_equal(&atomic, &inc);
+
+        // Out-of-order fallback must still match atomic bit-for-bit.
+        let mut ooo = Model {
+            name: "a.vir".into(),
+            ..Default::default()
+        };
+        let tail = vir_layer_records(&bytes, 2, 3).unwrap();
+        let head = vir_layer_records(&bytes, 0, 2).unwrap();
+        assert!(append_vir_layers(&mut ooo, tail));
+        assert!(!append_vir_layers(&mut ooo, head));
+        assert_models_equal(&atomic, &ooo);
     }
 }

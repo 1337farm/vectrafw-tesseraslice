@@ -3,21 +3,22 @@
 //! the shared `viz` module. All logic in Rust; the HTML is a boot shim.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::model::{assemble_vir_model, load_file, vir_layer_count, vir_layer_records, Layer, Model};
-use crate::viz::{self, Panel, VizGpu};
+use crate::model::{append_vir_layers, load_file, vir_layer_count, vir_layer_records, Model};
+use crate::viz::{self, Panel, PanelDraw, VizGpu};
 
 struct App {
     gpu: VizGpu,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    depth: wgpu::TextureView,
-    // CLAIM-1006: MSAA color + depth views (`None` on adapters without
-    // MULTISAMPLE_X4/X2 + RESOLVE). Re-created on every resize next to
-    // `depth`; views keep their textures alive, no per-frame allocation.
+    /// Single-sample depth view, allocated ONLY when `aa` is `None` (1x MSAA).
+    depth: Option<wgpu::TextureView>,
+    // CLAIM-1006: MSAA color + depth views (`None` on 1x adapters).
     aa: Option<viz::AaTargets>,
+    max_tex_dim: u32,
     models: [Option<Model>; 2],
     layer_idx: usize,
     t_frac: f32,
@@ -25,20 +26,12 @@ struct App {
     speed: f32,
     layout_side: bool,
     bg_f: f32,
-    // CLAIM-1024 two-tier content cache (orbit/zoom + slider scrub fix).
-    // `prefixes[slot]` (plate + fully-drawn prior layers) rebuilds only
-    // when (model gen, layer) changes; the playhead suffix is one layer +
-    // nozzle tubes. Content-same frames (orbit/zoom/pan) clone the cached
-    // panel (one memcpy) + `refresh_camera` — no per-seg rebuild. Instance
-    // buffers are capacity-tracked VERTEX|COPY_DST: rewritten in place when
-    // they fit, reallocated only on growth. Never per-frame allocation on
-    // the gesture path (the CLAIM-1003 software-GL ANR concern).
-    // `content_keys[slot]` is the (gen, layer, t_frac) key the cached panel
-    // + instance buffer were built from; `model_gen` bumps on every load so
-    // replaced models never reuse a stale buffer.
     model_gen: usize,
     prefix_keys: [Option<(usize, usize)>; 2],
     prefixes: [Vec<tessera_render::ToolpathSegmentInstance>; 2],
+    /// Start index in `prefixes[slot]` that needs GPU upload on the next frame
+    /// (0 = full upload, `usize::MAX` = resident prefix is already up to date).
+    prefix_dirty_from: [usize; 2],
     content_keys: [Option<(usize, usize, u32)>; 2],
     panels: [Option<Panel>; 2],
     inst_bufs: [Option<wgpu::Buffer>; 2],
@@ -52,26 +45,55 @@ struct App {
 thread_local! {
     static APP: RefCell<Option<App>> = RefCell::new(None);
     /// CLAIM-1128: chunked `.vir` load state. `bytes` is an owned copy of
-    /// the fetched container (the JS-passed slice cannot outlive one
-    /// wasm_bindgen call); `recs` accumulates per-range [`Layer`] records
-    /// in file order. `slot` pins which panel the chunks belong to.
+    /// the fetched container; parsed layers are appended directly onto
+    /// `app.models[slot]` so chunked loading stays O(N) instead of O(N^2).
     static PENDING_VIR: RefCell<Option<PendingVir>> = RefCell::new(None);
-    /// CLAIM-1128 audit: monotonic load id. Each `begin` bumps it; `poll`
-    /// carries the id it was given and gets `stale:1` back when a newer
-    /// load superseded it, so an older JS poll loop stops silently instead
-    /// of stealing the new load's chunks (which used to surface as a bogus
-    /// "Load failed: no pending load" on the file that actually won).
     static NEXT_GEN: std::cell::Cell<u32> = std::cell::Cell::new(1);
 }
 
 struct PendingVir {
     gen: u32,
     slot: usize,
-    name: String,
     bytes: Vec<u8>,
     next: u32,
     total: u32,
-    recs: Vec<Layer>,
+}
+
+fn report_gpu_error(msg: &str) {
+    if let Some(win) = web_sys::window() {
+        if let Ok(val) = js_sys::Reflect::get(&win, &JsValue::from_str("__onNativeGpuError")) {
+            if let Some(func) = val.dyn_ref::<js_sys::Function>() {
+                let _ = func.call1(&JsValue::NULL, &JsValue::from_str(msg));
+                return;
+            }
+        }
+        if let Ok(con) = js_sys::Reflect::get(&win, &JsValue::from_str("console")) {
+            if let Ok(err_fn) = js_sys::Reflect::get(&con, &JsValue::from_str("error")) {
+                if let Some(func) = err_fn.dyn_ref::<js_sys::Function>() {
+                    let _ = func.call1(&con, &JsValue::from_str(msg));
+                }
+            }
+        }
+    }
+}
+
+fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth"),
+            size: wgpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth24Plus,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 fn err(s: impl Into<String>) -> JsValue {
@@ -135,72 +157,116 @@ fn slot_viewport(app: &App, slot: usize) -> Option<(f32, f32, f32, f32)> {
     }
 }
 
+fn ensure_slot_uniforms(app: &mut App, slot: usize) {
+    if app.globals_bgs[slot].is_none() {
+        let ub = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: std::mem::size_of::<tessera_render::Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let gb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("g"),
+            layout: &app.gpu.tube_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ub.as_entire_binding(),
+            }],
+        });
+        app.globals_bufs[slot] = Some(ub);
+        app.globals_bgs[slot] = Some(gb);
+    }
+    if app.bg_bgs[slot].is_none() {
+        let cb = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bgc"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg"),
+            layout: &app.gpu.bg_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: cb.as_entire_binding(),
+            }],
+        });
+        app.bgc_bufs[slot] = Some(cb);
+        app.bg_bgs[slot] = Some(bb);
+    }
+}
+
 fn build_panels(
     app: &mut App,
 ) -> (
-    Vec<Panel>,
+    Vec<PanelDraw>,
     Vec<wgpu::Buffer>,
     Vec<wgpu::BindGroup>,
     Vec<wgpu::BindGroup>,
 ) {
-    // CLAIM-1024: content rebuilds only when (model gen, layer, playhead)
-    // changes. Prefix (plate + prior layers) is cached per (gen, layer);
-    // the suffix is one layer + nozzle. Camera/bg/viewport-only frames
-    // clone the cached panel (one memcpy) and `refresh_camera` — the
-    // per-seg `panel_for` rebuild that made every orbit/zoom/slider tick
-    // O(whole stack) is gone. Uniform buffers + bind groups are created
-    // once per slot and rewritten via `write_buffer` (COPY_DST) every
-    // frame — no per-frame allocation on the gesture path. (wgpu handles
-    // are Arc clones; returning them keeps `encode_frame`'s slice signature.)
     let mut panels = Vec::new();
     let mut bufs = Vec::new();
     let mut gbs = Vec::new();
     let mut bbs = Vec::new();
-    // CLAIM-1132: the empty slot paints the bare plate (not nothing), so
-    // boot's fitAndPresent shows a centered bed before any fetch resolves,
-    // and `begin` clearing the slot never flashes black. `Model::default`
-    // has an empty layer list, so prefix/suffix reduce to exactly the plate
-    // chrome (pinned in viz tests). Hoisted: one zeroed struct per frame.
     let empty = crate::model::Model::default();
     for slot in 0..2 {
-        let m: &Model = match app.models[slot].as_ref() {
-            Some(m) => m,
-            None => &empty,
-        };
         let vp = match slot_viewport(app, slot) {
             Some(v) => v,
             None => continue,
         };
         let tint = slot_tint(app, slot);
+        ensure_slot_uniforms(app, slot);
+        // V2 plate-only mode: skip all v1 instance building and GPU uploads;
+        // only update camera globals for the plate shader.
+        if app.gpu.v2 {
+            let aspect = (vp.2 / vp.3.max(1.0)).max(0.01);
+            let globals = tessera_render::Globals {
+                view_proj: app.gpu.camera.view_proj(aspect),
+                camera_pos: app.gpu.camera.eye(),
+                _pad0: 0.0,
+                base_color: [1.0, 1.0, 1.0],
+                subsurface_strength: 0.0,
+                role_color: viz::tint_palette(tint),
+            };
+            app.gpu.queue.write_buffer(
+                app.globals_bufs[slot].as_ref().expect("globals buf"),
+                0,
+                bytemuck::cast_slice(&[globals]),
+            );
+            panels.push(PanelDraw {
+                viewport: vp,
+                instance_count: 0,
+            });
+            gbs.push(app.globals_bgs[slot].as_ref().expect("globals bg").clone());
+            continue;
+        }
+        let m: &Model = match app.models[slot].as_ref() {
+            Some(m) => m,
+            None => &empty,
+        };
         let prefix_key = (app.model_gen, app.layer_idx);
-        let mut prefix_rebuilt = false;
+        let mut prefix_dirty_from = app.prefix_dirty_from[slot];
         if app.prefix_keys[slot] != Some(prefix_key) {
             app.prefixes[slot] = viz::prefix_instances(m, app.layer_idx);
             app.prefix_keys[slot] = Some(prefix_key);
-            prefix_rebuilt = true;
+            prefix_dirty_from = 0;
         }
-        // CLAIM-1068: the instance buffer is a [prefix | suffix] pair. The
-        // prefix (plate + every prior layer) is camera-invariant, so a
-        // playback frame must rewrite ONLY the suffix region — the old
-        // `content_key` included `t_frac`, which re-uploaded prefix+suffix
-        // every frame (~1.16 MB/frame, ~70 MB/s at 60 fps on benchy depth).
         let content_key = (app.model_gen, app.layer_idx, app.t_frac.to_bits());
-        if app.content_keys[slot] != Some(content_key) || app.panels[slot].is_none() {
-            // CLAIM-1132: a layerless (empty/plate-only) model draws no
-            // suffix — `suffix_instances` would `locate` in an empty layer
-            // table. Plate-only prefix is exact (pinned in viz tests).
+        if app.content_keys[slot] != Some(content_key)
+            || app.panels[slot].is_none()
+            || prefix_dirty_from != usize::MAX
+        {
             let suffix = if m.layers.is_empty() {
                 Vec::new()
             } else {
                 viz::suffix_instances(m, app.layer_idx, app.t_frac)
             };
-            // CLAIM-1068: reuse the cached panel's prefix (no memcpy of the
-            // whole stack) — only the suffix head is replaced. A fresh
-            // assemble is needed only when the prefix changed or no panel
-            // exists yet.
             let prefix_len = app.prefixes[slot].len();
+            let prefix_rebuilt = prefix_dirty_from != usize::MAX;
             let mut p = match app.panels[slot].take() {
-                Some(mut p) if !prefix_rebuilt && p.instances.len() == prefix_len + suffix.len() => {
+                Some(mut p)
+                    if !prefix_rebuilt && p.instances.len() == prefix_len + suffix.len() =>
+                {
                     viz::advance_playback(&mut p, prefix_len, &suffix);
                     p
                 }
@@ -213,96 +279,53 @@ fn build_panels(
                     &app.gpu.camera,
                 ),
             };
-            // Playback frames reuse the cached prefix, so the camera/bg must
-            // still be refreshed (assemble_panel does it on a full rebuild).
             viz::refresh_camera(&mut p, vp, &app.gpu.camera);
             p.bg = viz::panel_bg(tint, app.bg_f);
-            // Capacity-tracked instance upload: rewrite in place when the
-            // buffer fits, reallocate (doubling, 64-instance floor) only on
-            // growth. The plate guarantees non-empty, so size-0 buffers
-            // (illegal) never arise; the guard below is dead-code defense.
             let need = p.instances.len();
+            let stride = std::mem::size_of::<tessera_render::ToolpathSegmentInstance>();
             let fits =
                 app.inst_bufs[slot].is_some() && app.inst_caps[slot] >= need && need > 0;
             if !fits {
                 let cap = need.max(64).next_power_of_two();
                 let buf = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("panel-inst"),
-                    size: (cap * std::mem::size_of::<tessera_render::ToolpathSegmentInstance>())
-                        as u64,
+                    size: (cap * stride) as u64,
                     usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
-                app.gpu.queue.write_buffer(
-                    &buf,
-                    0,
-                    bytemuck::cast_slice(&p.instances),
-                );
+                app.gpu
+                    .queue
+                    .write_buffer(&buf, 0, bytemuck::cast_slice(&p.instances));
                 app.inst_bufs[slot] = Some(buf);
                 app.inst_caps[slot] = cap;
-            } else if prefix_rebuilt {
-                // Prefix changed (new layer / new model): the whole buffer
-                // is rewritten from the start.
+            } else if prefix_dirty_from == 0 {
                 app.gpu.queue.write_buffer(
                     app.inst_bufs[slot].as_ref().expect("inst buf"),
                     0,
                     bytemuck::cast_slice(&p.instances),
                 );
-            } else {
-                // Playback/scrub frame: only the suffix region changes, so
-                // write it at its byte offset and leave the prefix resident.
-                let stride = std::mem::size_of::<tessera_render::ToolpathSegmentInstance>();
+            } else if prefix_dirty_from < p.instances.len() {
                 app.gpu.queue.write_buffer(
                     app.inst_bufs[slot].as_ref().expect("inst buf"),
-                    (app.prefixes[slot].len() * stride) as u64,
-                    bytemuck::cast_slice(&p.instances[app.prefixes[slot].len()..]),
+                    (prefix_dirty_from * stride) as u64,
+                    bytemuck::cast_slice(&p.instances[prefix_dirty_from..]),
+                );
+            } else {
+                app.gpu.queue.write_buffer(
+                    app.inst_bufs[slot].as_ref().expect("inst buf"),
+                    (prefix_len * stride) as u64,
+                    bytemuck::cast_slice(&p.instances[prefix_len..]),
                 );
             }
+            app.prefix_dirty_from[slot] = usize::MAX;
             app.panels[slot] = Some(p);
             app.content_keys[slot] = Some(content_key);
         } else {
-            // Camera/bg/viewport-only frame: O(1) refresh of the cloned
-            // cached panel; the GPU instance buffer is untouched.
-            let mut p = app.panels[slot].as_ref().expect("cached panel").clone();
-            viz::refresh_camera(&mut p, vp, &app.gpu.camera);
+            // Camera/bg/viewport-only frame: true O(1) in-place refresh —
+            // zero Vec<ToolpathSegmentInstance> clones!
+            let p = app.panels[slot].as_mut().expect("cached panel");
+            viz::refresh_camera(p, vp, &app.gpu.camera);
             p.bg = viz::panel_bg(tint, app.bg_f);
-            app.panels[slot] = Some(p);
-        }
-        if app.globals_bgs[slot].is_none() {
-            let ub = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("globals"),
-                size: std::mem::size_of::<tessera_render::Globals>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let gb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("g"),
-                layout: &app.gpu.tube_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: ub.as_entire_binding(),
-                }],
-            });
-            app.globals_bufs[slot] = Some(ub);
-            app.globals_bgs[slot] = Some(gb);
-        }
-        if app.bg_bgs[slot].is_none() {
-            let cb = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("bgc"),
-                size: 16,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("bg"),
-                layout: &app.gpu.bg_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: cb.as_entire_binding(),
-                }],
-            });
-            app.bgc_bufs[slot] = Some(cb);
-            app.bg_bgs[slot] = Some(bb);
         }
         let p: &Panel = app.panels[slot].as_ref().expect("cached panel");
         app.gpu.queue.write_buffer(
@@ -315,7 +338,7 @@ fn build_panels(
             0,
             bytemuck::cast_slice(&[p.bg]),
         );
-        panels.push(p.clone());
+        panels.push(p.draw_spec());
         bufs.push(app.inst_bufs[slot].as_ref().expect("inst buf").clone());
         gbs.push(app.globals_bgs[slot].as_ref().expect("globals bg").clone());
         bbs.push(app.bg_bgs[slot].as_ref().expect("bg bg").clone());
@@ -350,11 +373,11 @@ fn render(app: &mut App) -> Result<(), JsValue> {
     let aa = app.aa.as_ref().map(|t| (&t.color, &t.depth));
     if app.gpu.v2 {
         viz::encode_v2_frame(
-            &app.gpu, &mut enc, &view, &app.depth, aa, &panels, &gbs,
+            &app.gpu, &mut enc, &view, app.depth.as_ref(), aa, &panels, &gbs,
         );
     } else {
         viz::encode_frame(
-            &app.gpu, &mut enc, &view, &app.depth, aa, &panels, &bufs, &gbs, &bbs,
+            &app.gpu, &mut enc, &view, app.depth.as_ref(), aa, &panels, &bufs, &gbs, &bbs,
         );
     }
     app.gpu.queue.submit(Some(enc.finish()));
@@ -438,6 +461,13 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
         })
         .await
         .map_err(|e| err(format!("device: {e:?}")))?;
+    device.on_uncaptured_error(Arc::new(|e| {
+        report_gpu_error(&format!("wgpu uncaptured error: {e}"));
+    }));
+    device.set_device_lost_callback(|reason, msg| {
+        report_gpu_error(&format!("wgpu device lost ({reason:?}): {msg}"));
+    });
+    let max_tex_dim = device.limits().max_texture_dimension_2d.max(1);
     let caps = surface.get_capabilities(&adapter);
     // CLAIM-1006: prefer a NON-sRGB surface format. The shader owns the full
     // chain (linear math -> ACES -> explicit sRGB encode in-shader), so HW
@@ -452,8 +482,8 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     let config = wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
-        width: width.max(1),
-        height: height.max(1),
+        width: width.clamp(1, max_tex_dim),
+        height: height.clamp(1, max_tex_dim),
         present_mode: wgpu::PresentMode::Fifo,
         desired_maximum_frame_latency: 2,
         alpha_mode: caps.alpha_modes[0],
@@ -461,48 +491,35 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
         color_space: wgpu::SurfaceColorSpace::default(),
     };
     surface.configure(&device, &config);
-    let depth = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("depth"),
-        size: wgpu::Extent3d {
-            width: config.width,
-            height: config.height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Depth24Plus,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
-    // CLAIM-1006: 4x MSAA when the surface format supports it (single-sample
-    // tubes were the aliasing source: thin beads + subpixel striations with
-    // no coverage resolve). Falls back to 1x on software adapters.
+    // CLAIM-1006: 4x MSAA when the surface format supports it; 1x otherwise
+    // (WebGPU forbids sample_count=2). Only allocate 1x depth when aa is None.
     let samples = viz::pick_samples(&adapter, format);
     let aa = viz::create_aa_targets(&device, format, config.width, config.height, samples);
+    let depth = if aa.is_none() {
+        Some(create_depth_view(&device, config.width, config.height))
+    } else {
+        None
+    };
     let gpu = viz::init(device, queue, format, samples);
     APP.with(|c| {
         *c.borrow_mut() = Some(App {
             gpu,
             surface,
             config,
-            depth: depth_view,
+            depth,
             aa,
+            max_tex_dim,
             models: [None, None],
             layer_idx: 0,
             t_frac: 0.0,
             playing: false,
             speed: 1.0,
             layout_side: true,
-            // CLAIM-1003: dark studio default. bg = 0.02 + tint*bg_f, so
-            // 0.02 renders (10,10,13) against the legacy page 0x090c12
-            // (9,12,18); the old 0.6 grey (158) washed the bed out and hid
-            // the slate grid.
             bg_f: 0.02,
             model_gen: 0,
             prefix_keys: [None, None],
             prefixes: [Vec::new(), Vec::new()],
+            prefix_dirty_from: [usize::MAX, usize::MAX],
             content_keys: [None, None],
             panels: [None, None],
             inst_bufs: [None, None],
@@ -535,8 +552,13 @@ pub fn viz_load_slot_begin(slot: u32, name: String, bytes: &[u8]) -> Result<Stri
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
         let slot = (slot as usize).min(app.models.len() - 1);
-        app.models[slot] = None;
+        app.models[slot] = Some(Model {
+            name,
+            ..Default::default()
+        });
         app.model_gen = app.model_gen.wrapping_add(1);
+        app.prefix_keys[slot] = None;
+        app.prefix_dirty_from[slot] = 0;
         app.layer_idx = 0;
         app.t_frac = 0.0;
         render(app)?;
@@ -549,11 +571,9 @@ pub fn viz_load_slot_begin(slot: u32, name: String, bytes: &[u8]) -> Result<Stri
             *p.borrow_mut() = Some(PendingVir {
                 gen,
                 slot,
-                name: name.clone(),
                 bytes: bytes.to_vec(),
                 next: 0,
                 total,
-                recs: Vec::with_capacity(total as usize),
             })
         });
         Ok(format!("{{\"layers\":0,\"total\":{total},\"done\":0,\"lid\":{gen},\"hud\":\"{}\"}}", hud(app)))
@@ -596,23 +616,39 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
                 if gen != 0 && pend.gen != gen {
                     return Ok("{\"stale\":1}".to_string());
                 }
-                let name = pend.name.clone();
-                pend.recs.extend(recs);
-                pend.next = loaded;
-                // CLAIM-1132: ride the playhead on the top loaded layer so
-                // each poll paints the growing stack (prefix draws every
-                // layer below `layer_idx` fully, suffix finishes the top
-                // one at t=1). The old code left layer_idx=0, so the whole
-                // chunked load showed plate + layer 0 and the boat popped
-                // in only at done. `done` syncs the HUD to max anyway.
-                app.layer_idx = loaded.saturating_sub(1) as usize;
-                app.t_frac = 1.0;
                 let slot = pend.slot;
-                let model = assemble_vir_model(&name, pend.recs.clone());
-                let n = model.layers.len();
-                let dur = model.total_dur;
-                app.models[slot] = Some(model);
-                app.model_gen = app.model_gen.wrapping_add(1);
+                pend.next = loaded;
+                let prev_layer_idx = app.layer_idx;
+                let new_layer_idx = loaded.saturating_sub(1) as usize;
+                let (n, dur, monotonic) = {
+                    let model = app.models[slot].get_or_insert_with(Model::default);
+                    let mono = append_vir_layers(model, recs);
+                    (model.layers.len(), model.total_dur, mono)
+                };
+                app.layer_idx = new_layer_idx;
+                app.t_frac = 1.0;
+                if monotonic
+                    && !app.gpu.v2
+                    && app.prefix_keys[slot] == Some((app.model_gen, prev_layer_idx))
+                    && new_layer_idx >= prev_layer_idx
+                {
+                    let old_prefix_len = app.prefixes[slot].len();
+                    if let Some(model) = app.models[slot].as_ref() {
+                        let end = new_layer_idx.min(model.layers.len().saturating_sub(1));
+                        let start = prev_layer_idx.min(end);
+                        viz::append_layer_instances(
+                            &mut app.prefixes[slot],
+                            &model.layers[start..end],
+                        );
+                    }
+                    app.prefix_keys[slot] = Some((app.model_gen, new_layer_idx));
+                    app.prefix_dirty_from[slot] =
+                        app.prefix_dirty_from[slot].min(old_prefix_len);
+                } else {
+                    app.model_gen = app.model_gen.wrapping_add(1);
+                    app.prefix_keys[slot] = None;
+                    app.prefix_dirty_from[slot] = 0;
+                }
                 if done {
                     *p = None;
                 }
@@ -741,7 +777,10 @@ pub fn viz_resize(width: u32, height: u32) -> Result<String, JsValue> {
     APP.with(|c| {
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
-        let (w, h) = (width.max(1), height.max(1));
+        let (w, h) = (
+            width.clamp(1, app.max_tex_dim),
+            height.clamp(1, app.max_tex_dim),
+        );
         // CLAIM-1003: ResizeObserver fires on every transient box change
         // during rotate (thousands of RO-loop callbacks observed in
         // client.log). Reconfiguring the surface + reallocating depth +
@@ -760,24 +799,11 @@ pub fn viz_resize(width: u32, height: u32) -> Result<String, JsValue> {
             h,
             app.gpu.samples,
         );
-        app.depth = app
-            .gpu
-            .device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("depth"),
-                size: wgpu::Extent3d {
-                    width: app.config.width,
-                    height: app.config.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Depth24Plus,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        app.depth = if app.aa.is_none() {
+            Some(create_depth_view(&app.gpu.device, w, h))
+        } else {
+            None
+        };
         render(app)?;
         Ok(hud(app))
     })

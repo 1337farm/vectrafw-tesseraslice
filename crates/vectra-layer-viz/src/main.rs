@@ -497,6 +497,7 @@ fn run() -> i32 {
         }));
     }
 
+    let panel_draws: Vec<viz::PanelDraw> = panels.iter().map(viz::Panel::draw_spec).collect();
     let mut enc = g
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
@@ -507,9 +508,9 @@ fn run() -> i32 {
             &g,
             &mut enc,
             &view,
-            &depth_view,
+            Some(&depth_view),
             aa_ref,
-            &panels,
+            &panel_draws,
             &globals_bgs,
         );
     } else {
@@ -517,9 +518,9 @@ fn run() -> i32 {
             &g,
             &mut enc,
             &view,
-            &depth_view,
+            Some(&depth_view),
             aa_ref,
-            &panels,
+            &panel_draws,
             &panel_bufs,
             &globals_bgs,
             &bg_bgs,

@@ -25,6 +25,14 @@ struct VOut { @builtin(position) pos: vec4<f32>, };
 @fragment fn fs(_in: VOut) -> @location(0) vec4<f32> { return u.color; }
 "#;
 
+/// Lightweight draw descriptor passed to `encode_frame` / `encode_v2_frame`
+/// so camera-only frames never clone `Panel.instances`.
+#[derive(Copy, Clone, Debug)]
+pub struct PanelDraw {
+    pub viewport: (f32, f32, f32, f32),
+    pub instance_count: u32,
+}
+
 #[derive(Clone)]
 pub struct Panel {
     /// instances to draw for this panel (plate grid first, then printed-so-far
@@ -35,6 +43,15 @@ pub struct Panel {
     pub role_color: [[f32; 4]; 15],
     pub bg: [f32; 4],
     pub viewport: (f32, f32, f32, f32), // x, y, w, h px
+}
+
+impl Panel {
+    pub fn draw_spec(&self) -> PanelDraw {
+        PanelDraw {
+            viewport: self.viewport,
+            instance_count: self.instances.len() as u32,
+        }
+    }
 }
 
 pub struct VizGpu {
@@ -282,20 +299,16 @@ pub fn pick_samples(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> u32
 }
 
 /// Pure sample-count policy (CLAIM-1124): 4x when the adapter offers
-/// multisample render + resolve for the surface format, else 2x, else 1x.
+/// multisample render + resolve for the surface format, else 1x.
+/// WebGPU forbids sample_count=2 (only 1 or 4 are legal), so `ok2` is ignored.
 /// `force1` is the LVH_FORCE_SAMPLES=1 diagnostic override, so a desktop
 /// headless run can reproduce a phone-class 1x adapter for proof frames.
-/// Derivation: prefer the widest supported MSAA level; resolve support is
-/// mandatory (no resolve target exists otherwise). Truth table pinned below.
-pub fn resolve_samples(ok4: bool, ok2: bool, force1: bool) -> u32 {
+pub fn resolve_samples(ok4: bool, _ok2: bool, force1: bool) -> u32 {
     if force1 {
         return 1;
     }
     if ok4 {
         return 4;
-    }
-    if ok2 {
-        return 2;
     }
     1
 }
@@ -564,6 +577,24 @@ pub fn panel_bg(tint: [f32; 3], bg_f: f32) -> [f32; 4] {
 /// viewport-resize-with-same-content never invalidates it. Clamp rule matches
 /// `panel_for` exactly (`layer_idx.min(len.saturating_sub(1))`) so split +
 /// assemble output is bit-identical to the old whole-panel build.
+/// Append all segments of `layers` onto `instances` (extruded beads solid,
+/// travels as hairlines). Used by both `prefix_instances` and incremental
+/// chunked `.vir` loading so growing loads stay O(chunk) instead of O(N^2).
+pub fn append_layer_instances(
+    instances: &mut Vec<tessera_render::ToolpathSegmentInstance>,
+    layers: &[crate::model::Layer],
+) {
+    for prev in layers {
+        for s in &prev.segs {
+            if s.extrude {
+                instances.push(bead_instance(s.a, s.b, prev.z, s.role));
+            } else {
+                push_travel(instances, s.a, s.b, prev.z);
+            }
+        }
+    }
+}
+
 pub fn prefix_instances(
     m: &crate::model::Model,
     layer_idx: usize,
@@ -571,15 +602,7 @@ pub fn prefix_instances(
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
     let mut instances = plate_instances(m);
     // All prior layers fully drawn: beads solid, travels as hairlines.
-    for prev in m.layers.iter().take(li) {
-        for s in &prev.segs {
-            if s.extrude {
-                instances.push(bead_instance(s.a, s.b, prev.z, s.role));
-            } else {
-                push_travel(&mut instances, s.a, s.b, prev.z);
-            }
-        }
-    }
+    append_layer_instances(&mut instances, &m.layers[..li]);
     instances
 }
 
@@ -857,12 +880,12 @@ pub fn encode_frame(
     g: &VizGpu,
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
-    depth: &wgpu::TextureView,
+    depth: Option<&wgpu::TextureView>,
     // CLAIM-1006: MSAA resolve pair. `Some((aa_color, aa_depth))` renders
-    // multisampled and resolves into `target`; `None` renders direct (the
-    // old path, kept for adapters without MULTISAMPLE_X4/X2 + RESOLVE).
+    // multisampled and resolves into `target`; `None` renders direct (uses
+    // `depth.expect(...)` for 1x adapters).
     aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
-    panels: &[Panel],
+    panels: &[PanelDraw],
     panel_bufs: &[wgpu::Buffer],
     globals_bgs: &[wgpu::BindGroup],
     bg_bgs: &[wgpu::BindGroup],
@@ -873,7 +896,7 @@ pub fn encode_frame(
         &wgpu::TextureView,
     ) = match aa {
         Some((c, d)) => (c, Some(target), d),
-        None => (target, None, depth),
+        None => (target, None, depth.expect("1x depth view required when aa is None")),
     };
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("layer-viz"),
@@ -918,9 +941,9 @@ pub fn encode_frame(
         // tubes
         pass.set_pipeline(&g.tube_pipeline);
         pass.set_bind_group(0, &globals_bgs[i], &[]);
-        if !p.instances.is_empty() {
+        if p.instance_count > 0 {
             pass.set_vertex_buffer(1, panel_bufs[i].slice(..));
-            pass.draw_indexed(0..g.tube_count, 0, 0..p.instances.len() as u32);
+            pass.draw_indexed(0..g.tube_count, 0, 0..p.instance_count);
         }
     }
 }
@@ -935,9 +958,9 @@ pub fn encode_v2_frame(
     g: &VizGpu,
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
-    depth: &wgpu::TextureView,
+    depth: Option<&wgpu::TextureView>,
     aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
-    panels: &[Panel],
+    panels: &[PanelDraw],
     globals_bgs: &[wgpu::BindGroup],
 ) {
     let (color_view, resolve_target, depth_view): (
@@ -946,7 +969,7 @@ pub fn encode_v2_frame(
         &wgpu::TextureView,
     ) = match aa {
         Some((c, d)) => (c, Some(target), d),
-        None => (target, None, depth),
+        None => (target, None, depth.expect("1x depth view required when aa is None")),
     };
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("layer-viz-v2"),
@@ -1008,11 +1031,11 @@ mod tests {
 
     #[test]
     fn sample_policy_prefers_widest_supported_msaa() {
-        // CLAIM-1124 truth table: resolve support mandatory, widest wins,
-        // diagnostic override pins 1x (phone-class proof frames).
+        // CLAIM-1124 + WebGPU spec: only 4x and 1x are legal (sample_count=2
+        // is forbidden in WebGPU); resolve support is mandatory.
         assert_eq!(resolve_samples(true, true, false), 4);
         assert_eq!(resolve_samples(true, false, false), 4);
-        assert_eq!(resolve_samples(false, true, false), 2);
+        assert_eq!(resolve_samples(false, true, false), 1);
         assert_eq!(resolve_samples(false, false, false), 1);
         assert_eq!(resolve_samples(true, true, true), 1);
         assert_eq!(resolve_samples(false, false, true), 1);
