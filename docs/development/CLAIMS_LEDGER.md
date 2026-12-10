@@ -4408,4 +4408,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_sheet_test.js,viewer/tests/shots_review_test.js
 
+### CLAIM-1133: SLC-CLI-HELP: global -h/--help and side-effect-free package-fw --help dispatch + regressions
+**Status**: CLAIMED
+**Date**: 2026-12-09
+**Author**: AUTO
+**Files**: crates/vectra-cli/src/main.rs,docs/development/FEATURE_WORK_LEDGER.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
