@@ -247,9 +247,40 @@ fn build_panels(
         let prefix_key = (app.model_gen, app.layer_idx);
         let mut prefix_dirty_from = app.prefix_dirty_from[slot];
         if app.prefix_keys[slot] != Some(prefix_key) {
-            app.prefixes[slot] = viz::prefix_instances(m, app.layer_idx);
-            app.prefix_keys[slot] = Some(prefix_key);
-            prefix_dirty_from = 0;
+            // Incremental combine (playback forward): prefix(li) = plate +
+            // layers[..li], so stepping old -> new appends only the delta
+            // layers instead of rebuilding O(all prior) pushes + a full GPU
+            // re-upload. Same generation + forward step reuses the cached
+            // stack; scrub-back / generation change still rebuilds.
+            let appended = match app.prefix_keys[slot] {
+                Some((g, old_idx)) if g == app.model_gen && app.layer_idx > old_idx => {
+                    let n = m.layers.len();
+                    if n == 0 {
+                        None
+                    } else {
+                        let old_li = old_idx.min(n.saturating_sub(1));
+                        let new_li = app.layer_idx.min(n - 1);
+                        if new_li > old_li {
+                            let old_len = app.prefixes[slot].len();
+                            viz::append_layer_instances(
+                                &mut app.prefixes[slot],
+                                &m.layers[old_li..new_li],
+                            );
+                            app.prefix_keys[slot] = Some(prefix_key);
+                            prefix_dirty_from = prefix_dirty_from.min(old_len);
+                            Some(())
+                        } else {
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
+            if appended.is_none() {
+                app.prefixes[slot] = viz::prefix_instances(m, app.layer_idx);
+                app.prefix_keys[slot] = Some(prefix_key);
+                prefix_dirty_from = 0;
+            }
         }
         let content_key = (app.model_gen, app.layer_idx, app.t_frac.to_bits());
         if app.content_keys[slot] != Some(content_key)

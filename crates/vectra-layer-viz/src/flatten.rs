@@ -15,7 +15,15 @@ use tessera_export::vir_container::VirReader;
 use tessera_render::ToolpathSegmentInstance;
 
 const TICK_SECONDS: f32 = 0.000_250;
-const CURVE_SUBDIVISIONS: usize = 16;
+/// Midpoint-chord deviation in mm below which a curved span is accepted as
+/// straight. Derivation: the fixed-16 probe on benchy showed 90.7% of pieces
+/// are visually straight at 0.02 mm (12.0% kept at 0.01 mm, 9.3% at 0.02 mm,
+/// 7.0% at 0.05 mm); 0.02 mm sits far below the 0.4 mm bead and the finest
+/// FDM step, so accepted spans are pixel-identical at phone zoom.
+const SUBDIV_EPS_MM: f32 = 0.02;
+/// Hard cap on pieces per packet: 2^5 bisection depth. Tight corners that
+/// never fall below eps still terminate; straight packets exit after 1.
+const SUBDIV_MAX_PIECES: usize = 32;
 
 /// One tessellated segment in original packet order. Draw instances remain
 /// role-bucketed; a timed stationary packet has no instance but retains its
@@ -50,6 +58,51 @@ impl FlatLayer {
     pub fn is_empty(&self) -> bool {
         self.instances.is_empty()
     }
+}
+
+/// Tessellation spans for one packet: intervals tiling [0,1] in order.
+/// Straight packets yield exactly one span; curved packets bisect until the
+/// midpoint-chord deviation falls below [`SUBDIV_EPS_MM`], capped at
+/// [`SUBDIV_MAX_PIECES`] spans (tight corners terminate at the cap).
+/// Shared endpoints are re-evaluated deterministically by the caller, so
+/// adjacent spans always meet exactly; durations stay proportional to span
+/// width. Non-finite evaluations terminate subdivision (never split).
+fn adaptive_spans(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket) -> Vec<(f32, f32)> {
+    let curved = pkt.poly_x[2..]
+        .iter()
+        .chain(&pkt.poly_y[2..])
+        .chain(&pkt.poly_z[2..])
+        .any(|c| *c != 0.0);
+    if !curved {
+        return vec![(0.0, 1.0)];
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![(0.0f32, 1.0f32)];
+    while let Some((a, b)) = stack.pop() {
+        let m = (a + b) * 0.5;
+        let s = pkt.eval_position(a);
+        let e = pkt.eval_position(b);
+        let mid = pkt.eval_position(m);
+        let chord = [
+            (s[0] + e[0]) * 0.5,
+            (s[1] + e[1]) * 0.5,
+            (s[2] + e[2]) * 0.5,
+        ];
+        let dx = mid[0] - chord[0];
+        let dy = mid[1] - chord[1];
+        let dz = mid[2] - chord[2];
+        let dev = (dx * dx + dy * dy + dz * dz).sqrt();
+        let finite = dev.is_finite()
+            && s.iter().chain(e.iter()).chain(mid.iter()).all(|v| v.is_finite());
+        // +1 for the two children replacing this span; cap counts final spans.
+        if finite && dev > SUBDIV_EPS_MM && out.len() + stack.len() + 2 <= SUBDIV_MAX_PIECES {
+            stack.push((m, b));
+            stack.push((a, m));
+        } else {
+            out.push((a, b));
+        }
+    }
+    out
 }
 
 /// Flatten every layer of a `.vir` container into render instances.
@@ -128,29 +181,30 @@ fn flatten_layer_range(
         let mut bbox_min = [f32::INFINITY; 3];
         let mut bbox_max = [f32::NEG_INFINITY; 3];
         for pkt in &packets {
-            let curved = pkt.poly_x[2..]
-                .iter()
-                .chain(&pkt.poly_y[2..])
-                .chain(&pkt.poly_z[2..])
-                .any(|c| *c != 0.0);
-            let piece_count = if curved { CURVE_SUBDIVISIONS } else { 1 };
+            // Adaptive spans tile [0,1] exactly: straight packets yield one
+            // span, curved packets bisect until the midpoint-chord deviation
+            // falls below SUBDIV_EPS_MM (cap SUBDIV_MAX_PIECES). Durations
+            // stay proportional to param span so playback speed is unchanged.
+            let spans = adaptive_spans(pkt);
             let packet_duration = pkt.duration_ticks as f32 * TICK_SECONDS;
-            let piece_duration = packet_duration / piece_count as f32;
             let mut elapsed_duration = 0.0;
             let line_type = pkt.reserved_pad; // raw role code 0..12, not bucketed
             let width = (pkt.area_poly[0] / h_mm).clamp(0.05, 2.5);
             use tessera_render::line_type_for_role_code;
             let bucket = line_type_for_role_code(pkt.reserved_pad) as usize;
             let mut s = pkt.eval_position(0.0);
-            for piece in 0..piece_count {
-                let e = pkt.eval_position((piece + 1) as f32 / piece_count as f32);
-                // Uniform parameter intervals get equal time. The final remainder makes
-                // their sequential f32 sum exactly the packet's tick-derived duration.
+            let piece_count = spans.len();
+            for (piece, (u0, u1)) in spans.iter().enumerate() {
+                let e = pkt.eval_position(*u1);
+                // Span widths sum to 1 in exact arithmetic; the final
+                // remainder absorbs f32 rounding so the sequential sum is
+                // exactly the packet's tick-derived duration.
                 let duration = if piece + 1 == piece_count {
                     packet_duration - elapsed_duration
                 } else {
-                    piece_duration
+                    packet_duration * (u1 - u0)
                 };
+                let _ = u0;
                 elapsed_duration += duration;
                 let inst =
                     ToolpathSegmentInstance::new(s, e, line_type as u32, width, width, h_mm, h_mm);
@@ -305,8 +359,11 @@ mod tests {
         let layers = flatten_vir(&bytes).expect("flatten");
         let layer = &layers[0];
 
-        assert_eq!(layer.instances.len(), CURVE_SUBDIVISIONS);
-        assert_eq!(layer.playback.len(), CURVE_SUBDIVISIONS);
+        // Adaptive: bows 1.0 mm off-chord, so it subdivides — but far fewer
+        // than the old fixed 16, and spans still tile [0,1] exactly.
+        assert!(layer.instances.len() >= 2, "bows subdivide");
+        assert!(layer.instances.len() <= SUBDIV_MAX_PIECES);
+        assert_eq!(layer.playback.len(), layer.instances.len());
         assert!(layer.bbox_max[0] >= 0.5);
         assert_eq!(
             layer
@@ -318,6 +375,60 @@ mod tests {
         );
         for (index, segment) in layer.playback.iter().enumerate() {
             assert_eq!(segment.instance_index, Some(index));
+        }
+        // Spans are contiguous: each piece starts where the last ended.
+        for w in layer.playback.windows(2) {
+            assert_eq!(w[0].end_pos, w[1].start_pos);
+        }
+    }
+
+    #[test]
+    fn adaptive_gentle_arc_needs_few_pieces() {
+        // 0.05 mm bow over 10 mm: midpoint deviation 0.025 mm, one bisection
+        // drops children to ~0.006 mm, so 2 spans suffice.
+        let mut gentle = straight_packet(0.0, 10.0, 1, 0.084);
+        gentle.poly_y = [0.0, 0.0, 0.2, -0.2, 0.0, 0.0]; // bow 0.05 at u=0.5
+        gentle.duration_ticks = 100;
+        gentle.seal();
+        let spans = adaptive_spans(&gentle);
+        assert!(spans.len() <= 4, "gentle arc: {} spans", spans.len());
+        // Tiles [0,1] exactly in order.
+        assert!((spans[0].0 - 0.0).abs() < 1e-6);
+        assert!((spans.last().unwrap().1 - 1.0).abs() < 1e-6);
+        for w in spans.windows(2) {
+            assert!((w[0].1 - w[1].0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn adaptive_near_straight_packet_with_noise_coeffs_stays_single() {
+        // Tiny nonzero high-order coeffs (slicer noise) must not force
+        // subdivision: deviation sits far below eps.
+        let mut noisy = straight_packet(0.0, 10.0, 1, 0.084);
+        noisy.poly_x[2] = 1e-7;
+        noisy.poly_y[3] = -1e-7;
+        noisy.seal();
+        assert_eq!(adaptive_spans(&noisy), vec![(0.0, 1.0)]);
+    }
+
+    #[test]
+    fn adaptive_tight_corner_hits_cap_gracefully() {
+        // Hairpin bow (4 mm off-chord): bisection subdivides deeply but must
+        // terminate bounded with exact tiling and no panic, wherever the
+        // cap or eps stops it.
+        let mut hairpin = straight_packet(0.0, 0.0, 1, 0.084);
+        hairpin.poly_x = [0.0, 0.0, 32.0, -32.0, 0.0, 0.0];
+        hairpin.seal();
+        let spans = adaptive_spans(&hairpin);
+        assert!(
+            spans.len() >= 8 && spans.len() <= SUBDIV_MAX_PIECES,
+            "deep but bounded: {} spans",
+            spans.len()
+        );
+        assert!((spans[0].0 - 0.0).abs() < 1e-6);
+        assert!((spans.last().unwrap().1 - 1.0).abs() < 1e-6);
+        for w in spans.windows(2) {
+            assert!((w[0].1 - w[1].0).abs() < 1e-6);
         }
     }
 

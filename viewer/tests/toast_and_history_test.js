@@ -70,7 +70,7 @@ check('viewer/index.html loads shared ./shots_copy.js and Copy id updates in pla
   native.includes('window.__shotsCopyText(j.img)') &&
   native.includes('copyText(payload, cb)') &&
   native.includes("btn.textContent = 'Copied'"));
-check('script ref bumped past v=1115', /viewer_native\.js\?v=11(1[6-9]|20)/.test(html));
+check('script ref bumped past v=1115', /viewer_native\.js\?v=11(1[6-9]|2[01])/.test(html));
 
 if (failures) { console.error(failures + ' FAIL(s)'); process.exit(1); }
 console.log('PASS: shot-toast overlay + centered status pill + scrollable action history (frame 20949.jpg)');
