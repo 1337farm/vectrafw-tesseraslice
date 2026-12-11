@@ -69,10 +69,10 @@ check('snapshot ignores double-clicks while busy and re-enables after',
   native.includes('__shotBusy') && native.includes('shotDone'));
 check('upload errors name the remedy (serve.py / 404 / unreachable)',
   native.includes('tools/serve.py') && native.includes('still running'));
-check('toast links survive a blocked popup (win-null path keeps links)',
-  /even when the popup was blocked/.test(native));
 var snapFn = (native.match(/function wireSnapshot[\s\S]*?\n  \}\n/) || [''])[0];
 check('snapshot uploader body extracted', !!snapFn);
+check('snapshot stays in viewer (no window.open auto-popup; toast links open on tap)',
+  !!snapFn && !/window\.open\(/.test(snapFn));
 check('no remote http(s) URL in the snapshot path', !!snapFn && !/https?:\/\//.test(snapFn));
 
 // 6. CLAIM-1017: the saved frame name/id is one tap to copy (viewer side).

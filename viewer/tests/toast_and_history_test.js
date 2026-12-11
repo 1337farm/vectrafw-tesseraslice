@@ -64,9 +64,12 @@ check('wireActionHistory binds #playback-active-feature on DOMContentLoaded',
   /DOMContentLoaded[\s\S]*wireActionHistory\(\)/.test(native));
 check('Shots gallery link sits inside #viewport-height-tabs to the right of Shot',
   /id="viewport-height-tabs"[\s\S]*id="btn-shot-snapshot"[\s\S]*id="btn-shot-gallery"[^>]*href="\/shots\/"/.test(html));
-check('viewer/index.html loads shared ./shots_copy.js and Copy name uses __shotsCopyText',
+check('viewer/index.html loads shared ./shots_copy.js and Copy id updates in place to Copied',
   html.includes('src="./shots_copy.js"') &&
-  native.includes('window.__shotsCopyText(j.img)'));
+  native.includes('>Copy id</button>') &&
+  native.includes('window.__shotsCopyText(j.img)') &&
+  native.includes('copyText(payload, cb)') &&
+  native.includes("btn.textContent = 'Copied'"));
 check('script ref bumped past v=1115', /viewer_native\.js\?v=111[6-9]/.test(html));
 
 if (failures) { console.error(failures + ' FAIL(s)'); process.exit(1); }

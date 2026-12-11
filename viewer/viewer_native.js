@@ -1554,8 +1554,21 @@
   // needs a secure context (same caveat as the error-overlay Copy), so a
   // textarea+execCommand fallback is baked in; failure keeps the name
   // on screen with a long-press hint instead of failing silently.
-  function copyText(t, doneMsg) {
-    function done() { shotSay(doneMsg || ('Copied: <b>' + shotEsc(t) + '</b>')); }
+  function copyText(t, btn) {
+    function done() {
+      if (btn) {
+        var orig = btn.getAttribute('data-orig-label') || btn.textContent || 'Copy id';
+        btn.setAttribute('data-orig-label', orig);
+        btn.textContent = 'Copied';
+        if (btn.__copyTimer) clearTimeout(btn.__copyTimer);
+        btn.__copyTimer = setTimeout(function () {
+          btn.textContent = orig;
+          btn.__copyTimer = null;
+        }, 1800);
+        return;
+      }
+      shotSay('Copied: <b>' + shotEsc(t) + '</b>');
+    }
     function fallback() {
       try {
         var ta = document.createElement('textarea');
@@ -1568,6 +1581,10 @@
         done();
       } catch (e) {
         TelemetryLog('error', 'copy: ' + e);
+        if (btn) {
+          btn.textContent = 'Copy failed';
+          return;
+        }
         shotSay('Copy failed &mdash; long-press the name to copy it.', true);
       }
     }
@@ -1693,16 +1710,10 @@
           shotDone();
           return;
         }
-        // Open synchronously in the click task so popup blockers allow it;
-        // the upload then navigates this tab to the saved frame (closed on
-        // failure so no blank tab lingers).
-        var win = null;
-        try { win = window.open('', '_blank'); } catch (_) { win = null; }
         var stamp = new Date().toISOString().replace(/[:.]/g, '-');
         function doUpload(blob, suffix) {
           try {
             if (!blob) {
-              if (win) win.close();
               TelemetryLog('error', 'snapshot: blank capture (buffer already composited?)');
               shotSay('Snapshot failed: the frame came back blank. Retry once the preview has rendered.', true);
               shotDone();
@@ -1723,14 +1734,13 @@
               if (j && j.img) {
                 var name = shotEsc(j.img);
                 var url = '/shots/view?img=' + encodeURIComponent(j.img);
-                if (win) win.location.href = url;
-                // The toast carries the same links, so the frame is one click
-                // away even when the popup was blocked (win null).
+                // Keep the user in the 3D viewer (no auto-open tab); the sticky
+                // toast carries View / annotate, All shots, and in-place Copy id.
                 shotSay('<div>Snapshot saved: <b>' + name + '</b></div>' +
                   '<div class="shot-toast-actions">' +
                   '<a target="_blank" href="' + url + '">View / annotate</a>' +
                   '<a target="_blank" href="/shots/">All shots</a>' +
-                  '<button type="button" data-copy-name>Copy name</button>' +
+                  '<button type="button" data-copy-name>Copy id</button>' +
                   '</div>', true);
                 // CLAIM-1017: wire the copy button after paint; stopPropagation
                 // keeps the toast's click-to-dismiss from swallowing the tap.
@@ -1745,17 +1755,15 @@
                   cb.addEventListener('click', function (ev) {
                     if (ev && ev.stopPropagation) ev.stopPropagation();
                     var payload = (window.__shotsCopyText ? window.__shotsCopyText(j.img) : j.img);
-                    copyText(payload, 'Copied: <b>' + shotEsc(j.img) + '</b>');
+                    copyText(payload, cb);
                   });
                 }
               }
               else {
-                if (win) win.close();
                 TelemetryLog('error', 'snapshot: bad JSON reply');
                 shotSay('Snapshot upload gave an unexpected reply. Check the server log and retry.', true);
               }
             }).catch(function (e) {
-              if (win) win.close();
               shotDone();
               var msg = String((e && e.message) || e);
               TelemetryLog('error', 'snapshot upload: ' + msg);
