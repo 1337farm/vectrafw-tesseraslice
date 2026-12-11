@@ -570,12 +570,17 @@ mod tests {
             "layer emphasis fades at subpixel beads (CLAIM-1068 squared law)"
         );
         assert!(
-            SHADER_WGSL.contains("in.bead_profile * 0.65 * prof_fade"),
+            SHADER_WGSL.contains("in.bead_profile * 0.65 * prof_fade * aa_fade"),
             "normal kick scaled by the fade (close-ups keep lines)"
         );
         assert!(
-            SHADER_WGSL.contains("seam_ao = mix(1.0, seam_ao, prof_fade);"),
+            SHADER_WGSL.contains("seam_ao = mix(1.0, seam_ao, prof_fade * aa_fade);"),
             "groove AO eases to smooth when subpixel"
+        );
+        assert!(
+            SHADER_WGSL.contains("let aa_fade = smoothstep(0.75, 0.25, prof_w);")
+                && SHADER_WGSL.contains("mix(macro_n, in.world_normal, aa_fade)"),
+            "wall normal flattens toward macro_n before Nyquist to prevent circular moire"
         );
     }
 
@@ -759,20 +764,17 @@ mod tests {
 
     #[test]
     fn plate_flat_chrome_rows_match_legacy_hex() {
-        // Legacy three.js bed, pinned numerically (CLAIM-1002, linearized in
-        // CLAIM-1006): GridHelper(220,22,0x00d26a,0x1f2738), border 0x3d4b66.
-        // The shader hardcodes sRGB->linear decoded values (same formula as
-        // viz::srgb_to_linear) because its math is linear-light; the output
-        // encode round-trips them back to the legacy display colors.
+        // Tron neon bed palette in linear light (passes through ACES + sRGB
+        // encode for glowing cyan grid/border and neon green center cross).
         for hex in [
-            // 0x1f2738 grid -> linear
-            "vec3<f32>(0.0137, 0.0203, 0.0395)",
-            // 0x3d4b66 border -> linear
-            "vec3<f32>(0.0467, 0.0704, 0.1329)",
-            // 0x00d26a center -> linear
-            "vec3<f32>(0.0, 0.6445, 0.1441)",
+            // minor grid -> Tron electric cyan
+            "vec3<f32>(0.02, 0.42, 0.78)",
+            // border -> Tron bright neon cyan
+            "vec3<f32>(0.05, 0.85, 1.35)",
+            // center cross -> neon laser green
+            "vec3<f32>(0.0, 1.05, 0.35)",
         ] {
-            assert!(SHADER_WGSL.contains(hex), "legacy bed hex {hex}");
+            assert!(SHADER_WGSL.contains(hex), "tron neon bed color {hex}");
         }
         // The output chain must encode linear back to sRGB on both paths,
         // or web double-encodes (HW sRGB) and headless ships dark linear.

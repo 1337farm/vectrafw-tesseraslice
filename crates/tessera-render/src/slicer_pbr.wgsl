@@ -151,7 +151,23 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // At layer_px = 2 (prof_w 1.0) -> 0.25, at 1 px -> 0.0625, at 0.5 px ->
     // 0.0156, while a 4+ px layer stays fully emphasized.
     let prof_fade = clamp(0.25 / max(prof_w * prof_w, 1e-4), 0.0, 1.0);
-    var N = normalize(in.world_normal + vec3<f32>(0.0, 0.0, in.bead_profile * 0.65 * prof_fade));
+    // Nyquist anti-aliasing for tube curvature: at <= ~2.7 px/layer (prof_w >= 0.75)
+    // a per-bead +/-90 deg normal swing + seam AO aliases against the pixel grid
+    // into concentric circular moire rings on curved hulls (Benchy bow) and bands
+    // on flat walls. Smoothly flatten wall-bead Z oscillation and seam AO before
+    // aliasing begins, while keeping full 3D bead relief when zoomed in (>= 8 px/layer).
+    let aa_fade = smoothstep(0.75, 0.25, prof_w);
+    let macro_n = normalize(vec3<f32>(
+        in.world_normal.x,
+        in.world_normal.y,
+        in.world_normal.z * 0.02 + select(-1e-4, 1e-4, in.world_normal.z >= 0.0)
+    ));
+    var N = normalize(
+        mix(macro_n, in.world_normal, aa_fade)
+        + vec3<f32>(0.0, 0.0, in.bead_profile * 0.65 * prof_fade * aa_fade)
+    );
+    let n_deriv = fwidth(in.world_normal);
+    let n_var = clamp(dot(n_deriv, n_deriv), 0.0, 1.0);
 
     // 1b. Plastic drag striations: the nozzle drags micro-grooves along the
     // travel direction. Striations run ALONG T and vary ACROSS the bead, so
@@ -179,7 +195,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let drag = (abs(drag_ph1 * 2.0 - 1.0) - 0.5) * 0.7 * fade1
             + (abs(drag_ph2 * 2.0 - 1.0) - 0.5) * 0.3 * fade2;
     let drag_gain = select(1.0, 0.0, in.line_type == 21u);
-    let drag_eff = drag * drag_gain;
+    let drag_eff = drag * drag_gain * aa_fade;
     N = normalize(N + drag_axis * (drag_eff * 0.06));
 
     // 2. Dynamic Roughness per Slicer Bucket (derived from role code).
@@ -204,8 +220,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if (bucket == 3u) {
         roughness *= 1.25; // Overhang / Bridge: High cooling = slightly duller
     }
-    // Drag chatter roughens along the striations (clamped so walls stay glossy).
-    roughness = clamp(roughness + drag_eff * 0.03, 0.05, 1.0);
+    // Drag chatter roughens along the striations, and subpixel normal variance
+    // widens the specular lobe (Toksvig-style AA) to kill circular moire rings.
+    roughness = clamp(roughness + drag_eff * 0.03 + (1.0 - aa_fade) * 0.35 + n_var * 0.45, 0.05, 1.0);
 
     // 2b. Per-role albedo from the role palette (13 `.vir` codes + 2
     // nozzle-furniture rows: 13 orifice, 14 reticle) plus flat legacy-bed
@@ -254,13 +271,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if (in.line_type == 14u) {
         role_albedo = u_globals.role_color[14].rgb;
     } else if (in.line_type == 15u) {
-        role_albedo = vec3<f32>(0.0137, 0.0203, 0.0395);
+        // Tron neon cyan minor grid
+        role_albedo = vec3<f32>(0.02, 0.42, 0.78);
         flat_chrome = true;
     } else if (in.line_type == 16u) {
-        role_albedo = vec3<f32>(0.0467, 0.0704, 0.1329);
+        // Tron bright neon cyan bed border
+        role_albedo = vec3<f32>(0.05, 0.85, 1.35);
         flat_chrome = true;
     } else if (in.line_type == 17u) {
-        role_albedo = vec3<f32>(0.0, 0.6445, 0.1441);
+        // Neon laser green center cross
+        role_albedo = vec3<f32>(0.0, 1.05, 0.35);
         flat_chrome = true;
     } else if (in.line_type == 18u) {
         role_albedo = vec3<f32>(1.0, 0.0, 0.0);
@@ -305,7 +325,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Subpixel fade (same prof_fade as the normal emphasis above): the
     // groove is a bead_profile function too, so ease it toward 1.0 when
     // the bead is subpixel instead of striping.
-    seam_ao = mix(1.0, seam_ao, prof_fade);
+    seam_ao = mix(1.0, seam_ao, prof_fade * aa_fade);
     if (in.line_type == 21u) {
         seam_ao = 1.0;
     }

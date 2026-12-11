@@ -212,7 +212,12 @@ pub fn plate_instances(m: &crate::model::Model) -> Vec<tessera_render::ToolpathS
         b: [f32; 3],
         line_type: u32,
     ) -> tessera_render::ToolpathSegmentInstance {
-        tessera_render::ToolpathSegmentInstance::new(a, b, line_type, 0.25, 0.25, 0.03, 0.03)
+        let w = match line_type {
+            16 => 0.40,
+            17 => 0.35,
+            _ => 0.28,
+        };
+        tessera_render::ToolpathSegmentInstance::new(a, b, line_type, w, w, 0.03, 0.03)
     }
     // Green (row 17) rides 0.02 mm above the dark grid: the tube
     // pipeline tests depth Less with writes on, so coplanar crossings
