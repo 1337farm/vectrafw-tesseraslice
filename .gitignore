@@ -84,3 +84,6 @@ tools/vulkan/
 target-perf/
 target-perf/
 tools/claims_cli
+
+# Gallery screenshots (binary frames) — never committed; review notes JSON stays tracked
+tools/shots/img/
