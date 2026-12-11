@@ -1,0 +1,22 @@
+[
+ {
+  "kind": "rect",
+  "x0": 825,
+  "y0": 322,
+  "x1": 1046,
+  "y1": 1027,
+  "text": "when snapshottings the UI looks not very good this maps is up the flow. should be a nice overlay that doesn't move the header data and can be closed or dismissed also I can't click any of those buttons. finally when this is overlaid and I click the snapshot button again it does not actually snapshot my actual view why it doesn't show these this text",
+  "id": 1,
+  "ts": 1796911658.4234521
+ },
+ {
+  "kind": "rect",
+  "x0": 558,
+  "y0": 1052,
+  "x1": 986,
+  "y1": 1246,
+  "text": "please vertically center this text and I see a DOT as text I don't know if we need that and I want to update this so when I click this I can have a scrollable history to see all of the actions and be able to copy them and The last action for instance if it's msaa should just show in here in the bottom one in the log should show all the other ones with time stamps and when I copy I should copy all and include this one",
+  "id": 2,
+  "ts": 1796911726.5919955
+ }
+]

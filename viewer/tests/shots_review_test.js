@@ -264,6 +264,36 @@ check('copy text is one single line joining id, links and pixel note (CLAIM-1121
     return typeof box.__out === 'string' && box.__out.indexOf('\n') < 0 &&
       box.__out.includes('frame1.png') && box.__out.includes(' ');
   })());
+check('copy text instructs reading JSON before opening the image, with repo paths and URLs',
+  (function(){
+    var vm = require('vm');
+    var js = _copySrc.replace(/'\n\s*'/g, '').replace(/\\\\/g, '\\');
+    function runWith(dimsText) {
+      var box = {
+        window: {},
+        document: {
+          querySelector: function(){
+            return dimsText ? {textContent: dimsText} : null;
+          }
+        }
+      };
+      vm.runInNewContext(js + '\nthis.__out = window.__shotsCopyText("frame1.png");', box);
+      return box.__out;
+    }
+    function okOrder(out) {
+      var jsonPath = out.indexOf('tools/shots/notes/frame1.png.json');
+      var jsonUrl = out.indexOf('/api/shots/notes?img=frame1.png');
+      var imgPath = out.indexOf('tools/shots/img/frame1.png');
+      var viewUrl = out.indexOf('/shots/view?img=frame1.png');
+      return jsonPath >= 0 && jsonUrl > jsonPath &&
+        imgPath > jsonUrl && viewUrl > imgPath &&
+        /FIRST/i.test(out.slice(0, imgPath));
+    }
+    var plain = runWith(null);
+    var withDims = runWith('1200x800 px, 2 notes');
+    return okOrder(plain) && okOrder(withDims) &&
+      withDims.indexOf('1200x800 px') > withDims.indexOf('/shots/view?img=frame1.png');
+  })());
 
 // 8. CLAIM-1023 SPA: one inline theme, sticky toolbar, swap navigation.
 check('single inline theme: dark background + cards grid',

@@ -188,6 +188,14 @@ async function main() {
       var t = sb.window.__shotsCopyText(IMG);
       check('copy text carries the frame id with no line breaks',
         t.indexOf(IMG) >= 0 && t.indexOf('\n') < 0 && t.indexOf('\r') < 0);
+      var enc = encodeURIComponent(IMG);
+      var iJsonPath = t.indexOf('tools/shots/notes/' + IMG + '.json');
+      var iJsonUrl = t.indexOf('/api/shots/notes?img=' + enc);
+      var iImgPath = t.indexOf('tools/shots/img/' + IMG);
+      var iViewUrl = t.indexOf('/shots/view?img=' + enc);
+      check('copy text puts JSON data before the image/frame',
+        iJsonPath >= 0 && iJsonUrl > iJsonPath &&
+        iImgPath > iJsonUrl && iViewUrl > iImgPath);
     }
 
     var bad = 0;
