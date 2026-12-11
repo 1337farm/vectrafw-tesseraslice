@@ -4430,4 +4430,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (41e03da)
 **Verified**: true
 
+### CLAIM-1135: Precision & vir_gcode_diff closure (CLAIM-197/199/200/201): 0.41mm tol + per-layer max-delta, formal vectra-cli example fixing 15.4mm high-layer delta, install.sh curl -f
+**Status**: CLAIMED
+**Date**: 2026-12-10
+**Author**: AUTO
+**Files**: crates/tessera-slicer/tests/precision_comparison.rs,crates/vectra-cli/examples/vir_gcode_diff.rs,tools/vir_gcode_diff.rs,tools/install.sh,docs/development/FEATURE_WORK_LEDGER.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
