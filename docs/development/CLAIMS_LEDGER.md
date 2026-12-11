@@ -4436,4 +4436,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-slicer/tests/precision_comparison.rs,crates/vectra-cli/examples/vir_gcode_diff.rs,tools/vir_gcode_diff.rs,tools/install.sh,docs/development/FEATURE_WORK_LEDGER.md
 
+### VERIFICATION: CLAIM-1135 on 2026-12-10
+**Note**: Landed 3d9f182 on origin/main closing CLAIM-197/199/200/201 and unblocking CLAIM-214: tightened precision_comparison tolerance 0.50->0.41 mm (0 violations, VIR-vs-Mesh X edge 0.261 mm, VIR-vs-Prusa X edge 0.104 mm) + top-10 per-layer max-delta drift report (2/2 green); promoted formal workspace example crates/vectra-cli/examples/vir_gcode_diff.rs (4/4 unit tests green) with bbox-center alignment + role filter + 0.35 mm Z-bracket matching, proving the 15.4 mm L176+ delta was Z-step phase aliasing across the cabin roof (L176 drops 15.030->0.017 mm, all L176-209 <=0.064 mm; 209/210 layers <0.5 mm); hardened tools/install.sh deb curl with -fsS. Full pre-push validate.sh ALL GREEN (12/12 pins, layer-viz-headless PASS). | Gate: [cargo test -p tessera-slicer --test precision_comparison] -> exit 0 (test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.47s) | Gate: [cargo test -p vectra-cli --example vir_gcode_diff] -> exit 0 (test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (3d9f182)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
