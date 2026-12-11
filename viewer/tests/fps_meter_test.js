@@ -8,7 +8,7 @@ check('renderNow records a frame on every present', /syncHud\(W\.viz_render_now\
 check('rAF tick records a frame', /syncHud\(hud\);\s*recordFrame\(\);/.test(native));
 check('sliding-window FPS meter + idle threshold defined', native.includes('FPS_WINDOW_MS') && native.includes('FPS_IDLE_MS'));
 check('idle shows infinity label', native.includes("\\u221E FPS (Idle)"));
-check('label refreshed on a timer independent of rendering', /setInterval\(updateFpsLabel, \d+\)/.test(native));
+check('label refreshed on a timer independent of rendering', /setInterval\(updateFpsLabel, \d+\)/.test(native) && native.includes("startFpsLabel();"));
 check('old per-tick 1/dt FPS removed', !native.includes('1 / Math.max(1e-3, dt)'));
 // Behavioural check of the window math.
 const vm = require('vm');

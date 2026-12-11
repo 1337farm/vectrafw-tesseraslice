@@ -452,7 +452,13 @@
     var fps = fpsFrames.length > 1 ? (fpsFrames.length - 1) * 1000 / span : 1000 / Math.max(1, t - last);
     el.textContent = Math.round(fps) + ' FPS';
   }
-  setInterval(updateFpsLabel, 200);
+  // Started from DOMContentLoaded (startFpsLabel), not at module eval, so the
+  // vm-based viewer test harnesses that lack timers still load the script.
+  var fpsTimer = 0;
+  function startFpsLabel() {
+    if (fpsTimer || typeof setInterval !== 'function') return;
+    fpsTimer = setInterval(updateFpsLabel, 200);
+  }
   function renderNow() {
     // Camera ops + layer scrub present synchronously: call render_now and
     // sync HUD in the same task (no one-frame lag like the old gated loop).
@@ -1876,6 +1882,7 @@
 
   document.addEventListener('DOMContentLoaded', function () {
     try { coldT0 = performance.now(); } catch (_) {}
+    startFpsLabel();
     wireBuildVersion();
     // Pure Rust/WASM WebGPU viewer: no Three.js fallback. When navigator.gpu is
     // absent (e.g. non-HTTPS LAN origin or browser without WebGPU), surface a
