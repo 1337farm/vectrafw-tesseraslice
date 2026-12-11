@@ -3,7 +3,10 @@
 //! tiny solid-color fullscreen pipeline for per-panel backgrounds.
 //! Panels are drawn with `set_viewport`; each panel = bg triangle + tubes.
 
-use tessera_render::{create_render_pipeline, unit_tube_ngon, unit_tube_octagon, RenderConfig};
+use tessera_render::{
+    create_impostor_pipeline, create_render_pipeline, unit_tube_impostor, unit_tube_octagon,
+    RenderConfig,
+};
 use wgpu::util::DeviceExt;
 
 #[repr(C)]
@@ -31,20 +34,21 @@ struct VOut { @builtin(position) pos: vec4<f32>, };
 pub struct PanelDraw {
     pub viewport: (f32, f32, f32, f32),
     pub instance_count: u32,
-    /// leading instances drawn with the LOD hexagon mesh
-    /// (`VizGpu::lod_vb/ib`); the tail uses the hero octagon.
+    /// leading instances drawn with the LOD impostor quad
+    /// (`VizGpu::impostor_vb/ib` + ray-cast pipeline); the tail uses the
+    /// hero octagon.
     pub lod_count: u32,
 }
 
 #[derive(Clone)]
 pub struct Panel {
     /// instances to draw for this panel, ordered `[lod | hero | suffix]`:
-    /// frozen inner/infill first (hex mesh), then plate + hero walls +
+    /// frozen inner/infill first (impostor quad), then plate + hero walls +
     /// travels (octagon mesh), then the playhead suffix (octagon) with the
     /// nozzle marker appended last. See `assemble_panel`.
     pub instances: Vec<tessera_render::ToolpathSegmentInstance>,
-    /// leading length of `instances` drawn with the LOD hexagon mesh
-    /// (`VizGpu::lod_vb/ib`); the tail draws with the hero octagon.
+    /// leading length of `instances` drawn with the LOD impostor quad
+    /// (`VizGpu::impostor_vb/ib`); the tail draws with the hero octagon.
     pub lod_count: u32,
     pub view_proj: [[f32; 4]; 4],
     pub camera_pos: [f32; 3],
@@ -73,14 +77,16 @@ pub struct VizGpu {
     pub tube_vb: wgpu::Buffer,
     pub tube_ib: wgpu::Buffer,
     pub tube_count: u32,
-    /// Budget hex mesh for frozen inner/infill (`TUBE_SIDES_INFILL` = 6:
-    /// 14 verts, 72 indices = 24 tris vs the octagon's 32). Same vertex
-    /// layout + pipeline as the hero tube, so the PBR shader, MSAA and
-    /// DPR are untouched — only silhouette facets change on matte,
-    /// mostly-hidden plastic.
-    pub lod_vb: wgpu::Buffer,
-    pub lod_ib: wgpu::Buffer,
-    pub lod_tube_count: u32,
+    /// LOD impostor quad for frozen inner/infill (4 verts, 6 indices =
+    /// 2 tris vs the octagon's 32) + its ray-cast pipeline. Same vertex /
+    /// instance buffer layouts, same `Globals` bind group, same MSAA and
+    /// DPR as the hero tube; the fragment ray-casts the analytic cylinder
+    /// + flat caps and shades through the shared PBR body, so only
+    /// silhouette pixels change on matte, mostly-hidden plastic.
+    pub impostor_pipeline: wgpu::RenderPipeline,
+    pub impostor_vb: wgpu::Buffer,
+    pub impostor_ib: wgpu::Buffer,
+    pub impostor_tube_count: u32,
     /// V2 plate pipeline + quad (CLAIM-1115): plate-only visibility probe.
     /// Shares the tube `Globals` bind-group layout (the v2 shader reads only
     /// the `view_proj` prefix).
@@ -406,7 +412,7 @@ pub fn create_aa_targets(
 }
 
 /// Pack a [`tessera_render::TubeMesh`] into shader `TubeVertex`es.
-/// Factored out of `init` so the hero octagon and the LOD hexagon share
+/// Factored out of `init` so the hero octagon and the LOD impostor share
 /// the exact packing (pos/normal/profile order) — a layout skew between
 /// the two meshes would shade one LOD wrong.
 fn pack_tube(mesh: &tessera_render::TubeMesh) -> Vec<TubeVertex> {
@@ -501,19 +507,21 @@ pub fn init(
         contents: bytemuck::cast_slice(&tube.indices),
         usage: wgpu::BufferUsages::INDEX,
     });
-    // LOD hexagon for frozen inner/infill. Same packing + winding
-    // conventions as the hero mesh, so the shared pipeline/shader draws
-    // both; only the bound vertex/index buffers differ per draw.
-    let lod = unit_tube_ngon(tessera_render::TUBE_SIDES_INFILL);
-    let lod_verts = pack_tube(&lod);
-    let lod_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("tube-lod-vb"),
-        contents: bytemuck::cast_slice(&lod_verts),
+    // LOD impostor quad for frozen inner/infill. Same `TubeVertex` packing
+    // as the hero mesh so it rides the same buffer layouts; the draw binds
+    // the impostor pipeline (ray-cast entries) instead of the hero one.
+    let impostor_pipeline =
+        create_impostor_pipeline(&device, format, &cfg, &tube_bgl);
+    let impostor = unit_tube_impostor();
+    let impostor_verts = pack_tube(&impostor);
+    let impostor_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("tube-impostor-vb"),
+        contents: bytemuck::cast_slice(&impostor_verts),
         usage: wgpu::BufferUsages::VERTEX,
     });
-    let lod_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("tube-lod-ib"),
-        contents: bytemuck::cast_slice(&lod.indices),
+    let impostor_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("tube-impostor-ib"),
+        contents: bytemuck::cast_slice(&impostor.indices),
         usage: wgpu::BufferUsages::INDEX,
     });
     // V2 plate quad (CLAIM-1115): static geometry, uploaded once like the
@@ -545,9 +553,10 @@ pub fn init(
         tube_vb,
         tube_ib,
         tube_count: tube.indices.len() as u32,
-        lod_vb,
-        lod_ib,
-        lod_tube_count: lod.indices.len() as u32,
+        impostor_pipeline,
+        impostor_vb,
+        impostor_ib,
+        impostor_tube_count: impostor.indices.len() as u32,
         plate_pipeline,
         plate_vb,
         plate_ib,
@@ -633,7 +642,7 @@ pub fn is_lod_role(role: u32) -> bool {
 }
 
 /// Camera-invariant content for `layer_idx`, split by draw LOD: `lod`
-/// holds frozen inner/infill (hex mesh), `hero` holds the plate plus every
+/// holds frozen inner/infill (impostor quad), `hero` holds the plate plus every
 /// other frozen instance (octagon mesh). The panel concatenates
 /// `[lod | hero | suffix]` so `encode_frame` issues two ranged draws from
 /// one instance buffer.
@@ -1025,21 +1034,23 @@ pub fn encode_frame(
         pass.set_bind_group(0, &bg_bgs[i], &[]);
         pass.draw(0..3, 0..1);
         // tubes: one instance buffer, two LOD draws. The leading
-        // `lod_count` instances (frozen inner/infill) draw from the hex
-        // mesh; the tail (hero walls, travels, chrome, live suffix) from
-        // the octagon. Same pipeline + bind group (vertex buffers are not
-        // baked into the pipeline) — MSAA/PBR/DPR untouched.
-        pass.set_pipeline(&g.tube_pipeline);
+        // `lod_count` instances (frozen inner/infill) draw from the
+        // impostor quad through the ray-cast pipeline; the tail (hero
+        // walls, travels, chrome, live suffix) from the octagon through
+        // the hero pipeline. Same bind group + instance buffer (neither
+        // is baked into the pipeline) — MSAA/PBR/DPR untouched.
         pass.set_bind_group(0, &globals_bgs[i], &[]);
         if p.instance_count > 0 {
             let lod = p.lod_count.min(p.instance_count);
             pass.set_vertex_buffer(1, panel_bufs[i].slice(..));
             if lod > 0 {
-                pass.set_vertex_buffer(0, g.lod_vb.slice(..));
-                pass.set_index_buffer(g.lod_ib.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..g.lod_tube_count, 0, 0..lod);
+                pass.set_pipeline(&g.impostor_pipeline);
+                pass.set_vertex_buffer(0, g.impostor_vb.slice(..));
+                pass.set_index_buffer(g.impostor_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..g.impostor_tube_count, 0, 0..lod);
             }
             if p.instance_count > lod {
+                pass.set_pipeline(&g.tube_pipeline);
                 pass.set_vertex_buffer(0, g.tube_vb.slice(..));
                 pass.set_index_buffer(g.tube_ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..g.tube_count, 0, lod..p.instance_count);
@@ -1757,7 +1768,7 @@ mod tests {
     #[test]
     fn lod_routes_frozen_inner_infill_first() {
         // LOD pin: frozen inner-wall (2/12) + infill (4/6) beads lead the
-        // panel in the hex-drawn lod region; outer (1), bridge (5),
+        // panel in the impostor-drawn lod region; outer (1), bridge (5),
         // travels, plate chrome and the live suffix stay hero. `lod_count`
         // tiles the buffer: [lod | hero | suffix].
         let seg = |a: [f32; 2], b: [f32; 2], extrude: bool, role: u32| Seg {

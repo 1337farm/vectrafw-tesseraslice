@@ -19,7 +19,9 @@ pub use instance::{
     INSTANCE_STRIDE_BYTES, VERTEX_STRIDE_BYTES,
 };
 
-pub use tube::{unit_tube_ngon, unit_tube_octagon, TubeMesh, TUBE_SIDES_INFILL};
+pub use tube::{
+    unit_tube_impostor, unit_tube_ngon, unit_tube_octagon, TubeMesh, TUBE_SIDES_INFILL,
+};
 
 /// The photorealistic print WGSL shader (swept tubes + grazing PBR +
 /// subsurface backlight + ACES). Single source included into the binary.
@@ -293,6 +295,79 @@ pub fn create_render_pipeline(
     (pipeline, bgl)
 }
 
+/// LOD impostor pipeline: same vertex/instance buffer layouts, bind-group
+/// layout, MSAA count, depth config and `TONEMAP_DIRECT` override as
+/// [`create_render_pipeline`], but the `vs_impostor` / `fs_impostor` entry
+/// points (camera-facing ribbon quad + analytic cylinder ray-cast) and no
+/// backface culling (the shader-expanded ribbon winding is view-dependent;
+/// 2 tris make the double raster cost negligible).
+///
+/// Takes the hero pipeline's bind-group layout so one `Globals` bind group
+/// feeds both draws — layouts are identical by construction (same object),
+/// never merely "compatible".
+pub fn create_impostor_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    config: &RenderConfig,
+    bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("impostor-layout"),
+        bind_group_layouts: &[Some(bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("slicer-pbr-impostor"),
+        source: wgpu::ShaderSource::Wgsl(SHADER_WGSL.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("impostor-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_impostor"),
+            buffers: &[
+                Some(unit_tube_buffer_layout()),
+                Some(instance_buffer_layout()),
+            ],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_impostor"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("TONEMAP_DIRECT", config.tonemap_override())],
+                ..Default::default()
+            },
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            front_face: wgpu::FrontFace::Cw,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: config.msaa_count(),
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// Fullscreen HDR resolve pipeline: `tonemap.wgsl` over the linear HDR
 /// target, output to the swapchain format. Vertex-free (the triangle is
 /// generated from `vertex_index`); the caller binds the HDR texture view +
@@ -410,7 +485,7 @@ mod tests {
     #[test]
     fn shader_parses_with_both_entry_points() {
         let module = naga::front::wgsl::parse_str(SHADER_WGSL).expect("slicer_pbr.wgsl must parse");
-        assert_eq!(module.entry_points.len(), 2);
+        assert_eq!(module.entry_points.len(), 4);
         let names: Vec<&str> = module
             .entry_points
             .iter()
@@ -418,6 +493,8 @@ mod tests {
             .collect();
         assert!(names.contains(&"vs_main"), "vertex entry vs_main");
         assert!(names.contains(&"fs_main"), "fragment entry fs_main");
+        assert!(names.contains(&"vs_impostor"), "LOD vertex entry vs_impostor");
+        assert!(names.contains(&"fs_impostor"), "LOD fragment entry fs_impostor");
     }
 
     #[test]
@@ -540,7 +617,7 @@ mod tests {
         );
         // CLAIM-1004: machined brass (row 21) is exempt from striations.
         assert!(
-            SHADER_WGSL.contains("select(1.0, 0.0, in.line_type == 21u)"),
+            SHADER_WGSL.contains("select(1.0, 0.0, line_type == 21u)"),
             "brass skips drag perturbation"
         );
         assert!(
@@ -570,7 +647,7 @@ mod tests {
         // Same Nyquist fade precedent as the CLAIM-1006 drag guard: hold
         // full emphasis while the bead spans 2+ px, ease to smooth past that.
         assert!(
-            SHADER_WGSL.contains("let prof_w = fwidth(in.bead_profile);"),
+            SHADER_WGSL.contains("let prof_w = fwidth(bead_profile);"),
             "screen-space bead rate measured"
         );
         assert!(
@@ -578,7 +655,7 @@ mod tests {
             "layer emphasis fades at subpixel beads (CLAIM-1068 squared law)"
         );
         assert!(
-            SHADER_WGSL.contains("in.bead_profile * 0.65 * prof_fade * aa_fade"),
+            SHADER_WGSL.contains("bead_profile * 0.65 * prof_fade * aa_fade"),
             "normal kick scaled by the fade (close-ups keep lines)"
         );
         assert!(
@@ -587,7 +664,7 @@ mod tests {
         );
         assert!(
             SHADER_WGSL.contains("let aa_fade = smoothstep(0.75, 0.25, prof_w);")
-                && SHADER_WGSL.contains("mix(macro_n, in.world_normal, aa_fade)"),
+                && SHADER_WGSL.contains("mix(macro_n, world_normal, aa_fade)"),
             "wall normal flattens toward macro_n before Nyquist to prevent circular moire"
         );
     }
@@ -616,7 +693,7 @@ mod tests {
             "brass cone shades smooth"
         );
         assert!(
-            !SHADER_WGSL.contains("1.0 - pow(abs(in.bead_profile), 2.5)"),
+            !SHADER_WGSL.contains("1.0 - pow(abs(bead_profile), 2.5)"),
             "old symmetric groove formula gone"
         );
     }
@@ -799,12 +876,12 @@ mod tests {
             "resolve pass encodes after ACES"
         );
         for row in [
-            "in.line_type == 15u",
-            "in.line_type == 16u",
-            "in.line_type == 17u",
-            "in.line_type == 18u",
-            "in.line_type == 19u",
-            "in.line_type == 20u",
+            "line_type == 15u",
+            "line_type == 16u",
+            "line_type == 17u",
+            "line_type == 18u",
+            "line_type == 19u",
+            "line_type == 20u",
         ] {
             assert!(SHADER_WGSL.contains(row), "flat chrome {row}");
         }
@@ -868,7 +945,7 @@ mod tests {
             .count();
         assert_eq!(direct_dithers, 2, "both direct encode sites");
         assert!(
-            SHADER_WGSL.contains("dither_lsb(u32(in.clip_position.x), u32(in.clip_position.y))"),
+            SHADER_WGSL.contains("dither_lsb(u32(clip_pos.x), u32(clip_pos.y))"),
             "fragment pixel coords come from the VertexOutput position (a second @builtin(position) param is invalid WGSL: CLAIM-1113)"
         );
         assert!(

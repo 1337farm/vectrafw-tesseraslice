@@ -24,6 +24,15 @@ pub const TUBE_SIDES: usize = 8;
 /// Budget LOD for matte infill: 12 vertices, 36 indices.
 pub const TUBE_SIDES_INFILL: usize = 6;
 
+/// Impostor quad for frozen inner/infill: 4 vertices, 6 indices (2 tris).
+/// Same `TubeMesh` packing as the swept tubes so it rides the same vertex
+/// + instance buffer layouts; the impostor vertex entry (`vs_impostor`)
+/// reinterprets `pos.x` as the ribbon side sign (x = -0.5 left, +0.5 right)
+/// and `pos.z` as the tube end, expanding a camera-facing ribbon around the
+/// true elliptical section in-shader. The fragment entry (`fs_impostor`)
+/// ray-marches the analytic cylinder + flat caps, so coverage matches the
+/// meshed tube while vertex work drops 14 -> 4 per instance.
+
 /// Hero LOD for closeups: 32 vertices, 96 indices.
 pub const TUBE_SIDES_HERO: usize = 16;
 
@@ -106,9 +115,51 @@ pub fn unit_tube_octagon() -> TubeMesh {
     unit_tube_ngon(TUBE_SIDES)
 }
 
+pub fn unit_tube_impostor() -> TubeMesh {
+    TubeMesh {
+        positions: vec![
+            [-0.5, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [-0.5, 0.0, 1.0],
+            [0.5, 0.0, 1.0],
+        ],
+        normals: vec![[0.0; 3]; 4],
+        profiles: vec![0.0; 4],
+        indices: vec![0, 1, 2, 2, 1, 3],
+    }
+}
+
+/// Build the LOD impostor quad: 4 vertices, 6 indices (2 triangles).
+/// Vertices are the ribbon corners: `x` in {-0.5, +0.5} is the side sign,
+/// `z` in {0.0, 1.0} the tube end; `y` is unused (0.0). Normals are zero
+/// (the impostor shader rebuilds the frame from the instance) and the
+/// profile is 0.0 (the fragment derives it from the ray hit). Winding is
+/// arbitrary: the impostor pipeline disables culling because the
+/// shader-expanded ribbon winding is view-dependent.
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn impostor_quad_is_four_verts_two_tris() {
+        // LOD impostor pin: the ray-cast quad is 4 verts / 6 indices,
+        // side signs in x, tube ends in z, zero normals + profiles (the
+        // impostor shader derives everything from the instance + ray hit).
+        let q = unit_tube_impostor();
+        assert_eq!(q.positions.len(), 4);
+        assert_eq!(q.normals.len(), 4);
+        assert_eq!(q.profiles.len(), 4);
+        assert_eq!(q.indices, vec![0, 1, 2, 2, 1, 3]);
+        assert_eq!(q.positions[0], [-0.5, 0.0, 0.0]);
+        assert_eq!(q.positions[3], [0.5, 0.0, 1.0]);
+        for n in &q.normals {
+            assert_eq!(*n, [0.0; 3]);
+        }
+        for ix in &q.indices {
+            assert!((*ix as usize) < 4, "indices in range");
+        }
+    }
 
     #[test]
     fn lod_hex_counts_and_bottom_vertex() {
