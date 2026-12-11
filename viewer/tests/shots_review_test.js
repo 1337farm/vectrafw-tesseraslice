@@ -242,7 +242,10 @@ check('copy inputs carry no JS handlers (pure-HTML copy surface)',
 // CLAIM-1066: the copy text is context-rich (id, dims, links, how to read),
 // not just the bare filename. Assert the __shotsCopyText builder carries the
 // id, the view + notes links, and the natural-pixel explanation.
-var _copyFn = /window\.__shotsCopyText=function\(id\)\{[\s\S]*?\};/.exec(serve);
+var _sharedCopyFile = fs.readFileSync(path.join(__dirname, '..', 'shots_copy.js'), 'utf8');
+check('serve.py loads shared viewer/shots_copy.js instead of duplicating copy text',
+  serve.includes('"shots_copy.js"') && serve.includes('_SHOTS_COPY_JS'));
+var _copyFn = /window\.__shotsCopyText=function\(id\)\{[\s\S]*?\};/.exec(_sharedCopyFile);
 var _copySrc = _copyFn ? _copyFn[0] : '';
 check('copy text names the frame id and how to open it (CLAIM-1066)',
   _copySrc.indexOf('id') >= 0 &&

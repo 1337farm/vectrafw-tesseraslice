@@ -1744,7 +1744,8 @@
                   cb.__wired = true;
                   cb.addEventListener('click', function (ev) {
                     if (ev && ev.stopPropagation) ev.stopPropagation();
-                    copyText(j.img);
+                    var payload = (window.__shotsCopyText ? window.__shotsCopyText(j.img) : j.img);
+                    copyText(payload, 'Copied: <b>' + shotEsc(j.img) + '</b>');
                   });
                 }
               }

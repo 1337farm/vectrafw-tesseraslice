@@ -2206,20 +2206,14 @@ class Handler(SimpleHTTPRequestHandler):
     # popstate re-fetches. Swapped inline scripts are re-executed so mark
     # tools rewire after a swap; with JS disabled the plain links and forms
     # still full-render server-side. No remote URLs anywhere here.
+    # Single source of truth for the Copy-id clipboard prompt, shared with
+    # viewer/index.html + viewer/viewer_native.js via viewer/shots_copy.js.
+    with open(os.path.join(REPO, "viewer", "shots_copy.js"), "r", encoding="utf-8") as _f:
+        _SHOTS_COPY_JS = _f.read().strip()
+
     SHOTS_SPA_JS = ('<script>(function(){'
                     'var app=document.getElementById("shots-app");if(!app)return;'
-                    'window.__shotsCopyText=function(id){'
-                    'id=String(id||"");'
-                    'var enc=encodeURIComponent(id);'
-                    'var dims="";var d=document.querySelector(".shot-dims");'
-                    'if(d){var m=(d.textContent||"").match(/(\\d+)x(\\d+)\\s*px/);'
-                    'if(m)dims=m[1]+"x"+m[2];}'
-                    'var lines=["TesseraSlice frame id: "+id];'
-                    'lines.push("1) Read marks + caption JSON FIRST (natural-pixel coords): tools/shots/notes/"+id+".json (or /api/shots/notes?img="+enc+").");'
-                    'lines.push("2) Then open the image: tools/shots/img/"+id+" (or /shots/view?img="+enc+").");'
-                    'if(dims)lines.push("Image: "+dims+" px (natural size; the viewer scales it to fit the screen).");'
-                    'lines.push("A frame is one full-page capture. Marks are stored in natural pixels, not screen pixels.");'
-                    'return lines.join(" ");};'
+                    + _SHOTS_COPY_JS +
                     'function wireFilter(){var f=document.getElementById("shots-filter");'
                     'if(!f||f.__wired)return;f.__wired=1;'
                     'f.addEventListener("input",function(){'

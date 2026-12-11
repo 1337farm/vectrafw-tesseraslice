@@ -61,7 +61,10 @@ check('history overlay is scrollable and has Copy all + Close controls',
 check('wireActionHistory binds #playback-active-feature on DOMContentLoaded',
   native.includes('function wireActionHistory()') &&
   /DOMContentLoaded[\s\S]*wireActionHistory\(\)/.test(native));
-check('script ref bumped past v=1115', /viewer_native\.js\?v=1116/.test(html));
+check('viewer/index.html loads shared ./shots_copy.js and Copy name uses __shotsCopyText',
+  html.includes('src="./shots_copy.js"') &&
+  native.includes('window.__shotsCopyText(j.img)'));
+check('script ref bumped past v=1115', /viewer_native\.js\?v=111[6-9]/.test(html));
 
 if (failures) { console.error(failures + ' FAIL(s)'); process.exit(1); }
 console.log('PASS: shot-toast overlay + centered status pill + scrollable action history (frame 20949.jpg)');
