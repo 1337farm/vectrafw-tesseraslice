@@ -3,7 +3,7 @@
 //! tiny solid-color fullscreen pipeline for per-panel backgrounds.
 //! Panels are drawn with `set_viewport`; each panel = bg triangle + tubes.
 
-use tessera_render::{create_render_pipeline, unit_tube_octagon, RenderConfig};
+use tessera_render::{create_render_pipeline, unit_tube_ngon, unit_tube_octagon, RenderConfig};
 use wgpu::util::DeviceExt;
 
 #[repr(C)]
@@ -31,13 +31,21 @@ struct VOut { @builtin(position) pos: vec4<f32>, };
 pub struct PanelDraw {
     pub viewport: (f32, f32, f32, f32),
     pub instance_count: u32,
+    /// leading instances drawn with the LOD hexagon mesh
+    /// (`VizGpu::lod_vb/ib`); the tail uses the hero octagon.
+    pub lod_count: u32,
 }
 
 #[derive(Clone)]
 pub struct Panel {
-    /// instances to draw for this panel (plate grid first, then printed-so-far
-    /// beads, nozzle marker appended last)
+    /// instances to draw for this panel, ordered `[lod | hero | suffix]`:
+    /// frozen inner/infill first (hex mesh), then plate + hero walls +
+    /// travels (octagon mesh), then the playhead suffix (octagon) with the
+    /// nozzle marker appended last. See `assemble_panel`.
     pub instances: Vec<tessera_render::ToolpathSegmentInstance>,
+    /// leading length of `instances` drawn with the LOD hexagon mesh
+    /// (`VizGpu::lod_vb/ib`); the tail draws with the hero octagon.
+    pub lod_count: u32,
     pub view_proj: [[f32; 4]; 4],
     pub camera_pos: [f32; 3],
     pub role_color: [[f32; 4]; 15],
@@ -50,6 +58,7 @@ impl Panel {
         PanelDraw {
             viewport: self.viewport,
             instance_count: self.instances.len() as u32,
+            lod_count: self.lod_count,
         }
     }
 }
@@ -64,6 +73,14 @@ pub struct VizGpu {
     pub tube_vb: wgpu::Buffer,
     pub tube_ib: wgpu::Buffer,
     pub tube_count: u32,
+    /// Budget hex mesh for frozen inner/infill (`TUBE_SIDES_INFILL` = 6:
+    /// 14 verts, 72 indices = 24 tris vs the octagon's 32). Same vertex
+    /// layout + pipeline as the hero tube, so the PBR shader, MSAA and
+    /// DPR are untouched — only silhouette facets change on matte,
+    /// mostly-hidden plastic.
+    pub lod_vb: wgpu::Buffer,
+    pub lod_ib: wgpu::Buffer,
+    pub lod_tube_count: u32,
     /// V2 plate pipeline + quad (CLAIM-1115): plate-only visibility probe.
     /// Shares the tube `Globals` bind-group layout (the v2 shader reads only
     /// the `view_proj` prefix).
@@ -388,6 +405,19 @@ pub fn create_aa_targets(
     Some(AaTargets { color, depth })
 }
 
+/// Pack a [`tessera_render::TubeMesh`] into shader `TubeVertex`es.
+/// Factored out of `init` so the hero octagon and the LOD hexagon share
+/// the exact packing (pos/normal/profile order) — a layout skew between
+/// the two meshes would shade one LOD wrong.
+fn pack_tube(mesh: &tessera_render::TubeMesh) -> Vec<TubeVertex> {
+    mesh.positions
+        .iter()
+        .zip(mesh.normals.iter())
+        .zip(mesh.profiles.iter())
+        .map(|((p, n), pr)| TubeVertex { pos: *p, normal: *n, profile: *pr })
+        .collect()
+}
+
 pub fn init(
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -460,27 +490,30 @@ pub fn init(
     });
 
     let tube = unit_tube_octagon();
-    let mut verts = Vec::with_capacity(tube.positions.len());
-    for ((p, n), pr) in tube
-        .positions
-        .iter()
-        .zip(tube.normals.iter())
-        .zip(tube.profiles.iter())
-    {
-        verts.push(TubeVertex {
-            pos: *p,
-            normal: *n,
-            profile: *pr,
-        });
-    }
+    let tube_verts = pack_tube(&tube);
     let tube_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("tube-vb"),
-        contents: bytemuck::cast_slice(&verts),
+        contents: bytemuck::cast_slice(&tube_verts),
         usage: wgpu::BufferUsages::VERTEX,
     });
     let tube_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("tube-ib"),
         contents: bytemuck::cast_slice(&tube.indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    // LOD hexagon for frozen inner/infill. Same packing + winding
+    // conventions as the hero mesh, so the shared pipeline/shader draws
+    // both; only the bound vertex/index buffers differ per draw.
+    let lod = unit_tube_ngon(tessera_render::TUBE_SIDES_INFILL);
+    let lod_verts = pack_tube(&lod);
+    let lod_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("tube-lod-vb"),
+        contents: bytemuck::cast_slice(&lod_verts),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let lod_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("tube-lod-ib"),
+        contents: bytemuck::cast_slice(&lod.indices),
         usage: wgpu::BufferUsages::INDEX,
     });
     // V2 plate quad (CLAIM-1115): static geometry, uploaded once like the
@@ -512,6 +545,9 @@ pub fn init(
         tube_vb,
         tube_ib,
         tube_count: tube.indices.len() as u32,
+        lod_vb,
+        lod_ib,
+        lod_tube_count: lod.indices.len() as u32,
         plate_pipeline,
         plate_vb,
         plate_ib,
@@ -585,30 +621,68 @@ pub fn panel_bg(tint: [f32; 3], bg_f: f32) -> [f32; 4] {
 /// Append all segments of `layers` onto `instances` (extruded beads solid,
 /// travels as hairlines). Used by both `prefix_instances` and incremental
 /// chunked `.vir` loading so growing loads stay O(chunk) instead of O(N^2).
-pub fn append_layer_instances(
-    instances: &mut Vec<tessera_render::ToolpathSegmentInstance>,
-    layers: &[crate::model::Layer],
-) {
+/// Frozen-layer LOD routing: extruded beads whose role is inner wall
+/// (2/12) or infill (4/6) draw with the 6-sided LOD mesh once their layer
+/// is frozen (below the playhead layer). Everything else — outer walls,
+/// bridges, travels, plate chrome, nozzle, furniture, and the whole live
+/// suffix — stays hero. Travels carry `line_type` 0 which maps to the
+/// infill bucket, so routing keys off `(extrude, role)` here, never off
+/// the instance's `line_type` field.
+pub fn is_lod_role(role: u32) -> bool {
+    matches!(role, 2 | 4 | 6 | 12)
+}
+
+/// Camera-invariant content for `layer_idx`, split by draw LOD: `lod`
+/// holds frozen inner/infill (hex mesh), `hero` holds the plate plus every
+/// other frozen instance (octagon mesh). The panel concatenates
+/// `[lod | hero | suffix]` so `encode_frame` issues two ranged draws from
+/// one instance buffer.
+#[derive(Clone, Default, Debug)]
+pub struct Prefix {
+    pub lod: Vec<tessera_render::ToolpathSegmentInstance>,
+    pub hero: Vec<tessera_render::ToolpathSegmentInstance>,
+}
+
+impl Prefix {
+    /// Total resident instances (`lod.len() + hero.len()`): the buffer
+    /// offset the suffix appends at.
+    pub fn len(&self) -> usize {
+        self.lod.len() + self.hero.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.lod.is_empty() && self.hero.is_empty()
+    }
+}
+
+/// Append all segments of `layers` onto a cached `Prefix`, routing each
+/// frozen bead to its LOD region. Both regions stay append-only (LOD
+/// deltas never splice the hero tail), so playback layer steps pay
+/// O(delta) pushes; the lod/hero boundary shift is absorbed by a full GPU
+/// re-upload (`prefix_dirty_from = 0` in web.rs), which the layer step
+/// already paid before this split existed.
+pub fn append_layer_instances(prefix: &mut Prefix, layers: &[crate::model::Layer]) {
     for prev in layers {
         for s in &prev.segs {
             if s.extrude {
-                instances.push(bead_instance(s.a, s.b, prev.z, s.role));
+                let inst = bead_instance(s.a, s.b, prev.z, s.role);
+                if is_lod_role(s.role) {
+                    prefix.lod.push(inst);
+                } else {
+                    prefix.hero.push(inst);
+                }
             } else {
-                push_travel(instances, s.a, s.b, prev.z);
+                push_travel(&mut prefix.hero, s.a, s.b, prev.z);
             }
         }
     }
 }
 
-pub fn prefix_instances(
-    m: &crate::model::Model,
-    layer_idx: usize,
-) -> Vec<tessera_render::ToolpathSegmentInstance> {
+pub fn prefix_instances(m: &crate::model::Model, layer_idx: usize) -> Prefix {
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
-    let mut instances = plate_instances(m);
+    let mut prefix = Prefix { lod: Vec::new(), hero: plate_instances(m) };
     // All prior layers fully drawn: beads solid, travels as hairlines.
-    append_layer_instances(&mut instances, &m.layers[..li]);
-    instances
+    append_layer_instances(&mut prefix, &m.layers[..li]);
+    prefix
 }
 
 /// Playhead-dependent suffix for `layer_idx` at `t_frac`: current-layer
@@ -667,13 +741,15 @@ pub fn suffix_instances(
     instances
 }
 
-/// Assemble a panel from cached content: `prefix` (camera-invariant stack)
-/// + `suffix` (playhead head). Single memcpy-concat; no per-seg branching,
-/// so scrub/orbit frames pay O(prefix + suffix) words, not O(segments)
-/// instance constructions. Output is bit-identical to the old `panel_for`
-/// whole-panel build (pinned by `split_assemble_matches_panel_for`).
+/// Assemble a panel from cached content: `prefix` (camera-invariant stack,
+/// already LOD-split) + `suffix` (playhead head). Single memcpy-concat per
+/// region; no per-seg branching, so scrub/orbit frames pay O(prefix +
+/// suffix) words, not O(segments) instance constructions. Output is the
+/// panel the old whole-panel build produced, reordered to
+/// `[lod | hero | suffix]` (pinned by `split_assemble_matches_panel_for`
+/// + `lod_routes_frozen_inner_infill_first`).
 pub fn assemble_panel(
-    prefix: &[tessera_render::ToolpathSegmentInstance],
+    prefix: &Prefix,
     suffix: &[tessera_render::ToolpathSegmentInstance],
     vp: (f32, f32, f32, f32),
     tint: [f32; 3],
@@ -681,12 +757,14 @@ pub fn assemble_panel(
     cam: &crate::camera::OrbitCamera,
 ) -> Panel {
     let mut instances = Vec::with_capacity(prefix.len() + suffix.len());
-    instances.extend_from_slice(prefix);
+    instances.extend_from_slice(&prefix.lod);
+    instances.extend_from_slice(&prefix.hero);
     instances.extend_from_slice(suffix);
     let aspect = vp.2 / vp.3;
     let bg = panel_bg(tint, bg_f);
     Panel {
         instances,
+        lod_count: prefix.lod.len() as u32,
         view_proj: cam.view_proj(aspect),
         camera_pos: cam.eye(),
         role_color: tint_palette(tint),
@@ -717,14 +795,17 @@ pub fn refresh_camera(
 /// prefix instead of memcpy-ing it again. The instance buffer already
 /// holds the prefix (web.rs writes only the suffix region), so the CPU
 /// panel must not re-copy it either — that copy is what made a deep
-/// stack cost ~3x per frame (CLAIM-1068).
+/// stack cost ~3x per frame (CLAIM-1068). The lod/hero boundary is
+/// unchanged on t_frac-only frames, so `lod_count` is just re-stamped.
 pub fn advance_playback(
     p: &mut Panel,
+    prefix_lod_len: usize,
     prefix_len: usize,
     suffix: &[tessera_render::ToolpathSegmentInstance],
 ) {
     p.instances.truncate(prefix_len);
     p.instances.extend_from_slice(suffix);
+    p.lod_count = prefix_lod_len as u32;
 }
 
 /// Build a panel for `m` at `layer_idx`, progress `t_frac` within the layer.
@@ -943,12 +1024,26 @@ pub fn encode_frame(
         pass.set_pipeline(&g.bg_pipeline);
         pass.set_bind_group(0, &bg_bgs[i], &[]);
         pass.draw(0..3, 0..1);
-        // tubes
+        // tubes: one instance buffer, two LOD draws. The leading
+        // `lod_count` instances (frozen inner/infill) draw from the hex
+        // mesh; the tail (hero walls, travels, chrome, live suffix) from
+        // the octagon. Same pipeline + bind group (vertex buffers are not
+        // baked into the pipeline) — MSAA/PBR/DPR untouched.
         pass.set_pipeline(&g.tube_pipeline);
         pass.set_bind_group(0, &globals_bgs[i], &[]);
         if p.instance_count > 0 {
+            let lod = p.lod_count.min(p.instance_count);
             pass.set_vertex_buffer(1, panel_bufs[i].slice(..));
-            pass.draw_indexed(0..g.tube_count, 0, 0..p.instance_count);
+            if lod > 0 {
+                pass.set_vertex_buffer(0, g.lod_vb.slice(..));
+                pass.set_index_buffer(g.lod_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..g.lod_tube_count, 0, 0..lod);
+            }
+            if p.instance_count > lod {
+                pass.set_vertex_buffer(0, g.tube_vb.slice(..));
+                pass.set_index_buffer(g.tube_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..g.tube_count, 0, lod..p.instance_count);
+            }
         }
     }
 }
@@ -1652,10 +1747,87 @@ mod tests {
         let prefix = prefix_instances(&empty, 0);
         let plate = plate_instances(&empty);
         assert!(!plate.is_empty(), "plate chrome must be non-empty");
+        assert!(prefix.lod.is_empty(), "empty model has no frozen beads for LOD");
         assert_eq!(
-            bytemuck::cast_slice::<_, u8>(&prefix),
+            bytemuck::cast_slice::<_, u8>(&prefix.hero),
             bytemuck::cast_slice::<_, u8>(&plate),
         );
+    }
+
+    #[test]
+    fn lod_routes_frozen_inner_infill_first() {
+        // LOD pin: frozen inner-wall (2/12) + infill (4/6) beads lead the
+        // panel in the hex-drawn lod region; outer (1), bridge (5),
+        // travels, plate chrome and the live suffix stay hero. `lod_count`
+        // tiles the buffer: [lod | hero | suffix].
+        let seg = |a: [f32; 2], b: [f32; 2], extrude: bool, role: u32| Seg {
+            a,
+            b,
+            extrude,
+            dur: 1.0,
+            _line_reserved: 0,
+            role,
+        };
+        let m = Model {
+            name: "lod".into(),
+            layers: vec![
+                Layer {
+                    z: 0.2,
+                    segs: vec![
+                        seg([0., 0.], [10., 0.], true, 1), // frozen outer -> hero
+                        seg([0., 1.], [10., 1.], true, 2), // frozen inner -> lod
+                        seg([0., 2.], [10., 2.], true, 4), // frozen infill -> lod
+                        seg([0., 3.], [10., 3.], true, 5), // frozen bridge -> hero
+                        seg([0., 4.], [10., 4.], false, 0), // frozen travel -> hero
+                    ],
+                    t0: 0.0,
+                },
+                Layer {
+                    z: 0.4,
+                    segs: vec![
+                        seg([0., 5.], [10., 5.], true, 2), // live inner -> hero suffix
+                    ],
+                    t0: 6.0,
+                },
+            ],
+            total_dur: 7.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [10.0, 5.0],
+        };
+        let prefix = prefix_instances(&m, 1);
+        assert_eq!(prefix.lod.len(), 2, "frozen inner + infill only");
+        assert!(prefix.lod.iter().all(|i| i.line_type == 2 || i.line_type == 4));
+        // hero = plate chrome + frozen outer/bridge/travel, in that order.
+        let plate_len = plate_instances(&m).len();
+        assert_eq!(prefix.hero.len(), plate_len + 3);
+        assert_eq!(prefix.hero[plate_len].line_type, 1);
+        assert_eq!(prefix.hero[plate_len + 1].line_type, 5);
+        assert_eq!(prefix.hero[plate_len + 2].line_type, 0);
+        let suffix = suffix_instances(&m, 1, 0.5);
+        assert!(
+            suffix.iter().any(|i| i.line_type == 2),
+            "live inner stays in suffix (hero)"
+        );
+        let panel = assemble_panel(
+            &prefix,
+            &suffix,
+            (0., 0., 800., 600.),
+            [1., 1., 1.],
+            0.5,
+            &def_cam()
+        );
+        assert_eq!(panel.lod_count as usize, prefix.lod.len());
+        assert_eq!(panel.instances.len(), prefix.len() + suffix.len());
+        // Tiling: [lod | hero | suffix] exactly.
+        assert_same_instances(&panel.instances[..prefix.lod.len()], &prefix.lod);
+        assert_same_instances(
+            &panel.instances[prefix.lod.len()..prefix.len()],
+            &prefix.hero
+        );
+        assert_same_instances(&panel.instances[prefix.len()..], &suffix);
+        let draw = panel.draw_spec();
+        assert_eq!(draw.lod_count, panel.lod_count);
+        assert_eq!(draw.instance_count as usize, panel.instances.len());
     }
 
     #[test]
@@ -1858,6 +2030,7 @@ mod tests {
         );
         let panel = Panel {
             instances: vec![inst, plate],
+            lod_count: 0,
             view_proj: cam.view_proj(aspect),
             camera_pos: cam.eye(),
             role_color: tint_palette([1.0, 1.0, 1.0]),
@@ -2242,9 +2415,9 @@ mod tests {
         // cost 4x per frame; it is O(segs_in_one_layer).
         let vp = (0., 0., 800., 600.);
         let cam = def_cam();
-        let frame = |m: &Model, li: usize, prefix: &Vec<_>, p: &mut Panel| {
+        let frame = |m: &Model, li: usize, prefix: &Prefix, p: &mut Panel| {
             let suffix = suffix_instances(m, li, 0.5);
-            advance_playback(p, prefix.len(), &suffix);
+            advance_playback(p, prefix.lod.len(), prefix.len(), &suffix);
         };
         let shallow = bench_model(15, 400);
         let deep = bench_model(60, 400);
@@ -2256,7 +2429,7 @@ mod tests {
         frame(&shallow, 14, &p_shallow, &mut panel_shallow);
         frame(&deep, 59, &p_deep, &mut panel_deep);
         let reps = 20;
-        let time = |m: &Model, li: usize, prefix: &Vec<_>, p: &mut Panel| {
+        let time = |m: &Model, li: usize, prefix: &Prefix, p: &mut Panel| {
             let start = std::time::Instant::now();
             for _ in 0..reps {
                 frame(m, li, prefix, p);

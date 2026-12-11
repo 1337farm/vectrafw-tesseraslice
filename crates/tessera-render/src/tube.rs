@@ -111,6 +111,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lod_hex_counts_and_bottom_vertex() {
+        // LOD pin: the frozen inner/infill mesh is 6 sides (14 verts,
+        // 72 indices = 24 tris vs the octagon's 32), with the same bottom
+        // vertex + profile conventions so the shared shader draws both.
+        assert_eq!(TUBE_SIDES_INFILL, 6);
+        let t = unit_tube_ngon(TUBE_SIDES_INFILL);
+        assert_eq!(t.positions.len(), 2 * TUBE_SIDES_INFILL + 2);
+        assert_eq!(t.normals.len(), 2 * TUBE_SIDES_INFILL + 2);
+        assert_eq!(t.profiles.len(), 2 * TUBE_SIDES_INFILL + 2);
+        assert_eq!(t.indices.len(), 12 * TUBE_SIDES_INFILL);
+        assert!((t.profiles[0] + 1.0).abs() < 1e-6, "ring vertex at layer bottom");
+    }
+
+    #[test]
     fn tube_counts_and_ranges() {
         let t = unit_tube_octagon();
         assert_eq!(t.positions.len(), 2 * TUBE_SIDES + 2);

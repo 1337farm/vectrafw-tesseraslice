@@ -28,7 +28,7 @@ struct App {
     bg_f: f32,
     model_gen: usize,
     prefix_keys: [Option<(usize, usize)>; 2],
-    prefixes: [Vec<tessera_render::ToolpathSegmentInstance>; 2],
+    prefixes: [viz::Prefix; 2],
     /// Start index in `prefixes[slot]` that needs GPU upload on the next frame
     /// (0 = full upload, `usize::MAX` = resident prefix is already up to date).
     prefix_dirty_from: [usize; 2],
@@ -236,6 +236,7 @@ fn build_panels(
             panels.push(PanelDraw {
                 viewport: vp,
                 instance_count: 0,
+                lod_count: 0,
             });
             gbs.push(app.globals_bgs[slot].as_ref().expect("globals bg").clone());
             continue;
@@ -261,13 +262,15 @@ fn build_panels(
                         let old_li = old_idx.min(n.saturating_sub(1));
                         let new_li = app.layer_idx.min(n - 1);
                         if new_li > old_li {
-                            let old_len = app.prefixes[slot].len();
                             viz::append_layer_instances(
                                 &mut app.prefixes[slot],
                                 &m.layers[old_li..new_li],
                             );
                             app.prefix_keys[slot] = Some(prefix_key);
-                            prefix_dirty_from = prefix_dirty_from.min(old_len);
+                            // LOD split moves the lod/hero boundary, so the
+                            // tail no longer tiles: full re-upload (the
+                            // layer step already paid one before LOD).
+                            prefix_dirty_from = 0;
                             Some(())
                         } else {
                             None
@@ -298,7 +301,7 @@ fn build_panels(
                 Some(mut p)
                     if !prefix_rebuilt && p.instances.len() == prefix_len + suffix.len() =>
                 {
-                    viz::advance_playback(&mut p, prefix_len, &suffix);
+                    viz::advance_playback(&mut p, app.prefixes[slot].lod.len(), prefix_len, &suffix);
                     p
                 }
                 _ => viz::assemble_panel(
@@ -549,7 +552,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             bg_f: 0.02,
             model_gen: 0,
             prefix_keys: [None, None],
-            prefixes: [Vec::new(), Vec::new()],
+            prefixes: [viz::Prefix::default(), viz::Prefix::default()],
             prefix_dirty_from: [usize::MAX, usize::MAX],
             content_keys: [None, None],
             panels: [None, None],
@@ -663,7 +666,6 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
                     && app.prefix_keys[slot] == Some((app.model_gen, prev_layer_idx))
                     && new_layer_idx >= prev_layer_idx
                 {
-                    let old_prefix_len = app.prefixes[slot].len();
                     if let Some(model) = app.models[slot].as_ref() {
                         let end = new_layer_idx.min(model.layers.len().saturating_sub(1));
                         let start = prev_layer_idx.min(end);
@@ -673,8 +675,7 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
                         );
                     }
                     app.prefix_keys[slot] = Some((app.model_gen, new_layer_idx));
-                    app.prefix_dirty_from[slot] =
-                        app.prefix_dirty_from[slot].min(old_prefix_len);
+                    app.prefix_dirty_from[slot] = 0;
                 } else {
                     app.model_gen = app.model_gen.wrapping_add(1);
                     app.prefix_keys[slot] = None;

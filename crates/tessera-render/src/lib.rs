@@ -19,7 +19,7 @@ pub use instance::{
     INSTANCE_STRIDE_BYTES, VERTEX_STRIDE_BYTES,
 };
 
-pub use tube::{unit_tube_octagon, TubeMesh};
+pub use tube::{unit_tube_ngon, unit_tube_octagon, TubeMesh, TUBE_SIDES_INFILL};
 
 /// The photorealistic print WGSL shader (swept tubes + grazing PBR +
 /// subsurface backlight + ACES). Single source included into the binary.
