@@ -801,6 +801,10 @@
       box-sizing: border-box;
       flex-shrink: 0;
       overflow: hidden;
+      cursor: pointer;
+    }
+    #playback-active-feature:hover {
+      border-color: rgba(0, 210, 106, 0.45);
     }
     #playback-active-feature .color-dot {
       width: 7px;
@@ -808,24 +812,92 @@
       border-radius: 50%;
       flex-shrink: 0;
     }
-    /* Badge text renders on two lines (role / speed) via pre-line / pre. */
+    /* Badge text renders centered (1 or 2 lines); no forced 2-line min-height
+       so single-line status like "msaa=4x" sits vertically centered. */
     #paf-text {
       color: #ffffff;
       font-family: monospace;
       font-size: 0.70rem;
-      display: inline-block; /* so the gradient mask clips the text, not the widget */
+      display: flex;
+      align-items: center;
+      justify-content: center;
       white-space: pre-line;
-      white-space: pre;
       word-break: keep-all;
       text-align: center;
       line-height: 1.15;
       width: 21ch;
       min-width: 21ch;
       max-width: 21ch;
-      min-height: 2.3em;
       max-height: 2.35em;
       font-variant-numeric: tabular-nums;
       overflow: hidden;
+    }
+    /* Floating snapshot toast overlay — decoupled from #viewport-topbar flex flow
+       so it never shifts header controls and stays clickable above the canvas. */
+    #shot-toast {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      z-index: 10050;
+      width: min(92vw, 440px);
+      max-width: min(92vw, 440px);
+      padding: 10px 36px 10px 14px;
+      border-radius: 10px;
+      background: rgba(16, 20, 28, 0.96);
+      color: #f1f2f6;
+      font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      border: 1px solid #4d6fff;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.6);
+      box-sizing: border-box;
+      text-align: left;
+      pointer-events: auto;
+      word-break: break-word;
+    }
+    #shot-toast [data-shot-close] {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.06);
+      color: #c9d1d9;
+      font: 700 15px/1 system-ui, sans-serif;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+    #shot-toast [data-shot-close]:hover {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+    }
+    #shot-toast .shot-toast-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    #shot-toast a,
+    #shot-toast button[data-copy-name] {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(139, 233, 253, 0.35);
+      background: rgba(139, 233, 253, 0.10);
+      color: #8be9fd;
+      font: 600 12px/1.2 system-ui, sans-serif;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    #shot-toast a:hover,
+    #shot-toast button[data-copy-name]:hover {
+      background: rgba(139, 233, 253, 0.22);
     }
     /* Pulsing glow while a slice is actively streaming (slider thumbs + badge). */
     @keyframes pulseGlow {
@@ -1031,7 +1103,7 @@
   <!-- Native viewer (CLAIM-955 cutover): self-written DOM + Rust WASM renderer
        (viewer_native.js + viewer/pkg/*). Legacy stack (generated three.js bundle,
        tube_shader.js, main.js, wgpu_bridge.js) retained on disk, unloaded. -->
-  <script src="./viewer_native.js?v=1115" defer></script>
+  <script src="./viewer_native.js?v=1116" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are
@@ -1501,9 +1573,6 @@
             <span class="vp-label">Shot</span>
           </button>
         </div>
-        <!-- CLAIM-1011/1017: static toast host so the dom_refs gate sees the id;
-          viewer_native.js reuses it (dynamic build is the stale-cache fallback). -->
-        <div id="shot-toast" role="status" style="display:none"></div>
       </div>
 
       <!-- Vertical Layer Slider overlay on the right of the 3D preview -->
@@ -1541,6 +1610,9 @@
 
   <!-- CLAIM-1108: ?debug3d=1 stage host — hidden until the driver reveals it. -->
   <pre id="debug3d-panel" style="display:none"></pre>
+  <!-- CLAIM-1011/1017: static floating toast host outside #viewport-topbar so
+       it never shifts header controls and stays clickable above the canvas. -->
+  <div id="shot-toast" role="status" style="display:none"></div>
 
 </body>
 </html>

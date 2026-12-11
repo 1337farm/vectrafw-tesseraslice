@@ -19,8 +19,10 @@
   function $(id) { return document.getElementById(id); }
 
   function showLoading(msg) {
+    var clean = String(msg || 'Loading...').split('\n').join(' ').trim();
     var el = $('paf-text');
-    if (el) el.textContent = String(msg || 'Loading...').split('\n').join(' ');
+    if (el) el.textContent = clean;
+    recordAction(clean);
   }
   function hideLoading() { /* badge text restored by HUD sync below */ }
   window.showLoading = showLoading;
@@ -172,6 +174,7 @@
   function showError(shortMsg, fullMsg) {
     lastErrorShort = String(shortMsg || 'Error');
     lastErrorFull = String(fullMsg || lastErrorShort);
+    recordAction('ERROR: ' + lastErrorFull);
     var el = $('paf-text');
     if (el) {
       el.textContent = lastErrorShort;
@@ -187,6 +190,119 @@
       var dot = $('paf-dot');
       if (dot) dot.style.background = '#ff5555';
     } catch (_) {}
+  }
+
+  // --- Action / status history drawer (tappable bottom status pill) ---
+  var actionHistory = [];
+  var historyOverlay = null, historyOverlayBody = null, historyCopyBtn = null;
+  function formatActionTime(d) {
+    function pad2(n) { return (n < 10 ? '0' : '') + n; }
+    function pad3(n) { return (n < 10 ? '00' : n < 100 ? '0' : '') + n; }
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()) + '.' + pad3(d.getMilliseconds());
+  }
+  function recordAction(text) {
+    try {
+      var clean = String(text || '').replace(/\s+/g, ' ').trim();
+      if (!clean) return;
+      if (actionHistory.length > 0 && actionHistory[actionHistory.length - 1].text === clean) return;
+      actionHistory.push({ ts: formatActionTime(new Date()), text: clean });
+      if (actionHistory.length > 200) actionHistory.shift();
+    } catch (_) {}
+  }
+  function formatActionHistoryText() {
+    var rows = actionHistory.slice();
+    try {
+      var el = $('paf-text');
+      var cur = el ? String(el.textContent || '').replace(/\s+/g, ' ').trim() : '';
+      if (cur && (rows.length === 0 || rows[rows.length - 1].text !== cur)) {
+        rows.push({ ts: formatActionTime(new Date()), text: cur });
+      }
+    } catch (_) {}
+    if (!rows.length) return '(no actions recorded yet)';
+    return rows.map(function (r) { return '[' + r.ts + '] ' + r.text; }).join('\n');
+  }
+  function ensureHistoryOverlay() {
+    if (historyOverlay) return historyOverlay;
+    var ov = document.createElement('div');
+    ov.setAttribute('data-action-history-overlay', '1');
+    ov.style.cssText = 'position:fixed;inset:0;z-index:10060;background:rgba(5,7,11,0.78);display:none;align-items:center;justify-content:center;padding:16px;';
+    var card = document.createElement('div');
+    card.style.cssText = 'max-width:560px;width:100%;max-height:80vh;display:flex;flex-direction:column;background:#141722;border:1px solid #2b3448;border-radius:10px;color:#e6edf3;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 12px 40px rgba(0,0,0,0.65);overflow:hidden;';
+    var head = document.createElement('div');
+    head.style.cssText = 'padding:10px 14px;border-bottom:1px solid #252b3d;display:flex;align-items:center;justify-content:space-between;font-weight:700;font-size:13px;color:#8be9fd;';
+    var title = document.createElement('span');
+    title.textContent = 'Action History';
+    var xbtn = document.createElement('button');
+    xbtn.type = 'button';
+    xbtn.textContent = '\u00D7';
+    xbtn.setAttribute('aria-label', 'Close');
+    xbtn.style.cssText = 'background:transparent;border:none;color:#c9d1d9;font-size:18px;line-height:1;cursor:pointer;padding:2px 6px;';
+    xbtn.addEventListener('click', function (e) {
+      try { if (e && e.stopPropagation) e.stopPropagation(); } catch (_) {}
+      closeHistoryOverlay();
+    });
+    head.appendChild(title);
+    head.appendChild(xbtn);
+    var body = document.createElement('pre');
+    body.style.cssText = 'margin:0;padding:12px 14px;overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1;min-height:120px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,monospace;font-size:12px;line-height:1.5;color:#dbe4f0;user-select:text;';
+    var row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;padding:10px 14px;border-top:1px solid #252b3d;';
+    var copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = 'Copy all';
+    copy.style.cssText = 'flex:1;padding:8px;border-radius:6px;border:1px solid #00d26a;background:transparent;color:#00d26a;font-weight:700;cursor:pointer;';
+    copy.addEventListener('click', function (e) {
+      try { if (e && e.stopPropagation) e.stopPropagation(); } catch (_) {}
+      copyTextWithFeedback(formatActionHistoryText(), historyCopyBtn);
+    });
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = 'Close';
+    close.style.cssText = 'flex:1;padding:8px;border-radius:6px;border:1px solid #252b3d;background:#141722;color:#e6edf3;cursor:pointer;';
+    close.addEventListener('click', function (e) {
+      try { if (e && e.stopPropagation) e.stopPropagation(); } catch (_) {}
+      closeHistoryOverlay();
+    });
+    row.appendChild(copy);
+    row.appendChild(close);
+    card.appendChild(head);
+    card.appendChild(body);
+    card.appendChild(row);
+    ov.appendChild(card);
+    ov.addEventListener('click', function (e) {
+      if (e && e.target === ov) closeHistoryOverlay();
+    });
+    document.body.appendChild(ov);
+    historyOverlay = ov;
+    historyOverlayBody = body;
+    historyCopyBtn = copy;
+    return ov;
+  }
+  function openHistoryOverlay() {
+    var ov = ensureHistoryOverlay();
+    if (historyOverlayBody) {
+      historyOverlayBody.textContent = formatActionHistoryText();
+      try { historyOverlayBody.scrollTop = historyOverlayBody.scrollHeight; } catch (_) {}
+    }
+    if (historyCopyBtn) historyCopyBtn.textContent = 'Copy all';
+    ov.style.display = 'flex';
+  }
+  function closeHistoryOverlay() {
+    if (historyOverlay) historyOverlay.style.display = 'none';
+  }
+  function wireActionHistory() {
+    var pill = $('playback-active-feature');
+    if (!pill || pill.__historyWired) return;
+    pill.__historyWired = true;
+    pill.title = 'Tap to view action history';
+    pill.addEventListener('click', function (e) {
+      if (window.__statusError && lastErrorFull) {
+        openErrorOverlay();
+        return;
+      }
+      if (e && e.stopPropagation) e.stopPropagation();
+      openHistoryOverlay();
+    });
   }
   function clearError() {
     lastErrorShort = null; lastErrorFull = null;
@@ -296,11 +412,14 @@
     }
     var zm = /@([\d.]+)/.exec(hudText);
     if (zm) setText('current-layer-z', zm[1]);
-    // role line -> feature HUD ("OW (a,b)->(c,d) @z")
+    // role line -> feature HUD ("OW (a,b)->(c,d) @z" or "msaa=4x" without stray leading dot)
     var feat = $('hud-active-feature'), paf = $('paf-text'), nozzle = $('hud-nozzle-pos');
-    var line = hudText.split('·').slice(2).join('·').trim();
+    var line = hudText.split('·').slice(2).map(function (s) { return s.trim(); }).filter(Boolean).join(' · ');
     if (feat && line) feat.textContent = line;
-    if (paf && !window.__statusOverride && line) paf.textContent = line;
+    if (paf && !window.__statusOverride && line) {
+      paf.textContent = line;
+      recordAction(line);
+    }
     if (nozzle && line) {
       var mm = /\((-?[\d.]+),(-?[\d.]+)\)->\((-?[\d.]+),(-?[\d.]+)\) @(-?[\d.]+)/.exec(line);
       // Ø0.4 restores the collar-engraving size callout the tube-instanced
@@ -1380,29 +1499,52 @@
     if (shotToast && shotToast.parentNode) return shotToast;
     // Prefer the static placeholder in index.html (dom_refs gate); the
     // dynamic build below is the fallback for stale cached markup.
-    var prior = null;
-    try { prior = document.getElementById('shot-toast'); } catch (_) {}
-    if (prior) { shotToast = prior; return shotToast; }
-    var d = document.createElement('div');
-    d.id = 'shot-toast';
-    d.setAttribute('role', 'status');
-    d.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);' +
-      'z-index:9999;max-width:min(92vw,560px);padding:10px 14px;border-radius:10px;' +
-      'background:rgba(20,24,32,.94);color:#f1f2f6;font:13px/1.5 system-ui,sans-serif;' +
-      'border:1px solid #4d6fff;box-shadow:0 4px 24px rgba(0,0,0,.5);display:none;' +
-      'text-align:center;cursor:pointer;';
-    d.addEventListener('click', function () { d.style.display = 'none'; });
-    document.body.appendChild(d);
+    var d = null;
+    try { d = document.getElementById('shot-toast'); } catch (_) {}
+    if (!d) {
+      d = document.createElement('div');
+      d.id = 'shot-toast';
+      d.setAttribute('role', 'status');
+      document.body.appendChild(d);
+    } else if (d.parentNode && d.parentNode !== document.body && document.body) {
+      // Never leave the toast inside #viewport-topbar (pointer-events:none + flex row).
+      document.body.appendChild(d);
+    }
+    if (!d.__styled) {
+      d.__styled = true;
+      d.style.position = 'fixed';
+      d.style.left = '50%';
+      d.style.bottom = '18px';
+      d.style.transform = 'translateX(-50%)';
+      d.style.zIndex = '10050';
+      d.style.pointerEvents = 'auto';
+    }
     shotToast = d;
     return d;
+  }
+  function hideShotToast() {
+    try {
+      var d = shotToastEl();
+      if (d.__timer) { clearTimeout(d.__timer); d.__timer = null; }
+      d.style.display = 'none';
+    } catch (_) {}
   }
   function shotSay(html, sticky) {
     try {
       var d = shotToastEl();
-      d.innerHTML = html;
+      d.innerHTML = '<button type="button" data-shot-close aria-label="Close">&times;</button>' + html;
+      var x = d.querySelector('[data-shot-close]');
+      if (x) {
+        x.addEventListener('click', function (ev) {
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          hideShotToast();
+        });
+      }
       d.style.display = 'block';
       if (d.__timer) clearTimeout(d.__timer);
-      if (!sticky) d.__timer = setTimeout(function () { d.style.display = 'none'; }, 9000);
+      if (!sticky) d.__timer = setTimeout(hideShotToast, 9000);
+      var plain = String(html).replace(/<[^>]+>/g, ' ').replace(/&[a-z]+;/gi, ' ').replace(/\s+/g, ' ').trim();
+      if (plain) recordAction(plain);
     } catch (_) {}
   }
   function shotEsc(s) {
@@ -1584,10 +1726,12 @@
                 if (win) win.location.href = url;
                 // The toast carries the same links, so the frame is one click
                 // away even when the popup was blocked (win null).
-                shotSay('Snapshot saved: <b>' + name + '</b> &mdash; ' +
-                  '<a style="color:#8be9fd" target="_blank" href="' + url + '">View / annotate</a> &middot; ' +
-                  '<a style="color:#8be9fd" target="_blank" href="/shots/">All shots</a> &middot; ' +
-                  '<button type="button" data-copy-name>Copy name</button>');
+                shotSay('<div>Snapshot saved: <b>' + name + '</b></div>' +
+                  '<div class="shot-toast-actions">' +
+                  '<a target="_blank" href="' + url + '">View / annotate</a>' +
+                  '<a target="_blank" href="/shots/">All shots</a>' +
+                  '<button type="button" data-copy-name>Copy name</button>' +
+                  '</div>', true);
                 // CLAIM-1017: wire the copy button after paint; stopPropagation
                 // keeps the toast's click-to-dismiss from swallowing the tap.
                 // Attribute selector (no #id): invisible to the dom_refs gate.
@@ -1720,6 +1864,7 @@
     wireSlice();
     wireViewportTabs();
     wireSnapshot();
+    wireActionHistory();
     wireHudToggle();
     initBenchmarkSuite();
     // loop toggle is wired in wireControls (idempotent guard included)
