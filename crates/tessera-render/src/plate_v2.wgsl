@@ -77,14 +77,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var col = vec3<f32>(0.035, 0.043, 0.063);
 
     let minor = max(axis_cov(in.world.x / 10.0), axis_cov(in.world.y / 10.0));
-    let major = max(axis_cov(in.world.x / 50.0), axis_cov(in.world.y / 50.0));
+    // Shift 50 mm major grid by 10 mm (centered at 110, 110 -> lines at 10, 60, 110, 160, 210).
+    let major = max(axis_cov(px / 50.0), axis_cov(py / 50.0));
     let kept = minor * (1.0 - major);
     col = mix(col, vec3<f32>(0.08, 0.52, 0.78), kept);
     col = mix(col, vec3<f32>(0.16, 0.82, 1.00), major);
 
-    // Bright Tron neon cyan border band inside the plate edge (signed distance, AA edge).
-    let b = max(abs(px), abs(py)) - 108.5;
-    col = mix(col, vec3<f32>(0.16, 0.82, 1.00), band_cov(b, fwidth(b)));
+    // Bright Tron neon cyan-white border band inside the plate edge (signed distance, AA edge).
+    let b = max(abs(px), abs(py)) - 108.2;
+    col = mix(col, vec3<f32>(0.35, 0.92, 1.00), band_cov(b, fwidth(b)));
     // Center cross through the bed center: X arm red (v1 X axis), Y arm
     // neon laser green (origin reads where they meet).
     let c = 0.7 - min(abs(px), abs(py));
