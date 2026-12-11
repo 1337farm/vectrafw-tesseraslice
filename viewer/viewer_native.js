@@ -450,7 +450,11 @@
     if (!last || t - last > FPS_IDLE_MS) { el.textContent = '\u221E FPS (Idle)'; return; }
     var span = Math.max(1, last - fpsFrames[0]);
     var fps = fpsFrames.length > 1 ? (fpsFrames.length - 1) * 1000 / span : 1000 / Math.max(1, t - last);
-    el.textContent = Math.round(fps) + ' FPS';
+    // Avg frame interval over the same window: the number that tells whether
+    // 90-120 fps playback is in reach (11.1ms @90, 8.3ms @120). Same window
+    // as fps so the two always agree (fps == 1000/avgMs by construction).
+    var avgMs = fpsFrames.length > 1 ? span / (fpsFrames.length - 1) : Math.max(1, t - last);
+    el.textContent = Math.round(fps) + ' FPS \u00B7 ' + avgMs.toFixed(1) + 'ms';
   }
   // Started from DOMContentLoaded (startFpsLabel), not at module eval, so the
   // vm-based viewer test harnesses that lack timers still load the script.

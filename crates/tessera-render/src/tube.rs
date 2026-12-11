@@ -59,9 +59,11 @@ pub fn unit_tube_ngon(sides: usize) -> TubeMesh {
         let d = sides as u32 + i as u32;
         indices.extend_from_slice(&[a, b, c, a, c, d]);
     }
-    // End caps: fan each ring to its axis center. Culling is OFF in the
-    // pipeline, and the shader assigns analytic (axial) normals, so fan
-    // winding only needs to be consistent, not outward-facing.
+    // End caps: fan each ring to its axis center. All fans are wound
+    // outward-facing in unit space (start fan: front face -z, end fan:
+    // +z, sides: radially out), matching the sides — see the
+    // `tube_all_faces_wound_outward_ccw` test. The shader frame mirrors
+    // once, so the tube pipeline culls Back with front_face Cw.
     let c0 = (2 * sides) as u32;
     let c1 = (2 * sides + 1) as u32;
     positions.push([0.0, 0.0, 0.0]);
@@ -246,5 +248,70 @@ mod tests {
         }
         assert_eq!(TUBE_SIDES_INFILL * 2 + 2, 14);
         assert_eq!(TUBE_SIDES_HERO * 2 + 2, 34);
+    }
+
+    fn tri_normal(t: &TubeMesh, tri: &[u32]) -> [f32; 3] {
+        let p = |i: u32| t.positions[i as usize];
+        let (a, b, c) = (p(tri[0]), p(tri[1]), p(tri[2]));
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    }
+
+    #[test]
+    fn tube_all_faces_wound_outward_ccw() {
+        // Culling contract for the tube pipeline (cull Back, front Cw to
+        // compensate the shader frame mirror): every triangle's front face
+        // must point outward in unit space. Sides: face normal has positive
+        // radial component at the triangle centroid. Caps: start fan faces
+        // -z, end fan faces +z.
+        for sides in [3usize, TUBE_SIDES_INFILL, TUBE_SIDES, TUBE_SIDES_HERO] {
+            let t = unit_tube_ngon(sides);
+            for q in 0..sides {
+                for tri in [
+                    &t.indices[q * 6..q * 6 + 3],
+                    &t.indices[q * 6 + 3..q * 6 + 6],
+                ] {
+                    let n = tri_normal(&t, tri);
+                    let cx = (t.positions[tri[0] as usize][0]
+                        + t.positions[tri[1] as usize][0]
+                        + t.positions[tri[2] as usize][0])
+                        / 3.0;
+                    let cy = (t.positions[tri[0] as usize][1]
+                        + t.positions[tri[1] as usize][1]
+                        + t.positions[tri[2] as usize][1])
+                        / 3.0;
+                    assert!(
+                        n[0] * cx + n[1] * cy > 0.0,
+                        "side quad {q} faces outward (sides={sides})"
+                    );
+                }
+            }
+            let cap_base = 6 * sides;
+            for (i, tri) in t.indices[cap_base..cap_base + 3 * sides]
+                .chunks_exact(3)
+                .enumerate()
+            {
+                let n = tri_normal(&t, tri);
+                assert!(
+                    n[2] < 0.0,
+                    "start cap fan {i} faces -z (sides={sides}): {n:?}"
+                );
+            }
+            for (i, tri) in t.indices[cap_base + 3 * sides..]
+                .chunks_exact(3)
+                .enumerate()
+            {
+                let n = tri_normal(&t, tri);
+                assert!(
+                    n[2] > 0.0,
+                    "end cap fan {i} faces +z (sides={sides}): {n:?}"
+                );
+            }
+        }
     }
 }

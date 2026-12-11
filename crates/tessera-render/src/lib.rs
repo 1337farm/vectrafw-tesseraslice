@@ -259,12 +259,20 @@ pub fn create_render_pipeline(
                 ..Default::default()
             },
         }),
-        // Closed tubes, but culling is OFF by design: a flipped or degenerate
-        // joint must never punch a hole in the preview.
+        // Backface-culled: every tube triangle is wound outward-CCW in unit
+        // space (see `unit_tube_ngon`), and the shader frame
+        // (right, up, forward) is uniformly left-handed
+        // (right x up == -forward for any non-degenerate segment), so it
+        // mirrors all windings exactly once — outward faces rasterize as
+        // CW, hence front_face Cw. Culled interior faces were depth-rejected
+        // anyway (opaque REPLACE, Less), so pixels are unchanged while a
+        // tile GPU skips roughly half the bead fragment work. Degenerate
+        // (zero-length) segments get a garbage frame either way; they are
+        // subpixel by construction (seg_len clamped to 0.0001).
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: None,
-            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            front_face: wgpu::FrontFace::Cw,
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {

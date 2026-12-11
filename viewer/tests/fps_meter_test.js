@@ -18,7 +18,7 @@ const box = { performance: { now: () => now }, $: () => el };
 vm.runInNewContext(src + '\nthis.rec=recordFrame;this.upd=updateFpsLabel;', box);
 for (let i = 0; i < 31; i++) { now = i * 33; box.rec(); }
 now = 1000; box.upd();
-check('30 frames/s reads ~30 FPS while active', /^(2[89]|3[0-2]) FPS$/.test(el.textContent));
+check('30 frames/s reads ~30 FPS + avg ms while active', el.textContent === '30 FPS \u00B7 33.0ms');
 now = 2500; box.upd();
 check('no frames for >500 ms reads infinity idle', el.textContent === '\u221E FPS (Idle)');
 if (failures) process.exit(1);
