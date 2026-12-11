@@ -609,6 +609,23 @@ mod tests {
     }
 
     #[test]
+    fn wgsl_bitwise_xor_parenthesizes_multiplicands_for_tint() {
+        // Strict WGSL grammar (Chrome Tint) rejects mixing `*` and `^` without
+        // parentheses even though naga accepts it. Pin both shaders so Chrome
+        // never fails CreateShaderModule on dither hash lines.
+        for (name, src) in [("slicer_pbr.wgsl", SHADER_WGSL), ("tonemap.wgsl", TONEMAP_WGSL)] {
+            assert!(
+                src.contains("var h = (px * 0x85EBCA6Bu) ^ (py * 0xC2B2AE35u);"),
+                "{name} must parenthesize `*` operands around `^` for WGSL spec/Tint compliance"
+            );
+            assert!(
+                !src.contains("px * 0x85EBCA6Bu ^ py * 0xC2B2AE35u"),
+                "{name} must not contain unparenthesized `* ^ *` rejected by Tint"
+            );
+        }
+    }
+
+    #[test]
     fn buffer_layouts_match_instance_and_vertex_strides() {
         let il = instance_buffer_layout();
         assert_eq!(il.array_stride, INSTANCE_STRIDE_BYTES as u64);

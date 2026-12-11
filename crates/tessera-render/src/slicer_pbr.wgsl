@@ -121,7 +121,7 @@ override TONEMAP_DIRECT: bool = true;
 // coords). Mirrors tessera_render::dither_offset (same constants, same
 // ops) so the host test pins the numeric fence without a GPU.
 fn dither_lsb(px: u32, py: u32) -> f32 {
-    var h = px * 0x85EBCA6Bu ^ py * 0xC2B2AE35u;
+    var h = (px * 0x85EBCA6Bu) ^ (py * 0xC2B2AE35u);
     h = h ^ (h >> 13u);
     h = h * 0x5BD1E995u;
     h = h ^ (h >> 15u);
