@@ -32,8 +32,9 @@ check('shotSay renders an explicit [data-shot-close] button',
   native.includes('data-shot-close') && native.includes('hideShotToast'));
 check('shotToastEl reparents static toast onto document.body if stale markup nests it',
   native.includes('d.parentNode !== document.body') && native.includes('document.body.appendChild(d)'));
-check('saved toast renders a .shot-toast-actions button row',
-  native.includes('class="shot-toast-actions"'));
+check('saved toast renders a single-row .shot-toast-actions button row',
+  native.includes('class="shot-toast-actions"') &&
+  /#shot-toast\s+\.shot-toast-actions\s*\{[\s\S]*?flex-wrap:\s*nowrap;/.test(html));
 
 // 2. #paf-text vertical centering & stray middle-dot fix
 const pafCss = (html.match(/\n\s*#paf-text\s*\{[\s\S]*?\}/) || [''])[0];

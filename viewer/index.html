@@ -840,9 +840,9 @@
       bottom: 18px;
       transform: translateX(-50%);
       z-index: 10050;
-      width: min(92vw, 440px);
-      max-width: min(92vw, 440px);
-      padding: 10px 36px 10px 14px;
+      width: min(94vw, 460px);
+      max-width: min(94vw, 460px);
+      padding: 10px 34px 10px 12px;
       border-radius: 10px;
       background: rgba(16, 20, 28, 0.96);
       color: #f1f2f6;
@@ -877,21 +877,26 @@
     }
     #shot-toast .shot-toast-actions {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
-      gap: 8px;
+      justify-content: space-between;
+      gap: 6px;
       margin-top: 8px;
     }
     #shot-toast a,
     #shot-toast button[data-copy-name] {
       display: inline-flex;
       align-items: center;
-      padding: 4px 10px;
+      justify-content: center;
+      flex: 1 1 0;
+      min-width: 0;
+      padding: 5px 8px;
       border-radius: 6px;
       border: 1px solid rgba(139, 233, 253, 0.35);
       background: rgba(139, 233, 253, 0.10);
       color: #8be9fd;
-      font: 600 12px/1.2 system-ui, sans-serif;
+      font: 600 11px/1.2 system-ui, sans-serif;
+      white-space: nowrap;
       text-decoration: none;
       cursor: pointer;
     }
