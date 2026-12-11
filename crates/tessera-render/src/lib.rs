@@ -768,11 +768,11 @@ mod tests {
         // encode for glowing cyan grid/border and neon green center cross).
         for hex in [
             // minor grid -> Tron electric cyan
-            "vec3<f32>(0.02, 0.42, 0.78)",
+            "vec3<f32>(0.015, 0.30, 0.56)",
             // border -> Tron bright neon cyan
-            "vec3<f32>(0.05, 0.85, 1.35)",
+            "vec3<f32>(0.035, 0.62, 0.98)",
             // center cross -> neon laser green
-            "vec3<f32>(0.0, 1.05, 0.35)",
+            "vec3<f32>(0.0, 1.45, 0.45)",
         ] {
             assert!(SHADER_WGSL.contains(hex), "tron neon bed color {hex}");
         }

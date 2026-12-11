@@ -272,15 +272,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         role_albedo = u_globals.role_color[14].rgb;
     } else if (in.line_type == 15u) {
         // Tron neon cyan minor grid
-        role_albedo = vec3<f32>(0.02, 0.42, 0.78);
+        role_albedo = vec3<f32>(0.015, 0.30, 0.56);
         flat_chrome = true;
     } else if (in.line_type == 16u) {
         // Tron bright neon cyan bed border
-        role_albedo = vec3<f32>(0.05, 0.85, 1.35);
+        role_albedo = vec3<f32>(0.035, 0.62, 0.98);
         flat_chrome = true;
     } else if (in.line_type == 17u) {
         // Neon laser green center cross
-        role_albedo = vec3<f32>(0.0, 1.05, 0.35);
+        role_albedo = vec3<f32>(0.0, 1.45, 0.45);
         flat_chrome = true;
     } else if (in.line_type == 18u) {
         role_albedo = vec3<f32>(1.0, 0.0, 0.0);
