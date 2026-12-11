@@ -2281,6 +2281,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _shots_page(self, title, body, crumb=None, cls=""):
         shell = ("<header class=shots-toolbar>"
+                 '<a href="/viewer/" title="Back to 3D Viewer">3D</a>'
                  '<a data-spa data-spa-tab href="/shots/">Frames</a>'
                  '<span class=shots-title>%s</span>'
                  '<input id=shots-filter type=search placeholder="filter frames..." list=shots-frames autocomplete=off>'

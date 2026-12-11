@@ -301,8 +301,9 @@ check('copy text instructs reading JSON before opening the image, with repo path
 // 8. CLAIM-1023 SPA: one inline theme, sticky toolbar, swap navigation.
 check('single inline theme: dark background + cards grid',
   serve.includes('background:#0f141a') && serve.includes('.cards{display:grid'));
-check('sticky toolbar shell with Gallery tab + live filter',
+check('sticky toolbar shell with 3D Viewer breadcrumb first + Gallery tab + live filter',
   serve.includes('shots-toolbar') && serve.includes('position:sticky') &&
+  /<header class=shots-toolbar>"\n\s*'<a href="\/viewer\/"[^>]*>3D<\/a>'/.test(serve) &&
   serve.includes('data-spa-tab') && serve.includes('id=shots-filter'));
 check('gallery and view render inside one SPA main container',
   serve.includes('<main id="shots-app">'));
