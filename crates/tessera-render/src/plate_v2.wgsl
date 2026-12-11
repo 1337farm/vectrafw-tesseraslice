@@ -73,35 +73,24 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let px = wx - 110.0;
     let py = wy - 110.0;
 
-    // Bright warm-gray bed: unmissable on a phone screen, dark grid reads on it.
-    var col = vec3<f32>(0.75, 0.73, 0.70);
+    // Dark studio bed matching v1 background, so Tron neon grid lines pop.
+    var col = vec3<f32>(0.035, 0.043, 0.063);
 
     let minor = max(axis_cov(in.world.x / 10.0), axis_cov(in.world.y / 10.0));
     let major = max(axis_cov(in.world.x / 50.0), axis_cov(in.world.y / 50.0));
-    // CLAIM-1119/1121: no distance fade, no sub-pixel fade — lines hold
-    // full strength to the far edge at any angle.
-    // CLAIM-1124: layered composite — black minors first, then orange majors
-    // with their OWN coverage over the top. The old single blend keyed the
-    // edge color off major coverage (orange fading to BLACK), so at 1x the
-    // major's rim popped discrete black/orange stairs even overhead. Now an
-    // orange rim always fades to what lies underneath (bed or minor).
-    // Knockout: where the orange core is solid the minor underneath is
-    // suppressed, so crossings never nick black pixels out of the orange.
     let kept = minor * (1.0 - major);
-    col = mix(col, vec3<f32>(0.10, 0.12, 0.18), kept);
-    col = mix(col, vec3<f32>(1.0, 0.55, 0.12), major);
+    col = mix(col, vec3<f32>(0.08, 0.52, 0.78), kept);
+    col = mix(col, vec3<f32>(0.16, 0.82, 1.00), major);
 
-    // Orange border band inside the plate edge (signed distance, AA edge).
+    // Bright Tron neon cyan border band inside the plate edge (signed distance, AA edge).
     let b = max(abs(px), abs(py)) - 108.5;
-    col = mix(col, vec3<f32>(0.95, 0.30, 0.08), band_cov(b, fwidth(b)));
+    col = mix(col, vec3<f32>(0.16, 0.82, 1.00), band_cov(b, fwidth(b)));
     // Center cross through the bed center: X arm red (v1 X axis), Y arm
-    // green (origin reads where they meet). The arm boundary is the
-    // diagonal |px|=|py|, feathered like everything else so the corner
-    // where the arms meet cannot sawtooth.
+    // neon laser green (origin reads where they meet).
     let c = 0.7 - min(abs(px), abs(py));
     let adb = abs(px) - abs(py);
     let arm = band_cov(adb, fwidth(adb));
-    let cross_col = mix(vec3<f32>(0.10, 0.70, 0.25), vec3<f32>(0.90, 0.12, 0.12), arm);
+    let cross_col = mix(vec3<f32>(0.05, 0.95, 0.42), vec3<f32>(0.90, 0.22, 0.28), arm);
     col = mix(col, cross_col, band_cov(c, fwidth(c)));
 
     return vec4<f32>(col, 1.0);
