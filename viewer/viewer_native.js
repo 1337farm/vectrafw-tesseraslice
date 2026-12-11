@@ -430,6 +430,29 @@
   }
 
   var lastRenderErr = '';
+  // FPS meter: counts every presented frame (rAF playback ticks AND on-demand
+  // renderNow from rotate/pan/zoom/scrub/inertia). A sliding 1 s window of
+  // frame timestamps gives the rate; once no frame has presented for
+  // FPS_IDLE_MS the renderer is efficiently paused, shown as infinity.
+  var FPS_WINDOW_MS = 1000, FPS_IDLE_MS = 500;
+  var fpsFrames = [];
+  function recordFrame() {
+    var t = performance.now();
+    fpsFrames.push(t);
+    while (fpsFrames.length && t - fpsFrames[0] > FPS_WINDOW_MS) fpsFrames.shift();
+  }
+  function updateFpsLabel() {
+    var el = $('hud-fps');
+    if (!el) return;
+    var t = performance.now();
+    while (fpsFrames.length && t - fpsFrames[0] > FPS_WINDOW_MS) fpsFrames.shift();
+    var last = fpsFrames.length ? fpsFrames[fpsFrames.length - 1] : 0;
+    if (!last || t - last > FPS_IDLE_MS) { el.textContent = '\u221E FPS (Idle)'; return; }
+    var span = Math.max(1, last - fpsFrames[0]);
+    var fps = fpsFrames.length > 1 ? (fpsFrames.length - 1) * 1000 / span : 1000 / Math.max(1, t - last);
+    el.textContent = Math.round(fps) + ' FPS';
+  }
+  setInterval(updateFpsLabel, 200);
   function renderNow() {
     // Camera ops + layer scrub present synchronously: call render_now and
     // sync HUD in the same task (no one-frame lag like the old gated loop).
@@ -437,7 +460,7 @@
     // lost device, validation) into an unexplained freeze with no log.
     // Report the first occurrence of each distinct error via telemetry.
     try {
-      if (W && ready) syncHud(W.viz_render_now());
+      if (W && ready) { syncHud(W.viz_render_now()); recordFrame(); }
       // BROKEN-1125: the boot veil paints at first contentful paint and
       // must die on the first PRESENTED frame — not at init resolve (the
       // surface can still be blank then) and not at model load (the plate
@@ -986,8 +1009,7 @@
     try {
       var hud = W.viz_tick(dt); // raw dt: Rust viz_set_speed owns scaling (CLAIM-1002: dt*speed here squared it)
       syncHud(hud);
-      var fb = $('hud-fps');
-      if (fb) fb.textContent = Math.round(1 / Math.max(1e-3, dt)) + ' FPS';
+      recordFrame();
     } catch (err) {}
   }
 
