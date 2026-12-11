@@ -97,7 +97,7 @@ else
     apt-get install --print-uris -y $CHROMIUM_APT_PKGS 2>/dev/null \
       | grep -oE "'https?://[^']+'" | tr -d "'" > uris.txt || true
     while read -r u; do
-      f="$(basename "$u")"; [ -f "$f" ] || curl -sS -m 180 -O "$u" || echo "[install] WARN download failed: $u"
+      f="$(basename "$u")"; [ -f "$f" ] || curl -fsS -m 180 -O "$u" || echo "[install] WARN download failed: $u"
     done < uris.txt
     for d in *.deb; do [ -f "$d" ] && dpkg -x "$d" "$LIBDIR/root"; done
     cd "$REPO"
