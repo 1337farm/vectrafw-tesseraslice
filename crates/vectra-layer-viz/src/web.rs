@@ -216,31 +216,8 @@ fn build_panels(
         };
         let tint = slot_tint(app, slot);
         ensure_slot_uniforms(app, slot);
-        // V2 plate-only mode: skip all v1 instance building and GPU uploads;
-        // only update camera globals for the plate shader.
-        if app.gpu.v2 {
-            let aspect = (vp.2 / vp.3.max(1.0)).max(0.01);
-            let globals = tessera_render::Globals {
-                view_proj: app.gpu.camera.view_proj(aspect),
-                camera_pos: app.gpu.camera.eye(),
-                _pad0: 0.0,
-                base_color: [1.0, 1.0, 1.0],
-                subsurface_strength: 0.0,
-                role_color: viz::tint_palette(tint),
-            };
-            app.gpu.queue.write_buffer(
-                app.globals_bufs[slot].as_ref().expect("globals buf"),
-                0,
-                bytemuck::cast_slice(&[globals]),
-            );
-            panels.push(PanelDraw {
-                viewport: vp,
-                instance_count: 0,
-                lod_count: 0,
-            });
-            gbs.push(app.globals_bgs[slot].as_ref().expect("globals bg").clone());
-            continue;
-        }
+        // V2 shares the v1 instance buffers (flat bead pipeline draws
+        // them instead of PBR): no content skip, only the encoder differs.
         let m: &Model = match app.models[slot].as_ref() {
             Some(m) => m,
             None => &empty,
@@ -407,7 +384,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
     let aa = app.aa.as_ref().map(|t| (&t.color, &t.depth));
     if app.gpu.v2 {
         viz::encode_v2_frame(
-            &app.gpu, &mut enc, &view, app.depth.as_ref(), aa, &panels, &gbs,
+            &app.gpu, &mut enc, &view, app.depth.as_ref(), aa, &panels, &bufs, &gbs,
         );
     } else {
         viz::encode_frame(
@@ -662,7 +639,6 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
                 app.layer_idx = new_layer_idx;
                 app.t_frac = 1.0;
                 if monotonic
-                    && !app.gpu.v2
                     && app.prefix_keys[slot] == Some((app.model_gen, prev_layer_idx))
                     && new_layer_idx >= prev_layer_idx
                 {

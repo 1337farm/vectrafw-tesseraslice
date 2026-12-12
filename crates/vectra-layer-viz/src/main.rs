@@ -110,7 +110,7 @@ fn run() -> i32 {
                 skip = false;
                 continue;
             }
-            if a == "--no-resume" || a == "-h" || a == "--help" {
+            if a == "--no-resume" || a == "--v2" || a == "-h" || a == "--help" {
                 continue;
             }
             if a.starts_with("--") {
@@ -511,6 +511,7 @@ fn run() -> i32 {
             Some(&depth_view),
             aa_ref,
             &panel_draws,
+            &panel_bufs,
             &globals_bgs,
         );
     } else {

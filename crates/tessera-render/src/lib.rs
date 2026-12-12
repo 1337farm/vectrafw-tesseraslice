@@ -521,6 +521,7 @@ mod tests {
             ("slicer_pbr.wgsl", SHADER_WGSL),
             ("tonemap.wgsl", TONEMAP_WGSL),
             ("plate_v2.wgsl", v2::PLATE_V2_WGSL),
+            ("bead_v2.wgsl", v2::BEAD_V2_WGSL),
         ] {
             let module = naga::front::wgsl::parse_str(src)
                 .unwrap_or_else(|e| panic!("{name} parses: {e:?}"));

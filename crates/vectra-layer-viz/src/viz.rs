@@ -87,6 +87,10 @@ pub struct VizGpu {
     pub impostor_vb: wgpu::Buffer,
     pub impostor_ib: wgpu::Buffer,
     pub impostor_tube_count: u32,
+    /// V2 flat-bead pipeline (step 2): same instance buffers as v1, flat
+    /// albedo fragment. Shares the tube `Globals` bind-group layout (reads
+    /// `view_proj` + the role palette prefix).
+    pub bead_pipeline: wgpu::RenderPipeline,
     /// V2 plate pipeline + quad (CLAIM-1115): plate-only visibility probe.
     /// Shares the tube `Globals` bind-group layout (the v2 shader reads only
     /// the `view_proj` prefix).
@@ -527,6 +531,12 @@ pub fn init(
     // V2 plate quad (CLAIM-1115): static geometry, uploaded once like the
     // unit tube; per-frame cost is one indexed draw per panel.
     let (plate_verts, plate_indices) = tessera_render::v2::plate_quad();
+    let bead_pipeline = tessera_render::v2::create_bead_pipeline(
+        &device,
+        format,
+        cfg.msaa_count(),
+        &tube_bgl,
+    );
     let plate_pipeline = tessera_render::v2::create_plate_pipeline(
         &device,
         format,
@@ -557,6 +567,7 @@ pub fn init(
         impostor_vb,
         impostor_ib,
         impostor_tube_count: impostor.indices.len() as u32,
+        bead_pipeline,
         plate_pipeline,
         plate_vb,
         plate_ib,
@@ -1059,11 +1070,15 @@ pub fn encode_frame(
     }
 }
 
-/// V2 frame (CLAIM-1115): clear to deep blue, then one plate draw per panel
-/// viewport. The clear is deliberately NOT black: "cleared but empty"
-/// must read differently from "nothing was ever presented". Reuses each
-/// panel's `Globals` bind group (camera fit is shared with v1), so the
-/// plate appears in exactly the v1 viewpoint.
+/// V2 frame (CLAIM-1115 plate probe + step-2 flat beads): clear to deep
+/// blue, then one plate draw per panel viewport followed by the panel's
+/// bead instances through the flat pipeline. The clear is deliberately
+/// NOT black: "cleared but empty" must read differently from "nothing
+/// was ever presented". Reuses each panel's `Globals` bind group (camera
+/// fit is shared with v1), so content appears in exactly the v1 viewpoint.
+/// Both LOD regions draw through the flat tube mesh: lod instances carry
+/// the same segment data as hero ones, so the octagon renders them
+/// correctly (the ray-cast impostor stays a v1-only optimization).
 #[allow(clippy::too_many_arguments)]
 pub fn encode_v2_frame(
     g: &VizGpu,
@@ -1072,6 +1087,7 @@ pub fn encode_v2_frame(
     depth: Option<&wgpu::TextureView>,
     aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     panels: &[PanelDraw],
+    panel_bufs: &[wgpu::Buffer],
     globals_bgs: &[wgpu::BindGroup],
 ) {
     let (color_view, resolve_target, depth_view): (
@@ -1121,6 +1137,22 @@ pub fn encode_v2_frame(
         pass.set_pipeline(&g.plate_pipeline);
         pass.set_bind_group(0, &globals_bgs[i], &[]);
         pass.draw_indexed(0..g.plate_count, 0, 0..1);
+        // Flat beads from the same instance buffer v1 draws: lod region
+        // and hero tail both through the flat pipeline + octagon mesh.
+        if p.instance_count > 0 {
+            let lod = p.lod_count.min(p.instance_count);
+            pass.set_pipeline(&g.bead_pipeline);
+            pass.set_bind_group(0, &globals_bgs[i], &[]);
+            pass.set_vertex_buffer(0, g.tube_vb.slice(..));
+            pass.set_index_buffer(g.tube_ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_vertex_buffer(1, panel_bufs[i].slice(..));
+            if lod > 0 {
+                pass.draw_indexed(0..g.tube_count, 0, 0..lod);
+            }
+            if p.instance_count > lod {
+                pass.draw_indexed(0..g.tube_count, 0, lod..p.instance_count);
+            }
+        }
     }
 }
 

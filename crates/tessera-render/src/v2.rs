@@ -42,6 +42,9 @@ pub const CROSS_HALF_MM: f32 = 0.7;
 /// V2 plate shader source.
 pub const PLATE_V2_WGSL: &str = include_str!("plate_v2.wgsl");
 
+/// V2 flat-bead shader source (step 2): same sweep as v1, flat albedo out.
+pub const BEAD_V2_WGSL: &str = include_str!("bead_v2.wgsl");
+
 /// One position-only vertex; world position == bed position (z = 0,
 /// Z-up world like v1 plate tubes).
 #[repr(C)]
@@ -128,6 +131,73 @@ pub fn create_plate_pipeline(
             topology: wgpu::PrimitiveTopology::TriangleList,
             cull_mode: None,
             front_face: wgpu::FrontFace::Ccw,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// V2 flat-bead pipeline. Same vertex/instance buffer layouts and the
+/// same `Globals` bind-group layout as the v1 tube pipeline (the bead
+/// shader reads `view_proj` + the role palette prefix), but the fragment
+/// stage emits flat albedo: no lighting, no AO, no ACES, no tonemap.
+/// Culling stays OFF by design (V2 probe rule: a flipped bead must never
+/// vanish; the extra fragment work is irrelevant next to the PBR stack
+/// this replaces on the phone). The LOD-split lod region draws through
+/// this same pipeline + the regular tube mesh: lod instances carry the
+/// same segment data as hero ones, so the octagon renders them correctly
+/// (just more tris than the impostor quad — fine for a probe).
+pub fn create_bead_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    samples: u32,
+    globals_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("bead-v2-layout"),
+        bind_group_layouts: &[Some(globals_bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("bead-v2"),
+        source: wgpu::ShaderSource::Wgsl(BEAD_V2_WGSL.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("bead-v2-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(crate::unit_tube_buffer_layout()), Some(crate::instance_buffer_layout())],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            front_face: wgpu::FrontFace::Cw,
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -281,6 +351,38 @@ pub fn cross_is_red(x_mm: f32, y_mm: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bead_shader_copies_v1_sweep_and_role_chain() {
+        // The sweep frame must stay in lockstep with v1 `vs_main`: same
+        // overlap factor, same basis construction, or flat beads detach
+        // from PBR beads in compare view.
+        for marker in [
+            "const VERTICAL_OVERLAP: f32 = 1.18;",
+            "cross(forward, up_ref)",
+            "u_globals.view_proj * vec4<f32>(world_pos, 1.0)",
+        ] {
+            assert!(
+                super::BEAD_V2_WGSL.contains(marker),
+                "bead sweep mirrors v1 ({marker})"
+            );
+        }
+        // Flat contract: role palette in, direct color out. No lighting,
+        // no ACES, no subsurface anywhere in the file.
+        assert!(super::BEAD_V2_WGSL.contains("role_albedo_for"));
+        assert!(super::BEAD_V2_WGSL.contains("u_globals.role_color[14]"));
+        // ("subsurface_strength" lives only in the shared Globals layout,
+        // never in lit code: the fragment body is a 3-line direct return.)
+        for banned in [
+            "aces", "world_normal", "bead_profile",
+            "NdotL", "roughness",
+        ] {
+            assert!(
+                !super::BEAD_V2_WGSL.contains(banned),
+                "flat bead shader must not contain lighting ({banned})"
+            );
+        }
+    }
 
     #[test]
     fn plate_spans_legacy_bed_extent() {
