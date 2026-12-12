@@ -492,7 +492,10 @@
     try {
       i = Math.max(0, Math.min(maxLayer, i | 0));
       syncHud(W.viz_set_layer(i));
-      if (frac1 !== undefined) syncHud(W.viz_set_time_frac(Math.max(0, Math.min(1, frac1))));
+      // Scrub path presents too (viz_set_layer + viz_set_time_frac each
+      // present): record the user-visible update so layer add/remove never
+      // reads as idle infinity on the FPS meter. renderNow records itself.
+      if (frac1 !== undefined) { syncHud(W.viz_set_time_frac(Math.max(0, Math.min(1, frac1)))); recordFrame(); }
       else renderNow();
     } catch (e) { TelemetryLog('warn', 'setLayer: ' + e); }
   }
