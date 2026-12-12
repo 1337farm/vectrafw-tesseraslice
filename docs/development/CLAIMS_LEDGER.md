@@ -4462,4 +4462,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-12-12
 **Author**: AUTO
 
+### CLAIM-1138: SLICER-PERF: profile + parallelize + de-alloc hot slice path to baremetal
+**Status**: CLAIMED
+**Date**: 2026-12-12
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/mesh_slicer.rs,crates/tessera-slicer/src/polygon_clipper.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
