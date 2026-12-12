@@ -10,7 +10,9 @@ extern crate alloc;
 use crate::ecs_world::{
     BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld, VariableWidthBead,
 };
-use crate::ingest_vault::{QuantizedTriangleMicron, StlTriangle};
+use crate::ingest_vault::{
+    QuantizedTriangleMicron, StlTriangle, Z_SLAB_BIN_MICRONS, Z_SLAB_BUCKET_COUNT,
+};
 use crate::intent_solver::IntentVector;
 use crate::mesh_slicer::ClosedContour;
 use crate::zwave_safety::{is_zwave_overhang, HORIZON_CELLS};
@@ -44,6 +46,26 @@ pub struct ZWaveOverhang {
 pub struct ZWaveOverhangDetector {
     previous_layer_index: Option<u32>,
     previous_normals: BTreeMap<[usize; 2], f32>,
+    /// CLAIM-1138 sweep-line cursor state (exact, see `observe_layer`):
+    /// every caller hands the FULL mesh for observation (the vault window
+    /// subslice stays on the `triangles` param for planning and the legacy
+    /// support fallback), so the fingerprint below is stable across layers:
+    /// intersecting candidates are maintained incrementally instead of
+    /// re-scanning all `T` triangles per layer (O(T·L) -> O(T + hits)).
+    /// `sweep_job` fingerprints the slice (`(ptr, len)`); any change starts a
+    /// new job (cursor reset + full bucket-order re-verification).
+    /// Ordering accepted is vault-bucket non-decreasing (see `z_bin`): fully
+    /// z_min-sorted input qualifies, as does raw vault output (stably
+    /// scattered by 200 µm z_min bin, unsorted within a bin).
+    sweep_job: Option<(usize, usize)>,
+    /// Consumed prefix length of the bucket-ordered input.
+    sweep_cursor: usize,
+    /// True once the whole input verified bucket-index non-decreasing.
+    sweep_armed: bool,
+    /// Last cut plane (monotonic guard: a backward jump restarts the cursor).
+    sweep_last_z_um: u32,
+    /// Indices (into the job slice) with `z_max >= sweep_last_z_um`.
+    sweep_active: Vec<usize>,
 }
 
 impl ZWaveOverhangDetector {
@@ -51,9 +73,31 @@ impl ZWaveOverhangDetector {
         Self {
             previous_layer_index: None,
             previous_normals: BTreeMap::new(),
+            sweep_job: None,
+            sweep_cursor: 0,
+            sweep_armed: false,
+            sweep_last_z_um: 0,
+            sweep_active: Vec::new(),
         }
     }
 
+    /// Resets the sweep cursor for a new job or a backward cut-plane jump.
+    /// Bucket-order verdict is kept by the caller (see `observe_layer`).
+    fn reset_sweep(&mut self) {
+        self.sweep_cursor = 0;
+        self.sweep_last_z_um = 0;
+        self.sweep_active.clear();
+    }
+
+    /// Vault-bucket index of a z height: the sweep's ordering key. Matches
+    /// `pass2_radix_scatter_and_vault`'s scatter bins exactly (200 µm bins
+    /// clamped to the top bin), so raw vault output verifies bucket
+    /// non-decreasing by construction — as does any fully z_min-sorted
+    /// input, which the sweep therefore also accepts.
+    #[inline]
+    fn z_bin(z_um: u32) -> u32 {
+        (z_um / Z_SLAB_BIN_MICRONS).min(Z_SLAB_BUCKET_COUNT as u32 - 1)
+    }
     /// Observes all triangles intersecting `z_mm` and returns detections in
     /// deterministic XY-cell order. `z_mm` is the actual allocation's cut
     /// plane, so fixed and adaptive layer schedules use the same derivation.
@@ -66,31 +110,79 @@ impl ZWaveOverhangDetector {
         let mut current_normals = BTreeMap::<[usize; 2], f32>::new();
         if z_mm.is_finite() && z_mm >= 0.0 {
             let z_um = (z_mm * 1000.0) as u32;
-            for tri in triangles {
-                if tri.z_min_um() > z_um || tri.z_max_um() < z_um {
-                    continue;
+            // CLAIM-1138 Stage A (exact): sweep-line candidate maintenance at
+            // vault-bucket granularity.
+            // Derivation: observation input is EITHER fully z_min sorted
+            // (streaming pipeline, tests) OR vault-bucket partitioned
+            // (`pass2_radix_scatter_and_vault` stably scatters by 200 µm
+            // z_min bin: bins non-decreasing, file order within a bin).
+            // Either way the bin sequence is non-decreasing, so
+            // `{i : bin(zmin_i) <= bin(z)}` is a *prefix* `[0, cursor)` and
+            // the intersecting set is
+            // `prefix retain (zmax >= z) accumulate (zmin <= z)`:
+            // the prefix covers `{zmin <= z}` and the per-triangle zmin
+            // filter restores exact membership — identical to the full scan
+            // below, hence bit-identical `current_normals` and `waves`
+            // (BTreeMap min-reduction and sorted iteration are both
+            // order-independent). Admitted-but-not-yet-started triangles
+            // (same bin, zmin > z) ride in `active` while `zmax >= z` and
+            // are accumulated once the plane reaches them — never missed,
+            // never double-fed. Bucket order is verified over the WHOLE
+            // input once per job (a hidden disordered tail past the cursor
+            // would otherwise be missed on early layers); any new slice
+            // fingerprint, empty input, or backward `z_um` jump restarts the
+            // cursor. All other orderings fall back to the legacy full
+            // scan, which is correct by construction.
+            let z_bin = Self::z_bin(z_um);
+            let sweep = if triangles.is_empty() {
+                self.reset_sweep();
+                self.sweep_job = None;
+                self.sweep_armed = false;
+                false
+            } else {
+                let fp = (triangles.as_ptr() as usize, triangles.len());
+                if self.sweep_job != Some(fp) {
+                    self.reset_sweep();
+                    self.sweep_job = Some(fp);
+                    self.sweep_armed = triangles
+                        .windows(2)
+                        .all(|w| Self::z_bin(w[0].z_min_um()) <= Self::z_bin(w[1].z_min_um()));
+                } else if z_um < self.sweep_last_z_um {
+                    self.reset_sweep();
                 }
-                let point = |v: [u16; 3]| {
-                    [
-                        v[0] as f32 * 0.004,
-                        v[1] as f32 * 0.004,
-                        v[2] as f32 * 0.004,
-                    ]
-                };
-                let p0 = point(tri.v0);
-                let p1 = point(tri.v1);
-                let p2 = point(tri.v2);
-                let nz = OverhangSupportPass::compute_triangle_normal_nz(p0, p1, p2);
-                let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
-                let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
-                let cell = [
-                    (cx as usize).min(HORIZON_CELLS - 1),
-                    (cy as usize).min(HORIZON_CELLS - 1),
-                ];
-                current_normals
-                    .entry(cell)
-                    .and_modify(|seen| *seen = seen.min(nz))
-                    .or_insert(nz);
+                self.sweep_last_z_um = z_um;
+                if self.sweep_armed {
+                    while self.sweep_cursor < triangles.len() {
+                        if Self::z_bin(triangles[self.sweep_cursor].z_min_um()) > z_bin {
+                            break;
+                        }
+                        if triangles[self.sweep_cursor].z_max_um() >= z_um {
+                            self.sweep_active.push(self.sweep_cursor);
+                        }
+                        self.sweep_cursor += 1;
+                    }
+                }
+                self.sweep_armed
+            };
+            if sweep {
+                let mut active = core::mem::take(&mut self.sweep_active);
+                active.retain(|&i| triangles[i].z_max_um() >= z_um);
+                for &i in &active {
+                    // Bucket admission overshoots exact zmin: same-bin
+                    // not-yet-started triangles are admitted early and ride
+                    // here until the plane reaches them.
+                    if triangles[i].z_min_um() <= z_um {
+                        Self::accumulate_triangle_normal(&triangles[i], &mut current_normals);
+                    }
+                }
+                self.sweep_active = active;
+            } else {
+                for tri in triangles {
+                    if tri.z_min_um() > z_um || tri.z_max_um() < z_um {
+                        continue;
+                    }
+                    Self::accumulate_triangle_normal(tri, &mut current_normals);
+                }
             }
         }
 
@@ -114,6 +206,37 @@ impl ZWaveOverhangDetector {
         self.previous_layer_index = Some(layer_index);
         self.previous_normals = current_normals;
         waves
+    }
+
+    /// Reduces one intersecting triangle into the per-cell minimum-normal map.
+    /// Extracted verbatim from `observe_layer` (CLAIM-1138: shared by the
+    /// sweep-line fast path and the full-scan fallback so both compute
+    /// bit-identical maps).
+    fn accumulate_triangle_normal(
+        tri: &QuantizedTriangleMicron,
+        current_normals: &mut BTreeMap<[usize; 2], f32>,
+    ) {
+        let point = |v: [u16; 3]| {
+            [
+                v[0] as f32 * 0.004,
+                v[1] as f32 * 0.004,
+                v[2] as f32 * 0.004,
+            ]
+        };
+        let p0 = point(tri.v0);
+        let p1 = point(tri.v1);
+        let p2 = point(tri.v2);
+        let nz = OverhangSupportPass::compute_triangle_normal_nz(p0, p1, p2);
+        let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
+        let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
+        let cell = [
+            (cx as usize).min(HORIZON_CELLS - 1),
+            (cy as usize).min(HORIZON_CELLS - 1),
+        ];
+        current_normals
+            .entry(cell)
+            .and_modify(|seen| *seen = seen.min(nz))
+            .or_insert(nz);
     }
 }
 
@@ -809,5 +932,112 @@ mod tests {
         assert!(detector.observe_layer(7, 1.0, &[triangle]).is_empty());
         assert!(detector.observe_layer(8, -0.2, &[triangle]).is_empty());
         assert!(detector.observe_layer(9, 1.0, &[triangle]).is_empty());
+    }
+
+    /// CLAIM-1138 Stage A pin: the sweep-line fast path is bit-identical to the
+    /// full scan. Derivation: on bucket-ordered input the intersecting set is
+    /// `prefix(bin(zmin) <= bin(z)) retain (zmax >= z) accumulate (zmin <= z)`
+    /// — same membership as the legacy scan, and both reduce through the same
+    /// per-cell min + sorted BTreeMap iteration, so `waves` and
+    /// `previous_normals` must agree exactly. Sorted input arms the sweep;
+    /// bucket-ordered-but-not-zmin-sorted input (raw vault shape: t1/t5 share
+    /// bin 2 with inverted zmins) arms it too and rides unstarted triangles
+    /// in `active` for a layer; reversed input trips the guard into the
+    /// full-scan fallback; all three must still agree layer by layer.
+    #[test]
+    fn zwave_sweep_matches_full_scan_sorted_and_unsorted() {
+        // t2/t3 share cell (20,20) with overlapping spans (min-reduction path);
+        // t4 spans every layer (wave continuity path); t1 is single-layer.
+        let t1 = QuantizedTriangleMicron::from_mm(
+            [9.0, 10.0, 0.5],
+            [10.0, 11.0, 0.5],
+            [11.0, 10.0, 0.5],
+            0,
+        );
+        let t2 = QuantizedTriangleMicron::from_mm(
+            [19.0, 20.0, 0.25],
+            [20.0, 21.0, 0.75],
+            [21.0, 20.0, 0.25],
+            0,
+        );
+        let t3 = QuantizedTriangleMicron::from_mm(
+            [19.0, 20.0, 0.5],
+            [20.0, 21.0, 1.0],
+            [21.0, 20.0, 0.5],
+            0,
+        );
+        let t4 = QuantizedTriangleMicron::from_mm(
+            [38.0, 40.0, 0.25],
+            [40.0, 42.0, 1.5],
+            [42.0, 40.0, 0.25],
+            0,
+        );
+        // t5 shares t1's 200 µm bin (bin 2) with a SMALLER zmin: the pair is
+        // bucket-ordered but z_min-inverted, exactly the raw-vault shape the
+        // production driver hands the sweep (file order within a bin).
+        let t5 = QuantizedTriangleMicron::from_mm(
+            [60.0, 61.0, 0.45],
+            [61.0, 62.0, 1.3],
+            [62.0, 61.0, 0.45],
+            0,
+        );
+        let mut sorted = [t2, t4, t1, t5, t3];
+        sorted.sort_by_key(|t| t.z_min_um());
+        assert!(sorted.windows(2).all(|w| w[0].z_min_um() <= w[1].z_min_um()));
+        let mut reversed = sorted;
+        reversed.reverse();
+        let shuffled = [t2, t4, t1, t5, t3];
+        assert!(
+            !shuffled.windows(2).all(|w| w[0].z_min_um() <= w[1].z_min_um()),
+            "shuffled must invert zmin inside bin 2"
+        );
+        assert!(
+            shuffled
+                .windows(2)
+                .all(|w| ZWaveOverhangDetector::z_bin(w[0].z_min_um())
+                    <= ZWaveOverhangDetector::z_bin(w[1].z_min_um())),
+            "shuffled must stay bucket-ordered (vault shape)"
+        );
+        assert!(
+            !reversed
+                .windows(2)
+                .all(|w| ZWaveOverhangDetector::z_bin(w[0].z_min_um())
+                    <= ZWaveOverhangDetector::z_bin(w[1].z_min_um())),
+            "reversed must trip the bucket guard"
+        );
+        // z=0.40 lands inside bin 2 below the t5/t1 zmins: both ride
+        // admitted-but-unstarted for exactly one layer, then start at 0.50.
+        // (`(z_mm * 1000.0) as u32` truncates 400.00000000000006 to 400 and
+        // 450.00000000000001 to 450, so layer membership stays unambiguous.)
+        let layers = [0.25, 0.4, 0.5, 0.75, 1.0, 1.25, 1.5];
+        let mut det_sorted = ZWaveOverhangDetector::new();
+        let mut det_reversed = ZWaveOverhangDetector::new();
+        let mut det_shuffled = ZWaveOverhangDetector::new();
+        let mut total_waves = 0usize;
+        for (li, &z) in layers.iter().enumerate() {
+            let w_sorted = det_sorted.observe_layer(li as u32, z, &sorted);
+            let w_reversed = det_reversed.observe_layer(li as u32, z, &reversed);
+            let w_shuffled = det_shuffled.observe_layer(li as u32, z, &shuffled);
+            assert_eq!(w_sorted, w_reversed, "layer {li} z={z}");
+            assert_eq!(w_sorted, w_shuffled, "layer {li} z={z}");
+            assert_eq!(
+                det_sorted.previous_normals, det_reversed.previous_normals,
+                "layer {li} z={z}"
+            );
+            assert_eq!(
+                det_sorted.previous_normals, det_shuffled.previous_normals,
+                "layer {li} z={z}"
+            );
+            total_waves += w_sorted.len();
+        }
+        assert!(det_sorted.sweep_armed, "sorted input must arm the sweep");
+        assert!(
+            det_shuffled.sweep_armed,
+            "bucket-ordered (vault-shape) input must arm the sweep"
+        );
+        assert!(!det_reversed.sweep_armed, "reversed input must fall back");
+        // t4 spans all six layers with nz ~= -0.848 < -0.669, so layers 1..=5
+        // each emit at least the (40,40) wave; t2/t3 add (20,20) waves.
+        assert!(total_waves >= 5, "expected continuity waves, got {total_waves}");
     }
 }

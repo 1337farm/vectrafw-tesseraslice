@@ -96,6 +96,10 @@ pub enum Stage {
     Coasting,
     /// Per-layer bead grouping into the 12 print-order phases.
     OrderGroups,
+    /// Z-Wave overhang observe (full-mesh scan per layer).
+    ZWaveObserve,
+    /// Z-Wave per-layer packet validation audit (horizon rasterize).
+    ZWaveValidate,
     /// The self-measurement loop in [`finish_run`]: it times `stage()` against a
     /// bare closure to price one span, so it is diagnostic only.
     PerfProbe,
@@ -108,7 +112,7 @@ pub enum Stage {
 
 impl Stage {
     /// Every bucket, in table order.
-    pub const ALL: [Stage; 35] = [
+    pub const ALL: [Stage; 37] = [
         Self::Nesting,
         Self::Adhesion,
         Self::Walls,
@@ -142,6 +146,8 @@ impl Stage {
         Self::PostWall,
         Self::Coasting,
         Self::OrderGroups,
+        Self::ZWaveObserve,
+        Self::ZWaveValidate,
         Self::PerfProbe,
         Self::LayerPass,
     ];
@@ -207,6 +213,8 @@ impl Stage {
             Self::PostWall => "brick/fins/scarf",
             Self::Coasting => "coasting + anti-ooze",
             Self::OrderGroups => "print-order grouping",
+            Self::ZWaveObserve => "zwave observe",
+            Self::ZWaveValidate => "zwave validate",
             Self::PerfProbe => "perf probe (self-measure)",
             Self::LayerPass => "layer pass (parent)",
         }

@@ -1624,12 +1624,16 @@ impl TesseraStreamingPipeline {
     /// On failure the last accepted shadow is retained, matching downstream
     /// gatekeeper rejection rather than simulating execution of a rejected move.
     fn audit_zwave_packets_before_emission(&mut self, packets: &[VectraIrQuinticSplinePacket]) {
+        // LEAN-STAGE: per-layer horizon rasterize timed under ZWave
+        // (previously unattributed inside the layer pass).
+        crate::lean_profile::stage(crate::lean_profile::Stage::ZWaveValidate, || {
         if let Err(violation) = self
             .zwave_overhang_validator
             .validate_layer_packets(packets)
         {
             self.last_zwave_safety_violations.push(violation);
         }
+        })
     }
 
     /// Registers a custom lifecycle plugin hook into the slicing pipeline.
@@ -2334,6 +2338,7 @@ impl TesseraStreamingPipeline {
         self.execute_full_layer_with_infill_supports_and_lookahead(
             contours,
             triangles,
+            triangles,
             layer_index,
             total_layers,
             spec,
@@ -2347,6 +2352,7 @@ impl TesseraStreamingPipeline {
         &mut self,
         contours: &[PolygonContour2D],
         triangles: &[QuantizedTriangleMicron],
+        observe_triangles: &[QuantizedTriangleMicron],
         layer_index: u32,
         total_layers: u32,
         spec: LayerInfillSpec,
@@ -2378,6 +2384,7 @@ impl TesseraStreamingPipeline {
         self.execute_full_layer_with_infill_supports_and_lookahead_inner(
             contours,
             triangles,
+            observe_triangles,
             layer_index,
             total_layers,
             spec,
@@ -2393,6 +2400,7 @@ impl TesseraStreamingPipeline {
         &mut self,
         contours: &[PolygonContour2D],
         triangles: &[QuantizedTriangleMicron],
+        observe_triangles: &[QuantizedTriangleMicron],
         layer_index: u32,
         total_layers: u32,
         spec: LayerInfillSpec,
@@ -2403,6 +2411,7 @@ impl TesseraStreamingPipeline {
         self.execute_full_layer_with_infill_supports_and_lookahead_inner(
             contours,
             triangles,
+            observe_triangles,
             layer_index,
             total_layers,
             spec,
@@ -2416,6 +2425,7 @@ impl TesseraStreamingPipeline {
         &mut self,
         contours: &[PolygonContour2D],
         triangles: &[QuantizedTriangleMicron],
+        observe_triangles: &[QuantizedTriangleMicron],
         layer_index: u32,
         total_layers: u32,
         spec: LayerInfillSpec,
@@ -2443,9 +2453,13 @@ impl TesseraStreamingPipeline {
             let h_mm = self.profile.layer_height_mm as f64;
             (h_mm, (layer_index as f64 + 1.0) * h_mm)
         };
-        self.last_layer_zwave_overhangs =
-            self.zwave_overhang_detector
-                .observe_layer(layer_index, z_mm, triangles);
+        self.last_layer_zwave_overhangs = crate::lean_profile::stage(
+            crate::lean_profile::Stage::ZWaveObserve,
+            || {
+                self.zwave_overhang_detector
+                    .observe_layer(layer_index, z_mm, observe_triangles)
+            },
+        );
         self.fallback_lookahead_used = false;
         let mut ctx = HookExecutionContext::new(
             layer_index,
@@ -3883,6 +3897,13 @@ impl TesseraStreamingPipeline {
         // `layer0_global_prewall_drain`, `island_major_changes_le_islands`). Groups hold
         // EntityIds only; bead geometry is cloned once, and only when the travel planner
         // needs an owned copy to flip.
+        // LEAN-STAGE: the whole island-major grouping + centroid tour + schedule
+        // build is timed under OrderGroups (previously unattributed inside the
+        // layer pass). `stage` compiles to a direct call when `lean-profile`
+        // is off, so ship builds are byte-identical.
+        let (island_phase_groups, grouped, schedule) = crate::lean_profile::stage(
+            crate::lean_profile::Stage::OrderGroups,
+            || {
         let mut island_phase_groups: BTreeMap<u32, Vec<Vec<EntityId>>> = BTreeMap::new();
         let mut grouped = 0usize;
         {
@@ -3937,6 +3958,9 @@ impl TesseraStreamingPipeline {
             PRINT_ORDER_PHASES,
             is_bottom,
         );
+                (island_phase_groups, grouped, schedule)
+            },
+        );
 
         let planner = self
             .profile
@@ -3952,8 +3976,18 @@ impl TesseraStreamingPipeline {
                     .iter()
                     .filter_map(|id| self.world.beads.get(id).cloned())
                     .collect();
-                let report =
-                    planner.plan_layer_travel_owned_from(group, contours, self.last_layer_exit_xy);
+                // LEAN-STAGE: per-group NN + 2-opt travel plan timed under Travel
+                // (previously unattributed inside the layer pass).
+                let report = crate::lean_profile::stage(
+                    crate::lean_profile::Stage::Travel,
+                    || {
+                        planner.plan_layer_travel_owned_from(
+                            group,
+                            contours,
+                            self.last_layer_exit_xy,
+                        )
+                    },
+                );
                 self.cumulative_travel_time_s += report.travel_time_s;
                 for bead in report.ordered_beads {
                     if let Some(last_v) = bead.vertices.last() {
@@ -4838,6 +4872,7 @@ impl TesseraStreamingPipeline {
 
             let layer_pkts = self.execute_full_layer_with_infill_supports_and_lookahead_inner(
                 contours,
+                triangles,
                 triangles,
                 layer_idx,
                 total_layers,

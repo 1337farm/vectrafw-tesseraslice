@@ -1388,6 +1388,7 @@ where
                 pipeline.execute_full_layer_with_infill_supports_and_lookahead_with_allocation(
                     contours,
                     &triangles[b_start..b_end],
+                    triangles,
                     layer_idx,
                     total_layers,
                     spec,
@@ -1399,6 +1400,7 @@ where
                 pipeline.execute_full_layer_with_infill_supports_and_lookahead(
                     contours,
                     &triangles[b_start..b_end],
+                    triangles,
                     layer_idx,
                     total_layers,
                     spec,
