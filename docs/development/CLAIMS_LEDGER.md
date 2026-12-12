@@ -4473,4 +4473,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (7c3b922)
 **Verified**: true
 
+### CLAIM-1139: SLICER-PERF Stage B: pre-size EndpointGrid chains to exact endpoint count
+**Status**: CLAIMED
+**Date**: 2026-12-12
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/mesh_slicer.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
