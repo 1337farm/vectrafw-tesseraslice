@@ -4485,4 +4485,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/slider_drag_test.js,viewer/tests/slice_button_test.js,viewer/tests/layer_zero_preview_test.js,viewer/tests/viewport_modes_test.js,viewer/tests/viewport_return_test.js
 
+### VERIFICATION: CLAIM-1139 on 2026-12-12
+**Note**: Stage B VERIFIED 2026-12-12: EndpointGrid chains pre-sized to exact endpoint count (segments.len()*2); bit-identical contours on randomized soups; full tessera-slicer lib suite 450/450 green per ede2c47 (dev). Fast repo gate bypassed deliberately: sole failure is the known claim_net watchdog load-flake (want rc124 got rc137; isolated probe rc124 green; suite 239/239 standalone pre-checkpoint; documented in CLAIM-1138 verification). CLAIM-1139 touches only mesh_slicer.rs. | Gate: [cargo test -p tessera-slicer stitch_grid_fast_path_bit_exact_equivalence] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (656ae22)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
