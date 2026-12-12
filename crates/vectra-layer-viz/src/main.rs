@@ -5,6 +5,7 @@
 //! Usage: layer-viz-headless <file1.vir|file1.gcode> [file2] [--layer N]
 //!        [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm]
 //!        [--w 1280] [--h 720] [--no-resume] [--v2]
+//!        [--heat 0..7] [--amb 25] [--noz 215]
 
 use std::future::Future;
 use std::pin::Pin;
@@ -61,8 +62,9 @@ fn arg(name: &str, default: &str) -> String {
 
 fn usage(program: &str) -> String {
     format!(
-        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume] [--v2]\n\
+        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume] [--v2] [--heat 0..7] [--amb 25] [--noz 215]\n\
          Renders one frame of one layer (1-2 panels) offscreen via wgpu and writes a PPM P6 image.\n\
+         --heat selects the heatmap bake (0=role,1=velocity,2=thermal,3=fan,4=Z-layer,5=flow,6=healing,7=pressure); --amb/--noz tune thermal normalization.\n\
          exit codes: 0 = ok, 1 = usage/IO/lock/map error, 2 = no GPU adapter (environmental, not a bug; agent next-steps on stderr, contract in crates/vectra-layer-viz/RECOVERY.md)\n\
          resume: checkpoints in $LVH_STATE_DIR or ~/.local/state/layer-viz-headless\n\
          (--no-resume ignores them; corrupt state is quarantined aside, never deleted)"
@@ -136,6 +138,13 @@ fn run() -> i32 {
     let out = arg("--out", "/tmp/opencode/layer_viz.ppm");
     let w: u32 = arg("--w", "1280").parse().unwrap_or(1280);
     let h: u32 = arg("--h", "720").parse().unwrap_or(720);
+    // Heat bake selector (CLAIM-1137 pixel-proof): 0=role (default) .. 7.
+    // Threaded into every panel_for call via HeatSpec::wire; part of the
+    // checkpoint fingerprint so mode 0 and mode 2 never share a resume.
+    let heat_mode: u32 = arg("--heat", "0").parse().unwrap_or(0);
+    let amb_c: f32 = arg("--amb", "25.0").parse().unwrap_or(25.0);
+    let noz_c: f32 = arg("--noz", "215.0").parse().unwrap_or(215.0);
+    let heat = viz::HeatSpec::wire(heat_mode, amb_c, noz_c);
     // V2 visibility probe (CLAIM-1115): plate-only frame instead of tubes.
     let v2 = args.iter().any(|a| a == "--v2");
 
@@ -186,13 +195,16 @@ fn run() -> i32 {
     // cannot use degrades to a plain run with a warning — persistence must
     // never fail a render.
     let intent = format!(
-        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h} v2:{v2}",
+        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h} v2:{v2} heat:{} amb{:08x} noz{:08x}",
         file_sig(&f1),
         f2.as_deref()
             .map(file_sig)
             .unwrap_or_else(|| "-".to_string()),
         t_frac.to_bits(),
         bg_f.to_bits(),
+        heat.mode,
+        amb_c.to_bits(),
+        noz_c.to_bits(),
     );
     let out_pb = std::path::PathBuf::from(&out);
     let expected: u64 = format!("P6\n{w} {h}\n255\n").len() as u64 + (w as u64) * (h as u64) * 3;
@@ -408,7 +420,7 @@ fn run() -> i32 {
                         tint1,
                         bg_f,
                         &g.camera,
-                        &viz::HeatSpec::role(),
+                        &heat,
                     ),
                     viz::panel_for(
                         m2,
@@ -418,7 +430,7 @@ fn run() -> i32 {
                         tint2,
                         bg_f,
                         &g.camera,
-                        &viz::HeatSpec::role(),
+                        &heat,
                     ),
                 ]
             } else {
@@ -431,7 +443,7 @@ fn run() -> i32 {
                         tint1,
                         bg_f,
                         &g.camera,
-                        &viz::HeatSpec::role(),
+                        &heat,
                     ),
                     viz::panel_for(
                         m2,
@@ -441,7 +453,7 @@ fn run() -> i32 {
                         tint2,
                         bg_f,
                         &g.camera,
-                        &viz::HeatSpec::role(),
+                        &heat,
                     ),
                 ]
             }
@@ -454,7 +466,7 @@ fn run() -> i32 {
             [1.0, 1.0, 1.0],
             bg_f,
             &g.camera,
-            &viz::HeatSpec::role(),
+            &heat,
         )],
     };
 
