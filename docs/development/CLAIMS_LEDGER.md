@@ -4457,4 +4457,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (7a149da)
 **Verified**: true
 
+### CLAIM-1137: Native viewer heatmap modes recolor (per-seg heat bake + button wiring)
+**Status**: CLAIMED
+**Date**: 2026-12-12
+**Author**: AUTO
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
