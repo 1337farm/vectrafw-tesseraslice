@@ -238,3 +238,9 @@ For source-by-source retention, supersession, exclusions, and execution checks, 
 - View page: fixed bottom-sheet footer with one card per mark (id + cropped preview left, Delete + inline textarea right); image fits under header; table/pencil/#mark-editor removed. Commit `b373f5d`.
 - Gallery: plain percentage red-box overlays only, no handles/labels/controls. Copy-id clipboard text is single-line.
 - Evidence: all 8 shots suites green (review 222 ok; new shots_sheet_test + shots_gallery_boxes_test), `tools/validate.sh` ALL GREEN, live on LAN :8081. Both claims recorded VERIFIED via `tools/claim.sh`.
+
+## 2026-12-12 — SLICER-PERF Stage A landed (CLAIM-1138 sweep)
+- Z-Wave observe path: full-mesh sweep-line cursor at vault-bucket granularity replaces the per-layer full scan; vault window stays for planning/support. New `observe_triangles` param through the lookahead pipeline; driver passes window + full mesh. Commit `7c3b922`.
+- Measured (benchy, `--features lean-profile`): zwave-observe 208.7 ms -> 69.2 ms / 210 calls; wall 2217 ms -> 1875 ms. Byte-identical `.vir` (`5b1323c73a7d5075a162acc46e737f7d` pin).
+- Evidence: 3-way sweep pin test (`zwave_sweep_matches_full_scan_sorted_and_unsorted`) green; fast gate green; `tools/validate.sh` ALL GREEN (pins 12/12, docs, catalog, headless). Findings recorded via `tools/claim.sh` (assay `852613f`, pushed).
+- Next: Stage B (`EndpointGrid` capacity) and Stage C (clip-pieces drain) stay separate commits, each with its own profile delta + md5 re-proof.
