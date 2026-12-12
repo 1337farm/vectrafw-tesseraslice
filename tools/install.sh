@@ -96,8 +96,8 @@ esac
 # Prints MISSING count; exit 0 only when ldd reports zero "not found".
 verify_chromium_libs() {
   [ -f "$_CHROM_LIBDIR/libatk-1.0.so.0" ] || return 1
-  _shell="$(ls -d "$TOOLS/playwright/browsers"/chromium_headless_shell-*/chrome-linux/headless_shell \
-    "$HOME/.cache/ms-playwright"/chromium_headless_shell-*/chrome-linux/headless_shell 2>/dev/null | head -1)"
+  _shell="$(ls -d "$TOOLS/playwright/browsers"/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell \
+    "$HOME/.cache/ms-playwright"/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell 2>/dev/null | head -1)"
   [ -n "${_shell:-}" ] && [ -f "$_shell" ] || return 1
   command -v ldd >/dev/null 2>&1 || return 0
   _missing="$(LD_LIBRARY_PATH="$_CHROM_LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$_shell" 2>/dev/null | grep -c "not found" || true)"

@@ -85,7 +85,7 @@ export PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers
 | cargo | system toolchain at `/home/dan/.cargo/bin` (NOT on default PATH — `install.sh` exports it) | — | — |
 | Playwright | **1.64.1** exactly | `tools/playwright/node_modules` (ignored), browsers in `tools/playwright/browsers` (ignored), npm cache `tools/npm-cache` (ignored) | `tools/playwright/package.json`, `package-lock.json` |
 | Chromium headless shell | bundled with playwright 1.64.1 (chromium_headless_shell-1248) | `tools/playwright/browsers` (ignored) | — |
-| Chromium system libs + fonts | Debian bookworm arm64 debs | `tools/chromium-libs/` (ignored) | apt list below |
+| Chromium system libs + fonts | Debian bookworm/trixie arm64 debs (t64 ABI) | `tools/chromium-libs/` (ignored) | apt list below |
 | PrusaSlicer CLI | **3.0.0-alpha12** via flathub-beta flatpak (`com.prusa3d.PrusaSlicer//beta`, aarch64) — GitHub has NO 3.0 linux-aarch64 asset; fallback **2.9.2** arm64 deb; on **x86_64** the distro build (Ubuntu noble **2.7.2**) assembled from debs into `root-2x/` | `tools/prusaslicer/` (ignored) | wrapper scripts, `config/`, `root-2x/`, `cache-2x/` |
 | Reference fixture | generated | `tests/fixtures/ref_cube.gcode` | the text fixture only |
 | wasm-bindgen CLI | **0.2.130** exactly (must match Cargo.lock wasm-bindgen lib) | `tools/wasm-bindgen/bin` (ignored) | step 6 in `install.sh` |
@@ -104,10 +104,14 @@ libavahi-client3 libavahi-common3
 
 As root: `apt-get install -y <list>`. Unprivileged (this container): `tools/install.sh`
 downloads the .debs (`apt-get install --print-uris`) and extracts them with `dpkg -x`
-into `tools/chromium-libs/root`, and `` prepends
+into `tools/chromium-libs/root`, and `tools/smoke_viewer.cjs` (the gate's browser
+smoke) prepends
 `tools/chromium-libs/root/usr/lib/<arch>` to `LD_LIBRARY_PATH` and points
 `FONTCONFIG_FILE` at `tools/chromium-libs/fonts.conf`. A caller-set
-`LD_LIBRARY_PATH`/`FONTCONFIG_FILE`/`PW_LIBS_DIR` always wins.
+`LD_LIBRARY_PATH`/`FONTCONFIG_FILE`/`PW_LIBS_DIR` always wins. Any other
+headless script must do the same — copy the 6-line env block at the top of
+`tools/smoke_viewer.cjs`, or run `sh tools/install.sh` first (it `ldd`-verifies
+the extracted libs against the bundled headless shell and reports MISSING).
 
 ## Staying fresh — auto-rebuild watcher (never serve a stale binary again)
 
