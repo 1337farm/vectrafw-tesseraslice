@@ -4490,4 +4490,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (656ae22)
 **Verified**: true
 
+### CLAIM-1141: Render viewer stage timestamps in local timezone
+**Status**: CLAIMED
+**Date**: 2026-12-12
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/stage_localtime_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
