@@ -40,6 +40,10 @@ struct App {
     globals_bgs: [Option<wgpu::BindGroup>; 2],
     bgc_bufs: [Option<wgpu::Buffer>; 2],
     bg_bgs: [Option<wgpu::BindGroup>; 2],
+    /// Phone-probe clear override (`?clear=`): replaces the pipeline clear
+    /// color in `render` so present vs content faults discriminate by eye.
+    /// `None` (default) keeps each pipeline's own clear.
+    clear_override: Option<[f32; 3]>,
 }
 
 thread_local! {
@@ -385,10 +389,12 @@ fn render(app: &mut App) -> Result<(), JsValue> {
     if app.gpu.v2 {
         viz::encode_v2_frame(
             &app.gpu, &mut enc, &view, app.depth.as_ref(), aa, &panels, &bufs, &gbs,
+            app.clear_override,
         );
     } else {
         viz::encode_frame(
             &app.gpu, &mut enc, &view, app.depth.as_ref(), aa, &panels, &bufs, &gbs, &bbs,
+            app.clear_override,
         );
     }
     app.gpu.queue.submit(Some(enc.finish()));
@@ -539,6 +545,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             globals_bgs: [None, None],
             bgc_bufs: [None, None],
             bg_bgs: [None, None],
+            clear_override: None,
         })
     });
     Ok(format!("{format:?}"))
@@ -699,6 +706,20 @@ pub fn viz_load_slot(slot: u32, name: String, bytes: &[u8]) -> Result<String, Js
             "{{\"layers\":{n},\"total_dur\":{dur:.1},\"hud\":\"{}\"}}",
             hud(app)
         ))
+    })
+}
+
+/// Phone-probe clear override (`?clear=`): replaces the frame clear color
+/// (both pipelines) so a present fault reads differently from a content
+/// fault. Defaults stay untouched when never called. Re-renders immediately.
+#[wasm_bindgen]
+pub fn viz_debug_clear(r: f32, g: f32, b: f32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b_ = c.borrow_mut();
+        let app = b_.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.clear_override = Some([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]);
+        render(app)?;
+        Ok(hud(app))
     })
 }
 

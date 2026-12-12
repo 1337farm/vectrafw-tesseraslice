@@ -978,6 +978,15 @@ pub fn current_line(m: &crate::model::Model, layer_idx: usize, t_frac: f32) -> S
     )
 }
 
+/// Debug clear override (`?clear=` phone probe): `Some([r,g,b])` replaces the
+/// pipeline's default clear so a present fault (nothing reaches the screen)
+/// reads differently from a content fault (clear shows, geometry missing).
+/// `None` keeps the default. Alpha is always opaque.
+fn resolve_clear(o: Option<[f32; 3]>, d: [f32; 3]) -> wgpu::Color {
+    let c = o.unwrap_or(d);
+    wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }
+}
+
 /// One frame: clear once, then per panel (viewport-clipped) draw bg triangle
 /// and tube instances. `panel_bufs[i]` holds `panels[i].instances` as a vertex
 /// buffer; `globals_bgs[i]` and `bg_bgs[i]` are the panel's bind groups.
@@ -995,6 +1004,7 @@ pub fn encode_frame(
     panel_bufs: &[wgpu::Buffer],
     globals_bgs: &[wgpu::BindGroup],
     bg_bgs: &[wgpu::BindGroup],
+    clear: Option<[f32; 3]>,
 ) {
     let (color_view, resolve_target, depth_view): (
         &wgpu::TextureView,
@@ -1010,12 +1020,7 @@ pub fn encode_frame(
             view: color_view,
             resolve_target,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color {
-                    r: 0.02,
-                    g: 0.02,
-                    b: 0.03,
-                    a: 1.0,
-                }),
+                load: wgpu::LoadOp::Clear(resolve_clear(clear, [0.02, 0.02, 0.03])),
                 store: wgpu::StoreOp::Store,
             },
             depth_slice: None,
@@ -1089,6 +1094,7 @@ pub fn encode_v2_frame(
     panels: &[PanelDraw],
     panel_bufs: &[wgpu::Buffer],
     globals_bgs: &[wgpu::BindGroup],
+    clear: Option<[f32; 3]>,
 ) {
     let (color_view, resolve_target, depth_view): (
         &wgpu::TextureView,
@@ -1104,12 +1110,7 @@ pub fn encode_v2_frame(
             view: color_view,
             resolve_target,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color {
-                    r: 0.03,
-                    g: 0.05,
-                    b: 0.13,
-                    a: 1.0,
-                }),
+                load: wgpu::LoadOp::Clear(resolve_clear(clear, [0.03, 0.05, 0.13])),
                 store: wgpu::StoreOp::Store,
             },
             depth_slice: None,

@@ -722,6 +722,19 @@
       // no tonemap) so the phone can discriminate surface/present faults
       // from scene-content faults. Set before first present.
       try { if (/[?&]v2=1(?:&|$)/.test(window.location.search) && W.viz_set_renderer_v2) W.viz_set_renderer_v2(true); } catch (_) {}
+      // Phone-probe clear override: ?clear=magenta|red|lime|blue|white|r,g,b
+      // replaces the frame clear color (both pipelines) so a present fault
+      // (screen stays black) reads differently from a content fault (the
+      // override color shows, geometry missing). Defaults untouched otherwise.
+      try {
+        var cm = /[?&]clear=([^&]*)/.exec(window.location.search);
+        if (cm && W.viz_debug_clear) {
+          var named = { magenta: [1, 0, 1], red: [1, 0, 0], lime: [0, 1, 0], green: [0, 1, 0], blue: [0, 0, 1], white: [1, 1, 1], black: [0, 0, 0] };
+          var cv = named[decodeURIComponent(cm[1]).toLowerCase()];
+          if (!cv) cv = decodeURIComponent(cm[1]).split(',').map(Number);
+          if (cv && cv.length === 3) W.viz_debug_clear(cv[0], cv[1], cv[2]);
+        }
+      } catch (_) {}
       dbg3dPing('boot:' + info);
       fitAndPresent();
       autoload();

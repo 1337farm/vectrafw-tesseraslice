@@ -513,6 +513,7 @@ fn run() -> i32 {
             &panel_draws,
             &panel_bufs,
             &globals_bgs,
+            None,
         );
     } else {
         viz::encode_frame(
@@ -525,6 +526,7 @@ fn run() -> i32 {
             &panel_bufs,
             &globals_bgs,
             &bg_bgs,
+            None,
         );
     }
 
