@@ -540,9 +540,20 @@
       el.textContent = stages3d.join(String.fromCharCode(10));
     } catch (_) {}
   }
+  // CLAIM-1141: stage timestamps render in the viewer's LOCAL timezone,
+  // not UTC, so the log reads in wall-clock time. Numeric offset keeps
+  // it unambiguous across zones; millis preserved for ordering.
+  function fmtLocal3d(d) {
+    var p = function (n, w) { n = String(n); while (n.length < (w || 2)) n = '0' + n; return n; };
+    var off = -d.getTimezoneOffset(); // minutes east of UTC
+    var a = Math.abs(off);
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
+      p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + p(d.getMilliseconds(), 3) +
+      ' ' + (off >= 0 ? '+' : '-') + p(Math.floor(a / 60)) + ':' + p(a % 60);
+  }
   function stage3d(name, detail) {
     try {
-      var line = new Date().toISOString() + ' 3D[' + name + ']' + (detail ? ' ' + detail : '');
+      var line = fmtLocal3d(new Date()) + ' 3D[' + name + ']' + (detail ? ' ' + detail : '');
       stages3d.push(line);
       if (stages3d.length > 120) stages3d.shift();
       if (window.Telemetry && Telemetry.log) Telemetry.log('info', 'native: ' + line);
