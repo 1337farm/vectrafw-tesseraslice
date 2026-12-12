@@ -904,7 +904,10 @@ def shots_list():
     out = []
     if not os.path.isdir(SHOTS_IMG_DIR):
         return out
-    for fn in sorted(os.listdir(SHOTS_IMG_DIR)):
+    # Newest screenshot first (capture timestamps sort lexicographically, so
+    # reverse name order is reverse chronological); the gallery and the JSON
+    # API share this order.
+    for fn in sorted(os.listdir(SHOTS_IMG_DIR), reverse=True):
         if not sanitize_shot(fn):
             continue
         p = os.path.join(SHOTS_IMG_DIR, fn)
