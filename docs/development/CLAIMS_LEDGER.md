@@ -4501,4 +4501,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (401fe0e)
 **Verified**: true
 
+### CLAIM-1142: Render travel moves in native v2 (layer-87 follow-up)
+**Status**: CLAIMED
+**Date**: 2026-12-12
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,crates/vectra-layer-viz/src/flatten.rs,crates/vectra-layer-viz/src/viz.rs,crates/tessera-render/src/instance.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
