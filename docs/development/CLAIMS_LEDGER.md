@@ -4468,4 +4468,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/mesh_slicer.rs,crates/tessera-slicer/src/polygon_clipper.rs
 
+### VERIFICATION: CLAIM-1138 on 2026-12-12
+**Note**: Stage A landed 7c3b922 on origin/main. zwave-observe 208.7ms->69.2ms/210 calls, wall 2217ms->1875ms (audit_lean_algorithms --features lean-profile, benchy). Byte-identical .vir md5 5b1323c73a7d5075a162acc46e737f7d. validate.sh ALL GREEN (pins 12/12, docs, catalog, headless). Two gate flakes (viewer 8s-timeout, claim_net rc137) both green standalone (test_claim_sh 239/239). | Gate: [cargo test -p tessera-slicer zwave_sweep_matches_full_scan_sorted_and_unsorted] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (7c3b922)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
