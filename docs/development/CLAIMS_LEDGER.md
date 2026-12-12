@@ -4479,4 +4479,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/mesh_slicer.rs
 
+### CLAIM-1140: Retire v1 viewer rendering, migrate fully to native v2
+**Status**: CLAIMED
+**Date**: 2026-12-12
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/slider_drag_test.js,viewer/tests/slice_button_test.js,viewer/tests/layer_zero_preview_test.js,viewer/tests/viewport_modes_test.js,viewer/tests/viewport_return_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
