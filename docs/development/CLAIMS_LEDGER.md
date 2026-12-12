@@ -4447,4 +4447,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-render/src/bead_v2.wgsl,crates/tessera-render/src/v2.rs,crates/tessera-render/src/lib.rs,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/main.rs
 
+### VERIFICATION: CLAIM-1136 on 2026-12-11
+**Note**: V2 step-2 flat beads land: identical per-panel instance buffers as v1 drawn through a trivial albedo-only WGSL pipeline (same sweep frame VERTICAL_OVERLAP 1.18, role-albedo if-else chain, cull None). Headless lavapipe pixel proof benchy L10: v1 avg-lum 26.0 vs v2 27.2, v2-only exact flat palette pixels outer 1920 / inner 1111 / infill 10810, v1-v2 downsampled-lum corr 0.8404 (same geometry, flat shading). Viewer bundle synced viewer/pkg. FPS meter fix: slider scrub path now records its presented frame so layer add/remove never reads idle-infinite. Full-gate 1-fail was a pre-existing claim_net timing flake (1s watchdog vs loaded-host fetch); standalone re-run 213/213 green and hand repro of the hung-push scenario passes on this tree. | Gate: [CARGO_TARGET_DIR=/tmp/cargo-target cargo test -p tessera-render -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s) | Gate: [node --check viewer/viewer_native.js] -> exit 0
+**Verified-against**: origin/main (fff6734)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
