@@ -402,9 +402,12 @@ impl EndpointGrid {
             mask: (cap - 1) as u64,
             heads: alloc::vec![-1; cap],
             tails: alloc::vec![-1; cap],
-            keys: Vec::new(),
-            next: Vec::new(),
-            vals: Vec::new(),
+            // Stage B (CLAIM-1139): pre-size chains to the exact endpoint count.
+            // Both callers pass segments.len()*2 with 2 inserts per segment,
+            // so n_endpoints is the exact final len — zero reallocs, zero waste.
+            keys: Vec::with_capacity(n_endpoints),
+            next: Vec::with_capacity(n_endpoints),
+            vals: Vec::with_capacity(n_endpoints),
         }
     }
 
