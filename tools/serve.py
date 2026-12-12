@@ -54,6 +54,8 @@ from urllib.parse import urlparse, parse_qs
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG_DIR = os.path.join(REPO, "target", "logs")
 CLIENT_LOG = os.path.join(LOG_DIR, "client.log")  # JSONL, rotated at 5 MiB
+ERROR_SPOOL_DIR = os.path.join(LOG_DIR, "errors")  # one file per client error
+ERROR_SPOOL_KEEP = 20  # newest spool files kept; older pruned on each write
 LOG_MAX_BYTES = 5 * 1024 * 1024
 # VECTRA_CLI is a scoped test override; production defaults to the release CLI.
 CLI = os.environ.get("VECTRA_CLI", os.path.join(REPO, "target/release/vectra-cli"))
@@ -338,6 +340,37 @@ def read_client_log(tail):
         return [json.loads(l) for l in lines[-tail:] if l.strip()]
     except (OSError, json.JSONDecodeError):
         return []
+
+
+_spool_counter = 0
+
+
+def spool_error_file(entry):
+    """Mirror one client entry to its own file; cap the directory.
+
+    Returns the filename (the user-facing reference) or None. The entry
+    gains a "ref" field, so client.log and GET /api/logs carry the same
+    reference. Only err-*.json files are ever pruned, newest 20 win."""
+    global _spool_counter
+    try:
+        os.makedirs(ERROR_SPOOL_DIR, exist_ok=True)
+        _spool_counter += 1
+        name = "err-%s-p%d-%04d.json" % (
+            time.strftime("%Y%m%d-%H%M%S", time.gmtime()),
+            os.getpid(), _spool_counter % 10000)
+        entry["ref"] = name
+        with open(os.path.join(ERROR_SPOOL_DIR, name), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, default=str)[:32768] + "\n")
+        names = sorted(fn for fn in os.listdir(ERROR_SPOOL_DIR)
+                       if fn.startswith("err-") and fn.endswith(".json"))
+        for old in names[:-ERROR_SPOOL_KEEP]:
+            try:
+                os.remove(os.path.join(ERROR_SPOOL_DIR, old))
+            except OSError:
+                pass
+        return name
+    except OSError:
+        return None
 
 
 def sanitize_name(name):
@@ -1372,6 +1405,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(400, {"error": "bad json"})
             entry.setdefault("ts", time.time())
             entry["ip"] = self.client_address[0]
+            spool_error_file(entry)
             append_client_log(entry)
             self.send_response(204)
             self.send_header("Content-Length", "0")
