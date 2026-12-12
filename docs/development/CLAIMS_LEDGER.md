@@ -4441,4 +4441,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (3d9f182)
 **Verified**: true
 
+### CLAIM-1136: V2 step-2 flat beads: same instance buffers as v1 through a trivial albedo-only pipeline (phone-black-viewport bisection)
+**Status**: CLAIMED
+**Date**: 2026-12-11
+**Author**: AUTO
+**Files**: crates/tessera-render/src/bead_v2.wgsl,crates/tessera-render/src/v2.rs,crates/tessera-render/src/lib.rs,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/main.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
