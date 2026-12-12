@@ -4496,4 +4496,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/stage_localtime_test.js
 
+### VERIFICATION: CLAIM-1141 on 2026-12-12
+**Note**: VERIFIED 2026-12-12: stage3d stamps fmtLocal3d() local wall-clock + numeric offset (was toISOString UTC). Test 6/6 incl. TZ=Pacific/Kiritimati + America/New_York; node --check clean; full validate.sh ALL GREEN on push 401fe0e (pins 12/12, docs 7/17, catalog 12/12). Server spool untouched (opaque text). | Gate: [node viewer/tests/stage_localtime_test.js] -> exit 0 (stage_localtime: all checks passed)
+**Verified-against**: origin/main (401fe0e)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
