@@ -53,6 +53,8 @@ pub struct Panel {
     pub view_proj: [[f32; 4]; 4],
     pub camera_pos: [f32; 3],
     pub role_color: [[f32; 4]; 15],
+    /// Heatmap mode (0 = role). Baked into `heat_rgb`; uniform mirror.
+    pub color_mode: u32,
     pub bg: [f32; 4],
     pub viewport: (f32, f32, f32, f32), // x, y, w, h px
 }
@@ -127,6 +129,233 @@ pub fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
+/// Visualization heatmap mode selector (mirrors the 8 HTML buttons).
+/// 0 = role/feature, 1 = velocity, 2 = thermal, 3 = part fan, 4 = Z-layer,
+/// 5 = volumetric flow, 6 = weld healing Dh, 7 = backpressure/swell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeatSpec {
+    pub mode: u8,
+    pub amb_c: f32,
+    pub noz_c: f32,
+    pub bed_c: f32,
+}
+
+impl HeatSpec {
+    pub fn role() -> Self {
+        Self { mode: 0, amb_c: 25.0, noz_c: 215.0, bed_c: 60.0 }
+    }
+    /// Wire constructor for the viewer buttons (`data-mode` 0..=7) plus
+    /// the live ambient/nozzle inputs. Out-of-range modes and non-finite
+    /// temps fall back to role/defaults instead of poisoning baked
+    /// instance colors with NaN.
+    pub fn wire(mode: u32, amb_c: f32, noz_c: f32) -> Self {
+        Self {
+            mode: if mode <= 7 { mode as u8 } else { 0 },
+            amb_c: if amb_c.is_finite() { amb_c.clamp(-50.0, 120.0) } else { 25.0 },
+            noz_c: if noz_c.is_finite() { noz_c.clamp(0.0, 500.0) } else { 215.0 },
+            bed_c: 60.0,
+        }
+    }
+}
+
+/// Bead multiphysics port of the legacy `simulateThermalProfile`
+/// (`viewer/main.js`): Churchill-Bernstein forced convection + bead decay,
+/// De Gennes reptation healing, Carreau-Yasuda-Bagley backpressure.
+/// Inputs are per-span (speed mm/s, bead w/h mm, span duration s, fan 0..1,
+/// packet nozzle °C, layer Z mm); ambient 25 °C and bed 60 °C are fixed at
+/// bake time (the thermal *normalization* uses the live UI temps instead).
+/// Returns `(bead_temp_c, healing_dh_0_1, pressure_mpa)`. Never NaN.
+pub fn bead_physics(
+    speed_mm_s: f32,
+    width_mm: f32,
+    height_mm: f32,
+    dur_s: f32,
+    fan_01: f32,
+    nozzle_c: f32,
+    z_mm: f32,
+) -> (f32, f32, f32) {
+    const AMB: f32 = 25.0;
+    const BED: f32 = 60.0;
+    let fan = fan_01.clamp(0.0, 1.0);
+    let speed = speed_mm_s.max(0.0);
+    let w = width_mm.clamp(0.05, 2.5);
+    let h = height_mm.clamp(0.04, 2.0);
+    let dur = if dur_s.is_finite() { dur_s.max(0.0) } else { 0.0 };
+    // --- 1. Churchill-Bernstein convection + bead decay ---
+    let v_air = 0.25 + 4.25 * fan;
+    let v_tool = speed * 1e-3;
+    let u_eff = (v_air * v_air + v_tool * v_tool).sqrt();
+    let rho_air = 1.15f32;
+    let mu_air = 1.85e-5f32;
+    let k_air = 0.026f32;
+    let pr = 0.71f32;
+    let d_char = 0.0004f32;
+    let re_d = (rho_air * u_eff * d_char) / mu_air;
+    let pr_term = (0.62 * pr.cbrt()) / (1.0 + (0.4 / pr).powf(2.0 / 3.0)).powf(0.25);
+    let nu_d = 0.3 + pr_term * re_d.sqrt() * (1.0 + (re_d / 282000.0).powf(0.625)).powf(0.8);
+    let h_conv = (k_air / d_char) * nu_d.max(0.85);
+    let bed_influence = (-z_mm.max(0.0) / 15.0).exp();
+    let t_sub = AMB + (BED - AMB) * bed_influence;
+    let p_over_a = (w + 2.0 * h) / (w * h * 1e-3);
+    let rho_cp = 1240.0 * 1800.0;
+    let beta = (h_conv * p_over_a) / rho_cp;
+    let bead_decay = (-beta * dur * 0.5).exp();
+    let t_bead = AMB + (nozzle_c - AMB) * bead_decay + (BED - AMB) * bed_influence * 0.15;
+    let t_int = 0.5 * (t_bead + t_sub);
+    // --- 2. De Gennes reptation healing Dh ---
+    let t_int_k = t_int + 273.15;
+    let tg_k = 333.15;
+    let t_ref_k = 483.15;
+    let heal: f32 = if t_int_k > tg_k {
+        let tau_rep = 0.085 * (7817.7 * (1.0 / t_int_k - 1.0 / t_ref_k)).exp();
+        let di = dur / tau_rep.max(1e-5);
+        di.powf(0.25).min(1.0).max(0.0)
+    } else {
+        0.0
+    };
+    // --- 3. Carreau-Yasuda-Bagley backpressure ---
+    let flow_q = speed * w * h; // mm^3/s
+    let pressure: f32 = if flow_q <= 1e-6 {
+        0.0
+    } else {
+        let q_m3s = flow_q * 1e-9;
+        let r_cap = 0.0002;
+        let l_cap = 0.0008;
+        let gamma_dot = (4.0 * q_m3s) / (std::f32::consts::PI * r_cap * r_cap * r_cap);
+        let t_noz_k = nozzle_c + 273.15;
+        let at: f32 = if t_noz_k <= tg_k + 100.0 {
+            let dt = t_noz_k - t_ref_k;
+            (-17.44 * dt * std::f32::consts::LN_10 / (51.6 + dt).max(1.0)).exp()
+        } else {
+            (7817.7 * (1.0 / t_noz_k - 1.0 / t_ref_k)).exp()
+        };
+        let eta0 = 1250.0 * at;
+        let eta_inf = 1.5 * at;
+        let lambda = 0.045 * at;
+        let u_cy = (lambda * gamma_dot).powf(1.8);
+        let eta = eta_inf + (eta0 - eta_inf) * (1.0 + u_cy).powf((0.32 - 1.0) / 1.8);
+        let tau_w = eta * gamma_dot;
+        let v_cap = q_m3s / (std::f32::consts::PI * r_cap * r_cap);
+        let t_res = l_cap / (v_cap + 1e-12);
+        let s_r = 0.65 * (lambda * gamma_dot).powf(0.32) * (-0.15 * t_res / lambda.max(1e-6)).exp();
+        let n_bagley = 1.2 + 0.45 * s_r;
+        let dp = (2.0 * (l_cap / r_cap) + 2.0 * n_bagley) * tau_w;
+        (dp * 1e-6).max(0.0)
+    };
+    let fix = |v: f32| if v.is_finite() { v } else { 0.0 };
+    (fix(t_bead), fix(heal), fix(pressure))
+}
+
+fn hue2rgb(p: f32, q: f32, mut t: f32) -> f32 {
+    if t < 0.0 { t += 1.0; }
+    if t > 1.0 { t -= 1.0; }
+    if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t; }
+    if t < 1.0 / 2.0 { return q; }
+    if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0; }
+    p
+}
+
+/// THREE.Color.setHSL port (h,s,l all 0..1) → sRGB 0..1.
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
+    let h = (h % 1.0 + 1.0) % 1.0;
+    let s = s.clamp(0.0, 1.0);
+    let l = l.clamp(0.0, 1.0);
+    if s <= 1e-6 {
+        return [l, l, l];
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    [hue2rgb(p, q, h + 1.0 / 3.0), hue2rgb(p, q, h), hue2rgb(p, q, h - 1.0 / 3.0)]
+}
+
+fn speed_rgb(speed: f32) -> [f32; 3] {
+    hsl_to_rgb((1.0 - (speed / 300.0).clamp(0.0, 1.0)) * 0.65, 0.95, 0.5)
+}
+
+fn thermal_rgb(temp_c: f32, amb_c: f32, noz_c: f32) -> [f32; 3] {
+    let span = (noz_c - amb_c).max(1.0);
+    let t = ((temp_c - amb_c) / span).clamp(0.0, 1.0);
+    if t < 0.33 {
+        [0.1, 0.2 + t * 2.4, 0.8]
+    } else if t < 0.66 {
+        let sub = (t - 0.33) / 0.33;
+        [sub, 0.9, 0.8 * (1.0 - sub)]
+    } else {
+        let sub = (t - 0.66) / 0.34;
+        [1.0, 0.9 * (1.0 - sub * 0.7), 0.1]
+    }
+}
+
+fn fan_rgb(fan_01: f32) -> [f32; 3] {
+    let t = fan_01.clamp(0.0, 1.0);
+    [0.2 * (1.0 - t), 0.5 + 0.5 * t, 0.9 * t]
+}
+
+fn healing_rgb(dh: f32) -> [f32; 3] {
+    let t = dh.clamp(0.0, 1.0);
+    if t < 0.30 {
+        let sub = t / 0.30;
+        [0.85 + 0.15 * sub, 0.15 * sub, 0.15 * sub]
+    } else if t < 0.65 {
+        let sub = (t - 0.30) / 0.35;
+        [1.0, 0.2 + 0.6 * sub, 0.0]
+    } else if t < 0.90 {
+        let sub = (t - 0.65) / 0.25;
+        [1.0 - 0.85 * sub, 0.8 + 0.18 * sub, 0.2 * sub]
+    } else {
+        let sub = (t - 0.90) / 0.10;
+        [0.15 * (1.0 - sub), 0.98, 0.2 + 0.8 * sub]
+    }
+}
+
+fn pressure_rgb(p_mpa: f32) -> [f32; 3] {
+    let t = (p_mpa / 18.0).clamp(0.0, 1.0);
+    if t < 0.25 {
+        let sub = t / 0.25;
+        [0.1, 0.2 + 0.6 * sub, 0.95]
+    } else if t < 0.55 {
+        let sub = (t - 0.25) / 0.30;
+        [0.1 + 0.9 * sub, 0.8 + 0.18 * sub, 0.95 * (1.0 - sub)]
+    } else if t < 0.80 {
+        let sub = (t - 0.55) / 0.25;
+        [1.0, 0.98 - 0.78 * sub, 0.05]
+    } else {
+        let sub = (t - 0.80) / 0.20;
+        [1.0, 0.2 * (1.0 - sub), 0.05 + 0.85 * sub]
+    }
+}
+
+/// Baked heat albedo (linear light) for one segment under `spec`.
+/// Travels (extrude=false) read ambient temp, zero healing/pressure/flow
+/// like the legacy viewer. Bead dims come from the baked `Seg` record
+/// (nominal 0.42 x 0.2 mm for `.gcode`-era spans).
+pub fn heat_albedo(spec: &HeatSpec, seg: &crate::model::Seg, z_mm: f32) -> [f32; 3] {
+    if spec.mode == 0 {
+        return [0.0; 3];
+    }
+    let dx = seg.b[0] - seg.a[0];
+    let dy = seg.b[1] - seg.a[1];
+    let len = (dx * dx + dy * dy).sqrt();
+    let speed = if seg.dur > 1e-9 { len / seg.dur } else { 0.0 };
+    let w = seg.width_mm;
+    let h = seg.height_mm;
+    let srgb = match spec.mode {
+        1 => speed_rgb(speed),
+        2 => thermal_rgb(if seg.extrude { seg.temp_c } else { spec.amb_c }, spec.amb_c, spec.noz_c),
+        3 => fan_rgb(seg.fan_01),
+        4 => hsl_to_rgb((z_mm.max(0.0).min(50.0) / 50.0) * 0.7, 0.9, 0.5),
+        5 => {
+            let flow = if seg.extrude { speed * w * h } else { 0.0 };
+            hsl_to_rgb((1.0 - (flow / 25.0).clamp(0.0, 1.0)) * 0.5, 0.95, 0.5)
+        }
+        6 => healing_rgb(if seg.extrude { seg.heal_dh } else { 0.0 }),
+        7 => pressure_rgb(if seg.extrude { seg.pressure_mpa } else { 0.0 }),
+        _ => return [0.0; 3],
+    };
+    [srgb_to_linear(srgb[0]), srgb_to_linear(srgb[1]), srgb_to_linear(srgb[2])]
+}
+
+
 /// Tinted palette for a panel. Derivation: bead/plate rows 0..=12 scale
 /// with the panel tint (compare view tints per model); rows 13/14 are UI
 /// furniture (orifice mouth, bed reticle) ported from the legacy viewer's
@@ -169,6 +398,7 @@ fn bead_instance(
     b: [f32; 2],
     z: f32,
     role: u32,
+    heat: [f32; 3],
 ) -> tessera_render::ToolpathSegmentInstance {
     tessera_render::ToolpathSegmentInstance::new(
         [a[0], a[1], z],
@@ -179,6 +409,7 @@ fn bead_instance(
         0.2,
         0.2,
     )
+    .with_heat(heat)
 }
 
 /// Travel hairline (thin tube, unknown-grey palette row 0).
@@ -194,21 +425,25 @@ fn push_travel(
     a: [f32; 2],
     b: [f32; 2],
     z: f32,
+    heat: [f32; 3],
 ) {
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     if dx * dx + dy * dy < 1e-12 {
         return;
     }
-    instances.push(tessera_render::ToolpathSegmentInstance::new(
-        [a[0], a[1], z],
-        [b[0], b[1], z],
-        0,
-        0.12,
-        0.12,
-        0.12,
-        0.12,
-    ));
+    instances.push(
+        tessera_render::ToolpathSegmentInstance::new(
+            [a[0], a[1], z],
+            [b[0], b[1], z],
+            0,
+            0.12,
+            0.12,
+            0.12,
+            0.12,
+        )
+        .with_heat(heat),
+    );
 }
 
 /// Fixed 220 bed (0..220) with grid + green center cross + border frame at
@@ -613,6 +848,7 @@ pub fn make_globals(p: &Panel) -> tessera_render::Globals {
         base_color: [1.0, 1.0, 1.0],
         subsurface_strength: 0.0,
         role_color: p.role_color,
+        color_mode: [p.color_mode, 0, 0, 0],
     }
 }
 
@@ -680,28 +916,36 @@ impl Prefix {
 /// O(delta) pushes; the lod/hero boundary shift is absorbed by a full GPU
 /// re-upload (`prefix_dirty_from = 0` in web.rs), which the layer step
 /// already paid before this split existed.
-pub fn append_layer_instances(prefix: &mut Prefix, layers: &[crate::model::Layer]) {
+pub fn append_layer_instances(
+    prefix: &mut Prefix,
+    layers: &[crate::model::Layer],
+    heat: &HeatSpec,
+) {
     for prev in layers {
         for s in &prev.segs {
             if s.extrude {
-                let inst = bead_instance(s.a, s.b, prev.z, s.role);
+                let inst = bead_instance(s.a, s.b, prev.z, s.role, heat_albedo(heat, s, prev.z));
                 if is_lod_role(s.role) {
                     prefix.lod.push(inst);
                 } else {
                     prefix.hero.push(inst);
                 }
             } else {
-                push_travel(&mut prefix.hero, s.a, s.b, prev.z);
+                push_travel(&mut prefix.hero, s.a, s.b, prev.z, heat_albedo(heat, s, prev.z));
             }
         }
     }
 }
 
-pub fn prefix_instances(m: &crate::model::Model, layer_idx: usize) -> Prefix {
+pub fn prefix_instances(
+    m: &crate::model::Model,
+    layer_idx: usize,
+    heat: &HeatSpec,
+) -> Prefix {
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
     let mut prefix = Prefix { lod: Vec::new(), hero: plate_instances(m) };
     // All prior layers fully drawn: beads solid, travels as hairlines.
-    append_layer_instances(&mut prefix, &m.layers[..li]);
+    append_layer_instances(&mut prefix, &m.layers[..li], heat);
     prefix
 }
 
@@ -716,6 +960,7 @@ pub fn suffix_instances(
     m: &crate::model::Model,
     layer_idx: usize,
     t_frac: f32,
+    heat: &HeatSpec,
 ) -> Vec<tessera_render::ToolpathSegmentInstance> {
     use crate::model::locate;
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
@@ -732,9 +977,9 @@ pub fn suffix_instances(
     // hairlines (the nozzle animates through both).
     for s in &layer.segs[..si] {
         if s.extrude {
-            instances.push(bead_instance(s.a, s.b, z, s.role));
+            instances.push(bead_instance(s.a, s.b, z, s.role, heat_albedo(heat, s, z)));
         } else {
-            push_travel(&mut instances, s.a, s.b, z);
+            push_travel(&mut instances, s.a, s.b, z, heat_albedo(heat, s, z));
         }
     }
     // Render the current segment partially up to frac
@@ -745,10 +990,16 @@ pub fn suffix_instances(
             z,
         ];
         if s.extrude && frac > 0.0 {
-            instances.push(bead_instance(s.a, [cur[0], cur[1]], z, s.role));
+            instances.push(bead_instance(
+                s.a,
+                [cur[0], cur[1]],
+                z,
+                s.role,
+                heat_albedo(heat, s, z),
+            ));
         } else if !s.extrude && frac > 0.0 {
             // Current travel grows with the playhead like a bead does.
-            push_travel(&mut instances, s.a, [cur[0], cur[1]], z);
+            push_travel(&mut instances, s.a, [cur[0], cur[1]], z, heat_albedo(heat, s, z));
         }
         // Nozzle always at the exact tip center: cone + hex body first
         // (tests pin instances[0] as the tip), then barrel stub, dark
@@ -775,6 +1026,7 @@ pub fn assemble_panel(
     tint: [f32; 3],
     bg_f: f32,
     cam: &crate::camera::OrbitCamera,
+    heat: &HeatSpec,
 ) -> Panel {
     let mut instances = Vec::with_capacity(prefix.len() + suffix.len());
     instances.extend_from_slice(&prefix.lod);
@@ -788,6 +1040,7 @@ pub fn assemble_panel(
         view_proj: cam.view_proj(aspect),
         camera_pos: cam.eye(),
         role_color: tint_palette(tint),
+        color_mode: heat.mode as u32,
         bg,
         viewport: vp,
     }
@@ -796,7 +1049,7 @@ pub fn assemble_panel(
 /// Camera-only refresh: recompute view_proj / camera_pos / viewport after a
 /// drag / zoom / pan / fit with UNCHANGED content (same layer + playhead).
 /// O(1): no instance rebuild, no allocation, no palette recompute — the
-/// caller keeps its GPU instance buffer and rewrites only the 336-byte
+/// caller keeps its GPU instance buffer and rewrites only the 352-byte
 /// globals uniform + 16-byte bg uniform. Content fields (instances,
 /// role_color, bg) are untouched, so visual output is pixel-identical to a
 /// full rebuild at the same camera.
@@ -845,14 +1098,16 @@ pub fn panel_for(
     tint: [f32; 3],
     bg_f: f32,
     cam: &crate::camera::OrbitCamera,
+    heat: &HeatSpec,
 ) -> Panel {
     assemble_panel(
-        &prefix_instances(m, layer_idx),
-        &suffix_instances(m, layer_idx, t_frac),
+        &prefix_instances(m, layer_idx, heat),
+        &suffix_instances(m, layer_idx, t_frac, heat),
         vp,
         tint,
         bg_f,
         cam,
+        heat,
     )
 }
 
@@ -1162,8 +1417,127 @@ mod tests {
     use super::*;
     use crate::model::{Layer, Model, Seg};
 
+    /// Minimal extruding seg for heat-bake tests (10 mm @ 1 s = 10 mm/s).
+    fn hot_seg() -> Seg {
+        Seg {
+            a: [0.0, 0.0],
+            b: [10.0, 0.0],
+            extrude: true,
+            dur: 1.0,
+            _line_reserved: 0,
+            role: 1,
+            temp_c: 200.0,
+            fan_01: 0.0,
+            heal_dh: 0.5,
+            pressure_mpa: 9.0,
+            width_mm: 0.42,
+            height_mm: 0.2,
+        }
+    }
+
+    #[test]
+    fn heat_wire_clamps_inputs() {
+        assert_eq!(HeatSpec::wire(99, f32::NAN, f32::INFINITY).mode, 0);
+        let w = HeatSpec::wire(2, 25.0, 215.0);
+        assert_eq!((w.mode, w.amb_c, w.noz_c), (2, 25.0, 215.0));
+        assert_eq!(HeatSpec::wire(1, f32::NAN, 215.0).amb_c, 25.0);
+    }
+
+    #[test]
+    fn heat_role_mode_bakes_zeros() {
+        assert_eq!(heat_albedo(&HeatSpec::role(), &hot_seg(), 0.2), [0.0; 3]);
+    }
+
+    #[test]
+    fn heat_velocity_matches_legacy_hue() {
+        // Legacy `getSpeedColor`: hue 0.65*(1-t), s 0.95, l 0.5; 10 mm/s is
+        // near-still so the baked color must be blue-dominant like t=0.
+        let c = heat_albedo(&HeatSpec::wire(1, 25.0, 215.0), &hot_seg(), 0.2);
+        assert!(c[2] > c[0], "slow bead should read blue, got {c:?}");
+        assert!(c.iter().all(|v| v.is_finite() && *v >= 0.0));
+    }
+
+    #[test]
+    fn heat_thermal_spans_ambient_to_nozzle() {
+        // temp == noz normalizes to t=1 (yellow end); temp == amb to t=0.
+        let mut hi = hot_seg();
+        hi.temp_c = 215.0;
+        let mut lo = hot_seg();
+        lo.temp_c = 25.0;
+        let spec = HeatSpec::wire(2, 25.0, 215.0);
+        let ch = heat_albedo(&spec, &hi, 0.2);
+        let cl = heat_albedo(&spec, &lo, 0.2);
+        assert!(ch[0] > 0.5 && cl[2] > cl[0], "hot={ch:?} cold={cl:?}");
+    }
+
+    #[test]
+    fn heat_healing_and_pressure_ramps_monotone() {
+        let spec_h = HeatSpec::wire(6, 25.0, 215.0);
+        let spec_p = HeatSpec::wire(7, 25.0, 215.0);
+        let at = |dh: f32, p: f32| {
+            let mut s = hot_seg();
+            s.heal_dh = dh;
+            s.pressure_mpa = p;
+            (heat_albedo(&spec_h, &s, 0.2), heat_albedo(&spec_p, &s, 0.2))
+        };
+        let (h0, p0) = at(0.0, 0.0);
+        let (h1, p1) = at(1.0, 18.0);
+        // Cold seam reads red, full weld reads green-dominant.
+        assert!(h0[0] > h0[1] && h1[1] > h1[0], "heal {h0:?} -> {h1:?}");
+        // Zero pressure reads blue, max reads magenta/red.
+        assert!(p0[2] > p0[0] && p1[0] >= p1[2], "press {p0:?} -> {p1:?}");
+    }
+
+    #[test]
+    fn heat_travels_read_ambient_and_zero() {
+        let mut s = hot_seg();
+        s.extrude = false;
+        let spec = HeatSpec::wire(6, 25.0, 215.0);
+        let c = heat_albedo(&spec, &s, 0.2);
+        // Travel healing is forced to 0 like the legacy viewer.
+        assert!(c[0] > c[1], "travel heal must read cold-seam red, got {c:?}");
+    }
+
+    #[test]
+    fn bead_physics_is_finite_and_bounded() {
+        for (sp, fan, dur, z) in [(0.0, 0.0, 0.0, 0.0), (10.0, 0.0, 1.0, 0.2), (300.0, 1.0, 0.05, 50.0)] {
+            let (t, dh, p) = bead_physics(sp, 0.42, 0.2, dur, fan, 215.0, z);
+            assert!(t.is_finite() && dh.is_finite() && p.is_finite(), "sp={sp} fan={fan}");
+            assert!((0.0..=1.0).contains(&dh), "heal {dh}");
+            assert!(p >= 0.0, "pressure {p}");
+        }
+    }
+
     fn def_cam() -> crate::camera::OrbitCamera {
         crate::camera::OrbitCamera::default()
+    }
+
+    #[test]
+    fn panel_bake_follows_heat_mode() {
+        // End-to-end CPU bake: role mode leaves every instance at zero heat
+        // (shader takes the role-palette path); velocity mode bakes nonzero
+        // heat into toolpath instances and stamps color_mode on the panel
+        // (which `make_globals` mirrors into the shader uniform).
+        let m = make_model();
+        let vp = (0.0, 0.0, 800.0, 600.0);
+        let role = panel_for(&m, 0, 0.5, vp, [1.0; 3], 0.0, &def_cam(), &HeatSpec::role());
+        assert_eq!(role.color_mode, 0);
+        assert!(
+            role.instances.iter().all(|i| i.heat_rgb == [0.0; 3]),
+            "role mode must bake zero heat"
+        );
+        let heat = HeatSpec::wire(1, 25.0, 215.0);
+        let vel = panel_for(&m, 0, 0.5, vp, [1.0; 3], 0.0, &def_cam(), &heat);
+        assert_eq!(vel.color_mode, 1);
+        assert!(
+            vel.instances
+                .iter()
+                .filter(|i| i.line_type <= 12)
+                .any(|i| i.heat_rgb != [0.0; 3]),
+            "velocity mode must bake nonzero heat into toolpath instances"
+        );
+        let g = make_globals(&vel);
+        assert_eq!(g.color_mode[0], 1);
     }
 
     #[test]
@@ -1194,6 +1568,12 @@ mod tests {
                 dur: 1.0,
                 _line_reserved: 0,
                 role: 1,
+                temp_c: 200.0,
+                fan_01: 0.0,
+                heal_dh: 0.0,
+                pressure_mpa: 0.0,
+                width_mm: 0.42,
+                height_mm: 0.2,
             },
             Seg {
                 a: [10.0, 0.0],
@@ -1202,6 +1582,12 @@ mod tests {
                 dur: 0.5,
                 _line_reserved: 0,
                 role: 0,
+                temp_c: 200.0,
+                fan_01: 0.0,
+                heal_dh: 0.0,
+                pressure_mpa: 0.0,
+                width_mm: 0.42,
+                height_mm: 0.2,
             },
             Seg {
                 a: [10.0, 10.0],
@@ -1210,6 +1596,12 @@ mod tests {
                 dur: 2.0,
                 _line_reserved: 0,
                 role: 1,
+                temp_c: 200.0,
+                fan_01: 0.0,
+                heal_dh: 0.0,
+                pressure_mpa: 0.0,
+                width_mm: 0.42,
+                height_mm: 0.2,
             },
         ];
         let layer = Layer {
@@ -1238,6 +1630,7 @@ mod tests {
                 [1., 1., 1.],
                 0.5,
                 &def_cam(),
+ &HeatSpec::role(),
             );
             let nozzle_insts: Vec<_> = panel
                 .instances
@@ -1307,6 +1700,7 @@ mod tests {
             [1., 1., 1.],
             0.5,
             &def_cam(),
+ &HeatSpec::role(),
         );
         // Travel hairline at layer z, grown halfway to the nozzle.
         let travel: Vec<_> = panel
@@ -1338,6 +1732,7 @@ mod tests {
             [1., 1., 1.],
             0.5,
             &def_cam(),
+ &HeatSpec::role(),
         );
         let done: Vec<_> = full
             .instances
@@ -1363,6 +1758,12 @@ mod tests {
                     dur: 0.5,
                     _line_reserved: 0,
                     role: 0,
+                    temp_c: 200.0,
+                    fan_01: 0.0,
+                    heal_dh: 0.0,
+                    pressure_mpa: 0.0,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
                 }],
                 t0: 0.0,
             }],
@@ -1376,6 +1777,7 @@ mod tests {
             [1., 1., 1.],
             0.5,
             &def_cam(),
+ &HeatSpec::role(),
         );
         assert!(panel
             .instances
@@ -1407,6 +1809,7 @@ mod tests {
             [0.5, 0.5, 0.5],
             0.3,
             &def_cam(),
+ &HeatSpec::role(),
         );
         // Plate bed is always emitted, even for empty layers: no beads, no
         // nozzle (no current segment), only flat bed chrome — grid (15),
@@ -1442,6 +1845,7 @@ mod tests {
             [1., 1., 1.],
             0.5,
             &def_cam(),
+ &HeatSpec::role(),
         );
         assert!(!panel.instances.is_empty()); // still renders layer 0
     }
@@ -1467,6 +1871,12 @@ mod tests {
                 dur: 1.0,
                 _line_reserved: 0,
                 role,
+                temp_c: 200.0,
+                fan_01: 0.0,
+                heal_dh: 0.0,
+                pressure_mpa: 0.0,
+                width_mm: 0.42,
+                height_mm: 0.2,
             });
         }
         // t_frac just under 1.0: all 12 segs rendered (11 finished + 1 partial)
@@ -1478,6 +1888,7 @@ mod tests {
             [1., 1., 1.],
             0.5,
             &def_cam(),
+ &HeatSpec::role(),
         );
         // nozzle instances (brass row 21) always appended
         let nozzle: Vec<_> = panel
@@ -1509,6 +1920,7 @@ mod tests {
             [1., 1., 1.],
             0.5,
             &def_cam(),
+ &HeatSpec::role(),
         );
         // at t_frac=0 we're at the start of seg 0; frac=0 => no partial extruded segment
         let extruded: Vec<_> = panel
@@ -1545,6 +1957,7 @@ mod tests {
             [1., 1., 1.],
             0.5,
             &def_cam(),
+ &HeatSpec::role(),
         );
         // at t_frac=1.0, current seg is fully drawn (frac=1)
         let extruded: Vec<_> = panel
@@ -1579,6 +1992,7 @@ mod tests {
             [0.0, 0.0, 0.0],
             0.0,
             &def_cam(),
+ &HeatSpec::role(),
         );
         let p2 = panel_for(
             &m,
@@ -1588,6 +2002,7 @@ mod tests {
             [1.0, 0.5, 0.25],
             0.5,
             &def_cam(),
+ &HeatSpec::role(),
         );
         assert!((p1.bg[0] - 0.02).abs() < 1e-5);
         assert!((p2.bg[0] - (0.02 + 1.0 * 0.5)).abs() < 1e-5);
@@ -1606,8 +2021,9 @@ mod tests {
             fov_y_deg: 42.0,
             near_mm: 1.0,
             far_mm: 6000.0,
+            pinch_anchor: None,
         };
-        let panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &cam);
+        let panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &cam, &HeatSpec::role());
         // view_proj is derived from the passed camera; confirm it matches.
         assert_eq!(panel.camera_pos, cam.eye());
         assert!(panel.view_proj.iter().any(|c| c.iter().any(|v| *v != 0.0)));
@@ -1642,7 +2058,7 @@ mod tests {
             assert_eq!(a[3], b[3]);
         }
         let m = make_model();
-        let panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
+        let panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam(), &HeatSpec::role());
         assert!((panel.bg[0] - (0.02 + 0.5)).abs() < 1e-5);
         assert!((panel.bg[1] - (0.02 + 0.5)).abs() < 1e-5);
         assert!((panel.bg[2] - (0.03 + 0.5)).abs() < 1e-5);
@@ -1788,7 +2204,7 @@ mod tests {
         // CLAIM-1132: the empty slot (boot, `begin`-cleared) paints exactly
         // the plate chrome — byte-identical to plate_instances, zero beads.
         let empty = Model::default();
-        let prefix = prefix_instances(&empty, 0);
+        let prefix = prefix_instances(&empty, 0, &HeatSpec::role());
         let plate = plate_instances(&empty);
         assert!(!plate.is_empty(), "plate chrome must be non-empty");
         assert!(prefix.lod.is_empty(), "empty model has no frozen beads for LOD");
@@ -1811,6 +2227,12 @@ mod tests {
             dur: 1.0,
             _line_reserved: 0,
             role,
+            temp_c: 200.0,
+            fan_01: 0.0,
+            heal_dh: 0.0,
+            pressure_mpa: 0.0,
+            width_mm: 0.42,
+            height_mm: 0.2,
         };
         let m = Model {
             name: "lod".into(),
@@ -1838,7 +2260,7 @@ mod tests {
             bbox_min: [0.0, 0.0],
             bbox_max: [10.0, 5.0],
         };
-        let prefix = prefix_instances(&m, 1);
+        let prefix = prefix_instances(&m, 1, &HeatSpec::role());
         assert_eq!(prefix.lod.len(), 2, "frozen inner + infill only");
         assert!(prefix.lod.iter().all(|i| i.line_type == 2 || i.line_type == 4));
         // hero = plate chrome + frozen outer/bridge/travel, in that order.
@@ -1847,7 +2269,7 @@ mod tests {
         assert_eq!(prefix.hero[plate_len].line_type, 1);
         assert_eq!(prefix.hero[plate_len + 1].line_type, 5);
         assert_eq!(prefix.hero[plate_len + 2].line_type, 0);
-        let suffix = suffix_instances(&m, 1, 0.5);
+        let suffix = suffix_instances(&m, 1, 0.5, &HeatSpec::role());
         assert!(
             suffix.iter().any(|i| i.line_type == 2),
             "live inner stays in suffix (hero)"
@@ -1858,7 +2280,8 @@ mod tests {
             (0., 0., 800., 600.),
             [1., 1., 1.],
             0.5,
-            &def_cam()
+            &def_cam(),
+            &HeatSpec::role()
         );
         assert_eq!(panel.lod_count as usize, prefix.lod.len());
         assert_eq!(panel.instances.len(), prefix.len() + suffix.len());
@@ -1884,6 +2307,12 @@ mod tests {
             dur: 1.0,
             _line_reserved: 0,
             role: 1,
+            temp_c: 200.0,
+            fan_01: 0.0,
+            heal_dh: 0.0,
+            pressure_mpa: 0.0,
+            width_mm: 0.42,
+            height_mm: 0.2,
         };
         let m = Model {
             name: "two".into(),
@@ -1895,7 +2324,7 @@ mod tests {
             bbox_min: [0.0, 0.0],
             bbox_max: [10.0, 5.0],
         };
-        let panel = panel_for(&m, 1, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
+        let panel = panel_for(&m, 1, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam(), &HeatSpec::role());
         // layer-0 bead fully drawn at z=0.2
         assert!(
             panel.instances.iter().any(|i| i.line_type == 1
@@ -1945,6 +2374,12 @@ mod tests {
                         dur: 1.0,
                         _line_reserved: 0,
                         role: *role,
+                        temp_c: 200.0,
+                        fan_01: 0.0,
+                        heal_dh: 0.0,
+                        pressure_mpa: 0.0,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
                     }],
                     t0: 0.0,
                 }],
@@ -1972,6 +2407,12 @@ mod tests {
                     dur: 1.0,
                     _line_reserved: 0,
                     role: 0,
+                    temp_c: 200.0,
+                    fan_01: 0.0,
+                    heal_dh: 0.0,
+                    pressure_mpa: 0.0,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
                 }],
                 t0: 0.0,
             }],
@@ -1997,6 +2438,12 @@ mod tests {
                     dur: 1.0,
                     _line_reserved: 0,
                     role: 0,
+                    temp_c: 200.0,
+                    fan_01: 0.0,
+                    heal_dh: 0.0,
+                    pressure_mpa: 0.0,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
                 }],
                 t0: 0.0,
             }],
@@ -2049,7 +2496,7 @@ mod tests {
         // Project a known bead midpoint through the panel's own view-proj,
         // then pick that NDC: must return the bead, not chrome or nothing.
         let m = make_model();
-        let panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
+        let panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam(), &HeatSpec::role());
         let mid = [5.0, 0.0, 0.2]; // midpoint of seg0 bead [0,0]->[10,0] at z=0.2
         let clip = crate::camera::mat4_transform_point(&panel.view_proj, mid);
         assert!(clip[3] > 0.0);
@@ -2078,6 +2525,7 @@ mod tests {
             view_proj: cam.view_proj(aspect),
             camera_pos: cam.eye(),
             role_color: tint_palette([1.0, 1.0, 1.0]),
+            color_mode: 0,
             bg: [0.5, 0.5, 0.5, 1.0],
             viewport: vp,
         };
@@ -2098,7 +2546,7 @@ mod tests {
             bbox_min: [0.0, 0.0],
             bbox_max: [0.0, 0.0],
         };
-        let panel = panel_for(&m, 0, 0.0, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
+        let panel = panel_for(&m, 0, 0.0, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam(), &HeatSpec::role());
         assert!(pick(&panel, 0.0, 0.0).is_none());
         assert!(pick(&panel, f32::NAN, 0.0).is_none());
     }
@@ -2137,6 +2585,7 @@ mod tests {
             [1., 1., 1.],
             0.5,
             &def_cam(),
+ &HeatSpec::role(),
         );
         let tip = panel
             .instances
@@ -2204,6 +2653,7 @@ mod tests {
             [0.0, 0.0, 0.0],
             0.5,
             &def_cam(),
+ &HeatSpec::role(),
         );
         for k in 0..3 {
             assert!(
@@ -2261,6 +2711,12 @@ mod tests {
                     dur: 1.0,
                     _line_reserved: 0,
                     role: 1,
+                temp_c: 200.0,
+                fan_01: 0.0,
+                heal_dh: 0.0,
+                pressure_mpa: 0.0,
+                width_mm: 0.42,
+                height_mm: 0.2,
                 },
                 Seg {
                     a: [10.0, 0.0],
@@ -2269,6 +2725,12 @@ mod tests {
                     dur: 0.5,
                     _line_reserved: 0,
                     role: 0,
+                temp_c: 200.0,
+                fan_01: 0.0,
+                heal_dh: 0.0,
+                pressure_mpa: 0.0,
+                width_mm: 0.42,
+                height_mm: 0.2,
                 },
                 Seg {
                     a: [5.0, 5.0],
@@ -2277,6 +2739,12 @@ mod tests {
                     dur: 0.1,
                     _line_reserved: 0,
                     role: 0,
+                temp_c: 200.0,
+                fan_01: 0.0,
+                heal_dh: 0.0,
+                pressure_mpa: 0.0,
+                width_mm: 0.42,
+                height_mm: 0.2,
                 },
             ];
             layers.push(Layer {
@@ -2316,14 +2784,15 @@ mod tests {
             (99, 0.5),
         ] {
             let vp = (0., 0., 800., 600.);
-            let whole = panel_for(&m, li, t, vp, [1., 1., 1.], 0.5, &def_cam());
+            let whole = panel_for(&m, li, t, vp, [1., 1., 1.], 0.5, &def_cam(), &HeatSpec::role());
             let split = assemble_panel(
-                &prefix_instances(&m, li),
-                &suffix_instances(&m, li, t),
+                &prefix_instances(&m, li, &HeatSpec::role()),
+                &suffix_instances(&m, li, t, &HeatSpec::role()),
                 vp,
                 [1., 1., 1.],
                 0.5,
                 &def_cam(),
+ &HeatSpec::role(),
             );
             assert_same_instances(&whole.instances, &split.instances);
             assert_eq!(whole.view_proj, split.view_proj);
@@ -2340,14 +2809,14 @@ mod tests {
         // content fields are untouched (pixel-identical output, O(1) work).
         let m = multi_layer_model();
         let vp0 = (0., 0., 800., 600.);
-        let mut p = panel_for(&m, 1, 0.5, vp0, [1., 1., 1.], 0.5, &def_cam());
+        let mut p = panel_for(&m, 1, 0.5, vp0, [1., 1., 1.], 0.5, &def_cam(), &HeatSpec::role());
         let before = p.instances.clone();
         let mut cam2 = def_cam();
         cam2.drag(37.0, -12.0);
         cam2.zoom(0.5);
         let vp1 = (0., 0., 400., 600.);
         refresh_camera(&mut p, vp1, &cam2);
-        let rebuilt = panel_for(&m, 1, 0.5, vp1, [1., 1., 1.], 0.5, &cam2);
+        let rebuilt = panel_for(&m, 1, 0.5, vp1, [1., 1., 1.], 0.5, &cam2, &HeatSpec::role());
         assert_same_instances(&before, &p.instances);
         assert_same_instances(&rebuilt.instances, &p.instances);
         assert_eq!(p.view_proj, rebuilt.view_proj);
@@ -2374,6 +2843,12 @@ mod tests {
                     dur: 0.01,
                     _line_reserved: 0,
                     role: 1 + (si % 12) as u32,
+                    temp_c: 200.0,
+                    fan_01: 0.0,
+                    heal_dh: 0.0,
+                    pressure_mpa: 0.0,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
                 });
             }
             let dur = segs_per_layer as f32 * 0.01;
@@ -2408,21 +2883,21 @@ mod tests {
         let vp = (0., 0., 800., 600.);
         let cam = def_cam();
         // Warm up.
-        let _ = panel_for(&m, li, t, vp, [1., 1., 1.], 0.5, &cam);
-        let prefix = prefix_instances(&m, li);
+        let _ = panel_for(&m, li, t, vp, [1., 1., 1.], 0.5, &cam, &HeatSpec::role());
+        let prefix = prefix_instances(&m, li, &HeatSpec::role());
         let reps = 5;
         let t_full = {
             let start = std::time::Instant::now();
             for _ in 0..reps {
-                let _ = panel_for(&m, li, t, vp, [1., 1., 1.], 0.5, &cam);
+                let _ = panel_for(&m, li, t, vp, [1., 1., 1.], 0.5, &cam, &HeatSpec::role());
             }
             start.elapsed()
         };
         let t_cached = {
             let start = std::time::Instant::now();
             for _ in 0..reps {
-                let suffix = suffix_instances(&m, li, t);
-                let mut p = assemble_panel(&prefix, &suffix, vp, [1., 1., 1.], 0.5, &cam);
+                let suffix = suffix_instances(&m, li, t, &HeatSpec::role());
+                let mut p = assemble_panel(&prefix, &suffix, vp, [1., 1., 1.], 0.5, &cam, &HeatSpec::role());
                 let mut cam2 = def_cam();
                 cam2.drag(3.0, 1.0);
                 refresh_camera(&mut p, vp, &cam2);
@@ -2460,16 +2935,16 @@ mod tests {
         let vp = (0., 0., 800., 600.);
         let cam = def_cam();
         let frame = |m: &Model, li: usize, prefix: &Prefix, p: &mut Panel| {
-            let suffix = suffix_instances(m, li, 0.5);
+            let suffix = suffix_instances(m, li, 0.5, &HeatSpec::role());
             advance_playback(p, prefix.lod.len(), prefix.len(), &suffix);
         };
         let shallow = bench_model(15, 400);
         let deep = bench_model(60, 400);
-        let p_shallow = prefix_instances(&shallow, 14);
-        let p_deep = prefix_instances(&deep, 59);
+        let p_shallow = prefix_instances(&shallow, 14, &HeatSpec::role());
+        let p_deep = prefix_instances(&deep, 59, &HeatSpec::role());
         // Warm up both paths (panel starts as the assembled prefix+suffix).
-        let mut panel_shallow = assemble_panel(&p_shallow, &suffix_instances(&shallow, 14, 0.5), vp, [1., 1., 1.], 0.5, &cam);
-        let mut panel_deep = assemble_panel(&p_deep, &suffix_instances(&deep, 59, 0.5), vp, [1., 1., 1.], 0.5, &cam);
+        let mut panel_shallow = assemble_panel(&p_shallow, &suffix_instances(&shallow, 14, 0.5, &HeatSpec::role()), vp, [1., 1., 1.], 0.5, &cam, &HeatSpec::role());
+        let mut panel_deep = assemble_panel(&p_deep, &suffix_instances(&deep, 59, 0.5, &HeatSpec::role()), vp, [1., 1., 1.], 0.5, &cam, &HeatSpec::role());
         frame(&shallow, 14, &p_shallow, &mut panel_shallow);
         frame(&deep, 59, &p_deep, &mut panel_deep);
         let reps = 20;
@@ -2531,8 +3006,8 @@ mod tests {
         // ratio suffix/prefix must shrink as the stack deepens.
         let m = bench_model(60, 400);
         let li = 59;
-        let prefix = prefix_instances(&m, li);
-        let suffix = suffix_instances(&m, li, 0.5);
+        let prefix = prefix_instances(&m, li, &HeatSpec::role());
+        let suffix = suffix_instances(&m, li, 0.5, &HeatSpec::role());
         // What a playback frame UPLOADS is the suffix, written at byte offset
         // prefix_len*stride (web.rs CLAIM-1068). The assembled panel still
         // memcpy's prefix+suffix on the CPU — that is the cached prefix reuse,
@@ -2551,7 +3026,7 @@ mod tests {
         );
         // The prefix | suffix pair must tile the buffer exactly, so a suffix
         // write at `suffix_offset` never touches the resident prefix.
-        let p = assemble_panel(&prefix, &suffix, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
+        let p = assemble_panel(&prefix, &suffix, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam(), &HeatSpec::role());
         assert_eq!(
             suffix_offset + suffix_bytes,
             p.instances.len() * b,

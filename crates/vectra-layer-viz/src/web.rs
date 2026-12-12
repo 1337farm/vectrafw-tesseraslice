@@ -7,7 +7,11 @@ use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::model::{append_vir_layers, load_file, vir_layer_count, vir_layer_records, Model};
+use crate::model::{
+    append_vir_layers, load_file, vir_layer_count, vir_layer_records, vir_prefix_layer_record,
+    Layer, Model,
+};
+use tessera_export::vir_container::{open_prefix, VirReader};
 use crate::viz::{self, Panel, PanelDraw, VizGpu};
 
 struct App {
@@ -26,6 +30,10 @@ struct App {
     speed: f32,
     layout_side: bool,
     bg_f: f32,
+    /// Active visualization heatmap (viewer `data-mode` buttons +
+    /// ambient/nozzle inputs). Baked per-instance at panel build; every
+    /// setter that changes it must invalidate prefix+content caches.
+    heat: viz::HeatSpec,
     model_gen: usize,
     prefix_keys: [Option<(usize, usize)>; 2],
     prefixes: [viz::Prefix; 2],
@@ -52,6 +60,11 @@ thread_local! {
     /// the fetched container; parsed layers are appended directly onto
     /// `app.models[slot]` so chunked loading stays O(N) instead of O(N^2).
     static PENDING_VIR: RefCell<Option<PendingVir>> = RefCell::new(None);
+    /// CLAIM-1136: streaming `.vir` load state. `bytes` is the download so
+    /// far; `next` counts prefix-parsed layers, `total` is known once the
+    /// offset table lands, `prev_z_mm` is the running elevation for bead
+    /// widths. Parsed layers append straight onto the model (O(N) total).
+    static PENDING_STREAM: RefCell<Option<PendingStream>> = RefCell::new(None);
     static NEXT_GEN: std::cell::Cell<u32> = std::cell::Cell::new(1);
 }
 
@@ -61,6 +74,18 @@ struct PendingVir {
     bytes: Vec<u8>,
     next: u32,
     total: u32,
+    /// Running elevation for bead widths across polls (z of layer
+    /// `next - 1`, 0.0 before layer 0) — same role as the stream's.
+    prev_z_mm: f32,
+}
+
+struct PendingStream {
+    gen: u32,
+    slot: usize,
+    bytes: Vec<u8>,
+    next: u32,
+    total: u32,
+    prev_z_mm: f32,
 }
 
 fn report_gpu_error(msg: &str) {
@@ -246,6 +271,7 @@ fn build_panels(
                             viz::append_layer_instances(
                                 &mut app.prefixes[slot],
                                 &m.layers[old_li..new_li],
+                                &app.heat,
                             );
                             app.prefix_keys[slot] = Some(prefix_key);
                             // LOD split moves the lod/hero boundary, so the
@@ -261,7 +287,7 @@ fn build_panels(
                 _ => None,
             };
             if appended.is_none() {
-                app.prefixes[slot] = viz::prefix_instances(m, app.layer_idx);
+                app.prefixes[slot] = viz::prefix_instances(m, app.layer_idx, &app.heat);
                 app.prefix_keys[slot] = Some(prefix_key);
                 prefix_dirty_from = 0;
             }
@@ -274,7 +300,7 @@ fn build_panels(
             let suffix = if m.layers.is_empty() {
                 Vec::new()
             } else {
-                viz::suffix_instances(m, app.layer_idx, app.t_frac)
+                viz::suffix_instances(m, app.layer_idx, app.t_frac, &app.heat)
             };
             let prefix_len = app.prefixes[slot].len();
             let prefix_rebuilt = prefix_dirty_from != usize::MAX;
@@ -292,6 +318,7 @@ fn build_panels(
                     tint,
                     app.bg_f,
                     &app.gpu.camera,
+                    &app.heat,
                 ),
             };
             viz::refresh_camera(&mut p, vp, &app.gpu.camera);
@@ -533,6 +560,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             speed: 1.0,
             layout_side: true,
             bg_f: 0.02,
+            heat: viz::HeatSpec::role(),
             model_gen: 0,
             prefix_keys: [None, None],
             prefixes: [viz::Prefix::default(), viz::Prefix::default()],
@@ -549,6 +577,55 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
         })
     });
     Ok(format!("{format:?}"))
+}
+
+/// Shared tail for the chunked (`viz_load_slot_poll`) and streaming
+/// (`viz_load_stream_push`/`finish`) loaders: append freshly-parsed [`Layer`]
+/// records onto `slot`, park the playhead at the end of the newest layer,
+/// repaint the partial plate, and report
+/// `{layers,total_dur,loaded,total,done,hud}`. `done` only changes the
+/// reported flag — pending-state cleanup stays with the caller, which owns
+/// its generation counter. The monotonic fast path is the old inline poll
+/// code verbatim (incremental GPU prefix append while Z runs bottom-up).
+fn append_parsed_layers(
+    app: &mut App,
+    slot: usize,
+    recs: Vec<Layer>,
+    loaded: u32,
+    total: u32,
+    done: bool,
+) -> Result<String, JsValue> {
+    let prev_layer_idx = app.layer_idx;
+    let new_layer_idx = loaded.saturating_sub(1) as usize;
+    let (n, dur, monotonic) = {
+        let model = app.models[slot].get_or_insert_with(Model::default);
+        let mono = append_vir_layers(model, recs);
+        (model.layers.len(), model.total_dur, mono)
+    };
+    app.layer_idx = new_layer_idx;
+    app.t_frac = 1.0;
+    if monotonic
+        && app.prefix_keys[slot] == Some((app.model_gen, prev_layer_idx))
+        && new_layer_idx >= prev_layer_idx
+    {
+        if let Some(model) = app.models[slot].as_ref() {
+            let end = new_layer_idx.min(model.layers.len().saturating_sub(1));
+            let start = prev_layer_idx.min(end);
+            viz::append_layer_instances(&mut app.prefixes[slot], &model.layers[start..end], &app.heat);
+        }
+        app.prefix_keys[slot] = Some((app.model_gen, new_layer_idx));
+        app.prefix_dirty_from[slot] = 0;
+    } else {
+        app.model_gen = app.model_gen.wrapping_add(1);
+        app.prefix_keys[slot] = None;
+        app.prefix_dirty_from[slot] = 0;
+    }
+    render(app)?;
+    Ok(format!(
+        "{{\"layers\":{n},\"total_dur\":{dur:.1},\"loaded\":{loaded},\"total\":{total},\"done\":{},\"hud\":\"{}\"}}",
+        done as u8,
+        hud(app)
+    ))
 }
 
 #[wasm_bindgen]
@@ -592,8 +669,11 @@ pub fn viz_load_slot_begin(slot: u32, name: String, bytes: &[u8]) -> Result<Stri
                 bytes: bytes.to_vec(),
                 next: 0,
                 total,
+                prev_z_mm: 0.0,
             })
         });
+        // A superseded stream must not keep pushing into this slot.
+        PENDING_STREAM.with(|p| *p.borrow_mut() = None);
         Ok(format!("{{\"layers\":0,\"total\":{total},\"done\":0,\"lid\":{gen},\"hud\":\"{}\"}}", hud(app)))
     })
 }
@@ -606,8 +686,11 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
     // Each poll parses at most `chunk` layers (clamped 1..64) so no single
     // call blocks the main thread for more than a few ms; JS schedules the
     // next poll with setTimeout(0) so DOM/3D stay alive between chunks.
-    // Audit note: bytes are borrowed in a short scope and parsed AFTER the
-    // borrow drops — the old code cloned the whole 8 MB container per poll.
+    // Decode goes through the prefix path (same worker as streaming): no
+    // full-container revalidation per poll, so polls stay O(chunk) instead
+    // of O(file). Per-block CRC + per-packet verify still run on every
+    // decoded block; the container footer CRC is checked once, on the
+    // final poll, before anything reports done.
     let chunk = chunk.clamp(1, 64);
     let (gen_ok, next, total) = PENDING_VIR.with(|p| {
         p.borrow()
@@ -618,13 +701,31 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
     if !gen_ok {
         return Ok("{\"stale\":1}".to_string());
     }
-    let recs = PENDING_VIR.with(|p| {
+    let end = (next + chunk).min(total);
+    let (recs, prev_out) = PENDING_VIR.with(|p| -> Result<(Vec<Layer>, f32), JsValue> {
         let borrowed = p.borrow();
         let pend = borrowed.as_ref().ok_or_else(|| err("no pending load"))?;
-        vir_layer_records(&pend.bytes, next, chunk).map_err(err)
+        let prefix = open_prefix(&pend.bytes).map_err(|e| err(format!("vir prefix: {e:?}")))?;
+        let mut recs = Vec::with_capacity((end - next) as usize);
+        let mut prev = pend.prev_z_mm;
+        for li in next..end {
+            let (rec, np) = vir_prefix_layer_record(&prefix, li, prev).map_err(err)?;
+            prev = np;
+            recs.push(rec);
+        }
+        Ok((recs, prev))
     })?;
     let loaded = (next + recs.len() as u32).min(total);
     let done = loaded >= total;
+    if done {
+        // Sole full validation: rejects a corrupt tail instead of painting
+        // it as a complete model.
+        PENDING_VIR.with(|p| -> Result<(), JsValue> {
+            let borrowed = p.borrow();
+            let pend = borrowed.as_ref().ok_or_else(|| err("no pending load"))?;
+            VirReader::open(&pend.bytes).map(|_| ()).map_err(|e| err(format!("vir finish: {e:?}")))
+        })?;
+    }
     APP.with(|c| {
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
@@ -636,45 +737,173 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
                 }
                 let slot = pend.slot;
                 pend.next = loaded;
-                let prev_layer_idx = app.layer_idx;
-                let new_layer_idx = loaded.saturating_sub(1) as usize;
-                let (n, dur, monotonic) = {
-                    let model = app.models[slot].get_or_insert_with(Model::default);
-                    let mono = append_vir_layers(model, recs);
-                    (model.layers.len(), model.total_dur, mono)
-                };
-                app.layer_idx = new_layer_idx;
-                app.t_frac = 1.0;
-                if monotonic
-                    && app.prefix_keys[slot] == Some((app.model_gen, prev_layer_idx))
-                    && new_layer_idx >= prev_layer_idx
-                {
-                    if let Some(model) = app.models[slot].as_ref() {
-                        let end = new_layer_idx.min(model.layers.len().saturating_sub(1));
-                        let start = prev_layer_idx.min(end);
-                        viz::append_layer_instances(
-                            &mut app.prefixes[slot],
-                            &model.layers[start..end],
-                        );
-                    }
-                    app.prefix_keys[slot] = Some((app.model_gen, new_layer_idx));
-                    app.prefix_dirty_from[slot] = 0;
-                } else {
-                    app.model_gen = app.model_gen.wrapping_add(1);
-                    app.prefix_keys[slot] = None;
-                    app.prefix_dirty_from[slot] = 0;
-                }
+                pend.prev_z_mm = prev_out;
+                let json = append_parsed_layers(app, slot, recs, loaded, total, done)?;
                 if done {
                     *p = None;
                 }
-                render(app)?;
-                Ok(format!(
-                    "{{\"layers\":{n},\"total_dur\":{dur:.1},\"loaded\":{loaded},\"total\":{total},\"done\":{},\"hud\":\"{}\"}}",
-                    done as u8,
-                    hud(app)
-                ))
+                Ok(json)
             } else {
                 Err(err("no pending load"))
+            }
+        })
+    })
+}
+
+/// Begin a streaming `.vir` load: the slot clears to the empty plate
+/// NOW (first paint is immediate), JS pumps network chunks through
+/// [`viz_load_stream_push`] — layers paint bottom-up as their bytes land —
+/// and seals with [`viz_load_stream_finish`] (footer CRC). Returns
+/// `{layers:0,total:0,done:0,lid,hud}`; `total` stays 0 until the offset
+/// table arrives. A newer `begin` (either loader) supersedes via `lid`.
+#[wasm_bindgen]
+pub fn viz_load_stream_begin(slot: u32, name: String) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let slot = (slot as usize).min(app.models.len() - 1);
+        app.models[slot] = Some(Model {
+            name,
+            ..Default::default()
+        });
+        app.model_gen = app.model_gen.wrapping_add(1);
+        app.prefix_keys[slot] = None;
+        app.prefix_dirty_from[slot] = 0;
+        app.layer_idx = 0;
+        app.t_frac = 0.0;
+        render(app)?;
+        let gen = NEXT_GEN.with(|g| {
+            let gen = g.get();
+            g.set(gen.wrapping_add(1));
+            gen
+        });
+        PENDING_STREAM.with(|p| {
+            *p.borrow_mut() = Some(PendingStream {
+                gen,
+                slot,
+                bytes: Vec::new(),
+                next: 0,
+                total: 0,
+                prev_z_mm: 0.0,
+            })
+        });
+        // A superseded chunked load must not keep appending into this slot.
+        PENDING_VIR.with(|p| *p.borrow_mut() = None);
+        Ok(format!("{{\"layers\":0,\"total\":0,\"done\":0,\"lid\":{gen},\"hud\":\"{}\"}}", hud(app)))
+    })
+}
+
+/// Cap on layers parsed per push so one fat network chunk (1 MB ≈ 25 benchy
+/// layers) never blocks the main thread; the next chunk — or `finish` —
+/// resumes at `next` with the running elevation intact.
+const STREAM_PUSH_MAX_LAYERS: u32 = 24;
+
+/// Pump network bytes into the stream: append `chunk`, parse the newly
+/// completed leading layers (at most [`STREAM_PUSH_MAX_LAYERS`]), repaint.
+/// Returns the shared `{layers,total_dur,loaded,total,done:0,hud}` shape —
+/// or `{stale:1}` when superseded. `Truncated` (header/table/first block
+/// still in flight) is NOT an error: `loaded` simply holds until enough
+/// bytes land. Any other parse error aborts the stream so a corrupt prefix
+/// can never paint half a plate as final.
+#[wasm_bindgen]
+pub fn viz_load_stream_push(chunk: &[u8], gen: u32) -> Result<String, JsValue> {
+    PENDING_STREAM.with(|p| -> Result<String, JsValue> {
+        let mut pend = p.borrow_mut();
+        let pend = pend.as_mut().ok_or_else(|| err("no pending stream"))?;
+        if gen != 0 && pend.gen != gen {
+            return Ok("{\"stale\":1}".to_string());
+        }
+        pend.bytes.extend_from_slice(chunk);
+        Ok("".to_string())
+    })?;
+    let parsed = PENDING_STREAM.with(|p| {
+        let borrowed = p.borrow();
+        let pend = borrowed.as_ref().ok_or_else(|| err("no pending stream"))?;
+        if gen != 0 && pend.gen != gen {
+            return Ok(None);
+        }
+        let prefix = match open_prefix(&pend.bytes) {
+            Ok(px) => px,
+            Err(tessera_export::vir_container::VirError::Truncated) => {
+                return Ok(Some((pend.next, pend.total, pend.prev_z_mm, Vec::new())))
+            }
+            Err(e) => return Err(err(format!("stream prefix: {e:?}"))),
+        };
+        let total = prefix.layer_count();
+        let avail = prefix.available_layers().min(pend.next + STREAM_PUSH_MAX_LAYERS);
+        let mut recs = Vec::new();
+        let mut prev = pend.prev_z_mm;
+        for li in pend.next..avail {
+            let (rec, next_prev) = vir_prefix_layer_record(&prefix, li, prev).map_err(err)?;
+            recs.push(rec);
+            prev = next_prev;
+        }
+        Ok(Some((avail, total, prev, recs)))
+    })?;
+    let Some((avail, total, prev_z, recs)) = parsed else {
+        return Ok("{\"stale\":1}".to_string());
+    };
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        PENDING_STREAM.with(|p| {
+            let mut p = p.borrow_mut();
+            if let Some(pend) = p.as_mut() {
+                if gen != 0 && pend.gen != gen {
+                    return Ok("{\"stale\":1}".to_string());
+                }
+                let slot = pend.slot;
+                pend.next = avail;
+                pend.total = total;
+                pend.prev_z_mm = prev_z;
+                append_parsed_layers(app, slot, recs, avail, total, false)
+            } else {
+                Err(err("no pending stream"))
+            }
+        })
+    })
+}
+
+/// Seal the stream: full-container validation (footer magic + CRC) via
+/// [`VirReader::open`] — the ONLY footer check, since prefixes can't have
+/// one — then drain any layers the pushes didn't reach (same range path the
+/// chunked loader uses; the seam elevation is exact because the range path
+/// re-seeds `prev_z` from entry `next - 1`). Clears the pending state.
+/// Returns `{layers,total_dur,loaded,total,done:1,hud}` — or `{stale:1}`.
+#[wasm_bindgen]
+pub fn viz_load_stream_finish(gen: u32) -> Result<String, JsValue> {
+    let drained = PENDING_STREAM.with(|p| -> Result<Option<(u32, Vec<Layer>)>, JsValue> {
+        let borrowed = p.borrow();
+        let pend = borrowed.as_ref().ok_or_else(|| err("no pending stream"))?;
+        if gen != 0 && pend.gen != gen {
+            return Ok(None);
+        }
+        let reader = VirReader::open(&pend.bytes).map_err(|e| err(format!("stream finish: {e:?}")))?;
+        let total = reader.layer_count();
+        let recs = if pend.next < total {
+            vir_layer_records(&pend.bytes, pend.next, total - pend.next).map_err(err)?
+        } else {
+            Vec::new()
+        };
+        Ok(Some((total, recs)))
+    })?;
+    let Some((total, recs)) = drained else {
+        return Ok("{\"stale\":1}".to_string());
+    };
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        PENDING_STREAM.with(|p| {
+            let mut p = p.borrow_mut();
+            if let Some(pend) = p.as_mut() {
+                if gen != 0 && pend.gen != gen {
+                    return Ok("{\"stale\":1}".to_string());
+                }
+                let slot = pend.slot;
+                *p = None;
+                append_parsed_layers(app, slot, recs, total, total, true)
+            } else {
+                Err(err("no pending stream"))
             }
         })
     })
@@ -683,6 +912,7 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
 #[wasm_bindgen]
 pub fn viz_load_slot_abort() -> Result<String, JsValue> {
     PENDING_VIR.with(|p| *p.borrow_mut() = None);
+    PENDING_STREAM.with(|p| *p.borrow_mut() = None);
     Ok("aborted".to_string())
 }
 
@@ -771,6 +1001,23 @@ pub fn viz_set_bg(f: f32) -> Result<String, JsValue> {
 }
 
 #[wasm_bindgen]
+pub fn viz_set_color_mode(mode: u32, amb_c: f32, noz_c: f32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.heat = viz::HeatSpec::wire(mode, amb_c, noz_c);
+        // Heat is baked per instance, so the cached prefix/suffix/panel
+        // (keyed without heat) are all stale: force full rebuild +
+        // full GPU re-upload on the next frame of each live slot.
+        app.prefix_keys = [None, None];
+        app.prefix_dirty_from = [0, 0];
+        app.content_keys = [None, None];
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+#[wasm_bindgen]
 pub fn viz_set_layout_side(side: bool) -> Result<String, JsValue> {
     APP.with(|c| {
         let mut b = c.borrow_mut();
@@ -786,6 +1033,15 @@ pub fn viz_set_playing(p: bool) -> Result<(), JsValue> {
     APP.with(|c| {
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        // Scrub/step/load park the playhead at the END of the shown layer
+        // (`t_frac = 1.0`), so the first `viz_tick` would roll over and
+        // playback would visibly start at the NEXT layer instead of the
+        // current position. Rewind to the start of the current layer so
+        // play begins where the user is looking. Mid-layer scrub states
+        // (`t_frac < 1.0`) continue untouched.
+        if p && app.t_frac >= 1.0 {
+            app.t_frac = 0.0;
+        }
         app.playing = p;
         Ok(())
     })
@@ -908,6 +1164,35 @@ pub fn viz_camera_pan(dx_px: f32, dy_px: f32, vh_px: f32) -> Result<(), JsValue>
     })
 }
 
+/// Two-finger anchor pan, gesture side (see `OrbitCamera::pinch_begin`):
+/// call on second-finger touchdown — and every 1<->2 finger-count
+/// re-baseline — with the midpoint in NDC (y-up) + viewport aspect.
+/// Never throws; a missed ray simply clears the anchor.
+#[wasm_bindgen]
+pub fn viz_camera_pinch_begin(nx: f32, ny: f32, aspect: f32) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.gpu.camera.pinch_begin(nx, ny, aspect);
+        Ok(())
+    })
+}
+
+/// Glue step of the anchored two-finger gesture: re-seat the target so the
+/// `viz_camera_pinch_begin` anchor stays under the current midpoint.
+/// Call AFTER `viz_camera_zoom_by_ratio` each move so simultaneous zoom
+/// and pan compose instead of fighting. The caller presents via
+/// `viz_render_now`. Never throws.
+#[wasm_bindgen]
+pub fn viz_camera_pinch_move(nx: f32, ny: f32, aspect: f32) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.gpu.camera.pinch_move(nx, ny, aspect);
+        Ok(())
+    })
+}
+
 /// Pinch zoom by a multiplicative distance ratio (`ratio < 1` zooms in).
 /// Thin wrapper over `VizGpu::camera_zoom_by_ratio`; the two-finger gesture
 /// in `viewer_native.js` passes `pow(lastSpread/spread, ZOOM_SPEED)` so a
@@ -970,6 +1255,7 @@ pub fn viz_pick(slot: u32, ndc_x: f32, ndc_y: f32) -> String {
             slot_tint(app, slot as usize),
             app.bg_f,
             &app.gpu.camera,
+            &app.heat,
         );
         match viz::pick(&p, ndc_x, ndc_y) {
             Some(pt) => format!("{:.3},{:.3},{:.3}", pt[0], pt[1], pt[2]),

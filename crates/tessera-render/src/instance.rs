@@ -30,7 +30,9 @@ pub const VERTEX_STRIDE_BYTES: usize = 28;
 /// One instanced toolpath segment.
 ///
 /// Wire order is explicit: control point `i`, line type, control point `i+1`,
-/// extrusion width, layer height, then padding to the 16-byte boundary.
+/// extrusion width, layer height, then the heat albedo (linear-light RGB,
+/// baked per visualization mode; zeros in role mode) padded to the 16-byte
+/// boundary.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ToolpathSegmentInstance {
@@ -44,8 +46,10 @@ pub struct ToolpathSegmentInstance {
     pub extrusion_width: f32,
     /// Layer height of the segment (mm). Endpoints are averaged by the builder.
     pub layer_height: f32,
-    /// 16-byte alignment padding for WebGPU/WGSL. Must stay zero.
-    pub _padding: [f32; 3],
+    /// Heat-mode albedo (linear-light RGB, baked per visualization mode by
+    /// `vectra_layer_viz::heat_rgb`; zeros in role mode). Occupies the old
+    /// 16-byte alignment padding so the 48-byte stride is unchanged.
+    pub heat_rgb: [f32; 3],
 }
 
 impl ToolpathSegmentInstance {
@@ -67,8 +71,16 @@ impl ToolpathSegmentInstance {
             end_pos: end,
             extrusion_width: 0.5 * (start_width_mm + end_width_mm),
             layer_height: 0.5 * (start_height_mm + end_height_mm),
-            _padding: [0.0; 3],
+            heat_rgb: [0.0; 3],
         }
+    }
+
+    /// Attach a baked heat-mode albedo (linear-light RGB). The shader uses
+    /// it only when the `color_mode` uniform is non-zero on a toolpath
+    /// role (`line_type <= 12`); role mode keeps zeros.
+    pub fn with_heat(mut self, rgb: [f32; 3]) -> Self {
+        self.heat_rgb = rgb;
+        self
     }
 
     /// Squared segment length. Zero-length instances are dropped by the
@@ -249,6 +261,7 @@ mod tests {
         assert_eq!(offset_of!(ToolpathSegmentInstance, end_pos), 16);
         assert_eq!(offset_of!(ToolpathSegmentInstance, extrusion_width), 28);
         assert_eq!(offset_of!(ToolpathSegmentInstance, layer_height), 32);
+        assert_eq!(offset_of!(ToolpathSegmentInstance, heat_rgb), 36);
         // WGSL vec3 start_pos occupies 16 bytes (12 data + 4 rounding).
         assert_eq!(
             offset_of!(ToolpathSegmentInstance, end_pos)
@@ -264,12 +277,11 @@ mod tests {
         let bytes: &[u8] = bytemuck::bytes_of(&inst);
         assert_eq!(bytes.len(), 48);
         let back: ToolpathSegmentInstance = *bytemuck::from_bytes(bytes);
-        assert_eq!(back.start_pos, [1.0, 2.0, 0.2]);
-        assert_eq!(back.end_pos, [4.0, 6.0, 0.2]);
+        assert_eq!(back.start_pos, [1.0, 2.0, 0.2]);        assert_eq!(back.end_pos, [4.0, 6.0, 0.2]);
         assert_eq!(back.line_type, 0);
         assert_eq!(back.extrusion_width, 0.42);
         assert_eq!(back.layer_height, 0.2);
-        assert_eq!(back._padding, [0.0; 3]);
+        assert_eq!(back.heat_rgb, [0.0; 3]);
         let v = vec![inst, inst];
         assert_eq!(bytemuck::cast_slice::<_, u8>(&v).len(), 96);
     }

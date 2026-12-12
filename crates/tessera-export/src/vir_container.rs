@@ -398,6 +398,161 @@ struct VirPacketBlock {
     payload_offset: usize,
 }
 
+/// Prefix-tolerant view of a `.vir` container that is still downloading.
+///
+/// Validates magic, version, codec, header CRC and the offset table up
+/// front, then indexes whichever packet blocks are FULLY present — no
+/// footer check (the tail hasn't arrived). Stream loaders parse the
+/// leading run of complete layers as bytes land and run
+/// [`VirReader::open`] on the finished buffer for the container CRC.
+/// Empty layers consume no block bytes and are always available.
+#[derive(Debug)]
+pub struct VirPrefix<'a> {
+    data: &'a [u8],
+    layer_count: u32,
+    entries: Vec<VirLayerEntry>,
+    data_start: usize,
+    avail: u32,
+}
+
+/// Open the longest fully-present prefix of a (possibly partial)
+/// `.vir` buffer. `Truncated` until the header + full offset table have
+/// arrived; later pushes only extend the available leading run.
+pub fn open_prefix(bytes: &[u8]) -> Result<VirPrefix<'_>, VirError> {
+    if bytes.len() < VIR_HEADER_SIZE {
+        return Err(VirError::Truncated);
+    }
+    if bytes[0..4] != VIR_MAGIC {
+        return Err(VirError::InvalidMagic);
+    }
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if version != VIR_VERSION {
+        return Err(VirError::UnsupportedVersion(version));
+    }
+    let packet_codec = u16::from_le_bytes([bytes[6], bytes[7]]);
+    if packet_codec != VIR_PACKET_CODEC_BYTE_PLANES {
+        return Err(VirError::UnsupportedPacketCodec(packet_codec));
+    }
+    let layer_count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    let stored_header_crc = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    if crc32c(&bytes[0..16]) != stored_header_crc {
+        return Err(VirError::InvalidHeaderCrc);
+    }
+    // Absurd layer counts must not wrap the table math on wasm32.
+    let table_end = VIR_HEADER_SIZE as u64 + (layer_count as u64 * VIR_LAYER_ENTRY_SIZE as u64);
+    if table_end > usize::MAX as u64 || bytes.len() < table_end as usize {
+        return Err(VirError::Truncated);
+    }
+    let mut entries = Vec::with_capacity(layer_count as usize);
+    let mut off = VIR_HEADER_SIZE;
+    for _ in 0..layer_count {
+        entries.push(VirReader::parse_layer_entry(&bytes[off..off + VIR_LAYER_ENTRY_SIZE]));
+        off += VIR_LAYER_ENTRY_SIZE;
+    }
+    let data_start = off;
+    // Walk the leading run of fully-present blocks (same contiguity +
+    // geometry invariants as `VirReader::open`, minus the footer).
+    let mut avail = 0u32;
+    let mut cursor = data_start;
+    let mut next_packet = 0u64;
+    for entry in &entries {
+        let layer_end = (entry.first_packet_idx as u64) + (entry.packet_count as u64);
+        if entry.first_packet_idx as u64 != next_packet {
+            break; // table lies ahead of the bytes: stop, don't error
+        }
+        next_packet = layer_end;
+        if entry.packet_count == 0 {
+            avail += 1;
+            continue;
+        }
+        let Some(header_end) = cursor.checked_add(VIR_PACKET_BLOCK_HEADER_SIZE) else {
+            break;
+        };
+        if bytes.len() < header_end {
+            break;
+        }
+        let header = &bytes[cursor..header_end];
+        if header[0..4] != VIR_PACKET_BLOCK_MAGIC {
+            return Err(VirError::InvalidPacketBlock);
+        }
+        let block_count = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+        let encoded_len = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+        let expected_len = (block_count as u64) * (VIR_PACKET_PAYLOAD_SIZE as u64);
+        if block_count != entry.packet_count || encoded_len as u64 != expected_len {
+            return Err(VirError::InvalidPacketBlock);
+        }
+        let Some(block_end) = header_end.checked_add(encoded_len as usize) else {
+            return Err(VirError::Truncated);
+        };
+        if bytes.len() < block_end {
+            break;
+        }
+        cursor = block_end;
+        avail += 1;
+    }
+    Ok(VirPrefix { data: bytes, layer_count, entries, data_start, avail })
+}
+
+impl<'a> VirPrefix<'a> {
+    /// Total layers once the download finishes (known after the table).
+    pub fn layer_count(&self) -> u32 {
+        self.layer_count
+    }
+
+    /// Leading run of fully-present layers (parseable right now).
+    pub fn available_layers(&self) -> u32 {
+        self.avail
+    }
+
+    /// Offset-table entry for `layer` (`None` when out of range).
+    pub fn layer_entry(&self, layer: u32) -> Option<&VirLayerEntry> {
+        self.entries.get(layer as usize)
+    }
+
+    /// Exact block bytes for an available layer, ready for
+    /// [`decode_packet_block`] (per-block CRC + per-packet verify inside).
+    /// `None` for empty layers (no block), unavailable layers, or gaps.
+    pub fn block_bytes(&self, layer: u32) -> Option<&'a [u8]> {
+        if layer >= self.avail {
+            return None;
+        }
+        let entry = self.entries.get(layer as usize)?;
+        if entry.packet_count == 0 {
+            return None;
+        }
+        let mut cursor = self.data_start;
+        for e in self.entries.iter().take(layer as usize) {
+            if e.packet_count == 0 {
+                continue;
+            }
+            let encoded = (e.packet_count as usize) * VIR_PACKET_PAYLOAD_SIZE;
+            cursor += VIR_PACKET_BLOCK_HEADER_SIZE + encoded;
+        }
+        let encoded = (entry.packet_count as usize) * VIR_PACKET_PAYLOAD_SIZE;
+        let end = cursor + VIR_PACKET_BLOCK_HEADER_SIZE + encoded;
+        self.data.get(cursor..end)
+    }
+
+    /// Decoded packets for an available layer (`Ok(vec![])` for empty
+    /// layers). Errors mirror `decode_packet_block` (bad CRC/corruption).
+    pub fn packets_for(&self, layer: u32) -> Result<Vec<VectraIrQuinticSplinePacket>, VirError> {
+        if layer >= self.avail {
+            return Err(VirError::Truncated);
+        }
+        match self.block_bytes(layer) {
+            Some(b) => decode_packet_block(b),
+            None => {
+                // Empty layer: no block, but the entry must exist.
+                if self.entries.get(layer as usize).is_some() {
+                    Ok(Vec::new())
+                } else {
+                    Err(VirError::InvalidLayerIndex)
+                }
+            }
+        }
+    }
+}
+
 /// Zero-copy reader and validator for VPB1 indexed `.vir` binary containers.
 #[derive(Debug, PartialEq)]
 pub struct VirReader<'a> {

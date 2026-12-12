@@ -180,6 +180,10 @@ pub struct OrbitCamera {
     pub fov_y_deg: f32,
     pub near_mm: f32,
     pub far_mm: f32,
+    /// Two-finger gesture anchor: world point glued under the midpoint.
+    /// Set by [`Self::pinch_begin`], consumed by [`Self::pinch_move`].
+    /// `None` outside a gesture or when the touchdown ray missed.
+    pub pinch_anchor: Option<[f32; 3]>,
 }
 
 impl Default for OrbitCamera {
@@ -192,6 +196,7 @@ impl Default for OrbitCamera {
             fov_y_deg: 42.0,
             near_mm: 1.0,
             far_mm: 6000.0,
+            pinch_anchor: None,
         }
     }
 }
@@ -273,6 +278,103 @@ impl OrbitCamera {
         let (r, u) = self.basis_right_up();
         for a in 0..3 {
             self.target[a] += (-dx_px * s) * r[a] + (dy_px * s) * u[a];
+        }
+    }
+
+    /// World-space ray through NDC (`nx`, `ny` in [-1, 1], y-up) for this
+    /// camera + viewport aspect. Same unproject convention as `viz::pick`:
+    /// near/far NDC corners through the inverse view-proj. `None` on
+    /// non-finite input, degenerate aspect, or a singular view-proj.
+    pub fn unproject_ray(&self, nx: f32, ny: f32, aspect: f32) -> Option<([f32; 3], [f32; 3])> {
+        if !nx.is_finite() || !ny.is_finite() || !aspect.is_finite() || aspect <= 0.0 {
+            return None;
+        }
+        let inv = mat4_inverse(&self.view_proj(aspect))?;
+        let unproject = |d: f32| -> Option<[f32; 3]> {
+            let h = mat4_transform_point(&inv, [nx, ny, d]);
+            if !h[3].is_finite() || h[3].abs() <= 1e-12 {
+                return None;
+            }
+            Some([h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        };
+        let ro = unproject(0.0)?;
+        let far = unproject(1.0)?;
+        let mut rd = [far[0] - ro[0], far[1] - ro[1], far[2] - ro[2]];
+        let rl = (rd[0] * rd[0] + rd[1] * rd[1] + rd[2] * rd[2]).sqrt();
+        if !rl.is_finite() || rl <= 1e-9 {
+            return None;
+        }
+        rd = [rd[0] / rl, rd[1] / rl, rd[2] / rl];
+        Some((ro, rd))
+    }
+
+    /// View-plane unit normal: the camera backward axis
+    /// `normalize(eye - target)`. `None` when eye hits the target.
+    fn view_normal(&self) -> Option<[f32; 3]> {
+        let e = self.eye();
+        let n = [e[0] - self.target[0], e[1] - self.target[1], e[2] - self.target[2]];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if !l.is_finite() || l <= 1e-9 {
+            return None;
+        }
+        Some([n[0] / l, n[1] / l, n[2] / l])
+    }
+
+    /// Intersect ray `ro + t*rd` (`rd` unit) with the plane through `p0`
+    /// with unit normal `n`. `None` when parallel or facing away (`t < 0`).
+    fn ray_plane(ro: [f32; 3], rd: [f32; 3], p0: [f32; 3], n: [f32; 3]) -> Option<[f32; 3]> {
+        let denom = rd[0] * n[0] + rd[1] * n[1] + rd[2] * n[2];
+        if !denom.is_finite() || denom.abs() <= 1e-9 {
+            return None;
+        }
+        let t = ((p0[0] - ro[0]) * n[0] + (p0[1] - ro[1]) * n[1] + (p0[2] - ro[2]) * n[2]) / denom;
+        if !t.is_finite() || t < 0.0 {
+            return None;
+        }
+        Some([ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t])
+    }
+
+    /// Anchor a two-finger gesture: cast the midpoint ray, intersect the
+    /// view plane through the orbit target, remember that world point.
+    /// [`Self::pinch_move`] then re-seats the target so the point stays
+    /// glued under the midpoint — relative coordinates from the initial
+    /// touch rays, so simultaneous pinch-zoom never corrupts the pan
+    /// scale the way incremental centroid deltas do (world/px changes
+    /// every frame as the distance changes). Overwrites any previous
+    /// anchor; clears it when the ray misses.
+    pub fn pinch_begin(&mut self, nx: f32, ny: f32, aspect: f32) {
+        self.pinch_anchor = match (self.unproject_ray(nx, ny, aspect), self.view_normal()) {
+            (Some((ro, rd)), Some(n)) => Self::ray_plane(ro, rd, self.target, n),
+            _ => None,
+        };
+    }
+
+    /// Glue step of the anchored two-finger gesture: move the target so
+    /// the [`Self::pinch_begin`] anchor sits under the current midpoint
+    /// ray again. Exact in one step — the correction lies in the anchor
+    /// plane, so the plane is unchanged and the ray then hits the anchor;
+    /// a stationary midpoint is a no-op. No-op without an anchor.
+    /// Call AFTER the spread zoom each move so zoom and pan compose.
+    pub fn pinch_move(&mut self, nx: f32, ny: f32, aspect: f32) {
+        let anchor = match self.pinch_anchor {
+            Some(a) => a,
+            None => return,
+        };
+        let (ro, rd) = match self.unproject_ray(nx, ny, aspect) {
+            Some(r) => r,
+            None => return,
+        };
+        let n = match self.view_normal() {
+            Some(n) => n,
+            None => return,
+        };
+        if let Some(hit) = Self::ray_plane(ro, rd, self.target, n) {
+            for a in 0..3 {
+                let d = anchor[a] - hit[a];
+                if d.is_finite() {
+                    self.target[a] += d;
+                }
+            }
         }
     }
 
@@ -462,5 +564,73 @@ mod tests {
         let mut dup = OrbitCamera::default().view_proj(4.0 / 3.0);
         dup[2] = dup[1];
         assert!(mat4_inverse(&dup).is_none());
+    }
+
+    #[test]
+    fn pinch_anchor_glues_world_point_to_midpoint() {
+        let mut c = OrbitCamera::default();
+        c.target = [100.0, 50.0, 10.0];
+        c.dist_mm = 300.0;
+        let aspect = 1.5;
+        c.pinch_begin(0.2, -0.1, aspect);
+        let anchor = c.pinch_anchor.expect("touchdown ray must anchor");
+        // Stationary midpoint: no-op.
+        let t0 = c.target;
+        c.pinch_move(0.2, -0.1, aspect);
+        for a in 0..3 {
+            assert!((c.target[a] - t0[a]).abs() < 1e-3, "drift on axis {a}");
+        }
+        // Finger walked: after the glue step the SAME new midpoint ray
+        // must hit the anchor again (one-step exact on the anchor plane).
+        c.pinch_move(0.35, 0.05, aspect);
+        let (ro, rd) = c.unproject_ray(0.35, 0.05, aspect).expect("ray");
+        let n = c.view_normal().expect("normal");
+        let hit = OrbitCamera::ray_plane(ro, rd, c.target, n).expect("hit");
+        for a in 0..3 {
+            assert!((hit[a] - anchor[a]).abs() < 0.05, "axis {a}: hit {} vs anchor {}", hit[a], anchor[a]);
+        }
+    }
+
+    #[test]
+    fn pinch_move_after_zoom_keeps_anchor_under_finger() {
+        // The regression incremental deltas had: zoom changes world/px, so
+        // re-seating AFTER the zoom must still glue the anchor exactly.
+        let mut c = OrbitCamera::default();
+        c.target = [100.0, 50.0, 10.0];
+        c.dist_mm = 300.0;
+        let aspect = 1.5;
+        c.pinch_begin(0.1, 0.0, aspect);
+        let anchor = c.pinch_anchor.expect("anchor");
+        c.zoom_by_ratio(0.5); // fingers spread 2x
+        c.pinch_move(0.15, 0.05, aspect);
+        let (ro, rd) = c.unproject_ray(0.15, 0.05, aspect).expect("ray");
+        let n = c.view_normal().expect("normal");
+        let hit = OrbitCamera::ray_plane(ro, rd, c.target, n).expect("hit");
+        for a in 0..3 {
+            assert!((hit[a] - anchor[a]).abs() < 0.05, "axis {a}: hit {} vs anchor {}", hit[a], anchor[a]);
+        }
+    }
+
+    #[test]
+    fn pinch_rejects_garbage_without_moving() {
+        let mut c = OrbitCamera::default();
+        let t0 = c.target;
+        c.pinch_begin(f32::NAN, 0.0, 1.5);
+        assert!(c.pinch_anchor.is_none());
+        c.pinch_begin(0.0, 0.0, 0.0); // degenerate aspect
+        assert!(c.pinch_anchor.is_none());
+        c.pinch_begin(0.0, 0.0, f32::INFINITY);
+        assert!(c.pinch_anchor.is_none());
+        // Move with no anchor: no-op. Move with garbage NDC: no-op.
+        c.pinch_move(0.3, 0.2, 1.5);
+        assert_eq!(c.target, t0);
+        c.pinch_begin(0.0, 0.0, 1.5);
+        assert!(c.pinch_anchor.is_some());
+        let anchored = c.target;
+        c.pinch_move(f32::NAN, 0.0, 1.5); // garbage NDC: no move, no poison
+        assert_eq!(c.target, anchored);
+        assert!(c.target.iter().all(|v| v.is_finite()));
+        c.pinch_move(0.2, 0.1, 1.5); // real move applies
+        assert_ne!(c.target, t0);
     }
 }

@@ -574,8 +574,9 @@
           // BROKEN-1125: stream progress into the badge so a slow link
           // reads as progress, never a stall. No reader or no length
           // header -> single arrayBuffer() exactly as before.
-          var total = 0;
+          var total = 0, gzipped = false;
           try { total = parseInt(r.headers.get('content-length') || '0', 10) || 0; } catch (_) {}
+          try { gzipped = /gzip/i.test(r.headers.get('content-encoding') || ''); } catch (_) {}
           if (!r.body || !r.body.getReader || !total) return r.arrayBuffer();
           var reader = r.body.getReader(), chunks = [], got = 0;
           var pump = function () {
@@ -586,7 +587,14 @@
                 return buf.buffer;
               }
               chunks.push(part.value); got += part.value.length;
-              try { showLoading('Streaming ' + label + ' ' + Math.min(99, Math.round(got / total * 100)) + '%'); } catch (_) {}
+              // Under gzip the reader yields DECODED bytes while
+              // content-length counts wire bytes, so % would overshoot —
+              // show MB instead.
+              try {
+                showLoading(gzipped
+                  ? ('Streaming ' + label + ' ' + (got / 1048576).toFixed(1) + 'MB')
+                  : ('Streaming ' + label + ' ' + Math.min(99, Math.round(got / total * 100)) + '%'));
+              } catch (_) {}
               return pump();
             });
           };
@@ -639,6 +647,140 @@
       try { TelemetryLog('error', 'cold-start chunked-parse ' + Math.round(performance.now() - tP0) + 'ms (' + r.layers + ' layers)'); } catch (_) {}
       done(null, r);
     })();
+  }
+  // CLAIM-1136: stream-as-you-load. Network bytes pump straight into
+  // `viz_load_stream_begin/push/finish`: the slot paints the empty plate at
+  // once, then layers stack bottom-up as their blocks land (badge + sliders
+  // follow via each push's HUD — no camera_fit until the seal, so the view
+  // never jumps mid-stream). Non-VIRC bytes (e.g. ?vir= gcode) or a missing
+  // reader fall back to the buffered chunked path with NO re-fetch: the
+  // first chunk is magic-sniffed and re-used. Old cached wasm without the
+  // stream exports never enters (caller checks), so it keeps working.
+  function fetchAndStreamVir(paths, name, allowCache) {
+    return new Promise(function (resolve, reject) {
+      var i = 0;
+      (function tryNext() {
+        if (i >= paths.length) return reject(new Error('All fallback paths failed: ' + paths.join(', ')));
+        var p = paths[i++];
+        var label = String(p).split('/').pop() || 'model';
+        stage3d('fetch-try', p);
+        var tF0 = 0;
+        try { tF0 = performance.now(); } catch (_) {}
+        var failed = function (e) { stage3d('fetch-fail', p + ' ' + fmtErr3d(e)); tryNext(); };
+        fetch(p, allowCache ? {} : { cache: 'no-store' }).then(function (r) {
+          if (!r.ok) {
+            stage3d('fetch-status', p + ' -> HTTP ' + r.status);
+            throw new Error('HTTP ' + r.status);
+          }
+          var total = 0;
+          try { total = parseInt(r.headers.get('content-length') || '0', 10) || 0; } catch (_) {}
+          if (!r.body || !r.body.getReader) return r.arrayBuffer().then(function (buf) { return { buffered: buf }; });
+          var reader = r.body.getReader(), lid = 0, got = 0, streamedBytes = 0, first = true, useBuffer = false, chunks = [];
+          // Batched pushes: network chunks arrive far faster than a frame
+          // (hundreds of reads for an 8MB model, one render + full GPU
+          // re-upload each). Accumulate and flush at most once per
+          // animation frame, so a load costs dozens of renders not
+          // hundreds; the final flush before finish() keeps every byte.
+          var pend = [], streamDead = false, flushScheduled = false;
+          var pushBatch = function (batch) {
+            var n = 0, k;
+            for (k = 0; k < batch.length; k++) n += batch[k].length;
+            var flat = new Uint8Array(n), off = 0;
+            for (k = 0; k < batch.length; k++) { flat.set(batch[k], off); off += batch[k].length; }
+            var pr;
+            try { pr = JSON.parse(W.viz_load_stream_push(flat, lid)); }
+            catch (e) { streamDead = true; try { reader.cancel(); } catch (_) {} try { W.viz_load_slot_abort(); } catch (_) {} throw e; }
+            if (pr && pr.stale) { streamDead = true; try { reader.cancel(); } catch (_) {} return null; }
+            try {
+              if (pr.total) showLoading('Streaming layers ' + (pr.loaded || 0) + '/' + pr.total);
+              else showLoading('Streaming layers ' + (pr.loaded || 0));
+            } catch (_) {}
+            // Progressive follow: sliders track the newest painted layer
+            // via the push HUD (same parser the seal path uses); no
+            // camera_fit here, so the framing never jumps mid-stream.
+            try { if (pr.hud) syncHud(pr.hud); } catch (_) {}
+            return pr;
+          };
+          var scheduleFlush = function () {
+            if (flushScheduled || streamDead || useBuffer) return;
+            flushScheduled = true;
+            var run = function () {
+              flushScheduled = false;
+              if (streamDead || useBuffer || !pend.length) return;
+              var batch = pend; pend = [];
+              try { pushBatch(batch); }
+              catch (e) { try { showLoading('Stream error: ' + fmtErr3d(e)); } catch (_) {} }
+            };
+            if (typeof window !== 'undefined' && window.requestAnimationFrame) window.requestAnimationFrame(run);
+            else setTimeout(run, 0);
+          };
+          var beginRes;
+          try {
+            beginRes = W.viz_load_stream_begin(0, name || 'stream.vir');
+            try { lid = (JSON.parse(beginRes).lid || 0); } catch (_) {}
+          } catch (e) { throw e; }
+          lastFileName = name || lastFileName;
+          setText('hud-file-name', lastFileName);
+          var pill0 = $('hud-file-name-pill');
+          if (pill0) pill0.textContent = lastFileName;
+          stage3d('stream-begin', label + ' lid=' + lid);
+          var pump = function () {
+            return reader.read().then(function (part) {
+              if (streamDead) return { superseded: true };
+              if (part.done) {
+                try { coldFetchMs = Math.round(performance.now() - tF0); } catch (_) {}
+                if (useBuffer) {
+                  var buf = new Uint8Array(got), off = 0, k;
+                  for (k = 0; k < chunks.length; k++) { buf.set(chunks[k], off); off += chunks[k].length; }
+                  try { W.viz_load_slot_abort(); } catch (_) {}
+                  stage3d('stream-fallback', label + ' buffered ' + got + 'B');
+                  return { buffered: buf.buffer };
+                }
+                if (pend.length) {
+                  var tail = pend; pend = [];
+                  var tpr;
+                  try { tpr = pushBatch(tail); }
+                  catch (e) { throw e; }
+                  if (!tpr) return { superseded: true };
+                }
+                var fres;
+                try { fres = JSON.parse(W.viz_load_stream_finish(lid)); }
+                catch (e) { throw e; }
+                if (fres && fres.stale) { try { reader.cancel(); } catch (_) {} return { superseded: true }; }
+                try { TelemetryLog('error', 'cold-start stream-seal ' + Math.round(performance.now() - tF0) + 'ms (' + fres.layers + ' layers)'); } catch (_) {}
+                stage3d('stream-done', label + ' ' + fres.layers + ' layers');
+                return { streamed: fres };
+              }
+              var v = part.value;
+              streamedBytes += v ? v.length : 0;
+              if (first) {
+                first = false;
+                if (!(v && v.length >= 4 && v[0] === 0x56 && v[1] === 0x49 && v[2] === 0x52 && v[3] === 0x43)) useBuffer = true;
+              }
+              if (useBuffer) { chunks.push(v); got += v.length; return pump(); }
+              pend.push(v);
+              scheduleFlush();
+              return pump();
+            });
+          };
+          return pump().then(function (out) {
+            stage3d('fetch-ok', p + ' ' + streamedBytes + 'B');
+            return out;
+          });
+        }).then(function (out) {
+          if (!out) return tryNext();
+          if (out.buffered) return resolve({ buffered: out.buffered, path: p });
+          if (out.streamed) {
+            try {
+              var hudText = syncHudFromLoad(out.streamed.hud);
+              TelemetryLog('info', 'native: loaded ' + name + ' (streamed)');
+              return resolve({ hud: hudText });
+            } catch (ex) { return reject(ex); }
+          }
+          return resolve(out); // { superseded: true }: newer load owns the UI
+        }, failed).catch(failed);
+      })();
+    });
   }
 
   function syncHudFromLoad(hudText) {
@@ -753,6 +895,37 @@
     var name = virParam ? String(virParam).split('/').pop() : 'benchy.vir';
     showLoading('Streaming native spline stream ' + name + '...');
     stage3d('autoload-start', name + ' via [' + paths.join(', ') + ']');
+    var canStream = /\.vir$/i.test(name) && W && W.viz_load_stream_begin && W.viz_load_stream_push && W.viz_load_stream_finish;
+    if (canStream) {
+      fetchAndStreamVir(paths, name, !virParam).then(function (out) {
+        if (!out || out.superseded) return; // newer load owns the UI
+        if (out.buffered) {
+          // Non-VIRC bytes (or readerless response): buffered chunked path.
+          var slotRes = loadBytesAsModel(name, out.buffered);
+          if (slotRes && typeof slotRes.then === 'function') {
+            return slotRes.then(function (hudText) {
+              stage3d('slot-ok', name + ' -> buffered maxLayer=' + maxLayer);
+              TelemetryLog('info', 'native: loaded ' + name + ' (buffered fallback)');
+            });
+          }
+          stage3d('slot-ok', name + ' -> ' + slotRes + ' maxLayer=' + maxLayer);
+          TelemetryLog('info', 'native: loaded ' + name);
+          return;
+        }
+        // Streamed seal already synced HUD + fit + ready inside; record here.
+        stage3d('slot-ok', name + ' -> stream maxLayer=' + maxLayer);
+      }).catch(function (err) {
+        showError('Model fetch failed — tap for details', 'Model fetch failed: ' + fmtErr3d(err));
+        TelemetryLog('error', 'native autoload failed: ' + fmtErr3d(err));
+        try {
+          var full3d = 'Model fetch failed: ' + fmtErr3d(err);
+          full3d += ' || stages: ' + stages3d.join(' | ');
+          lastErrorFull = full3d;
+          TelemetryLog('error', 'native autoload stages: ' + stages3d.join(' | '));
+        } catch (fullErr) {}
+      });
+      return;
+    }
     fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
       stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
       stage3d('slot-begin', name);
@@ -874,17 +1047,95 @@
     var bl = $('btn-load-benchy-vir');
     if (bl) bl.addEventListener('click', function () { autoload(); });
 
+    // --- heatmap render modes: bake per-instance heat colors via
+    // viz_set_color_mode(mode, amb_c, noz_c) + repaint legend/HUD.
+    // Mode keys mirror the legacy viewer (viewer/main.js).
+    var HEAT_MODES = ['role', 'speed', 'thermal', 'fan', 'height', 'acceleration', 'healing', 'pressure'];
+    var updateLegendUI = function (mode) {
+      var bar = $('color-legend-bar');
+      var minL = $('legend-min'), midL = $('legend-mid'), maxL = $('legend-max');
+      var hudMode = $('hud-render-mode');
+      if (!bar || !minL || !midL || !maxL) return;
+      var ambEl = $('input-ambient-temp'), nozEl = $('input-nozzle-temp');
+      var amb = ambEl ? ambEl.value : '25', noz = nozEl ? nozEl.value : '215';
+      switch (mode) {
+        case 'speed':
+          bar.style.background = 'linear-gradient(to right, #00d2ff, #00ff73, #ffe600, #ff0055)';
+          minL.textContent = '0 mm/s'; midL.textContent = '150 mm/s'; maxL.textContent = '300 mm/s';
+          break;
+        case 'thermal':
+          bar.style.background = 'linear-gradient(to right, #1b35ff, #00d4ff, #ffe600, #ff2200)';
+          minL.textContent = amb + '\u00B0C (Ambient)';
+          midL.textContent = Math.round((parseInt(amb, 10) + parseInt(noz, 10)) / 2) + '\u00B0C';
+          maxL.textContent = noz + '\u00B0C (Melt)';
+          break;
+        case 'fan':
+          bar.style.background = 'linear-gradient(to right, #334466, #33bbff, #00ffff)';
+          minL.textContent = '0% (Off)'; midL.textContent = '50%'; maxL.textContent = '100% (255 PWM)';
+          break;
+        case 'height':
+          bar.style.background = 'linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff)';
+          minL.textContent = 'Z: 0 mm'; midL.textContent = 'Z: 25 mm'; maxL.textContent = 'Z: 50+ mm';
+          break;
+        case 'acceleration':
+          bar.style.background = 'linear-gradient(to right, #00ffaa, #ffdd00, #ff0055)';
+          minL.textContent = '0 mm\u00B3/s'; midL.textContent = '12 mm\u00B3/s'; maxL.textContent = '25 mm\u00B3/s';
+          break;
+        case 'healing':
+          bar.style.background = 'linear-gradient(to right, #ff2222, #ff9900, #22dd55, #00ffff)';
+          minL.textContent = '0.0 (Cold Seam)'; midL.textContent = '0.50'; maxL.textContent = '1.0 (Full Reptation Weld)';
+          break;
+        case 'pressure':
+          bar.style.background = 'linear-gradient(to right, #1b35ff, #00d4ff, #ffe600, #ff0055, #d900ff)';
+          minL.textContent = '0 MPa (B=1.00)'; midL.textContent = '9 MPa (B=1.12)'; maxL.textContent = '18 MPa (B=1.25+)';
+          break;
+        case 'role':
+        default:
+          mode = 'role';
+          bar.style.background = 'linear-gradient(to right, #e06c75, #61afef, #98c379, #e5c07b, #56b6c2)';
+          minL.textContent = 'Outer Wall'; midL.textContent = 'Inner Wall / Infill'; maxL.textContent = 'Bridge / Skin';
+          break;
+      }
+      var labels = { role: 'Feature Type', speed: 'Toolhead Velocity', thermal: '1D Thermal Dissipation', fan: 'Cooling Blower Speed', height: 'Z-Elevation Ramp', acceleration: 'Volumetric Extrusion Flow', healing: 'De Gennes Weld Healing Index (Dh)', pressure: 'Backpressure & Barus Die Swell' };
+      if (hudMode) hudMode.textContent = labels[mode] || labels.role;
+    };
+    var curHeatMode = 'role';
+    var applyHeatMode = function (mode) {
+      curHeatMode = HEAT_MODES.indexOf(mode) >= 0 ? mode : 'role';
+      var amb = parseFloat(($('input-ambient-temp') || {}).value);
+      var noz = parseFloat(($('input-nozzle-temp') || {}).value);
+      if (!isFinite(amb)) amb = 25; if (!isFinite(noz)) noz = 215;
+      try {
+        if (W && ready && W.viz_set_color_mode) W.viz_set_color_mode(HEAT_MODES.indexOf(curHeatMode), amb, noz);
+      } catch (_) {}
+      var btns = document.querySelectorAll('.btn-mini[data-mode]');
+      for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('active', btns[i].getAttribute('data-mode') === curHeatMode);
+      updateLegendUI(curHeatMode);
+    };
+    var heatBtns = document.querySelectorAll('.btn-mini[data-mode]');
+    for (var hi = 0; hi < heatBtns.length; hi++) {
+      (function (btn) {
+        btn.addEventListener('click', function () { applyHeatMode(btn.getAttribute('data-mode')); });
+      })(heatBtns[hi]);
+    }
+    var ambInput = $('input-ambient-temp'), nozInput = $('input-nozzle-temp');
+    if (ambInput) ambInput.addEventListener('change', function () { applyHeatMode(curHeatMode); });
+    if (nozInput) nozInput.addEventListener('change', function () { applyHeatMode(curHeatMode); });
+
     window.__nativeCtl = { setPlaying: setPlaying, setSpeed: setSpeed, step: step, setLayer: setLayer, renderNow: renderNow };
   }
 
   // --- pointer gestures -> viz_camera_* (drag orbit, wheel zoom, pinch, pan) ---
   // Legacy parity (viewer/main.js): ONE finger ROTATE, TWO fingers DOLLY_PAN
   // (centroid pan + spread zoom together), rotateSpeed/zoomSpeed 1.4,
-  // dampingFactor 0.35 fling. Two regressions are fixed here: (1) the old code
+  // dampingFactor 0.35 fling. Three regressions are fixed here: (1) the old code
   // did zoom-only on two fingers so touch lost pan; (2) finger-count
   // transitions (1<->2) reused a stale anchor so the camera jumped. The
   // `reanchor` flag drops the first delta after every transition and
-  // re-baselines spread + centroid. One-finger release starts a short
+  // re-baselines spread + centroid. (3) Incremental centroid deltas fought
+  // simultaneous zoom, so the pan is now ANCHORED: touchdown casts the
+  // midpoint ray and each move glues that world point back under the
+  // midpoint. One-finger release starts a short
   // inertia glide (per-frame retain 0.90 ≈ legacy damping settle) that any
   // new pointerdown cancels.
   var ZOOM_SPEED = 1.4;
@@ -906,6 +1157,31 @@
         cx: (p[0].x + p[1].x) / 2, cy: (p[0].y + p[1].y) / 2
       };
     };
+    // Midpoint in NDC (y-up) + viewport aspect for the anchor-pan exports.
+    var pinchNdc = function (x, y) {
+      var r = canvas.getBoundingClientRect();
+      var w = Math.max(1, r.width), h = Math.max(1, r.height);
+      return { nx: ((x - r.left) / w) * 2 - 1, ny: -(((y - r.top) / h) * 2 - 1), aspect: w / h };
+    };
+    // Cast the gesture anchor through the midpoint (touchdown + every
+    // finger-count re-baseline). False when the wasm build lacks the
+    // exports, so the caller can fall back to incremental deltas.
+    var anchorPinch = function (cx, cy) {
+      try {
+        if (!W || !W.viz_camera_pinch_begin) return false;
+        var b = pinchNdc(cx, cy);
+        W.viz_camera_pinch_begin(b.nx, b.ny, b.aspect);
+        return true;
+      } catch (_) { return false; }
+    };
+    var movePinch = function (cx, cy) {
+      try {
+        if (!W || !W.viz_camera_pinch_move) return false;
+        var b = pinchNdc(cx, cy);
+        W.viz_camera_pinch_move(b.nx, b.ny, b.aspect);
+        return true;
+      } catch (_) { return false; }
+    };
     canvas.style.touchAction = 'none';
     canvas.addEventListener('pointerdown', function (e) {
       stopInertia();
@@ -923,6 +1199,7 @@
         var sc = spreadCentroid();
         lastSpread = sc.d; lastCx = sc.cx; lastCy = sc.cy;
         reanchor = true; // drop first delta: anchors predate the 2nd finger
+        anchorPinch(sc.cx, sc.cy); // ray-cast midpoint anchor (relative pan)
       }
       lastMoveT = performance.now();
     });
@@ -941,6 +1218,7 @@
         if (pointers.size === 2) {
           var sc0 = spreadCentroid();
           lastSpread = sc0.d; lastCx = sc0.cx; lastCy = sc0.cy;
+          anchorPinch(sc0.cx, sc0.cy); // re-cast anchor, never reuse a stale one
         }
         reanchor = false;
         lastMoveT = performance.now();
@@ -948,14 +1226,20 @@
       }
       try {
         if (pointers.size === 2) {
-          // TWO-finger DOLLY_PAN: centroid pans, spread zooms, same gesture.
+          // TWO-finger DOLLY_PAN, anchored: spread zooms about the target,
+          // then the target re-seats so the gesture-start world point stays
+          // glued under the midpoint (relative coords from the initial
+          // touch rays - simultaneous zoom cannot corrupt the pan scale).
           var sc = spreadCentroid();
-          var dx = sc.cx - lastCx, dy = sc.cy - lastCy;
-          if (dx !== 0 || dy !== 0) W.viz_camera_pan(dx, dy, canvas.height || 400);
           if (lastSpread > 0 && sc.d > 0 && sc.d !== lastSpread) {
             var ratio = Math.pow(lastSpread / sc.d, ZOOM_SPEED);
             if (W.viz_camera_zoom_by_ratio) W.viz_camera_zoom_by_ratio(ratio);
             else W.viz_camera_zoom((sc.d - lastSpread) / 120);
+          }
+          if (!movePinch(sc.cx, sc.cy)) {
+            // Old wasm without the anchor exports: incremental fallback.
+            var dx = sc.cx - lastCx, dy = sc.cy - lastCy;
+            if (dx !== 0 || dy !== 0) W.viz_camera_pan(dx, dy, canvas.height || 400);
           }
           lastSpread = sc.d; lastCx = sc.cx; lastCy = sc.cy;
           renderNow();
@@ -1094,6 +1378,80 @@
       return { zMin: zMin, zMax: zMax };
     } catch (_) { return null; }
   }
+  function fmtInt(n) {
+    if (n === null || n === undefined || !isFinite(n)) return '?';
+    try { return Math.round(n).toLocaleString('en-US'); } catch (_) { return String(Math.round(n)); }
+  }
+  // Client-side STL mesh metrics (instant, before the server replies):
+  // tris + welded unique verts + unique edges from the uploaded bytes.
+  // Binary path welds on raw float32 bits (no float parsing); capped so a
+  // huge upload stays responsive — past the cap counts flag approx.
+  function parseStlMeshStats(buf) {
+    try {
+      var dv = new DataView(buf);
+      if (dv.byteLength < 84) return null;
+      var head = '';
+      for (var k = 0; k < 5; k++) head += String.fromCharCode(dv.getUint8(k));
+      var isAscii = head.toLowerCase() === 'solid' && (function () {
+        var probe = '';
+        for (var p = 0; p < Math.min(512, dv.byteLength); p++) probe += String.fromCharCode(dv.getUint8(p));
+        return probe.toLowerCase().indexOf('facet') >= 0;
+      })();
+      if (isAscii) {
+        var txt = new TextDecoder('ascii').decode(new Uint8Array(buf.slice(0, Math.min(buf.byteLength, 64 * 1024 * 1024))));
+        var tris = (txt.match(/facet\s+normal/gi) || []).length;
+        if (!tris) return null;
+        var vs = {}, vn = 0, approx = false;
+        var re = /vertex\s+(\S+)\s+(\S+)\s+(\S+)/gi, m;
+        while ((m = re.exec(txt)) !== null) {
+          var key = m[1] + ',' + m[2] + ',' + m[3];
+          if (!vs[key]) { vs[key] = 1; if (++vn >= 1048576) { approx = true; break; } }
+        }
+        return { format: 'ascii', tris: tris, verts: vn, edges: approx ? null : vn + tris - 2, watertight: null, approx: approx };
+      }
+      var n = dv.getUint32(80, true);
+      if (!(n > 0) || 84 + n * 50 > dv.byteLength) return null;
+      // Large meshes stay on the server path (authoritative + off-thread):
+      // a full main-thread weld of benchy-scale freezes the UI for seconds.
+      if (n > 60000) return null;
+      var v2i = {}, vc = 0, edges = {}, ec = 0, eapprox = false;
+      var off = 84 + 12; // skip 80B header + u32 count; per facet skip 12B normal
+      for (var i = 0; i < n; i++) {
+        var idx = [];
+        for (var v = 0; v < 3; v++) {
+          var b0 = dv.getUint32(off + v * 12, true), b1 = dv.getUint32(off + v * 12 + 4, true), b2 = dv.getUint32(off + v * 12 + 8, true);
+          var vk = b0 + ':' + b1 + ':' + b2;
+          var j = v2i[vk];
+          if (j === undefined) {
+            if (vc >= 1048576) { eapprox = true; break; }
+            j = vc; v2i[vk] = vc++;
+          }
+          idx.push(j);
+        }
+        if (eapprox) break;
+        for (var e = 0; e < 3; e++) {
+          var u = idx[e], w = idx[(e + 1) % 3];
+          var ek = u < w ? u + '_' + w : w + '_' + u;
+          if (!edges[ek]) { edges[ek] = 1; ec++; if (ec >= 3145728) { eapprox = true; break; } }
+        }
+        if (eapprox) break;
+        off += 50;
+      }
+      return { format: 'binary', tris: n, verts: vc, edges: ec, watertight: null, approx: eapprox };
+    } catch (_) { return null; }
+  }
+  // Stamp mesh metrics across the slicer details dropdown (#hud-details).
+  // `mesh` matches the server's stl_mesh_stats shape; null clears to '-'.
+  function setMeshStats(mesh) {
+    var tris = mesh ? fmtInt(mesh.tris) : '-', verts = mesh ? fmtInt(mesh.verts) : '-',
+        edges = mesh && mesh.edges != null ? fmtInt(mesh.edges) : '-';
+    var wt = '';
+    if (mesh && mesh.watertight === true) wt = ' · closed';
+    else if (mesh && mesh.watertight === false) wt = ' · open';
+    if (mesh && mesh.approx) wt += ' (~)';
+    else if (mesh && mesh.format) wt += ' (' + mesh.format + ')';
+    setText('hud-mesh', mesh ? (tris + ' tris · ' + verts + ' verts · ' + edges + ' edges' + wt) : '-');
+  }
 
   function streamSliceProgress(job, label) {
     return new Promise(function (resolve, reject) {
@@ -1124,10 +1482,12 @@
         name = file.name;
         chain = file.arrayBuffer().then(function (ab) {
           buf = ab;
+          try { setMeshStats(parseStlMeshStats(ab)); } catch (_) {}
           return { zb: parseStlZBounds(ab), name: name };
         });
       } else {
         chain = Promise.resolve({ zb: null, name: name });
+        try { if (status.default_stl_info && status.default_stl_info.mesh) setMeshStats(status.default_stl_info.mesh); } catch (_) {}
       }
       return chain.then(function (info) {
         var q = '/api/slice/start?' + (file ? 'name=' + encodeURIComponent(info.name) : 'default=benchy');
@@ -1135,7 +1495,8 @@
           if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.json();
         }).then(function (sj) {
-          return streamSliceProgress(sj.job, label).then(function () { return sj; });
+          try { if (sj.mesh) setMeshStats(sj.mesh); } catch (_) {}
+          return streamSliceProgress(sj.job, label).then(function (ev) { if (ev && ev.mesh) { try { setMeshStats(ev.mesh); } catch (_) {} } return sj; });
         });
       });
     }).then(function (sj) {
@@ -1188,7 +1549,7 @@
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       })
-      .then(function (sj) { return streamSliceProgress(sj.job, label).then(function () { return sj; }); })
+      .then(function (sj) { try { if (sj.mesh) setMeshStats(sj.mesh); } catch (_) {} return streamSliceProgress(sj.job, label).then(function (ev) { if (ev && ev.mesh) { try { setMeshStats(ev.mesh); } catch (_) {} } return sj; }); })
       .then(function (sj) {
         return fetch('/api/slice/result?job=' + encodeURIComponent(sj.job)).then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);

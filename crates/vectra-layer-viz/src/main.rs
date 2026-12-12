@@ -408,6 +408,7 @@ fn run() -> i32 {
                         tint1,
                         bg_f,
                         &g.camera,
+                        &viz::HeatSpec::role(),
                     ),
                     viz::panel_for(
                         m2,
@@ -417,6 +418,7 @@ fn run() -> i32 {
                         tint2,
                         bg_f,
                         &g.camera,
+                        &viz::HeatSpec::role(),
                     ),
                 ]
             } else {
@@ -429,6 +431,7 @@ fn run() -> i32 {
                         tint1,
                         bg_f,
                         &g.camera,
+                        &viz::HeatSpec::role(),
                     ),
                     viz::panel_for(
                         m2,
@@ -438,6 +441,7 @@ fn run() -> i32 {
                         tint2,
                         bg_f,
                         &g.camera,
+                        &viz::HeatSpec::role(),
                     ),
                 ]
             }
@@ -450,6 +454,7 @@ fn run() -> i32 {
             [1.0, 1.0, 1.0],
             bg_f,
             &g.camera,
+            &viz::HeatSpec::role(),
         )],
     };
 
