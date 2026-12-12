@@ -1354,6 +1354,23 @@
     }
   }
 
+  function rePresentForeground() {
+    // CLAIM-1140: foreground re-present (ports the CLAIM-923 contract from the
+    // retired v1 main.js to the native wgpu backend). After minimize/restore
+    // the compositor may drop the drawing buffer; the rAF loop is throttled
+    // while hidden and tick() early-outs when paused, so restore the surface
+    // and force one synchronous present here instead of waiting for input.
+    try { var s = sizeCanvas(); sendViewportSize(s); } catch (_) {}
+    try { if (W && ready) { var hud = W.viz_tick(0); syncHud(hud); recordFrame(); } } catch (_) {}
+  }
+
+  function wireForeground() {
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) rePresentForeground();
+    });
+    window.addEventListener('pageshow', function () { rePresentForeground(); });
+  }
+
   // --- STL slice flow (DOM + fetch only; no THREE) ---
   function estLayerCount(zMin, zMax, h) {
     if (!(h > 0)) return 0;
@@ -1368,7 +1385,8 @@
       var off = 84;
       for (var i = 0; i < n && off + 50 <= dv.byteLength; i++) {
         for (var v = 0; v < 3; v++) {
-          var z = dv.getFloat32(off + 24 + v * 12 + 8, true);
+          // vertex v starts at off+12 (past the 12B normal); z is +8 in.
+          var z = dv.getFloat32(off + 12 + v * 12 + 8, true);
           if (z < zMin) zMin = z;
           if (z > zMax) zMax = z;
         }
@@ -2283,6 +2301,7 @@
     wireControls();
     wireGestures();
     wireResize();
+    wireForeground();
     wireSlice();
     wireViewportTabs();
     wireSnapshot();

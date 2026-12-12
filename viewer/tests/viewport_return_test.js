@@ -1,8 +1,8 @@
 'use strict';
 // CLAIM-1111: maximized 3D view (vp-full) must return to split screen.
 // Functional round-trip test (no browser needed): loads the REAL
-// viewer_native.js (native path) and the REAL main.js (legacy/WebGL fallback
-// path) into a layout-emulating fake DOM, clicks Full -> Normal -> Escape,
+// viewer_native.js (native path only; the v1 main.js legacy path was
+// deleted with the v1 renderer, CLAIM-1140) into a layout-emulating fake DOM, clicks Full -> Normal -> Escape,
 // and asserts the container class, body scroll lock, tab state, layout box
 // AND renderer surface all come back to split.
 //
@@ -257,122 +257,9 @@ async function partNative() {
   check('native Min->Normal restores split box', sm2.w === SPLIT.w && sm2.h === SPLIT.h, JSON.stringify(sm2));
 }
 
-// ---------- Part B: legacy path (main.js, WebGL fallback on LAN/phones) ----------
-async function partLegacy() {
-  console.log('-- legacy path (main.js): Full -> Normal with dropped final RO --');
-  const H = makeHarness({ resizeObserver: true });
-
-  // Behavioral THREE stub: real Vector2 + WebGLRenderer size contract
-  // (THREE's setSize(w,h) also stamps canvas.style px — the stale-size vector).
-  const sizes = [];
-  function RealVector2() { this.x = 0; this.y = 0; }
-  RealVector2.prototype.set = function (x, y) { this.x = x; this.y = y; };
-  function RealRenderer(opts) {
-    this._w = 0; this._h = 0;
-    this.domElement = (opts && opts.canvas) || H.canvas;
-    this.setPixelRatio = function () {};
-    this.getSize = function (v) { v.set(this._w, this._h); return v; };
-    this.setSize = function (w, h, updateStyle) {
-      this._w = Math.round(w); this._h = Math.round(h);
-      sizes.push([this._w, this._h]);
-      H.canvas.width = this._w; H.canvas.height = this._h;
-      if (updateStyle !== false) {
-        H.canvas.style.width = this._w + 'px';
-        H.canvas.style.height = this._h + 'px';
-      }
-    };
-    this.render = function () {};
-  }
-  const THREE = new Proxy({ Vector2: RealVector2, WebGLRenderer: RealRenderer }, {
-    get(t, p) {
-      if (p in t) return t[p];
-      const a = absorb();
-      t[p] = a;
-      return a;
-    },
-    set(t, p, v) { t[p] = v; return true; },
-  });
-  const Telemetry = { log() {}, reportToServer() {} };
-
-  const src = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
-  const ctx = vm.createContext({
-    window: H.window, document: H.document, navigator: H.navigator,
-    setTimeout, clearTimeout, performance, URLSearchParams,
-    requestAnimationFrame: (cb) => H.window.requestAnimationFrame(cb),
-    cancelAnimationFrame: () => {},
-    ResizeObserver: H.window.ResizeObserver,
-    THREE, Telemetry, console, Math, JSON, Date, Object, Array, isFinite,
-  });
-  ctx.window.window = ctx.window;
-  H.window.__hybridDriver = true; // DCL autoload yields; top-level wiring runs
-  vm.runInContext(src, ctx, { filename: 'main.js' });
-  H.fireWin('DOMContentLoaded', {});
-  H.flushRAF(); H.fireRO();
-  await sleep(50);
-  const rendererSize = () => sizes.length ? sizes[sizes.length - 1] : null;
-
-  const click = (id) => H.document.getElementById(id).click();
-
-  check('legacy boots at split surface size',
-    !!rendererSize() && rendererSize()[0] === SPLIT.w && rendererSize()[1] === SPLIT.h,
-    JSON.stringify(rendererSize()));
-
-  click('btn-vp-full');
-  H.flushRAF(); H.fireRO();
-  await sleep(300);
-  check('legacy Full adds vp-full', H.container.classList.contains('vp-full'));
-  check('legacy Full locks body scroll', H.document.body.classList.contains('vp-full-open'));
-  const sf = rendererSize();
-  check('legacy Full surface follows overlay',
-    !!sf && sf[0] === FULL.w && sf[1] === FULL.h, JSON.stringify(sf));
-
-  // Return trip under real-phone conditions: the box animates 844 -> 422
-  // over ~250ms; the rAF + 150ms syncs both sample mid-transition and the
-  // final ResizeObserver delivery is dropped (RO-loop skip). A correct
-  // driver converges after the box settles (poll + late sync).
-  click('btn-vp-normal');
-  H.container._anim = { fromH: FULL.h, t0: Date.now(), dur: 250 };
-  H.flushRAF(); // ~16ms: mid-transition read
-  await sleep(60); H.fireRO();   // intermediate delivery only
-  await sleep(60); H.fireRO();   // intermediate delivery only
-  await sleep(120);              // 150ms legacy timeout lands mid-transition
-  // (final RO after settle is DROPPED here)
-  await sleep(1400);             // past settle + any guaranteed late sync
-  // NOTE: no RO/rAF delivery after the drop on purpose — a dropped final
-  // RO is exactly the field condition. Any post-settle delivery would heal
-  // even the unfixed driver and mask the wedge.
-
-  check('legacy Normal removes vp-full', !H.container.classList.contains('vp-full'));
-  const sn = rendererSize();
-  check('legacy Normal surface returns to split size (not stranded mid-transition)',
-    !!sn && sn[0] === SPLIT.w && sn[1] === SPLIT.h, JSON.stringify(sn));
-  check('legacy Normal canvas style returns to split px',
-    H.canvas.style.width === SPLIT.w + 'px' && H.canvas.style.height === SPLIT.h + 'px',
-    JSON.stringify(H.canvas.style));
-  check('legacy Normal releases body scroll lock', !H.document.body.classList.contains('vp-full-open'));
-  check('legacy Normal marks Normal tab active',
-    H.document.getElementById('btn-vp-normal').classList.contains('active'));
-
-  // Escape path from a fresh maximize (instant box, RO delivered).
-  H.container._anim = null;
-  click('btn-vp-full');
-  H.flushRAF(); H.fireRO();
-  await sleep(300);
-  check('legacy re-Full re-enters overlay', H.container.classList.contains('vp-full'));
-  H.fireWin('keydown', { key: 'Escape' });
-  H.flushRAF(); H.fireRO();
-  await sleep(1400);
-  H.flushRAF(); H.fireRO();
-  await sleep(100);
-  check('legacy Escape removes vp-full', !H.container.classList.contains('vp-full'));
-  const se = rendererSize();
-  check('legacy Escape surface returns to split size',
-    !!se && se[0] === SPLIT.w && se[1] === SPLIT.h, JSON.stringify(se));
-}
 
 (async () => {
   await partNative();
-  await partLegacy();
   if (failures) { console.error(`RESULT: FAIL (${failures} failing checks)`); process.exit(1); }
-  console.log('PASS: maximized 3D view returns to split screen on both drivers (CLAIM-1111)');
+  console.log('PASS: maximized 3D view returns to split screen (native only, CLAIM-1111/1140)');
 })();

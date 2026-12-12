@@ -1,36 +1,44 @@
-// Foreground re-present regression test (CLAIM-923): black canvas after
-// minimize/restore.
+// Foreground re-present regression test (CLAIM-923 contract, ported to the
+// native backend by CLAIM-1140 after the v1 main.js retirement): black canvas
+// after minimize/restore.
 //
-// Static analysis of viewer/main.js source text — plain node, no browser.
+// Static analysis of viewer/viewer_native.js source text — plain node, no browser.
 // The restore-from-background black canvas happens when the compositor drops
 // the drawing buffer while the tab is hidden/minimized and nothing
-// re-presents it on return: the rAF loop is throttled while hidden, so a
-// foreground/restore handler must call renderer.render(...) synchronously —
-// merely flagging needsRender / calling requestRender() leaves the canvas
-// black until the next incidental repaint.
+// re-presents it on return: the rAF loop is throttled while hidden and the
+// native tick() early-outs when paused, so a foreground/restore handler must
+// reconfigure the surface AND present synchronously — merely flagging state
+// leaves the canvas black until the next incidental repaint.
 //
-// Contract asserted here:
+// Contract asserted here (native wgpu backend equivalents of CLAIM-923):
 //   (a) a 'pageshow' listener is registered;
-//   (b) a 'visibilitychange' listener (or equivalent foreground handler) is
-//       registered that triggers a render;
-//   (c) at least one foreground/restore path calls renderer.render
-//       synchronously (not merely setting needsRender / requestRender — the
-//       handler bodies are searched);
-//   (d) the webglcontextrestored handler path triggers a synchronous
-//       renderer.render.
+//   (b) a 'visibilitychange' (or equivalent foreground handler) is
+//       registered that triggers a present;
+//   (c) at least one foreground/restore path presents synchronously via
+//       viz_tick (not merely reconfiguring / flagging — the handler bodies
+//       are searched);
+//   (d) the restore path also reconfigures the surface (viz_resize via
+//       sendViewportSize): a present on a dropped surface alone is not a
+//       restore. (Replaces the WebGL-only 'webglcontextrestored' check —
+//       wgpu surfaces have no context-loss event; reconfigure IS recovery.)
+//
+// Dropped from the v1 contract with justification: check (e) (boot plate
+// present via renderViewportNow) is WebGL-buffer specific — the native boot
+// owns its own veil/surface lifecycle through the wasm viz_init path, and
+// porting a THREE plate-present assertion would gate native on v1 internals.
 //
 // Run: node viewer/tests/foreground_repaint_test.js   (exit 0 = pass)
 'use strict';
 const fs = require('fs');
 const path = require('path');
 
-const MAIN = path.join(__dirname, '..', 'main.js');
+const MAIN = path.join(__dirname, '..', 'viewer_native.js');
 
 let raw;
 try {
   raw = fs.readFileSync(MAIN, 'utf8');
 } catch (e) {
-  console.log('FAIL - cannot read viewer/main.js: ' + e.message);
+  console.log('FAIL - cannot read viewer_native.js (v1 main.js is retired): ' + e.message);
   process.exit(1);
 }
 
@@ -201,18 +209,19 @@ function scanListeners() {
 const listeners = scanListeners();
 const byEvent = (n) => listeners.filter((l) => l.event === n);
 
-const SYNC_RENDER_RE = /\brenderer\s*\.\s*render\s*\(/;
-const SCENE_RENDER_RE = /\.\s*render\s*\(\s*scene\b/;
-const ANY_RENDER_TRIGGER_RE = /renderer\s*\.\s*render\s*\(|requestRender\s*\(|needsRender/;
-function rendersSync(t) { return SYNC_RENDER_RE.test(t) || SCENE_RENDER_RE.test(t); }
+const SYNC_RENDER_RE = /\bviz_tick\s*\(/;
+const SURFACE_RECONFIG_RE = /viz_resize\s*\(|sendViewportSize\s*\(/;
+const ANY_RENDER_TRIGGER_RE = /viz_tick\s*\(|viz_resize\s*\(|sendViewportSize\s*\(/;
+function rendersSync(t) { return SYNC_RENDER_RE.test(t); }
 
 const KEYWORDS = ('if,for,while,switch,catch,function,return,typeof,instanceof,in,of,new,' +
   'delete,void,await,yield,else,do,case,throw,with').split(',');
 const SCHEDULERS = ['setTimeout', 'setInterval', 'requestAnimationFrame',
   'queueMicrotask', 'requestIdleCallback'];
 const TRIGGER_SKIP = new Set(KEYWORDS.concat(SCHEDULERS));
-// For the synchronous-render walk, requestRender() (deferred flag-setter)
-// must NOT count — the contract demands a synchronous renderer.render.
+// For the synchronous-present walk, surface reconfigure alone (viz_resize /
+// sendViewportSize without viz_tick) must NOT count — the contract demands a
+// synchronous viz_tick present.
 const SYNC_SKIP = new Set(TRIGGER_SKIP);
 SYNC_SKIP.add('requestRender');
 
@@ -264,7 +273,7 @@ function assignFires(prop) {
   return /render/i.test(js.slice(m.index, m.index + 800));
 }
 
-console.log('--- CLAIM-923 foreground re-present contract (static analysis of viewer/main.js) ---');
+console.log('--- CLAIM-1140 foreground re-present contract (static analysis of viewer_native.js, ported from CLAIM-923/main.js) ---');
 
 // (a) pageshow listener registered.
 const pageshow = byEvent('pageshow');
@@ -287,47 +296,43 @@ check('(b) visibilitychange (or equivalent foreground) handler triggers a render
       `${visFiring.map((l) => `'${l.event}'`).join(', ')} handler(s) trigger a render` :
       `listener(s) present (${visCandidates.map((l) => `'${l.event}'`).join(', ')}) but none trigger a render`);
 
-// (c) at least one foreground/restore path renders synchronously.
+// (c) at least one foreground/restore path presents synchronously.
 const FOREGROUND_EVENTS = ['pageshow', 'visibilitychange', 'focus', 'resume',
-  'foreground', 'webglcontextrestored'];
+  'foreground'];
 const restorePaths = listeners.filter((l) => FOREGROUND_EVENTS.includes(l.event));
 const syncPaths = restorePaths.filter((l) => pathRendersSync(l.handler, 3));
-check('(c) foreground/restore path calls renderer.render synchronously',
+check('(c) foreground/restore path calls viz_tick synchronously',
   syncPaths.length > 0,
   syncPaths.length > 0 ?
-    `${syncPaths.map((l) => `'${l.event}'`).join(', ')} handler path(s) call renderer.render synchronously` :
+    `${syncPaths.map((l) => `'${l.event}'`).join(', ')} handler path(s) call viz_tick synchronously` :
     restorePaths.length === 0 ? 'no foreground/restore listeners registered at all' :
       `foreground/restore handler(s) (${restorePaths.map((l) => `'${l.event}'`).join(', ')})` +
-      ' only flag needsRender/requestRender - no synchronous renderer.render');
+      ' only reconfigure the surface - no synchronous viz_tick present');
 
-// (d) webglcontextrestored handler path renders synchronously.
-const restored = byEvent('webglcontextrestored');
-const restoredSync = restored.filter((l) => pathRendersSync(l.handler, 3));
-check("(d) webglcontextrestored handler path renders synchronously",
-  restored.length > 0 && restoredSync.length > 0,
-  restored.length === 0 ? "no 'webglcontextrestored' listener found" :
-    restoredSync.length > 0 ? "'webglcontextrestored' handler path calls renderer.render synchronously" :
-      "'webglcontextrestored' handler only flags needsRender/requestRender - must call renderer.render synchronously");
-
-// (e) CLAIM-1105: boot presents the build plate first, always. The DCL
-// boot calls updateViewportSize() (setSize clears the GL buffer, wiping
-// the module-eval plate present) then awaits the stream — the viewport
-// stays black until the fetch resolves. The boot must present
-// synchronously before the fetch starts.
-const dclIdx = js.indexOf('DOMContentLoaded');
-const bootSlice = dclIdx >= 0 ? js.slice(dclIdx, dclIdx + 1500) : '';
-const bootOk = dclIdx >= 0
-  && bootSlice.includes('renderViewportNow()')
-  && bootSlice.indexOf('renderViewportNow()') < bootSlice.indexOf('fetchFileWithFallbacks');
-check('(e) boot presents the plate synchronously before the stream fetch',
-  bootOk,
-  bootOk ? 'boot re-presents synchronously before fetchFileWithFallbacks' :
-  dclIdx < 0 ? "no 'DOMContentLoaded' boot handler found" :
-    !bootSlice.includes('renderViewportNow()') ? 'boot never re-presents after updateViewportSize (cleared buffer stays black until stream resolves)' :
-      'boot re-present lands after the stream fetch starts');
+// (d) the restore path reconfigures the surface (native recovery mechanism).
+const restoredSync = restorePaths.filter((l) => {
+  const root = resolveHandlerRoot(l.handler);
+  if (SURFACE_RECONFIG_RE.test(root)) return true;
+  const re = /([A-Za-z_$][\w$]*)\s*\(/g;
+  let m;
+  const seen = new Set();
+  while ((m = re.exec(root)) !== null) {
+    const name = m[1];
+    if (TRIGGER_SKIP.has(name) || seen.has(name)) continue;
+    seen.add(name);
+    const body = findFunctionBody(name);
+    if (body && SURFACE_RECONFIG_RE.test(body)) return true;
+  }
+  return false;
+});
+check("(d) restore path reconfigures the surface (viz_resize/sendViewportSize)",
+  restorePaths.length > 0 && restoredSync.length > 0,
+  restorePaths.length === 0 ? "no foreground/restore listener found" :
+    restoredSync.length > 0 ? "restore handler path reconfigures the surface" :
+      "restore handler presents without reconfiguring - dropped surfaces stay dropped");
 
 if (failures > 0) {
   console.log(`FAIL: foreground re-present contract NOT met (${failures} assertion(s) failed) - black canvas after minimize/restore still possible`);
   process.exit(1);
 }
-console.log('PASS: foreground re-present contract met - restore paths re-present synchronously');
+console.log('PASS: foreground re-present contract met - restore paths reconfigure + present synchronously');

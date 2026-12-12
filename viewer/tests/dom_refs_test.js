@@ -1,15 +1,18 @@
-// Regression test: every DOM id referenced from viewer/main.js must exist in
-// viewer/index.html. Catches the "Cannot set properties of null" class of
-// runtime errors (e.g. JS still referencing an element that was removed from
-// the markup) deterministically, without a browser.
+// Regression test: every DOM id referenced from viewer/viewer_native.js must
+// exist in viewer/index.html. Catches the "Cannot set properties of null"
+// class of runtime errors (e.g. JS still referencing an element that was
+// removed from the markup) deterministically, without a browser.
 //
+// CLAIM-1140: v1 main.js retired — the native entry is the only script.
 // Run: node viewer/tests/dom_refs_test.js   (exit 0 = pass)
 'use strict';
 const fs = require('fs');
 const path = require('path');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const mainJs = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+
+// CLAIM-1140: v1 main.js deleted — the native entry (viewer_native.js) is the
+// only loaded script, so only its $() id-alias refs are gated.
 
 function collectRefs(src) {
   const refs = new Set();
@@ -19,28 +22,19 @@ function collectRefs(src) {
   return refs;
 }
 
-const mainRefs = collectRefs(mainJs);
-const refs = new Set(mainRefs);
-
-// CLAIM-955 cutover: the native entry (viewer_native.js) uses the same $()
-// id-alias, so gate it too when present. Union keeps legacy main.js coverage
-// green while covering the native entry.
-let nativeCount = 0;
 const nativePath = path.join(__dirname, '..', 'viewer_native.js');
-if (fs.existsSync(nativePath)) {
-  const nativeRefs = collectRefs(fs.readFileSync(nativePath, 'utf8'));
-  nativeCount = nativeRefs.size;
-  for (const r of nativeRefs) refs.add(r);
-}
+const nativeRefs = collectRefs(fs.readFileSync(nativePath, 'utf8'));
+const nativeCount = nativeRefs.size;
+const refs = new Set(nativeRefs);
 
 const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
 
 const missing = [...refs].filter((r) => !ids.has(r));
 if (missing.length) {
-  console.error('FAIL - main.js+viewer_native.js references ids missing from index.html: ' + JSON.stringify(missing));
+  console.error('FAIL - viewer_native.js references ids missing from index.html: ' + JSON.stringify(missing));
   process.exit(1);
 }
-console.log(`ok   - all ${refs.size} DOM id refs (main.js: ${mainRefs.size}, viewer_native.js: ${nativeCount}) exist in index.html (${ids.size} ids)`);
+console.log(`ok   - all ${refs.size} DOM id refs (viewer_native.js: ${nativeCount}) exist in index.html (${ids.size} ids)`);
 // CLAIM-1116: the hardcoded vNNN superscript is retired. The header carries
 // a live build identity (git short hash + commit UTC from /api/version) as
 // its own third line, so a phone screenshot proves which build rendered it.

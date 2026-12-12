@@ -1105,9 +1105,10 @@
     });
   </script>
 
-  <!-- Native viewer (CLAIM-955 cutover): self-written DOM + Rust WASM renderer
-       (viewer_native.js + viewer/pkg/*). Legacy stack (generated three.js bundle,
-       tube_shader.js, main.js, wgpu_bridge.js) retained on disk, unloaded. -->
+  <!-- Native viewer (CLAIM-1140 v1 retirement): self-written DOM + Rust WASM renderer
+       (viewer_native.js + viewer/pkg/*) is the only viewer. The legacy stack
+       (generated three.js bundle, tube_shader.js, main.js, wgpu_bridge.js)
+       was deleted; see CLAIM-1140. -->
   <script src="./shots_copy.js" defer></script>
   <script src="./viewer_native.js?v=1123" defer></script>
   <script>
