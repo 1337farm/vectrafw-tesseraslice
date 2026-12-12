@@ -1,12 +1,19 @@
 //! Shared model: load `.vir` (via crate `flatten`) or `.gcode` (own parser)
 //! into per-layer segment lists with durations, and locate(t) for playback.
 
-use crate::flatten::{flatten_vir, flatten_vir_range, FlatLayer};
+use crate::flatten::{flatten_prefix_layer, flatten_vir, flatten_vir_range, FlatLayer};
+use tessera_export::vir_container::VirPrefix;
 
 /// One printed segment (extruded bead or travel move) within a layer.
 /// The `line` field is deprecated — HUD text is now formatted on demand from
 /// the segment's own coordinates + role, so `Layer::lines` (the old `Vec<String>`
 /// per layer) is gone. This shrinks the WASM heap by ~1-2 KB per layer on benchy.
+///
+/// Heat fields (`temp_c`, `fan_01`, `heal_dh`, `pressure_mpa`) feed the
+/// visualization heatmap modes (baked to linear RGB by `viz::heat_albedo`).
+/// `.vir` fills them from packet telemetry + the bead-physics port; `.gcode`
+/// fills them with parser defaults (215 °C nozzle, layer-ramped fan) run
+/// through the same physics so both formats heat-tint identically.
 #[derive(Clone, Debug)]
 pub struct Seg {
     pub a: [f32; 2],
@@ -16,6 +23,18 @@ pub struct Seg {
     #[allow(dead_code)]
     pub _line_reserved: usize, // was `line: usize` into Layer::lines; kept for layout stability
     pub role: u32,
+    /// Bead temperature °C (mid-span, decay-simulated from nozzle + fan + Z).
+    pub temp_c: f32,
+    /// Part-fan duty 0..1.
+    pub fan_01: f32,
+    /// De Gennes weld-healing index 0..1.
+    pub heal_dh: f32,
+    /// Carreau-Yasuda-Bagley backpressure MPa.
+    pub pressure_mpa: f32,
+    /// Bead width mm (span width at tessellation; nominal 0.42 for gcode).
+    pub width_mm: f32,
+    /// Layer/bead height mm (nominal 0.2 for gcode).
+    pub height_mm: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -100,6 +119,22 @@ pub fn vir_layer_count(bytes: &[u8]) -> u32 {
         .unwrap_or(0)
 }
 
+/// Parse ONE layer from a partially-downloaded container for the streaming
+/// loader: same tessellation worker as every other path (via
+/// [`flatten_prefix_layer`]), so streamed layers are byte-identical to the
+/// atomic parse. `prev_z_mm` is the running elevation from previously
+/// streamed layers (0.0 before layer 0); returns the [`Layer`] record plus
+/// the new running elevation for the next call.
+pub fn vir_prefix_layer_record(
+    prefix: &VirPrefix,
+    layer: u32,
+    prev_z_mm: f32,
+) -> Result<(Layer, f32), String> {
+    let (flat, next_prev) = flatten_prefix_layer(prefix, layer, prev_z_mm)?;
+    let mut recs = flat_layers_to_records(&[flat]);
+    recs.pop().map(|r| (r, next_prev)).ok_or_else(|| format!("vir: prefix layer {layer} vanished"))
+}
+
 fn flat_layers_to_records(flat: &[FlatLayer]) -> Vec<Layer> {
     let mut layers = Vec::with_capacity(flat.len());
     for fl in flat {
@@ -114,6 +149,12 @@ fn flat_layers_to_records(flat: &[FlatLayer]) -> Vec<Layer> {
                 dur: playback.duration_secs,
                 _line_reserved: 0, // was index into Layer::lines; no longer used
                 role: playback.role,
+                temp_c: playback.temp_c,
+                fan_01: playback.fan_01,
+                heal_dh: playback.heal_dh,
+                pressure_mpa: playback.pressure_mpa,
+                width_mm: playback.width_mm,
+                height_mm: playback.height_mm,
             });
         }
         layers.push(Layer {
@@ -331,7 +372,21 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
             }
             let speed = (nf / 60.0).max(1.0);
             let dur = ((dxy / speed).max(0.02)).max(0.02);
+            let layer_idx = layers.len().saturating_sub(1);
             let li = layers.last_mut().unwrap();
+            // Heat fields: same bead-physics port as `.vir` (nominal 0.42 x
+            // 0.2 bead, 215 °C nozzle, 60 °C bed / 25 °C ambient inside).
+            // Fan follows the legacy layer ramp (0 off, full by layer 3).
+            let fan_01 = if layer_idx == 0 {
+                0.0
+            } else {
+                (255.0 * layer_idx as f32 / 3.0).min(255.0) / 255.0
+            };
+            let (temp_c, heal_dh, pressure_mpa) = if extrude {
+                crate::viz::bead_physics(speed, 0.42, 0.2, dur, fan_01, 215.0, nz)
+            } else {
+                (25.0, 0.0, 0.0)
+            };
             li.segs.push(Seg {
                 a: [x, y],
                 b: [nx, ny],
@@ -339,6 +394,12 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
                 dur,
                 _line_reserved: 0,
                 role: if extrude { role_for(&cur_type) } else { 0 },
+                temp_c,
+                fan_01,
+                heal_dh,
+                pressure_mpa,
+                width_mm: 0.42,
+                height_mm: 0.2,
             });
             for p in [[x, y], [nx, ny]] {
                 bmin[0] = bmin[0].min(p[0]);

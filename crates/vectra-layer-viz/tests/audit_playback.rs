@@ -70,6 +70,7 @@ fn panel_at(model: &model::Model, t_frac: f32) -> viz::Panel {
         [1.0; 3],
         0.0,
         &camera::OrbitCamera::default(),
+        &viz::HeatSpec::role(),
     )
 }
 
@@ -148,6 +149,7 @@ fn rnd01_panel_for_accepts_default_and_empty_gcode_models() {
         [1.0; 3],
         0.0,
         &camera::OrbitCamera::default(),
+        &viz::HeatSpec::role(),
     );
     assert!(!default_panel.instances.is_empty());
     // Fixed 220 bed only: flat chrome 15 (grid) + 16 (border) + 17 (green

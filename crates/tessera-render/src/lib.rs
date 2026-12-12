@@ -77,11 +77,11 @@ impl RenderConfig {
 }
 
 /// Shared uniform block mirrored in `slicer_pbr.wgsl` (`Globals`).
-/// 336 bytes, 16-byte aligned rows throughout.
+/// 352 bytes, 16-byte aligned rows throughout.
 ///
 /// Derivation: view_proj 64 + (camera_pos 12 + _pad0 4) 16
 /// + (base_color 12 + subsurface_strength 4) 16
-/// + role_color 15x16 240 = 336.
+/// + role_color 15x16 240 + (color_mode 4 + _pad1 12) 16 = 352.
 ///
 /// `view_proj` is column-major (`m[col][row]`), matching WGSL `mat4x4<f32>`:
 /// clip = view_proj * vec4(world, 1). Build it column by column.
@@ -106,6 +106,14 @@ pub struct Globals {
     /// 8 brim, 9 skirt/raft, 10 aero/fin, 11 hole walls, 12 brick.
     /// Each row is a `vec4` (rgb + 1.0 pad) so every row stays 16-byte aligned.
     pub role_color: [[f32; 4]; 15],
+    /// Visualization heatmap mode (0 = role/feature colors, 1 = velocity,
+    /// 2 = thermal, 3 = part fan, 4 = Z-layer, 5 = vol. flow, 6 = weld
+    /// healing Dh, 7 = backpressure/swell). Non-zero modes tint toolpath
+    /// roles (`line_type <= 12`) with the per-instance baked `heat_rgb`
+    /// albedo; plate/nozzle furniture always keeps the role path. A full
+    /// `vec4` (not a bare u32 + vec3 pad) so Rust `repr(C)` and WGSL agree
+    /// on offsets without vec3 alignment traps; only `[0]` is read.
+    pub color_mode: [u32; 4],
 }
 
 /// Default per-role albedo palette, indexed by `.vir` role code (0..=12):
@@ -164,10 +172,11 @@ pub fn unit_tube_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
 
 /// Instance-buffer layout of [`ToolpathSegmentInstance`].
 /// Locations 3 (start_pos), 4 (line_type: uint32), 5 (end_pos),
-/// 6 (extrusion_width), 7 (layer_height). Stride [`INSTANCE_STRIDE_BYTES`].
+/// 6 (extrusion_width), 7 (layer_height), 8 (heat_rgb: float32x3).
+/// Stride [`INSTANCE_STRIDE_BYTES`].
 pub fn instance_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
     use wgpu::VertexFormat::{Float32, Float32x3, Uint32};
-    static ATTRS: [wgpu::VertexAttribute; 5] = [
+    static ATTRS: [wgpu::VertexAttribute; 6] = [
         wgpu::VertexAttribute {
             format: Float32x3,
             offset: 0,
@@ -192,6 +201,11 @@ pub fn instance_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
             format: Float32,
             offset: 32,
             shader_location: 7,
+        },
+        wgpu::VertexAttribute {
+            format: Float32x3,
+            offset: 36,
+            shader_location: 8,
         },
     ];
     wgpu::VertexBufferLayout {
@@ -535,6 +549,27 @@ mod tests {
     }
 
     #[test]
+    fn heat_override_present_in_both_pipelines() {
+        // The native heat buttons bake per-instance `heat_rgb` and set
+        // `Globals.color_mode`; both pipelines must honor it or the buttons
+        // silently do nothing. Pin the override branch + the instance
+        // attribute slot (location 8 @ byte 36, stride 48) in each shader.
+        for (name, src) in [
+            ("slicer_pbr.wgsl", SHADER_WGSL),
+            ("bead_v2.wgsl", v2::BEAD_V2_WGSL),
+        ] {
+            assert!(
+                src.contains("u_globals.color_mode.x != 0u && line_type <= 12u"),
+                "{name} tints toolpath instances when a heat mode is active"
+            );
+            assert!(
+                src.contains("@location(8) heat"),
+                "{name} binds baked heat at instance location 8"
+            );
+        }
+    }
+
+    #[test]
     fn seam_ao_groove_floor_stays_readable() {
         // Pins the micro-groove occlusion floors in `slicer_pbr.wgsl`
         // (CLAIM-1002): the layer-bottom groove floor must stay >= 0.65 so
@@ -720,11 +755,11 @@ mod tests {
     fn buffer_layouts_match_instance_and_vertex_strides() {
         let il = instance_buffer_layout();
         assert_eq!(il.array_stride, INSTANCE_STRIDE_BYTES as u64);
-        assert_eq!(il.attributes.len(), 5);
+        assert_eq!(il.attributes.len(), 6);
         let locs: Vec<u32> = il.attributes.iter().map(|a| a.shader_location).collect();
-        assert_eq!(locs, vec![3, 4, 5, 6, 7]);
+        assert_eq!(locs, vec![3, 4, 5, 6, 7, 8]);
         let offs: Vec<u64> = il.attributes.iter().map(|a| a.offset).collect();
-        assert_eq!(offs, vec![0, 12, 16, 28, 32]);
+        assert_eq!(offs, vec![0, 12, 16, 28, 32, 36]);
         assert_eq!(
             il.attributes[1].format,
             wgpu::VertexFormat::Uint32,
@@ -740,10 +775,12 @@ mod tests {
     fn globals_uniform_is_304_bytes() {
         // Derivation: view_proj 64 + (camera_pos 12 + _pad0 4) 16
         // + (base_color 12 + subsurface_strength 4) 16
-        // + role_color 15 rows x 16 = 240. Total 64+16+16+240 = 336.
-        assert_eq!(std::mem::size_of::<Globals>(), 336);
+        // + role_color 15 rows x 16 = 240 + color_mode vec4<u32> 16.
+        // Total 64+16+16+240+16 = 352.
+        assert_eq!(std::mem::size_of::<Globals>(), 352);
         assert_eq!(std::mem::size_of::<Globals>() % 16, 0);
         assert_eq!(std::mem::offset_of!(Globals, role_color), 96);
+        assert_eq!(std::mem::offset_of!(Globals, color_mode), 336);
     }
 
     #[test]
@@ -775,6 +812,7 @@ mod tests {
             base_color: [1.0; 3],
             subsurface_strength: 0.0,
             role_color: ROLE_COLORS_DEFAULT,
+            color_mode: [0; 4],
         };
         assert_eq!(g.role_color[2], [0.38, 0.68, 0.94, 1.0]);
     }

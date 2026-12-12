@@ -388,6 +388,95 @@ def est_layers(zmin, zmax, h=LAYER_HEIGHT_MM):
     return max(1, math.ceil(max(zmax - zmin, h) / h))
 
 
+# Cap on welded vertices / edges held in RAM by stl_mesh_stats: past this the
+# mesh is sampled and the counts are flagged approximate instead of exact.
+_MESH_STAT_VERT_CAP = 1 << 20
+
+
+def stl_mesh_stats(data):
+    """Mesh metrics for an STL buffer: tris, unique verts, unique edges.
+
+    Binary STL facets are 50 bytes (normal 12 + 3x vertex 12 + attr 2); vertices
+    are welded by raw float32 bytes so no float parsing is needed. Faces (F)
+    are exact; verts (V) and edges (E) are exact unless the cap trips, in
+    which case `approx` is True. `watertight` is True when every edge is
+    shared by exactly 2 facets (closed manifold, V - E + F == 2); None when
+    it could not be determined (capped or unparseable). ASCII STL counts
+    `facet` blocks for F and welds on the vertex text lines.
+    """
+    if not data or len(data) < 84:
+        return None
+    head = data[:80].lstrip()[:5].lower()
+    is_ascii = head == b"solid" and b"facet" in data[:512].lower()
+    if not is_ascii:
+        try:
+            (n,) = struct.unpack_from("<I", data, 80)
+        except struct.error:
+            return None
+        if n <= 0 or 84 + n * 50 > len(data):
+            return None
+        mv = memoryview(data)
+        v2i = {}
+        edge_counts = {}
+        approx = False
+        base = 84
+        for i in range(n):
+            off = base + i * 50 + 12  # skip normal
+            try:
+                a = bytes(mv[off:off + 12])
+                b = bytes(mv[off + 12:off + 24])
+                c = bytes(mv[off + 24:off + 36])
+            except ValueError:
+                return None
+            idx = []
+            for v in (a, b, c):
+                j = v2i.get(v)
+                if j is None:
+                    if len(v2i) >= _MESH_STAT_VERT_CAP:
+                        approx = True
+                        break
+                    j = len(v2i)
+                    v2i[v] = j
+                idx.append(j)
+            if approx:
+                break
+            for u, v in ((idx[0], idx[1]), (idx[1], idx[2]), (idx[2], idx[0])):
+                key = (u << 32) | v if u < v else (v << 32) | u
+                edge_counts[key] = edge_counts.get(key, 0) + 1
+                if len(edge_counts) >= _MESH_STAT_VERT_CAP * 3:
+                    approx = True
+                    break
+            if approx:
+                break
+        verts, edges = len(v2i), len(edge_counts)
+        watertight = None
+        if not approx:
+            boundary = sum(1 for c in edge_counts.values() if c != 2)
+            watertight = boundary == 0
+        return {"format": "binary", "tris": n, "verts": verts,
+                "edges": edges, "watertight": watertight, "approx": approx}
+    try:
+        txt = data.decode("ascii")
+    except (UnicodeDecodeError, ValueError):
+        return None
+    tris = txt.count("facet normal")
+    if tris <= 0:
+        return None
+    verts_set = set()
+    approx = False
+    for m in re.finditer(r"vertex\s+(\S+)\s+(\S+)\s+(\S+)", txt):
+        verts_set.add((m.group(1), m.group(2), m.group(3)))
+        if len(verts_set) >= _MESH_STAT_VERT_CAP:
+            approx = True
+            break
+    # ASCII edge walk would need facet grouping; report the closed-mesh
+    # Euler edge count as an estimate instead of a second full parse.
+    verts = len(verts_set)
+    return {"format": "ascii", "tris": tris, "verts": verts,
+            "edges": verts + tris - 2 if not approx else None,
+            "watertight": None, "approx": approx}
+
+
 def _vpb1_layer_event(ev):
     """Require VPB1 for every layer, including empty layers; never translate legacy events."""
     if ev.get("event") == "layer" and (
@@ -549,7 +638,7 @@ def _run_job(job):
                 if rc == 0 and os.path.isfile(job["vir_path"]):
                     job["status"] = "done"
                     job["events"].append({"event": "complete", "name": job["out_name"],
-                                          "format": "vir",
+                                          "format": "vir", "mesh": job.get("mesh"),
                                           "vir_bytes": os.path.getsize(job["vir_path"])})
                 else:
                     job["status"] = "error"
@@ -592,6 +681,7 @@ def _run_job(job):
                         "event": "complete",
                         "format": "gcode",
                         "name": job["out_name"],
+                        "mesh": job.get("mesh"),
                         "gcode_bytes": os.path.getsize(job["out_path"]),
                     })
                 else:
@@ -635,6 +725,7 @@ def _run_job(job):
                         "event": "complete",
                         "format": "gcode",
                         "name": job["out_name"],
+                        "mesh": job.get("mesh"),
                         "gcode_bytes": os.path.getsize(job["out_path"]),
                     })
                 else:
@@ -692,6 +783,11 @@ def start_job(stl_path, name, slicer="tessera"):
         "error": None,
         "created": time.time(),
     }
+    try:
+        with open(job_stl, "rb") as fh:
+            job["mesh"] = stl_mesh_stats(fh.read())
+    except OSError:
+        job["mesh"] = None
     with _jobs_lock:
         _jobs[job["id"]] = job
     threading.Thread(target=_run_job, args=(job,), daemon=True).start()
@@ -713,6 +809,7 @@ def get_default_stl_info():
                 "z_min_mm": zb[0] if zb else None, "z_max_mm": zb[1] if zb else None,
                 "height_mm": (zb[1] - zb[0]) if zb else None,
                 "est_layers": est_layers(*zb) if zb else None,
+                "mesh": stl_mesh_stats(data),
             }
         except Exception:
             pass
@@ -735,6 +832,44 @@ def _accepts_gzip(headers):
         if quality > 0:
             return True
     return False
+
+
+# Static `.vir` containers are byte-plane-transposed (great gzip substrate)
+# but SimpleHTTPRequestHandler serves them raw: benchy 8.0MB -> 3.5MB,
+# bunny 73MB -> 14MB at gzip -1. Serve gzip when the client accepts it so
+# fetch transfer (usually the slowest leg on tailscale/cell) shrinks 2-5x.
+# Browsers transparently decode before the stream reader, so the viewer's
+# byte pump is unchanged; the compressed bytes are cached by (mtime, size)
+# so only the first hit pays (~0.4s benchy, ~1s bunny at level 1).
+_GZIP_CACHE = {}
+_GZIP_CACHE_LOCK = threading.Lock()
+_GZIP_STATIC_EXTS = (".vir", ".gcode")
+
+
+def _gzipped_static_payload(fs_path):
+    try:
+        st = os.stat(fs_path)
+    except OSError:
+        return None
+    if not os.path.isfile(fs_path):
+        return None
+    key = (fs_path, st.st_mtime_ns, st.st_size)
+    with _GZIP_CACHE_LOCK:
+        hit = _GZIP_CACHE.get(key)
+    if hit is not None:
+        return hit
+    try:
+        with open(fs_path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    payload = gzip.compress(data, compresslevel=1, mtime=0)
+    with _GZIP_CACHE_LOCK:
+        _GZIP_CACHE[key] = payload
+        # Bound memory: keep only the newest 8 payloads (bunny gz ~14MB).
+        while len(_GZIP_CACHE) > 8:
+            _GZIP_CACHE.pop(next(iter(_GZIP_CACHE)))
+    return payload
 
 
 def sanitize_shot(name):
@@ -1018,6 +1153,37 @@ class Handler(SimpleHTTPRequestHandler):
         log("%s - %s" % (self.address_string(), fmt % args))
 
     # ------------------------------------------------------------- GET
+    def _serve_static_maybe_gzip(self, upath):
+        """Serve a static `.vir`/`.gcode` file with gzip when accepted.
+
+        Returns True when this request was fully answered (caller returns).
+        Range requests fall through to the stock handler: ranges address
+        the encoded bytes and the viewer never uses them. HEAD answers
+        headers only.
+        """
+        if not upath.endswith(_GZIP_STATIC_EXTS):
+            return False
+        if self.headers.get("Range"):
+            return False
+        if not _accepts_gzip(self.headers):
+            return False
+        fs_path = self.translate_path(upath)
+        if not fs_path.startswith(REPO + os.sep) and fs_path != REPO:
+            return False
+        payload = _gzipped_static_payload(fs_path)
+        if payload is None:
+            return False
+        self.send_response(200)
+        self.send_header("Content-Type", self.guess_type(fs_path))
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Last-Modified", self.date_time_string(os.stat(fs_path).st_mtime))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(payload)
+        return True
+
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
@@ -1084,6 +1250,8 @@ class Handler(SimpleHTTPRequestHandler):
             w, h = image_dims(os.path.join(SHOTS_IMG_DIR, img))
             return self._json(200, {"img": img, "w": w, "h": h,
                                     "notes": read_shot_notes(img)})
+        if self._serve_static_maybe_gzip(u.path):
+            return
         return super().do_GET()
 
     def do_HEAD(self):
@@ -1291,7 +1459,7 @@ class Handler(SimpleHTTPRequestHandler):
                     shutil.rmtree(tmpdir, ignore_errors=True)
                     tmpdir = None
                 log("job %s started: %s (%s, %d bytes)" % (job["id"], name, slicer, os.path.getsize(stl_path)))
-                return self._json(200, {"job": job["id"], "name": name, "out_name": out_name, "slicer": slicer, "format": format_type})
+                return self._json(200, {"job": job["id"], "name": name, "out_name": out_name, "slicer": slicer, "format": format_type, "mesh": job.get("mesh")})
 
             if tmpdir is None:
                 tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")

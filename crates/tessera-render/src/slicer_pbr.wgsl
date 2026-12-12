@@ -5,6 +5,11 @@ struct Globals {
     base_color: vec3<f32>,
     subsurface_strength: f32,
     role_color: array<vec4<f32>, 15>,
+    // Visualization heatmap mode: 0 = role/feature colors, 1..7 = heat
+    // modes (velocity, thermal, fan, Z-layer, vol. flow, weld healing,
+    // backpressure). vec4<u32> so Rust repr(C) and WGSL agree on offsets;
+    // only .x is read.
+    color_mode: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> u_globals: Globals;
@@ -21,6 +26,8 @@ struct InstanceInput {
     @location(5) end_pos: vec3<f32>,
     @location(6) extrusion_width: f32,
     @location(7) layer_height: f32,
+    // Baked heat-mode albedo (linear-light RGB); zeros in role mode.
+    @location(8) heat: vec3<f32>,
 };
 
 struct VertexOutput {
@@ -30,6 +37,7 @@ struct VertexOutput {
     @location(2) segment_dir: vec3<f32>,
     @location(3) bead_profile: f32,
     @location(4) @interpolate(flat) line_type: u32,
+    @location(5) @interpolate(flat) heat: vec3<f32>,
 };
 
 @vertex
@@ -81,6 +89,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.segment_dir = forward;
     out.bead_profile = vertex.bead_profile;
     out.line_type = instance.line_type;
+    out.heat = instance.heat;
     return out;
 }
 
@@ -138,6 +147,7 @@ fn shade(
     segment_dir: vec3<f32>,
     bead_profile: f32,
     line_type: u32,
+    heat: vec3<f32>,
     clip_pos: vec4<f32>,
 ) -> vec4<f32> {
     let V = normalize(u_globals.camera_pos - world_pos);
@@ -318,6 +328,14 @@ fn shade(
     if (flat_chrome) {
         albedo = role_albedo;
     }
+    // Heatmap override: baked per-instance albedo (already linear light)
+    // replaces the role path on toolpath roles only (line_type <= 12).
+    // Plate/grid/axes/nozzle furniture keeps the role path so the bed
+    // stays readable in every mode; heat colors still ride the PBR
+    // lighting + seam AO below like normal plastic.
+    if (u_globals.color_mode.x != 0u && line_type <= 12u) {
+        albedo = heat;
+    }
 
     // 3. Procedural Micro-Groove Self-Occlusion (shadow in the seam between layers)
     // Asymmetric by design: the deep groove sits at the layer-bottom contact
@@ -396,7 +414,7 @@ fn shade(
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return shade(
         in.world_pos, in.world_normal, in.segment_dir,
-        in.bead_profile, in.line_type, in.clip_position
+        in.bead_profile, in.line_type, in.heat, in.clip_position
     );
 }
 
@@ -420,6 +438,7 @@ struct ImpostorVOut {
     @location(4) basis_u: vec3<f32>,
     @location(5) radii: vec3<f32>,
     @location(6) @interpolate(flat) line_type: u32,
+    @location(7) @interpolate(flat) heat: vec3<f32>,
 };
 
 @vertex
@@ -454,6 +473,7 @@ fn vs_impostor(vertex: VertexInput, instance: InstanceInput) -> ImpostorVOut {
     out.basis_u = up;
     out.radii = vec3<f32>(w, h, seg_len);
     out.line_type = instance.line_type;
+    out.heat = instance.heat;
     return out;
 }
 
@@ -535,7 +555,7 @@ fn fs_impostor(in: ImpostorVOut) -> ImpostorFOut {
     }
     let hit = ro + rd * t_best;
     let hit_clip = u_globals.view_proj * vec4<f32>(hit, 1.0);
-    fout.color = shade(hit, hit_n, in.axis, hit_prof, in.line_type, hit_clip);
+    fout.color = shade(hit, hit_n, in.axis, hit_prof, in.line_type, in.heat, hit_clip);
     fout.depth = hit_clip.z / hit_clip.w;
     return fout;
 }

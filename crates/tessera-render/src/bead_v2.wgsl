@@ -22,6 +22,9 @@ struct Globals {
     base_color: vec3<f32>,
     subsurface_strength: f32,
     role_color: array<vec4<f32>, 15>,
+    // Visualization heatmap mode (mirrors slicer_pbr.wgsl): 0 = role
+    // colors, 1..7 = baked per-instance heat albedo. Only .x is read.
+    color_mode: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> u_globals: Globals;
@@ -39,11 +42,14 @@ struct InstanceInput {
     @location(5) end_pos: vec3<f32>,
     @location(6) extrusion_width: f32,
     @location(7) layer_height: f32,
+    // Baked heat-mode albedo (linear-light RGB); zeros in role mode.
+    @location(8) heat: vec3<f32>,
 };
 
 struct BeadOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) @interpolate(flat) line_type: u32,
+    @location(1) @interpolate(flat) heat: vec3<f32>,
 };
 
 @vertex
@@ -69,6 +75,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> BeadOut {
 
     out.clip_position = u_globals.view_proj * vec4<f32>(world_pos, 1.0);
     out.line_type = instance.line_type;
+    out.heat = instance.heat;
     return out;
 }
 
@@ -76,7 +83,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> BeadOut {
 // forbids dynamic indexing of the uniform array, hence the literal
 // chain; row 12 falls through to the else like v1). Flat chrome rows
 // (15..20) and brass (21) keep their hardcoded v1 colors.
-fn role_albedo_for(line_type: u32) -> vec3<f32> {
+fn role_albedo_for(line_type: u32, heat: vec3<f32>) -> vec3<f32> {
     var role_albedo: vec3<f32>;
     var flat_chrome = false;
     if (line_type == 0u) {
@@ -134,10 +141,14 @@ fn role_albedo_for(line_type: u32) -> vec3<f32> {
     if (flat_chrome) {
         albedo = role_albedo;
     }
+    // Heatmap override (mirrors v1): baked albedo on toolpath roles.
+    if (u_globals.color_mode.x != 0u && line_type <= 12u) {
+        albedo = heat;
+    }
     return albedo;
 }
 
 @fragment
 fn fs_main(in: BeadOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(role_albedo_for(in.line_type), 1.0);
+    return vec4<f32>(role_albedo_for(in.line_type, in.heat), 1.0);
 }

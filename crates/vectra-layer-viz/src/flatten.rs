@@ -11,7 +11,7 @@
 //! directly); headless stats stay byte-identical for the same `.vir`.
 
 use std::ops::Range;
-use tessera_export::vir_container::VirReader;
+use tessera_export::vir_container::{VirPrefix, VirReader};
 use tessera_render::ToolpathSegmentInstance;
 
 const TICK_SECONDS: f32 = 0.000_250;
@@ -28,6 +28,10 @@ const SUBDIV_MAX_PIECES: usize = 32;
 /// One tessellated segment in original packet order. Draw instances remain
 /// role-bucketed; a timed stationary packet has no instance but retains its
 /// position, role, and duration for model playback.
+///
+/// Heat fields carry the per-span bead-physics result (see
+/// `viz::bead_physics`) so model records and baked instances never rerun
+/// the simulation.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlaybackSegment {
     pub instance_index: Option<usize>,
@@ -35,6 +39,18 @@ pub struct PlaybackSegment {
     pub end_pos: [f32; 3],
     pub role: u32,
     pub duration_secs: f32,
+    /// Bead temperature °C (mid-span, decay-simulated).
+    pub temp_c: f32,
+    /// Part-fan duty 0..1 (from the packet PWM byte).
+    pub fan_01: f32,
+    /// De Gennes weld-healing index 0..1.
+    pub heal_dh: f32,
+    /// Carreau-Yasuda-Bagley backpressure MPa.
+    pub pressure_mpa: f32,
+    /// Span bead width mm (area/h at tessellation).
+    pub width_mm: f32,
+    /// Layer height mm used for the width derivation.
+    pub height_mm: f32,
 }
 
 /// One printable layer's worth of instances plus its world-space bounds.
@@ -148,6 +164,186 @@ pub fn flatten_vir_range(
     Ok(layers)
 }
 
+/// Parse ONE layer from a partially-downloaded container for the streaming
+/// loader: same [`flatten_one_layer`] worker as the range path, so streamed
+/// layers render identically to the atomic parse once the download finishes.
+/// `prev_z_mm` is the running elevation from previously streamed layers
+/// (0.0 before layer 0); returns the layer plus the new running elevation.
+pub fn flatten_prefix_layer(
+    prefix: &VirPrefix,
+    layer: u32,
+    prev_z_mm: f32,
+) -> Result<(FlatLayer, f32), String> {
+    let entry = prefix
+        .layer_entry(layer)
+        .ok_or_else(|| format!("vir: no entry for layer {layer}"))?;
+    let z_mm = entry.z_nm as f32 / 1e6;
+    let packets = prefix
+        .packets_for(layer)
+        .map_err(|e| format!("vir layer {layer}: {e:?}"))?;
+    Ok(flatten_one_layer(layer, z_mm, prev_z_mm, &packets))
+}
+
+/// Single-layer tessellation worker shared by [`flatten_layer_range`]
+/// (full-container reads) and [`flatten_prefix_layer`] (streaming reads
+/// from a [`VirPrefix`]): identical bytes in give identical layers out, so
+/// a streamed model converges exactly on the atomic parse.
+fn flatten_one_layer(
+    li: u32,
+    z_mm: f32,
+    prev_z_mm: f32,
+    packets: &[vectra_core::vectra_ir::VectraIrQuinticSplinePacket],
+) -> (FlatLayer, f32) {
+    // Layer height from elevation delta; first layer uses its own z.
+    let mut h_mm = if li == 0 { z_mm } else { z_mm - prev_z_mm };
+    let prev_z_mm = z_mm;
+    if !(h_mm > 0.05) {
+        h_mm = 0.2; // degenerate elevation: fall back to nominal
+    }
+    let mut typed: [Vec<ToolpathSegmentInstance>; 4] =
+        [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    // Bucket/local draw index (if any), endpoints, role, duration and the
+    // per-span bead-physics result; packet order is retained independently
+    // of the draw buckets.
+    let mut pending_playback: Vec<(
+        usize,
+        Option<usize>,
+        [f32; 3],
+        [f32; 3],
+        u32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+    )> = Vec::new();
+    let mut bbox_min = [f32::INFINITY; 3];
+    let mut bbox_max = [f32::NEG_INFINITY; 3];
+    for pkt in packets {
+        // Adaptive spans tile [0,1] exactly: straight packets yield one
+        // span, curved packets bisect until the midpoint-chord deviation
+        // falls below SUBDIV_EPS_MM (cap SUBDIV_MAX_PIECES). Durations
+        // stay proportional to param span so playback speed is unchanged.
+        let spans = adaptive_spans(pkt);
+        let packet_duration = pkt.duration_ticks as f32 * TICK_SECONDS;
+        let mut elapsed_duration = 0.0;
+        let line_type = pkt.reserved_pad; // raw role code 0..12, not bucketed
+        let width = (pkt.area_poly[0] / h_mm).clamp(0.05, 2.5);
+        let fan_01 = pkt.part_fan_pwm as f32 / 255.0;
+        use tessera_render::line_type_for_role_code;
+        let bucket = line_type_for_role_code(pkt.reserved_pad) as usize;
+        let mut s = pkt.eval_position(0.0);
+        let piece_count = spans.len();
+        for (piece, (u0, u1)) in spans.iter().enumerate() {
+            let e = pkt.eval_position(*u1);
+            // Span widths sum to 1 in exact arithmetic; the final
+            // remainder absorbs f32 rounding so the sequential sum is
+            // exactly the packet's tick-derived duration.
+            let duration = if piece + 1 == piece_count {
+                packet_duration - elapsed_duration
+            } else {
+                packet_duration * (u1 - u0)
+            };
+            let _ = u0;
+            elapsed_duration += duration;
+            let inst =
+                ToolpathSegmentInstance::new(s, e, line_type as u32, width, width, h_mm, h_mm);
+            if inst.len_sq() > 1e-12 {
+                for p in [s, e] {
+                    for a in 0..3 {
+                        if p[a] < bbox_min[a] {
+                            bbox_min[a] = p[a];
+                        }
+                        if p[a] > bbox_max[a] {
+                            bbox_max[a] = p[a];
+                        }
+                    }
+                }
+                // Per-span bead physics (legacy `simulateThermalProfile`
+                // port): 3D span speed + packet fan/nozzle + layer Z give
+                // the decayed bead temp, reptation healing and melt
+                // backpressure stored on the playback record.
+                let span_len = ((e[0] - s[0]).powi(2)
+                    + (e[1] - s[1]).powi(2)
+                    + (e[2] - s[2]).powi(2))
+                .sqrt();
+                let span_speed = if duration > 1e-9 { span_len / duration } else { 0.0 };
+                let (span_temp, span_heal, span_press) = crate::viz::bead_physics(
+                    span_speed,
+                    width,
+                    h_mm,
+                    duration,
+                    fan_01,
+                    pkt.target_hotend_temp_c,
+                    z_mm,
+                );
+                let bucket_index = typed[bucket].len();
+                typed[bucket].push(inst);
+                pending_playback.push((
+                    bucket,
+                    Some(bucket_index),
+                    s,
+                    e,
+                    line_type as u32,
+                    duration,
+                    span_temp,
+                    fan_01,
+                    span_heal,
+                    span_press,
+                    width,
+                    h_mm,
+                ));
+            } else if duration > 0.0 {
+                // A stationary timed packet is playback dwell, not draw
+                // geometry. Keep it without emitting a degenerate tube.
+                // Dwell carries ambient temps and no healing/pressure.
+                pending_playback.push((bucket, None, s, e, line_type as u32, duration, 25.0, fan_01, 0.0, 0.0, width, h_mm));
+            }
+            s = e;
+        }
+    }
+    let mut instances = Vec::new();
+    let mut ranges = [0..0, 0..0, 0..0, 0..0];
+    for (b, bucket) in typed.into_iter().enumerate() {
+        let start = instances.len();
+        instances.extend(bucket);
+        ranges[b] = start..instances.len();
+    }
+    let playback = pending_playback
+        .into_iter()
+        .map(
+            |(bucket, index, start_pos, end_pos, role, duration_secs, temp_c, fan_01, heal_dh, pressure_mpa, width_mm, height_mm)| PlaybackSegment {
+                instance_index: index.map(|index| ranges[bucket].start + index),
+                start_pos,
+                end_pos,
+                role,
+                duration_secs,
+                temp_c,
+                fan_01,
+                heal_dh,
+                pressure_mpa,
+                width_mm,
+                height_mm,
+            },
+        )
+        .collect();
+    if bbox_min[0] == f32::INFINITY {
+        bbox_min = [0.0; 3];
+        bbox_max = [0.0; 3];
+    }
+    let layer = FlatLayer {
+        z_mm,
+        instances,
+        ranges,
+        playback,
+        bbox_min,
+        bbox_max,
+    };
+    (layer, prev_z_mm)
+}
+
 /// Shared per-layer packet loop behind [`flatten_vir`] and
 /// [`flatten_vir_range`]. Returns the layers plus the running `prev_z_mm`.
 fn flatten_layer_range(
@@ -163,111 +359,12 @@ fn flatten_layer_range(
             .layer_entry(li)
             .ok_or_else(|| format!("vir: no entry for layer {li}"))?;
         let z_mm = entry.z_nm as f32 / 1e6;
-        // Layer height from elevation delta; first layer uses its own z.
-        let mut h_mm = if li == 0 { z_mm } else { z_mm - prev_z_mm };
-        prev_z_mm = z_mm;
-        if !(h_mm > 0.05) {
-            h_mm = 0.2; // degenerate elevation: fall back to nominal
-        }
         let packets = reader
             .packets_from(li)
             .map_err(|e| format!("vir layer {li}: {e:?}"))?;
-        let mut typed: [Vec<ToolpathSegmentInstance>; 4] =
-            [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-        // Bucket/local draw index (if any), endpoints, role and duration;
-        // packet order is retained independently of the draw buckets.
-        let mut pending_playback: Vec<(usize, Option<usize>, [f32; 3], [f32; 3], u32, f32)> =
-            Vec::new();
-        let mut bbox_min = [f32::INFINITY; 3];
-        let mut bbox_max = [f32::NEG_INFINITY; 3];
-        for pkt in &packets {
-            // Adaptive spans tile [0,1] exactly: straight packets yield one
-            // span, curved packets bisect until the midpoint-chord deviation
-            // falls below SUBDIV_EPS_MM (cap SUBDIV_MAX_PIECES). Durations
-            // stay proportional to param span so playback speed is unchanged.
-            let spans = adaptive_spans(pkt);
-            let packet_duration = pkt.duration_ticks as f32 * TICK_SECONDS;
-            let mut elapsed_duration = 0.0;
-            let line_type = pkt.reserved_pad; // raw role code 0..12, not bucketed
-            let width = (pkt.area_poly[0] / h_mm).clamp(0.05, 2.5);
-            use tessera_render::line_type_for_role_code;
-            let bucket = line_type_for_role_code(pkt.reserved_pad) as usize;
-            let mut s = pkt.eval_position(0.0);
-            let piece_count = spans.len();
-            for (piece, (u0, u1)) in spans.iter().enumerate() {
-                let e = pkt.eval_position(*u1);
-                // Span widths sum to 1 in exact arithmetic; the final
-                // remainder absorbs f32 rounding so the sequential sum is
-                // exactly the packet's tick-derived duration.
-                let duration = if piece + 1 == piece_count {
-                    packet_duration - elapsed_duration
-                } else {
-                    packet_duration * (u1 - u0)
-                };
-                let _ = u0;
-                elapsed_duration += duration;
-                let inst =
-                    ToolpathSegmentInstance::new(s, e, line_type as u32, width, width, h_mm, h_mm);
-                if inst.len_sq() > 1e-12 {
-                    for p in [s, e] {
-                        for a in 0..3 {
-                            if p[a] < bbox_min[a] {
-                                bbox_min[a] = p[a];
-                            }
-                            if p[a] > bbox_max[a] {
-                                bbox_max[a] = p[a];
-                            }
-                        }
-                    }
-                    let bucket_index = typed[bucket].len();
-                    typed[bucket].push(inst);
-                    pending_playback.push((
-                        bucket,
-                        Some(bucket_index),
-                        s,
-                        e,
-                        line_type as u32,
-                        duration,
-                    ));
-                } else if duration > 0.0 {
-                    // A stationary timed packet is playback dwell, not draw
-                    // geometry. Keep it without emitting a degenerate tube.
-                    pending_playback.push((bucket, None, s, e, line_type as u32, duration));
-                }
-                s = e;
-            }
-        }
-        let mut instances = Vec::new();
-        let mut ranges = [0..0, 0..0, 0..0, 0..0];
-        for (b, bucket) in typed.into_iter().enumerate() {
-            let start = instances.len();
-            instances.extend(bucket);
-            ranges[b] = start..instances.len();
-        }
-        let playback = pending_playback
-            .into_iter()
-            .map(
-                |(bucket, index, start_pos, end_pos, role, duration_secs)| PlaybackSegment {
-                    instance_index: index.map(|index| ranges[bucket].start + index),
-                    start_pos,
-                    end_pos,
-                    role,
-                    duration_secs,
-                },
-            )
-            .collect();
-        if bbox_min[0] == f32::INFINITY {
-            bbox_min = [0.0; 3];
-            bbox_max = [0.0; 3];
-        }
-        layers.push(FlatLayer {
-            z_mm,
-            instances,
-            ranges,
-            playback,
-            bbox_min,
-            bbox_max,
-        });
+        let (layer, next_prev) = flatten_one_layer(li, z_mm, prev_z_mm, &packets);
+        prev_z_mm = next_prev;
+        layers.push(layer);
     }
     Ok((layers, prev_z_mm))
 }
@@ -540,5 +637,42 @@ mod tests {
         // Clamp: start/count past the end yield no layers, never a panic.
         assert!(flatten_vir_range(&bytes, 99, 10).expect("clamp").is_empty());
         assert!(flatten_vir_range(&bytes, 5, 10).expect("clamp-end").is_empty());
+    }
+
+    #[test]
+    fn flatten_prefix_matches_range_and_tracks_partial() {
+        // CLAIM-1136: streaming parity — layer-by-layer prefix parse equals
+        // the range path (empty layers included), and a cut buffer exposes
+        // only the leading complete run instead of erroring.
+        use tessera_export::vir_container::{open_prefix, VirError};
+        let bytes = container_with_layers(&[
+            (200000, vec![straight_packet(0.0, 10.0, 1, 0.084)]),
+            (400000, vec![]),
+            (600000, vec![straight_packet(0.0, 14.0, 4, 0.084)]),
+        ]);
+        let prefix = open_prefix(&bytes).expect("full prefix");
+        assert_eq!(prefix.layer_count(), 3);
+        assert_eq!(prefix.available_layers(), 3);
+        assert!(prefix.packets_for(1).expect("empty layer").is_empty());
+        let mut prev = 0.0f32;
+        for li in 0..3u32 {
+            let (layer, next) = flatten_prefix_layer(&prefix, li, prev).expect("prefix layer");
+            prev = next;
+            let range = flatten_vir_range(&bytes, li, 1).expect("range");
+            assert_eq!(range.len(), 1);
+            assert!((layer.z_mm - range[0].z_mm).abs() < 1e-6);
+            assert_eq!(layer.instances.len(), range[0].instances.len());
+            assert_eq!(layer.ranges, range[0].ranges);
+            assert_eq!(layer.playback, range[0].playback);
+            assert_eq!(layer.bbox_min, range[0].bbox_min);
+            assert_eq!(layer.bbox_max, range[0].bbox_max);
+        }
+        // Header + table + first block header only: table parses, no layer
+        // is complete, and a shorter cut is Truncated — never garbage.
+        let table_end = 24 + 3 * 32;
+        let cut = open_prefix(&bytes[..table_end + 16]).expect("table prefix");
+        assert_eq!(cut.layer_count(), 3);
+        assert_eq!(cut.available_layers(), 0);
+        assert!(matches!(open_prefix(&bytes[..10]), Err(VirError::Truncated)));
     }
 }
