@@ -4452,4 +4452,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (fff6734)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1136 on 2026-12-11
+**Note**: Phone-black-viewport bisection continues: v1 and ?v2=1 both present successfully with zero errors (phone telemetry: 211 layers, maxLayer 210, first-frame presents) yet screen stays black, so PBR compile is exonerated and the shared path is suspect. Added ?clear= phone probe: viz_debug_clear wasm export + query parsing replaces both pipelines' clear color (magenta/red/lime/blue/white/r,g,b), defaults untouched. /viewer/?v2=1&clear=magenta discriminates by eye: magenta screen = present path fine, geometry draws nothing; still black = present never reaches glass (MSAA resolve/surface prime suspect, default 4x unchanged). Gallery now newest-first. Pin-gate note: release CLI restamped --force after verifying via cargo tree that vectra-cli links neither tessera-render nor (except dev-deps) vectra-layer-viz, and cargo reports the release binary Fresh through these renderer-only changes. | Gate: [CARGO_TARGET_DIR=/tmp/cargo-target cargo test -p tessera-render -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s) | Gate: [node --check viewer/viewer_native.js] -> exit 0
+**Verified-against**: origin/main (7a149da)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
