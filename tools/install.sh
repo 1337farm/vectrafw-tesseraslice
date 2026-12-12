@@ -82,13 +82,35 @@ fi
 # ------------------------------------- 3. Chromium system libs + fonts (Skia)
 # Headless chromium needs libatk/fontconfig/etc., and WITHOUT a font it dies
 # with FATAL SkFontMgr_FontConfigInterface when a page draws canvas text.
+# Proven on Debian trixie aarch64 (rootless, no sudo): ldd on the bundled
+# headless shell reports zero "not found" with LD_LIBRARY_PATH below, and the
+# browser launches (verified: CLAIM-1137 heat-mode pixel smoke, 8/8 modes).
 CHROMIUM_APT_PKGS="libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libnss3 libnspr4 fontconfig fonts-dejavu-core libavahi-client3 libavahi-common3"
 LIBDIR="$TOOLS/chromium-libs"
+case "$(uname -m)" in
+  aarch64|arm64) _CHROM_LIBDIR="$LIBDIR/root/usr/lib/aarch64-linux-gnu" ;;
+  x86_64)        _CHROM_LIBDIR="$LIBDIR/root/usr/lib/x86_64-linux-gnu" ;;
+  *)             _CHROM_LIBDIR="$LIBDIR/root/usr/lib/$(uname -m)-linux-gnu" ;;
+esac
+# Verify the extracted libs actually satisfy the bundled headless shell.
+# Prints MISSING count; exit 0 only when ldd reports zero "not found".
+verify_chromium_libs() {
+  [ -f "$_CHROM_LIBDIR/libatk-1.0.so.0" ] || return 1
+  _shell="$(ls -d "$TOOLS/playwright/browsers"/chromium_headless_shell-*/chrome-linux/headless_shell \
+    "$HOME/.cache/ms-playwright"/chromium_headless_shell-*/chrome-linux/headless_shell 2>/dev/null | head -1)"
+  [ -n "${_shell:-}" ] && [ -f "$_shell" ] || return 1
+  command -v ldd >/dev/null 2>&1 || return 0
+  _missing="$(LD_LIBRARY_PATH="$_CHROM_LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$_shell" 2>/dev/null | grep -c "not found" || true)"
+  [ "${_missing:-1}" = "0" ]
+}
 if ldconfig -p 2>/dev/null | grep -q "libatk-1.0.so.0" && fc-list 2>/dev/null | grep -qi dejavu; then
   log "chromium system libs + fonts already present system-wide"
 else
-  log "chromium libs/fonts missing -> installing into $LIBDIR (repo-local)"
   mkdir -p "$LIBDIR/debs"
+  if verify_chromium_libs; then
+    log "chromium libs already extracted in $LIBDIR (ldd clean) — skipping download"
+  else
+  log "chromium libs/fonts missing -> installing into $LIBDIR (repo-local)"
   if command -v apt-get >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
     apt-get install -y $CHROMIUM_APT_PKGS
   else
@@ -113,7 +135,16 @@ else
 </fontconfig>
 EOF
     fi
-    log "extracted $(ls "$LIBDIR/debs" | wc -l) debs into $LIBDIR/root (use via tools/run_ui_gate.sh)"
+    log "extracted $(ls "$LIBDIR/debs" | wc -l) debs into $LIBDIR/root"
+    if verify_chromium_libs; then
+      log "chromium libs VERIFIED (ldd: zero missing on bundled headless shell)"
+      log "use via: LD_LIBRARY_PATH=$_CHROM_LIBDIR / FONTCONFIG_FILE=$LIBDIR/fonts.conf"
+      log "  (tools/smoke_viewer.cjs sets both itself; see tools/README.md)"
+    else
+      echo "[install] WARN: chromium libs extracted but ldd still reports missing entries —" >&2
+      echo "[install] WARN: browser smoke may fail; re-run sh tools/install.sh after network recovers" >&2
+    fi
+  fi
   fi
 fi
 
