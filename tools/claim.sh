@@ -475,7 +475,23 @@ push_loop() {
     if [ "$timed_out" = 0 ]; then
       info "push rejected (attempt $attempt) — syncing with origin and retrying"
     fi
-    claim_net git fetch origin "$branch" || die "git fetch failed mid-push-loop"
+    # A fetch that only times out is the same outage as a hung push, not a new
+    # failure: count it toward the streak so a loaded host (or a dead network)
+    # still aborts with the streak diagnosis instead of masking it as
+    # "git fetch failed mid-push-loop". A fast fetch failure is still fatal.
+    fetch_rc=0
+    claim_net git fetch origin "$branch" || fetch_rc=$?
+    if [ "$fetch_rc" = 124 ]; then
+      timeouts=$((timeouts + 1))
+      if [ "$timeouts" -ge 3 ]; then
+        cat "$err_file" >&2
+        die "push timed out 3 times in a row (${CLAIM_NET_TIMEOUT:-120}s each) — the network or remote is down, resolve manually"
+      fi
+      info "fetch also timed out after ${CLAIM_NET_TIMEOUT:-120}s (attempt $attempt) — retrying push"
+      continue
+    elif [ "$fetch_rc" != 0 ]; then
+      die "git fetch failed mid-push-loop"
+    fi
     if ! git rev-parse --verify -q "origin/$branch" >/dev/null; then
       cat "$err_file" >&2; die "origin/$branch missing — push error is not a sync conflict"
     fi

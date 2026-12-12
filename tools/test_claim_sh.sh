@@ -747,11 +747,10 @@ real_git="$(command -v git)"
 printf '#!/bin/sh\nif [ "$1" = push ]; then sleep 30 </dev/null >/dev/null 2>&1; fi\nexec %s "$@"\n' "$real_git" > "$TMP/fakebin/git"
 chmod +x "$TMP/fakebin/git"
 # CLAIM_NET_TIMEOUT also guards the recovery `git fetch` between attempts.
-# At 1s a loaded host (full gate: 5 parallel shards on throttled hardware)
-# can stall even that local fetch past the watchdog, aborting with
-# "git fetch failed mid-push-loop" instead of the streak message. 2s keeps
-# the push unambiguously hung (30s >> 2s) while the <20s bound below still
-# holds (3x2s pushes + instant local fetches).
+# push_loop counts a fetch *timeout* (124) toward the streak, so even if a
+# loaded host stalls the local fetch past the watchdog the loop still aborts
+# with the streak message. 2s keeps the push unambiguously hung (30s >> 2s)
+# while the <20s bound below still holds.
 start="$(date +%s)"
 out="$( ( cd "$REPO" && env -i PATH="$TMP/fakebin:/usr/bin:/bin" HOME="$TMP/home" \
     GIT_TERMINAL_PROMPT=0 CLAIM_PUSH_MODE=git CLAIM_NET_TIMEOUT=2 \
