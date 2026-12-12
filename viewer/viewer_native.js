@@ -1445,12 +1445,16 @@
   function setMeshStats(mesh) {
     var tris = mesh ? fmtInt(mesh.tris) : '-', verts = mesh ? fmtInt(mesh.verts) : '-',
         edges = mesh && mesh.edges != null ? fmtInt(mesh.edges) : '-';
-    var wt = '';
-    if (mesh && mesh.watertight === true) wt = ' · closed';
-    else if (mesh && mesh.watertight === false) wt = ' · open';
-    if (mesh && mesh.approx) wt += ' (~)';
-    else if (mesh && mesh.format) wt += ' (' + mesh.format + ')';
-    setText('hud-mesh', mesh ? (tris + ' tris · ' + verts + ' verts · ' + edges + ' edges' + wt) : '-');
+    var topo = '-';
+    if (mesh) {
+      topo = mesh.watertight === true ? 'closed' : mesh.watertight === false ? 'open' : 'unknown';
+      if (mesh.format) topo += ' · ' + mesh.format;
+      if (mesh.approx) topo += ' (~)';
+    }
+    setText('hud-mesh-tris', tris);
+    setText('hud-mesh-verts', verts);
+    setText('hud-mesh-edges', edges);
+    setText('hud-mesh-topo', topo);
   }
 
   function streamSliceProgress(job, label) {
@@ -1509,8 +1513,7 @@
         var sb = $('btn-save-vir');
         if (sb) sb.disabled = false;
         var dt = ((performance.now() - t0) / 1000).toFixed(2);
-        var dv = $('meta-slice-duration-val');
-        if (dv) dv.textContent = dt + 's (Tessera)';
+        recordSliceDuration(dt, 'Tessera');
         TelemetryLog('info', 'native sliced ' + label + ' in ' + dt + 's');
       });
     }).catch(function (err) {
