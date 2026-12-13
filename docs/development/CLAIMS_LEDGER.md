@@ -4672,4 +4672,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (e5ece37)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1147 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: viewer input-path rAF eliminated — queueSlider flushes pointer input synchronously in-task (no rAF hop), wasm demo index.html rAF loop chains only while playing, syncHud change-caches textContent via setText (error badge keeps direct writes on its cold path). touch_gestures suite + error_badge test green, viewer_native.js node --check clean. | Gate: [node viewer/tests/error_badge_test.js && node viewer/tests/touch_gestures_test.js && node --check viewer/viewer_native.js] -> exit 0 (touch_gestures: all checks passed)
+**Verified-against**: origin/main (25e6807)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
