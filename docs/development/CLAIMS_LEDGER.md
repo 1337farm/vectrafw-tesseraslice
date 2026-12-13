@@ -4513,4 +4513,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/sweep.js,viewer/sweep_harness.html,viewer/tests/sweep_harness_test.js
 
+### VERIFICATION: CLAIM-1142 on 2026-12-12
+**Note**: VERIFIED 2026-12-12: flatten-time inter-packet travel derivation (5th lane, TRAVEL_SPEED 120mm/s, 0.12mm hairline, dur on every travel, entry-hop threading, prev_state chain fix, intra-layer-only, (extrude,role) keying, viz :1908 (1..=12) filter, instance.rs doc). Commits 70cae9e+0902e67 on origin/main. Gates: cargo 53+111+15+9+8 PASS; viewer 29/29 PASS; validate --fast/--full exit 0; Gate2 reviewer ALL-CLEAR + challenger NO-BUGS-FOUND (7/7 probes, 211-layer differential 39,169 travels identical). Premise corrected: no travel-only layer in current benchy.vir; L87 = 1203 beads + 223 travels. Headless exit-2 no-GPU env-blocked, SPEC degraded acceptance (instance counts + 8-mode panel/heat_albedo test green). | Gate: [cargo test -p vectra-layer-viz --test travel_derivation] -> exit 0 (test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (0902e67)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
