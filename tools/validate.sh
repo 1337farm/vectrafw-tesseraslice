@@ -7,7 +7,8 @@
 #                     unit tests + hil refs test + print_guardian audit + differential
 #                     oracle + headless browser smoke (phone portrait + tablet
 #                     landscape; pass/fail from runtime error logs only, no
-#                     screenshots/pixel analysis).
+#                     screenshots/pixel analysis) + wasm viewer pkg self-healing
+#                     freshness (rebuild-if-stale, CLAIM-1146).
 #   --fast            py_compile + fixture md5 doc pins + fast fixture pins
 #                     (cube, overhang) + claim tooling self-tests
 #                     + viewer unit tests
@@ -245,6 +246,51 @@ step_fixture_pins() {
   echo "[validate] fixture pins: ${PINS_FULL_SUMMARY:-no summary line}"
 }
 
+step_web_pkg() {
+  echo "[validate] wasm viewer pkg fresh (tools/check_fresh.py --web-only)"
+  # Self-healing (CLAIM-1146): the viewer serves viewer/pkg/ straight from
+  # disk, so a stale wasm pkg is a stale deploy. When the web side is stale,
+  # rebuild it with the repo-local recipe and re-check; the gate goes red
+  # only when the rebuild still leaves it stale (or the wasm toolchain is
+  # absent). CLI-side staleness is never this step's business (release LTO
+  # is minutes, the wasm dev build is seconds) and ledger-only pushes skip
+  # it entirely (ledger mirrors cannot change code). Serial step: the build
+  # writes target/ + viewer/pkg/, so it stays out of the reader-only wave.
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "[validate] python3 not found — gate red" >&2
+    exit 1
+  fi
+  if out=$(python3 tools/check_fresh.py --web-only 2>&1); then
+    printf '%s\n' "$out"
+    return 0
+  fi
+  printf '%s\n' "$out"
+  echo "[validate] web pkg stale — rebuilding (scripts/build-layer-viz-wasm.sh)"
+  if ! command -v cargo >/dev/null 2>&1; then
+    if [ "$MODE" = fast ]; then
+      echo "[validate] SKIP web pkg rebuild (no cargo)"
+      return 0
+    fi
+    echo "[validate] cargo not found — gate red" >&2
+    exit 1
+  fi
+  if [ ! -x tools/wasm-bindgen/bin/wasm-bindgen ]; then
+    echo "[validate] tools/wasm-bindgen missing (run tools/install.sh step 6) — gate red" >&2
+    exit 1
+  fi
+  if out=$(sh scripts/build-layer-viz-wasm.sh 2>&1); then rc=0; else rc=$?; fi
+  printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] || { echo "[validate] web pkg rebuild FAILED — gate red" >&2; exit "$rc"; }
+  if out=$(python3 tools/check_fresh.py --web-only 2>&1); then
+    printf '%s\n' "$out"
+    echo "[validate] web pkg rebuilt fresh"
+  else
+    printf '%s\n' "$out"
+    echo "[validate] web pkg still stale after rebuild — gate red" >&2
+    exit 1
+  fi
+}
+
 step_fixture_pins_fast() {
   echo "[validate] fast fixture pins (tools/verify_fixture_pins.sh --tier fast)"
   # cube and overhang slice in well under a second each, so a stale cheap pin
@@ -322,6 +368,8 @@ tier_run md5 step_fixture_md5_docs
 tier_run catalog step_fixture_catalog
 tier_run viewer step_viewer_tests
 tier_wait_replay md5 catalog viewer
+
+step_web_pkg()
 
 step_claim_tests
 

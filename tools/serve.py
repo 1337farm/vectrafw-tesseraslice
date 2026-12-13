@@ -3645,6 +3645,23 @@ def main():
     if not os.path.isfile(CLI):
         log("WARN: %s missing — build it (cargo build --release -p vectra-cli) for slicing to work" % os.path.relpath(CLI, REPO))
     try:
+        # CLAIM-1146: serve.py reads viewer/pkg/ from disk, so a stale wasm pkg
+        # is a stale deploy — warn at startup (never break startup: the dev
+        # server must come up even when the freshness probe itself errors).
+        sys.path.insert(0, os.path.join(REPO, "tools"))
+        try:
+            import check_fresh as _check_fresh
+            _, _report = _check_fresh.check()
+            for _r in _report.get("web_reasons", []):
+                log("WARN: web pkg stale — %s (rebuild: sh scripts/build-layer-viz-wasm.sh)" % _r)
+        finally:
+            try:
+                sys.path.remove(os.path.join(REPO, "tools"))
+            except ValueError:
+                pass
+    except Exception as _fresh_err:
+        log("WARN: web freshness probe failed (%s)" % _fresh_err)
+    try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass

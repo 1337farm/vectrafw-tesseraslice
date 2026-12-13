@@ -10,14 +10,17 @@ Web edits must not mark the CLI stale (release LTO is minutes; the wasm dev
 build is seconds), so the two sides track separate source sets.
 
 Usage:
-    python3 tools/check_fresh.py [--json]
+    python3 tools/check_fresh.py [--json] [--web-only]
 
-Exit 0 when fresh, 1 when stale. No building, no network — pure mtime
-comparison. The auto-rebuild loop lives in tools/watch_rebuild.py; this
-script is the gate/manual probe for it.
+Exit 0 when fresh, 1 when stale. --web-only checks just the wasm viewer
+side (used by the push gate's self-healing web-pkg step, CLAIM-1146).
+No building, no network — pure mtime comparison. The auto-rebuild loop
+lives in tools/watch_rebuild.py; this script is the gate/manual probe for it.
 """
 import json
 import os
+import shutil
+import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,6 +53,54 @@ def source_files():
 
 
 WEB_CRATE = "vectra-layer-viz"
+
+
+def target_dirs():
+    """Candidate cargo target dirs, best first, repo target/ always last.
+
+    The build recipe (scripts/build-layer-viz-wasm.sh) resolves Cargo's real
+    target directory via `cargo metadata` (honors CARGO_TARGET_DIR and
+    .cargo/config.toml target-dir); the freshness probe must agree with it —
+    a hardcoded REPO/target misses builds that went elsewhere (CLAIM-1146:
+    /tmp/cargo-target via ~/.cargo/config.toml, then the 29G build drive).
+    Every artifact lookup below takes the newest file across all candidates,
+    so a legacy copy in repo target/ never reads stale either. `cargo
+    metadata --no-deps` takes no build lock and runs in ~1s."""
+    dirs = []
+    env_td = os.environ.get("CARGO_TARGET_DIR")
+    if env_td:
+        dirs.append(env_td)
+    else:
+        search = CARGO_BIN + os.pathsep + os.environ.get("PATH", "")
+        cargo = shutil.which("cargo", path=search)
+        if cargo:
+            try:
+                out = subprocess.check_output(
+                    [cargo, "metadata", "--no-deps", "--format-version", "1"],
+                    cwd=REPO, stderr=subprocess.DEVNULL, timeout=120)
+                dirs.append(json.loads(out.decode())["target_directory"])
+            except Exception:
+                pass
+    dirs.append(os.path.join(REPO, "target"))
+    seen, uniq = set(), []
+    for d in dirs:
+        if d and d not in seen:
+            seen.add(d)
+            uniq.append(d)
+    return uniq
+
+
+def newest_artifact_mtime(relpath):
+    """Newest mtime of relpath across every candidate target dir (0.0 if absent)."""
+    best = 0.0
+    for d in target_dirs():
+        try:
+            mt = os.path.getmtime(os.path.join(d, relpath))
+        except OSError:
+            continue
+        if mt > best:
+            best = mt
+    return best
 
 
 def cli_source_files():
@@ -99,24 +150,14 @@ def newest_source(paths=None):
 
 def check():
     """Return (fresh_bool, report_dict). Both sides must be fresh."""
-    cli_bin = os.path.join(REPO, "target", "release", "vectra-cli")
-    vir_file = os.path.join(REPO, "target", "benchy.vir")
-    wasm_file = os.path.join(REPO, "target", "wasm32-unknown-unknown", "debug", "vectra_layer_viz.wasm")
+    cli_bin_mtime = newest_artifact_mtime(os.path.join("release", "vectra-cli"))
+    vir_mtime = newest_artifact_mtime("benchy.vir")
+    wasm_mtime = newest_artifact_mtime(
+        os.path.join("wasm32-unknown-unknown", "debug", "vectra_layer_viz.wasm"))
     pkg_js = os.path.join(REPO, "viewer", "pkg", "vectra_layer_viz.js")
     cli_src_path, cli_src_mtime = newest_source(cli_source_files())
     web_src_path, web_src_mtime = newest_source(web_source_files())
-    try:
-        bin_mtime = os.path.getmtime(cli_bin)
-    except OSError:
-        bin_mtime = 0.0
-    try:
-        vir_mtime = os.path.getmtime(vir_file)
-    except OSError:
-        vir_mtime = 0.0
-    try:
-        wasm_mtime = os.path.getmtime(wasm_file)
-    except OSError:
-        wasm_mtime = 0.0
+    bin_mtime = cli_bin_mtime
     try:
         pkg_mtime = os.path.getmtime(pkg_js)
     except OSError:
@@ -158,6 +199,17 @@ def check():
 
 
 def main(argv):
+    if "--web-only" in argv:
+        # CLAIM-1146: push-gate self-healing step checks the web side alone —
+        # CLI-side mtime drift (release LTO is minutes) must never block it.
+        _, report = check()
+        if report["web_reasons"]:
+            print("STALE (web):")
+            for r in report["web_reasons"]:
+                print("  -", r)
+            return 1
+        print("FRESH (web): wasm + viewer/pkg newer than vectra-layer-viz sources.")
+        return 0
     fresh, report = check()
     if "--json" in argv:
         print(json.dumps(report, indent=1))
