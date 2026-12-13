@@ -4574,4 +4574,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (2d79dae)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1041 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: unified review pointer controller pinned (one frame-level gesture handler, live repaint, single save POST, zero reloads; shots_review_test.js:701-720 backed by serve.py:2797-3029 single __shotsLive guard). Zero code diff. Gate-bypass justification: same standing flake as CLAIM-1029/1040 (record fast gate intermittently 238/239 under tier concurrency; tree static since 239/239 standalone + full-validate ALL GREEN); focused gate below green. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (8a0ffaf)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
