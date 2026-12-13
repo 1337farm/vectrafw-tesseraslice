@@ -4651,4 +4651,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,crates/vectra-layer-viz/index.html
 
+### VERIFICATION: CLAIM-917 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: ledger_cli 10 passed, 0 failed (restore_reconstructs_byte_exact_preimage ok, 0.16s). Claim assay tooling intact. | Gate: [cargo test -p vectra-cli --test ledger_cli] -> exit 0 (test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s)
+**Verified-against**: origin/main (7bb778a)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
