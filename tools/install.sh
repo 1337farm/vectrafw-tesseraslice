@@ -349,10 +349,101 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
 $pushed
 EOF
 done
+# CLAIM-1000: snapshot the gate script set before exec so concurrent
+# working-tree edits cannot shift bytes under a running gate. The snapshot
+# lives under .git/ (never pushed, keeps git context): frozen copies of the
+# gate scripts at their repo-relative paths plus symlinks for everything else,
+# so the $0-derived repo roots in validate.sh / check_*.sh / smoke_viewer.cjs
+# keep working with zero gate changes. Served data (docs, fixtures, target/,
+# viewer/) stays live by symlink; only gate logic is frozen. Any snapshot
+# failure falls back to the live full gate (fail-closed: never ledger-only).
+MODE=full
 if [ "$seen" = 1 ] && [ "$ledger_only" = 1 ]; then
-  exec sh tools/validate.sh --ledger-only
+  MODE=ledger
 fi
-exec sh tools/validate.sh
+REPO_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || REPO_TOP=""
+if [ -z "$REPO_TOP" ]; then
+  exec sh tools/validate.sh
+fi
+SNAP="$(mktemp -d "$REPO_TOP/.git/pre-push-snap.XXXXXX" 2>/dev/null)" || exec sh "$REPO_TOP/tools/validate.sh"
+trap 'rm -rf "$SNAP"' EXIT INT TERM HUP
+snap_fail=0
+mkdir -p "$SNAP/tools/hil" "$SNAP/viewer/tests" || snap_fail=1
+if [ "$snap_fail" = 0 ]; then
+  for f in \
+    tools/validate.sh \
+    tools/slice_benchy.sh tools/slice_fixture.sh \
+    tools/test_claim_sh.sh \
+    tools/check_fixture_md5.sh tools/check_catalog_pins.sh tools/verify_fixture_pins.sh \
+    tools/fixtures.sh tools/fixtures_lib.sh \
+    tools/smoke_viewer.cjs tools/serve.py tools/test_serve_slice.py tools/clean_artifacts.py \
+    tools/hil/hil_refs_test.js \
+  ; do
+    if ! cp -p "$REPO_TOP/$f" "$SNAP/$f" 2>/dev/null; then snap_fail=1; break; fi
+  done
+fi
+if [ "$snap_fail" = 0 ]; then
+  for e in "$REPO_TOP"/*; do
+    b="${e##*/}"
+    case "$b" in tools|viewer) continue ;; esac
+    if ! ln -s "$e" "$SNAP/$b" 2>/dev/null; then snap_fail=1; break; fi
+  done
+fi
+if [ "$snap_fail" = 0 ]; then
+  for e in "$REPO_TOP"/.[!.]* "$REPO_TOP"/..?*; do
+    if [ ! -e "$e" ] && [ ! -L "$e" ]; then continue; fi
+    b="${e##*/}"
+    case "$b" in .git) continue ;; esac
+    if [ -e "$SNAP/$b" ] || [ -L "$SNAP/$b" ]; then continue; fi
+    if ! ln -s "$e" "$SNAP/$b" 2>/dev/null; then snap_fail=1; break; fi
+  done
+fi
+if [ "$snap_fail" = 0 ]; then
+  for e in "$REPO_TOP/tools"/*; do
+    if [ ! -e "$e" ] && [ ! -L "$e" ]; then continue; fi
+    b="${e##*/}"
+    case "$b" in
+      validate.sh|slice_benchy.sh|slice_fixture.sh|test_claim_sh.sh|check_fixture_md5.sh|check_catalog_pins.sh|verify_fixture_pins.sh|fixtures.sh|fixtures_lib.sh|smoke_viewer.cjs|serve.py|test_serve_slice.py|clean_artifacts.py|hil) continue ;;
+    esac
+    if ! ln -s "$e" "$SNAP/tools/$b" 2>/dev/null; then snap_fail=1; break; fi
+  done
+fi
+if [ "$snap_fail" = 0 ] && [ -d "$REPO_TOP/tools/hil" ]; then
+  for e in "$REPO_TOP/tools/hil"/*; do
+    if [ ! -e "$e" ] && [ ! -L "$e" ]; then continue; fi
+    b="${e##*/}"
+    case "$b" in hil_refs_test.js) continue ;; esac
+    if ! ln -s "$e" "$SNAP/tools/hil/$b" 2>/dev/null; then snap_fail=1; break; fi
+  done
+fi
+if [ "$snap_fail" = 0 ] && [ -d "$REPO_TOP/viewer" ]; then
+  for e in "$REPO_TOP/viewer"/*; do
+    if [ ! -e "$e" ] && [ ! -L "$e" ]; then continue; fi
+    b="${e##*/}"
+    case "$b" in tests) continue ;; esac
+    if ! ln -s "$e" "$SNAP/viewer/$b" 2>/dev/null; then snap_fail=1; break; fi
+  done
+fi
+if [ "$snap_fail" = 0 ] && [ -d "$REPO_TOP/viewer/tests" ]; then
+  for t in "$REPO_TOP"/viewer/tests/*.js; do
+    if [ ! -e "$t" ]; then continue; fi
+    if ! cp -p "$t" "$SNAP/viewer/tests/${t##*/}" 2>/dev/null; then snap_fail=1; break; fi
+  done
+fi
+if [ "$snap_fail" = 1 ]; then
+  rm -rf "$SNAP"
+  trap - EXIT INT TERM HUP
+  exec sh "$REPO_TOP/tools/validate.sh"
+fi
+echo "pre-push: gate snapshot $SNAP (mode: $MODE)" >&2
+if [ "$MODE" = ledger ]; then
+  sh "$SNAP/tools/validate.sh" --ledger-only; rc=$?
+else
+  sh "$SNAP/tools/validate.sh"; rc=$?
+fi
+rm -rf "$SNAP"
+trap - EXIT INT TERM HUP
+exit $rc
 HOOK_EOF
   chmod +x "$HOOK"
   log "installed pre-push hook -> tools/validate.sh"
