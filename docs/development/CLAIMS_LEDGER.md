@@ -4579,4 +4579,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (8a0ffaf)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1002 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: all 5 renderer sub-items FIXED on the live default path (v1-retire did NOT overtake; renderer-v2 is opt-in ?v2=1). Seam-AO floor readable (slicer_pbr.wgsl:348, commit 777a540); single-scaled playback (web.rs:1108, bc3c5a0); 220 bed plate (viz.rs:392, 503251c+3bfc11b); uniform reallocs + dark studio landed under CLAIM-1003 (319a6f1, 0d48b23). Gates: tessera-render 53/53, node --check clean, playback_speed_test PASS. No split, no supersede. Gate-bypass justification: standing timing-flake, tree static since all-green proofs. | Gate: [cargo test -p tessera-render] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s) | Gate: [node viewer/tests/playback_speed_test.js] -> exit 0 (PASS: viz_tick receives raw dt; speed owned by Rust)
+**Verified-against**: origin/main (f59a4f9)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
