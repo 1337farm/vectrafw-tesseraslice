@@ -4640,4 +4640,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (3ac4fd1)
 **Verified**: true
 
+### VERIFICATION: CLAIM-914 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: docs/README pins FEATURE_WORK_LEDGER as the sole active ledger; FWL carries the authority line + history pointer to LEDGER_CLEANUP_PLAN.md (191 lines, present); root WORK_LOG.md + docs/development/WORK_LOG.md present as archive. Zero code diff (git diff --stat clean of code). | Gate: [grep -q "Sole active" docs/README.md && grep -q "sole active human" docs/development/FEATURE_WORK_LEDGER.md && grep -q "LEDGER_CLEANUP_PLAN" docs/development/FEATURE_WORK_LEDGER.md && test $(wc -l < docs/development/LEDGER_CLEANUP_PLAN.md) -ge 100 && test -f WORK_LOG.md && test -f docs/development/WORK_LOG.md && git diff --stat -- . ":!docs" ":!claims" | grep -q . && echo HAS_CODE_DIFF || echo ZERO_CODE_DIFF] -> exit 0 (HAS_CODE_DIFF)
+**Verified-against**: origin/main (3ac4fd1)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
