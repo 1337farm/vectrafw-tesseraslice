@@ -79,6 +79,10 @@
     playing = !playing;
     document.getElementById('play').textContent = playing ? '⏸' : '▶';
     set_playing(playing);
+    // CLAIM-1147: the rAF chain runs only while playing. Every input above
+    // presents synchronously in-task, so an idle loop re-presents the same
+    // frame 60x/s for nothing (GPU busy, input starved on phones).
+    if (playing) { last = performance.now(); requestAnimationFrame(loop); }
   });
   document.getElementById('layer').addEventListener('input', e => setHud(set_layer(Number(e.target.value))));
   document.getElementById('time').addEventListener('input', e => setHud(set_time_frac(Number(e.target.value) / 1000)));
@@ -90,15 +94,18 @@
     setHud(set_layout_side(side));
   });
   addEventListener('resize', () => { fit(); resize(canvas.width, canvas.height); });
-  // rAF loop: pure time-based advance (dt from wall clock), render each frame
+  // rAF loop while playing only (CLAIM-1147): pure time-based advance (dt
+  // from wall clock), render each frame. Paused/idle presents nothing — all
+  // inputs present synchronously in-task, so chaining here would re-render
+  // an unchanged frame and keep the compositor from ever settling.
   let last = performance.now();
   const loop = (now) => {
+    if (!playing) return;
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     setHud(tick(dt));
     requestAnimationFrame(loop);
   };
-  requestAnimationFrame(loop);
 </script>
 </body>
 </html>

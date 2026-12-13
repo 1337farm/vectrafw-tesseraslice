@@ -20,8 +20,8 @@
 
   function showLoading(msg) {
     var clean = String(msg || 'Loading...').split('\n').join(' ').trim();
-    var el = $('paf-text');
-    if (el) el.textContent = clean;
+    var clean = String(msg || 'Loading...').split('\n').join(' ').trim();
+    setText('paf-text', clean);
     recordAction(clean);
   }
   function hideLoading() { /* badge text restored by HUD sync below */ }
@@ -177,7 +177,11 @@
     recordAction('ERROR: ' + lastErrorFull);
     var el = $('paf-text');
     if (el) {
+      // CLAIM-1147 note: error path bypasses the setText cache on purpose.
+      // Errors are cold (never the pointermove hot path) and must always
+      // repaint even when the short label repeats the previous badge text.
       el.textContent = lastErrorShort;
+      try { setText._c['paf-text'] = lastErrorShort; } catch (_) {}
       el.style.cursor = 'pointer';
       el.title = lastErrorFull;
       if (!errorToggleWired) {
@@ -382,7 +386,15 @@
     } catch (_) {}
   }
 
-  function setText(id, v) { var el = $(id); if (el) el.textContent = v; }
+  function setText(id, v) {
+    // CLAIM-1147: skip unchanged writes. syncHud runs inside every renderNow
+    // (i.e. every pointermove), and a dozen redundant textContent stores per
+    // touch event keeps the style engine re-validating for zero visual delta.
+    if (setText._c === undefined) setText._c = {};
+    if (setText._c[id] === v) return;
+    setText._c[id] = v;
+    var el = $(id); if (el) el.textContent = v;
+  }
   function setSliderMax(v) {
     var s = $('layer-slider'), vs = $('v-layer-slider');
     if (s) { s.max = String(v); }
@@ -402,9 +414,9 @@
       curIntra1000 = Math.round(tPct * 10);
       var lr = $('layer-range-display'), cm = $('current-layer-max');
       var pe = $('play-progress-display'), s = $('layer-slider'), vs = $('v-layer-slider');
-      if (lr) lr.textContent = String(Math.max(0, curLayer));
-      if (cm) cm.textContent = String(Math.max(0, maxLayer));
-      if (pe) pe.textContent = tPct + '%';
+      if (lr) setText('layer-range-display', String(Math.max(0, curLayer)));
+      if (cm) setText('current-layer-max', String(Math.max(0, maxLayer)));
+      if (pe) setText('play-progress-display', tPct + '%');
       if (s) { s.max = String(Math.max(0, maxLayer)); s.value = String(Math.max(0, curLayer)); }
       if (vs) { vs.max = String(Math.max(0, maxLayer)); vs.value = String(Math.max(0, curLayer)); }
       var intra = $('intralayer-slider');
@@ -415,9 +427,9 @@
     // role line -> feature HUD ("OW (a,b)->(c,d) @z" or "msaa=4x" without stray leading dot)
     var feat = $('hud-active-feature'), paf = $('paf-text'), nozzle = $('hud-nozzle-pos');
     var line = hudText.split('·').slice(2).map(function (s) { return s.trim(); }).filter(Boolean).join(' · ');
-    if (feat && line) feat.textContent = line;
+    if (feat && line) setText('hud-active-feature', line);
     if (paf && !window.__statusOverride && line) {
-      paf.textContent = line;
+      setText('paf-text', line);
       recordAction(line);
     }
     if (nozzle && line) {
@@ -425,7 +437,7 @@
       // Ø0.4 restores the collar-engraving size callout the tube-instanced
       // nozzle cannot carry as geometry; must match 2*TIP_RADIUS_MM in
       // crates/vectra-layer-viz/src/nozzle.rs.
-      if (mm) nozzle.textContent = 'Ø0.4 · X: ' + mm[3] + ' Y: ' + mm[4] + ' Z: ' + mm[5] + ' mm';
+      if (mm) setText('hud-nozzle-pos', 'Ø0.4 · X: ' + mm[3] + ' Y: ' + mm[4] + ' Z: ' + mm[5] + ' mm');
     }
   }
 
@@ -966,10 +978,13 @@
   // --- Controls: sliders / steps / play / speed / loop / cameras ---
   // CLAIM-1024: slider scrub fires one `input` event per tick (dozens/sec
   // on phone) and each one used to run a full wasm render synchronously.
-  // Coalesce pending values into a single render per animation frame.
-  var pendingLayer = -1, pendingFrac1000 = -1, sliderRaf = 0;
+  // CLAIM-1147: present in the input task. The old rAF hop (CLAIM-1024)
+  // deferred every scrub a full frame behind the finger — a touchmove that
+  // lands during a busy frame waits ticks before anything presents.
+  // viz_set_layer presents synchronously, so same-task flush is strictly
+  // fresher; pending values still merge multi-control (layer+intra) input.
+  var pendingLayer = -1, pendingFrac1000 = -1;
   function flushSliders() {
-    sliderRaf = 0;
     var i = pendingLayer, f = pendingFrac1000;
     pendingLayer = -1; pendingFrac1000 = -1;
     if (i < 0 && f < 0) return;
@@ -978,7 +993,7 @@
   function queueSlider(i, f1000) {
     if (i !== undefined && i !== null) pendingLayer = i;
     if (f1000 !== undefined && f1000 !== null) pendingFrac1000 = f1000;
-    if (!sliderRaf) sliderRaf = requestAnimationFrame(flushSliders);
+    flushSliders();
   }
   function wireControls() {
     var s = $('layer-slider'), vs = $('v-layer-slider'), intra = $('intralayer-slider');
