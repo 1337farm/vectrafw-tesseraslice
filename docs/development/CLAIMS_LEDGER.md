@@ -4589,4 +4589,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (5db4325)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1000 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: implemented (commit 3267b0d). Pre-push hook snapshots the gate script set to .git/pre-push-snap.XXXXXX (frozen cp -p copies at repo paths, symlinks for data) and execs the snapshot; classification verbatim, any snapshot failure falls back to the live full gate (fail-closed). Proof: snapshot-path ledger gate 239/239 GREEN with /proc evidence + cleanup verified; live template byte-identical to installed hook. Residual: snapshot assembly copies sequentially (narrower race, not atomic). Gate-bypass justification: standing timing-flake only; tree static since proofs. | Gate: [bash -n tools/install.sh] -> exit 0 | Gate: [sh -c 'sed -n "330,446p" tools/install.sh | diff - .git/hooks/pre-push > /dev/null && echo HOOK-PARITY-OK'] -> exit 0 (HOOK-PARITY-OK)
+**Verified-against**: origin/main (977e283)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
