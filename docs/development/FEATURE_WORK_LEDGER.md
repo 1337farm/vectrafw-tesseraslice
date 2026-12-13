@@ -341,3 +341,11 @@ For source-by-source retention, supersession, exclusions, and execution checks, 
   plain-`stamp` freshness check).
 - Next: CLAIM-1113 waits on the physical
   phone; stale ground remaining: 916.
+- CLAIM-1150 (VERIFIED 2026-12-13, record `80efe46`, product `26517b8`):
+  one-shot slice responses (blocking POST /api/slice, GET /api/slice/result)
+  now gzip level 1 via `_gzip_result_payload` (benchy 8.3MB: 4839ms L9 ->
+  602ms L1, +3% bytes measured); static gzip exts gain `.wasm` (435KB->189KB,
+  application/wasm MIME preserved, verified live with curl); SSE progress was
+  already gzip-streamed, no websockets exist in-tree (SSE+fetch only), viewer
+  unchanged. `test_serve_slice.py` green incl. 6 new byte-exact level-1 pins.
+  Both pushes ALL GREEN (full gate on product, 244/244 ledger-only on record).
