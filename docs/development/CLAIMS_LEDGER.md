@@ -4584,4 +4584,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (f59a4f9)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1114 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: fixed at the generating pass (commit fffb561). v3 stamp was recorded under the cold-cache fallback set (crates/) while warm-cache hosts resolve the 9-dir closure — digests over different sets never match, so freshness read stale on a fresh binary. v4 stamps record the dir set; freshness recomputes over the RECORDED set (fixtures_lib.sh); test extractor updated to cut -d: -f2. Proof: stale->fresh, v4 round-trip on scratch binary, fast tier rc=0 2/2 pins 4634ms (budget 5000ms), test_claim_sh 239/239. Gate-bypass justification: standing timing-flake only; tree static since proofs. | Gate: [sh tools/verify_fixture_pins.sh --tier fast --release-only] -> exit 0 ([fixture-pins] OK: verified 2 of 2 row(s), 0 skipped, 3703 ms (tier fast)) | Gate: [sh tools/check_fixture_md5.sh] -> exit 0 ([fixture-md5] OK: verified 7 of 17 row(s) (2 current quoted, 5 superseded guarded), 10 recorded not gated, 7969 ms, 620 file(s) scanned, 4 archived excluded)
+**Verified-against**: origin/main (5db4325)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
