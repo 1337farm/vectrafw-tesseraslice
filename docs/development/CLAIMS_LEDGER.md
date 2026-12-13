@@ -4656,4 +4656,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (7bb778a)
 **Verified**: true
 
+### CLAIM-1148: fast fixture tier exceeds 5s budget on USB-backed target dir; move recorded overhang row to full
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: tools/fixtures.md5,tools/validate.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
