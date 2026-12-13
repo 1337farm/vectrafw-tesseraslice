@@ -4619,4 +4619,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Note**: RELEASED — Owner decision 2026-12-13: keep the CLAIM-1064 removal (VERIFIED 2026-12-06, capture button+fallback gone, absence fence green) — 1063's revert is rejected and superseded by 1064
 **Verified**: true
 
+### CLAIM-1146: viewer(pkg): close the deploy loop — self-healing wasm pkg freshness in push gate + serve startup warn
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: tools/validate.sh,tools/serve.py,tools/check_fresh.py
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
