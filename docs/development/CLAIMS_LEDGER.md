@@ -4688,4 +4688,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (3d058e8)
 **Verified**: true
 
+### CLAIM-1150: Unify slice-result compression to gzip-1 + cache (fast model delivery)
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: tools/serve.py,tools/test_serve_slice.py
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
