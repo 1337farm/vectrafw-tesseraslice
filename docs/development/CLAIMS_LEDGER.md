@@ -4705,4 +4705,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/flatten.rs
 
+### CLAIM-1152: Gzip everywhere except live slice stream: static text assets + JSON + shots HTML
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: tools/serve.py
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
