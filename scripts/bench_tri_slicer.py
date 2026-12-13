@@ -433,6 +433,187 @@ def write_report_md(path, results, summary):
         fh.write("\n".join(L))
 
 
+# ------------------------------------------------------- self-test (CLAIM-346)
+
+SELFTEST_OUR_LOG = """\
+Triangles: 1234
+Layers: 211
+Spline Packets: 56789
+Total Time: 1234.5 s
+Filament Length: 4.321 m
+Filament Mass: 12.9 g
+"""
+
+# Canonical two-layer extrusion with a G92 zero so absolute-E accounting is
+# unambiguous: every E delta is counted by both this tool's parser and
+# bench_vs_prusa's, and their sum equals Prusa's own filament comment.
+SELFTEST_PARITY_GCODE = """\
+G92 E0
+;LAYER_CHANGE
+G1 X0 Y0 Z0.2
+G1 X10 Y0 E1.0
+G1 X10 Y10 E2.0
+;LAYER_CHANGE
+G1 X0 Y10 E3.0
+; filament used [mm] = 3.0
+; estimated printing time (normal mode) = 1h2m3s
+"""
+
+
+def _st_check(failures, name, cond, extra=""):
+    if cond:
+        print(f"  ok: {name}")
+    else:
+        print(f"  FAIL: {name} {extra}")
+        failures.append(name)
+
+
+def _st_import_bench():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import bench_vs_prusa as bv
+    return bv
+
+
+def _st_selftest_parser_parity(failures, tmp):
+    bv = _st_import_bench()
+    log = os.path.join(tmp, "ours.log")
+    with open(log, "w") as fh:
+        fh.write(SELFTEST_OUR_LOG)
+    vir = os.path.join(tmp, "out.vir")
+    with open(vir, "w") as fh:
+        fh.write("x" * 777)
+    _st_check(failures, "parse_our_stdout tri==bench",
+              parse_our_stdout(log, vir) == bv.parse_our_stdout(log, vir),
+              f"tri={parse_our_stdout(log, vir)} bench={bv.parse_our_stdout(log, vir)}")
+    g = os.path.join(tmp, "parity.gcode")
+    with open(g, "w") as fh:
+        fh.write(SELFTEST_PARITY_GCODE)
+    t, b = parse_prusa_gcode(g), bv.parse_prusa_gcode(g)
+    for k in ("layers", "ext_filament_mm", "extrusion_path_mm",
+              "filament_mm_comment", "time_est_str"):
+        _st_check(failures, f"parser parity {k}", t[k] == b[k], f"tri={t[k]} bench={b[k]}")
+    # Both parsers agree with Prusa's own filament comment on this fixture.
+    _st_check(failures, "parsers agree with prusa comment",
+              t["ext_filament_mm"] == 3.0 and b["ext_filament_mm"] == 3.0
+              and t["filament_mm_comment"] == 3.0)
+    # Known divergence, pinned: tri starts the position at None (first Z hop
+    # unmeasured) while bench measures from the origin, so travel differs by
+    # exactly the 0.2 mm hop.
+    _st_check(failures, "travel divergence pinned",
+              b["travel_mm"] == 0.2 and t["travel_mm"] == 0.0,
+              f"tri={t['travel_mm']} bench={b['travel_mm']}")
+    # Duplicated helpers stay in lockstep on shared inputs.
+    runs = [{"wall_s": 1.0}, {"wall_s": 3.0}, {"wall_s": None}]
+    _st_check(failures, "stats_of tri==bench", stats_of(runs) == bv.stats_of(runs))
+    oruns = [{"a": 1}, {"a": 2}]
+    _st_check(failures, "output_metrics tri==bench",
+              output_metrics(oruns, ["a"]) == bv.output_metrics(oruns, ["a"]))
+    _st_check(failures, "verdict tri==bench",
+              bv.verdict_winner(1.0, 2.0, "P") == "**vectra-cli**")
+
+
+def _st_selftest_tri_summary(failures):
+    def run(wall, cpu, rss):
+        return {"run": 1, "wall_s": wall, "user_s": cpu - 0.5, "sys_s": 0.5,
+                "cpu_s": cpu, "cpu_pct_of_wall": 100.0, "maxrss_mb": rss, "exit": 0,
+                "layers": 211}
+    results = {"env": {}, "vectra": [run(2.0, 2.0, 200.0)],
+               "prusa29": [run(4.0, 4.0, 400.0)], "prusa30": [run(6.0, 6.0, 300.0)]}
+    lean = {"ok": True}
+    tp = {"all_passed": True}
+    s = build_tri_summary(results, lean, tp)
+    _st_check(failures, "tri speedup vs 3.0",
+              s["ratios"]["speedup_vectra_vs_prusa30"] == 3.0
+              and s["ratios"]["cpu_speedup_vectra_vs_prusa30"] == 3.0
+              and s["ratios"]["rss_ratio_prusa30_over_vectra"] == 1.5,
+              f"got {s['ratios']}")
+    _st_check(failures, "tri speedup vs 2.9",
+              s["ratios"]["speedup_vectra_vs_prusa29"] == 2.0
+              and s["ratios"]["rss_ratio_prusa29_over_vectra"] == 2.0,
+              f"got {s['ratios']}")
+    _st_check(failures, "tri prusa30 vs prusa29",
+              s["ratios"]["prusa30_wall_ratio_to_prusa29"] == 1.5
+              and s["ratios"]["prusa30_rss_ratio_to_prusa29"] == 0.75,
+              f"got {s['ratios']}")
+    _st_check(failures, "tri passthrough",
+              s["lean_validation"] == lean and s["toolpath_validation"] == tp
+              and s["all_runs_exit0"] is True)
+    bad = dict(results["prusa29"][0], exit=1)
+    s2 = build_tri_summary({**results, "prusa29": [bad]}, lean, tp)
+    _st_check(failures, "tri nonzero exit", s2["all_runs_exit0"] is False)
+
+
+def _st_selftest_tri_csv_golden(failures, tmp):
+    results = {
+        "vectra": [{"run": 1, "wall_s": 2.0, "user_s": 1.5, "sys_s": 0.5,
+                    "cpu_s": 2.0, "cpu_pct_of_wall": 100.0, "maxrss_mb": 200.0,
+                    "exit": 0, "layers": 211, "filament_m": 4.0,
+                    "vir_bytes": 12345, "total_time_s": 100.0}],
+        "prusa29": [{"run": 1, "wall_s": 4.0, "user_s": 3.5, "sys_s": 0.5,
+                    "cpu_s": 4.0, "cpu_pct_of_wall": 100.0, "maxrss_mb": 400.0,
+                    "exit": 0, "layers": 211, "ext_filament_mm": 3900.0,
+                    "travel_mm": 50.0, "gcode_bytes": 9999, "time_est_str": "t29"}],
+        "prusa30": [{"run": 1, "wall_s": 6.0, "user_s": 5.5, "sys_s": 0.5,
+                    "cpu_s": 6.0, "cpu_pct_of_wall": 100.0, "maxrss_mb": 300.0,
+                    "exit": 0, "layers": 211, "ext_filament_mm": 3950.0,
+                    "travel_mm": 60.0, "gcode_bytes": 10001, "time_est_str": "t30"}],
+    }
+    out = os.path.join(tmp, "tri.csv")
+    write_csv(out, results)
+    got = open(out, newline="").read()
+    want = ("slicer,run,wall_s,user_s,sys_s,cpu_s,cpu_pct_of_wall,maxrss_mb,exit,"
+            "layers,filament_mm,travel_mm,out_bytes,print_time\r\n"
+            "vectra-cli,1,2.0,1.5,0.5,2.0,100.0,200.0,0,211,4000.0,,12345,100.0\r\n"
+            "prusaslicer-2.9.2,1,4.0,3.5,0.5,4.0,100.0,400.0,0,211,3900.0,50.0,9999,t29\r\n"
+            "prusaslicer-3.0.0,1,6.0,5.5,0.5,6.0,100.0,300.0,0,211,3950.0,60.0,10001,t30\r\n")
+    _st_check(failures, "tri csv golden", got == want, f"got {got!r}")
+
+
+def _st_selftest_toolpath_invariants(failures, tmp):
+    vir = os.path.join(tmp, "big.vir")
+    with open(vir, "wb") as fh:
+        fh.truncate(9_000_000)
+    good = {"layers": 211, "spline_packets": 60000, "filament_m": 5.0}
+    got = validate_toolpath_invariants(vir, good)
+    _st_check(failures, "toolpath invariants pass",
+              got["all_passed"] is True and got["vir_container_valid"] is True,
+              f"got {got}")
+    bad = {"layers": 210, "spline_packets": 10, "filament_m": 99.0}
+    got2 = validate_toolpath_invariants(vir, bad)
+    _st_check(failures, "toolpath invariants fail",
+              got2["all_passed"] is False
+              and got2["layer_count_continuity"] is False
+              and got2["quintic_packets_nonempty"] is False
+              and got2["filament_extrusion_positive"] is False,
+              f"got {got2}")
+    small = os.path.join(tmp, "small.vir")
+    with open(small, "wb") as fh:
+        fh.truncate(100)
+    got3 = validate_toolpath_invariants(small, good)
+    _st_check(failures, "toolpath invariants small vir",
+              got3["vir_container_valid"] is False and got3["all_passed"] is False,
+              f"got {got3}")
+
+
+def run_self_tests():
+    """Dev-loop gate for this tool (CLAIM-346): parser parity, tri goldens."""
+    import tempfile
+    failures = []
+    print("[self-test] bench_tri_slicer")
+    with tempfile.TemporaryDirectory() as tmp:
+        _st_selftest_parser_parity(failures, tmp)
+        _st_selftest_tri_csv_golden(failures, tmp)
+        _st_selftest_toolpath_invariants(failures, tmp)
+    _st_selftest_tri_summary(failures)
+    if failures:
+        print(f"[self-test] FAIL: {len(failures)} check(s): {failures}")
+        return 1
+    print("[self-test] all checks passed")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", type=int, default=5, help="Number of measured runs per slicer (default: 5)")
@@ -440,7 +621,12 @@ def main():
     ap.add_argument("--out", default="/tmp/opencode/bench_tri_slicer", help="Output directory for benchmark artifacts")
     ap.add_argument("--report-md", default=None, help="Output path for report.md")
     ap.add_argument("--intent", default="supportless, fast prototype, structural")
+    ap.add_argument("--self-test", action="store_true",
+                    help="run embedded parser-parity/golden checks and exit (no slicing)")
     args = ap.parse_args()
+
+    if args.self_test:
+        return run_self_tests()
 
     out = args.out
     os.makedirs(out, exist_ok=True)

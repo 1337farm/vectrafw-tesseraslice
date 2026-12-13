@@ -288,6 +288,21 @@ def fmt_ratio(r):
     return f"{r:.2f}×" if r is not None else "n/a"
 
 
+def verdict_winner(ours_v, prusa_v, prusa_display):
+    """Deterministic head-to-head verdict: lower resource metric wins.
+
+    Non-numeric means "no comparable measurement" (e.g. --ours-only, or a
+    metric that varied across runs) rather than a real value.
+    """
+    if not isinstance(ours_v, (int, float)) or not isinstance(prusa_v, (int, float)):
+        return "n/a"
+    if ours_v < prusa_v:
+        return "**vectra-cli**"
+    if ours_v > prusa_v:
+        return prusa_display
+    return "tie"
+
+
 def write_report_md(path, results, summary):
     env = results.get("env", {})
     s = summary["stats"]
@@ -379,15 +394,7 @@ def write_report_md(path, results, summary):
     L.append("")
 
     def winner(ours_v, prusa_v):
-        # Non-numeric means "no comparable measurement" (e.g. --ours-only, or a
-        # metric that varied across runs) rather than a real value.
-        if not isinstance(ours_v, (int, float)) or not isinstance(prusa_v, (int, float)):
-            return "n/a"
-        if ours_v < prusa_v:
-            return "**vectra-cli**"
-        if ours_v > prusa_v:
-            return prusa_display
-        return "tie"
+        return verdict_winner(ours_v, prusa_v, prusa_display)
 
     L.append("## Verdict (deterministic, computed from medians — lower wins on resource metrics)")
     L.append("")
@@ -455,6 +462,366 @@ def write_report_md(path, results, summary):
     L.append("")
     with open(path, "w") as fh:
         fh.write("\n".join(L))
+
+
+# ------------------------------------------------------- self-test (CLAIM-346)
+
+SELFTEST_ABS_GCODE = """\
+;LAYER_CHANGE
+G1 X0 Y0 Z0.2 F1200
+G1 X10 Y0 E1.0
+G1 X10 Y10 E2.0
+;LAYER_CHANGE
+G1 X0 Y10 E3.0
+; filament used [mm] = 3.0
+; estimated printing time (normal mode) = 1h2m3s
+"""
+
+SELFTEST_REL_GCODE = """\
+M83
+G1 X10 Y0 E1.0
+G1 X20 Y0 E1.0
+G1 X30 Y0
+M82
+G92 E0
+G1 X40 Y0 E2.0
+"""
+
+SELFTEST_OUR_LOG = """\
+Triangles: 1234
+Layers: 211
+Spline Packets: 56789
+Total Time: 1234.5 s
+Filament Length: 4.321 m
+Filament Mass: 12.9 g
+"""
+
+
+def _st_check(failures, name, cond, extra=""):
+    if cond:
+        print(f"  ok: {name}")
+    else:
+        print(f"  FAIL: {name} {extra}")
+        failures.append(name)
+
+
+def _st_write(tmp, name, text, mode="w"):
+    p = os.path.join(tmp, name)
+    with open(p, mode) as fh:
+        fh.write(text)
+    return p
+
+
+def _st_canned_runs():
+    ours = {
+        "run": 1, "wall_s": 2.0, "user_s": 1.5, "sys_s": 0.5, "cpu_s": 2.0,
+        "cpu_pct_of_wall": 100.0, "maxrss_mb": 200.0, "exit": 0,
+        "triangles": 100, "layers": 211, "spline_packets": 5000,
+        "total_time_s": 100.0, "filament_m": 4.0, "filament_g": 12.0,
+        "vir_bytes": 12345,
+    }
+    prusa = {
+        "run": 1, "wall_s": 6.0, "user_s": 5.0, "sys_s": 1.0, "cpu_s": 6.0,
+        "cpu_pct_of_wall": 100.0, "maxrss_mb": 300.0, "exit": 0,
+        "layers": 211, "ext_filament_mm": 3900.0, "extrusion_path_mm": 3800.0,
+        "travel_mm": 50.0, "filament_mm_comment": 3900.0,
+        "time_est_str": "1h2m3s", "gcode_bytes": 9999,
+    }
+    return ours, prusa
+
+
+def _st_selftest_parse_our_stdout(failures, tmp):
+    import tempfile
+    log = _st_write(tmp, "ours.log", SELFTEST_OUR_LOG)
+    vir = _st_write(tmp, "out.vir", "x" * 12345)
+    got = parse_our_stdout(log, vir)
+    _st_check(failures, "parse_our_stdout full", got == {
+        "triangles": 1234, "layers": 211, "spline_packets": 56789,
+        "total_time_s": 1234.5, "filament_m": 4.321, "filament_g": 12.9,
+        "vir_bytes": 12345}, f"got {got}")
+    got_missing = parse_our_stdout(_st_write(tmp, "empty.log", "no metrics\n"),
+                                   os.path.join(tmp, "nope.vir"))
+    _st_check(failures, "parse_our_stdout missing->None", got_missing == {
+        "triangles": None, "layers": None, "spline_packets": None,
+        "total_time_s": None, "filament_m": None, "filament_g": None,
+        "vir_bytes": None}, f"got {got_missing}")
+
+
+def _st_selftest_parse_prusa_abs(failures, tmp):
+    p = _st_write(tmp, "abs.gcode", SELFTEST_ABS_GCODE)
+    got = parse_prusa_gcode(p)
+    # Absolute-E: the first E move carries de=0 (no prior position), so it
+    # counts as travel; extrusion starts at the second E move.
+    _st_check(failures, "parse_prusa abs extrusion", got["ext_filament_mm"] == 2.0, f"got {got}")
+    _st_check(failures, "parse_prusa abs path", got["extrusion_path_mm"] == 20.0, f"got {got}")
+    _st_check(failures, "parse_prusa abs travel",
+              got["travel_mm"] == 10.2, f"got {got}")
+    _st_check(failures, "parse_prusa abs layers/comments",
+              got["layers"] == 2 and got["filament_mm_comment"] == 3.0
+              and got["time_est_str"] == "1h2m3s"
+              and got["gcode_bytes"] == os.path.getsize(p), f"got {got}")
+
+
+def _st_selftest_parse_prusa_rel(failures, tmp):
+    p = _st_write(tmp, "rel.gcode", SELFTEST_REL_GCODE)
+    got = parse_prusa_gcode(p)
+    _st_check(failures, "parse_prusa rel extrusion", got["ext_filament_mm"] == 4.0, f"got {got}")
+    _st_check(failures, "parse_prusa rel path", got["extrusion_path_mm"] == 30.0, f"got {got}")
+    _st_check(failures, "parse_prusa rel travel", got["travel_mm"] == 10.0, f"got {got}")
+    _st_check(failures, "parse_prusa rel no layers", got["layers"] == 0, f"got {got}")
+
+
+def _st_selftest_parse_prusa_corners(failures, tmp):
+    p = _st_write(tmp, "corner.gcode",
+                  ";LAYER:5\nG92 Eabc\nG1 X1 Y0 E1.0\nG1 X2 Y0 E\n")
+    got = parse_prusa_gcode(p)
+    # Bad G92 value resets to 0.0, so the next abs-E move counts fully;
+    # a bare "E" token is unparseable and the move counts as travel.
+    _st_check(failures, "parse_prusa corner layer+ext",
+              got["layers"] == 1 and got["ext_filament_mm"] == 1.0, f"got {got}")
+    _st_check(failures, "parse_prusa corner travel", got["travel_mm"] == 1.0, f"got {got}")
+    p2 = _st_write(tmp, "m83sp.gcode", "M83 \nG1 X3 Y0 E2.0\n")
+    _st_check(failures, "parse_prusa M83-with-space",
+              parse_prusa_gcode(p2)["ext_filament_mm"] == 2.0,
+              f"got {parse_prusa_gcode(p2)}")
+
+
+def _st_selftest_helpers(failures):
+    _st_check(failures, "stats_of skips None",
+              stats_of([{"wall_s": 2.0}, {"wall_s": None}]) == {
+                  "wall_s": {"min": 2.0, "max": 2.0, "mean": 2.0, "median": 2.0}},
+              f"got {stats_of([{'wall_s': 2.0}, {'wall_s': None}])}")
+    _st_check(failures, "stats_of empty", stats_of([]) == {})
+    _st_check(failures, "stats_of median",
+              stats_of([{"wall_s": 1.0}, {"wall_s": 3.0}])["wall_s"]["median"] == 2.0)
+    _st_check(failures, "output_metrics identical",
+              output_metrics([{"a": 1}, {"a": 1}], ["a"]) == {"a": 1})
+    _st_check(failures, "output_metrics varies",
+              output_metrics([{"a": 2}, {"a": 1}], ["a"]) == {"a": {"varies": [1, 2]}})
+
+
+def _st_selftest_summary(failures):
+    ours, prusa = _st_canned_runs()
+    s = build_summary({"env": {}, "ours": [ours], "prusa": [prusa]})
+    _st_check(failures, "summary wall ratios",
+              s["ratios"]["wall_s_ours_over_prusa"] == 0.333
+              and s["ratios"]["wall_s_prusa_over_ours"] == 3.0,
+              f"got {s['ratios']}")
+    _st_check(failures, "summary cpu+rss ratios",
+              s["ratios"]["cpu_s_ours_over_prusa"] == 0.333
+              and s["ratios"]["maxrss_mb_ours_over_prusa"] == 0.667
+              and s["ratios"]["maxrss_mb_prusa_over_ours"] == 1.5,
+              f"got {s['ratios']}")
+    _st_check(failures, "summary layers+filament ratios",
+              s["ratios"]["layers_ours_over_prusa"] == 1.0
+              and s["ratios"]["filament_mm_ours_over_prusa"] == 1.026,
+              f"got {s['ratios']}")
+    _st_check(failures, "summary exit0", s["all_runs_exit0"] is True)
+    bad = dict(prusa, exit=1)
+    _st_check(failures, "summary nonzero exit",
+              build_summary({"env": {}, "ours": [ours], "prusa": [bad]})["all_runs_exit0"] is False)
+    nocomment = dict(prusa)
+    del nocomment["filament_mm_comment"]
+    nocomment2 = dict(nocomment, run=2)
+    sv = build_summary({"env": {}, "ours": [ours], "prusa": [nocomment, nocomment2]})
+    # Comment uniformly absent -> falls back to ext_filament_mm (3900.0).
+    _st_check(failures, "summary filament fallback",
+              sv["ratios"]["filament_mm_ours_over_prusa"] == 1.026,
+              f"got {sv['ratios']}")
+    varying = dict(prusa, filament_mm_comment=None)
+    sv2 = build_summary({"env": {}, "ours": [ours], "prusa": [varying, prusa]})
+    # Comment varies across runs -> {"varies": ...} dict, not a number:
+    # no filament ratio is emitted rather than a bogus one.
+    _st_check(failures, "summary filament varies omits ratio",
+              "filament_mm_ours_over_prusa" not in sv2["ratios"],
+              f"got {sv2['ratios']}")
+
+
+def _st_selftest_verdict(failures):
+    _st_check(failures, "verdict ours wins",
+              verdict_winner(1.0, 2.0, "PrusaSlicer X") == "**vectra-cli**")
+    _st_check(failures, "verdict prusa wins",
+              verdict_winner(2.0, 1.0, "PrusaSlicer X") == "PrusaSlicer X")
+    _st_check(failures, "verdict tie", verdict_winner(211, 211, "PrusaSlicer X") == "tie")
+    _st_check(failures, "verdict n/a None", verdict_winner(None, 1.0, "P") == "n/a")
+    _st_check(failures, "verdict n/a varies-dict",
+              verdict_winner(1.0, {"varies": [1, 2]}, "P") == "n/a")
+    _st_check(failures, "verdict n/a str", verdict_winner("x", "y", "P") == "n/a")
+
+
+def _st_selftest_csv_golden(failures, tmp):
+    ours, prusa = _st_canned_runs()
+    results = {"env": {"prusa_label": "prusaslicer-test"}, "ours": [ours], "prusa": [prusa]}
+    out = os.path.join(tmp, "results.csv")
+    write_csv(out, results)
+    got = open(out, newline="").read()
+    want = ("slicer,run,wall_s,user_s,sys_s,cpu_s,cpu_pct_of_wall,maxrss_mb,exit,"
+            "layers,filament_mm,travel_mm,out_bytes,print_time\r\n"
+            "vectra-cli,1,2.0,1.5,0.5,2.0,100.0,200.0,0,211,4000.0,,12345,100.0\r\n"
+            "prusaslicer-test,1,6.0,5.0,1.0,6.0,100.0,300.0,0,211,3900.0,50.0,9999,1h2m3s\r\n")
+    _st_check(failures, "csv golden", got == want, f"got {got!r}")
+
+
+def _st_selftest_report_fragments(failures, tmp):
+    ours, prusa = _st_canned_runs()
+    results = {"env": {"prusa_label": "prusaslicer-test",
+                       "prusa_display": "PrusaSlicer TEST",
+                       "stl": "tests/fixtures/3d_benchy.stl (100 bytes)",
+                       "run_date": "2026-01-01",
+                       "commands": {"ours": ["vectra-cli"], "prusa": ["prusa"]}},
+               "ours": [ours], "prusa": [prusa]}
+    summary = build_summary(results)
+    out = os.path.join(tmp, "report.md")
+    write_report_md(out, results, summary)
+    txt = open(out).read()
+    _st_check(failures, "report headline wall",
+              "| **Wall clock** | **2.0 s** | 6.0 s | **0.33×** (3.00× faster) |" in txt)
+    _st_check(failures, "report verdict flips",
+              "| Wall clock | **vectra-cli** |" in txt
+              and "| Filament (lower wins) | PrusaSlicer TEST |" in txt
+              and "| Layers (match) | tie |" in txt)
+
+
+def _st_selftest_summary_golden(failures):
+    ours, prusa = _st_canned_runs()
+    s = build_summary({"env": {}, "ours": [ours], "prusa": [prusa]})
+    got = json.dumps(s, sort_keys=True, indent=2)
+    want = """\
+{
+  "all_runs_exit0": true,
+  "env": {},
+  "ours_output": {
+    "filament_g": 12.0,
+    "filament_m": 4.0,
+    "layers": 211,
+    "spline_packets": 5000,
+    "total_time_s": 100.0,
+    "triangles": 100,
+    "vir_bytes": 12345
+  },
+  "prusa_output": {
+    "ext_filament_mm": 3900.0,
+    "extrusion_path_mm": 3800.0,
+    "filament_mm_comment": 3900.0,
+    "gcode_bytes": 9999,
+    "layers": 211,
+    "time_est_str": "1h2m3s",
+    "travel_mm": 50.0
+  },
+  "ratios": {
+    "cpu_s_ours_over_prusa": 0.333,
+    "cpu_s_prusa_over_ours": 3.0,
+    "filament_mm_ours_over_prusa": 1.026,
+    "layers_ours_over_prusa": 1.0,
+    "maxrss_mb_ours_over_prusa": 0.667,
+    "maxrss_mb_prusa_over_ours": 1.5,
+    "wall_s_ours_over_prusa": 0.333,
+    "wall_s_prusa_over_ours": 3.0
+  },
+  "runs_per_slicer": 1,
+  "stats": {
+    "ours": {
+      "cpu_pct_of_wall": {
+        "max": 100.0,
+        "mean": 100.0,
+        "median": 100.0,
+        "min": 100.0
+      },
+      "cpu_s": {
+        "max": 2.0,
+        "mean": 2.0,
+        "median": 2.0,
+        "min": 2.0
+      },
+      "maxrss_mb": {
+        "max": 200.0,
+        "mean": 200.0,
+        "median": 200.0,
+        "min": 200.0
+      },
+      "sys_s": {
+        "max": 0.5,
+        "mean": 0.5,
+        "median": 0.5,
+        "min": 0.5
+      },
+      "user_s": {
+        "max": 1.5,
+        "mean": 1.5,
+        "median": 1.5,
+        "min": 1.5
+      },
+      "wall_s": {
+        "max": 2.0,
+        "mean": 2.0,
+        "median": 2.0,
+        "min": 2.0
+      }
+    },
+    "prusa": {
+      "cpu_pct_of_wall": {
+        "max": 100.0,
+        "mean": 100.0,
+        "median": 100.0,
+        "min": 100.0
+      },
+      "cpu_s": {
+        "max": 6.0,
+        "mean": 6.0,
+        "median": 6.0,
+        "min": 6.0
+      },
+      "maxrss_mb": {
+        "max": 300.0,
+        "mean": 300.0,
+        "median": 300.0,
+        "min": 300.0
+      },
+      "sys_s": {
+        "max": 1.0,
+        "mean": 1.0,
+        "median": 1.0,
+        "min": 1.0
+      },
+      "user_s": {
+        "max": 5.0,
+        "mean": 5.0,
+        "median": 5.0,
+        "min": 5.0
+      },
+      "wall_s": {
+        "max": 6.0,
+        "mean": 6.0,
+        "median": 6.0,
+        "min": 6.0
+      }
+    }
+  }
+}"""
+    _st_check(failures, "summary golden", got == want, f"got:\n{got}")
+
+
+def run_self_tests():
+    """Dev-loop gate for this tool (CLAIM-346): parsers, verdict, goldens."""
+    import tempfile
+    failures = []
+    print("[self-test] bench_vs_prusa")
+    with tempfile.TemporaryDirectory() as tmp:
+        _st_selftest_parse_our_stdout(failures, tmp)
+        _st_selftest_parse_prusa_abs(failures, tmp)
+        _st_selftest_parse_prusa_rel(failures, tmp)
+        _st_selftest_parse_prusa_corners(failures, tmp)
+        _st_selftest_csv_golden(failures, tmp)
+        _st_selftest_report_fragments(failures, tmp)
+    _st_selftest_helpers(failures)
+    _st_selftest_summary(failures)
+    _st_selftest_verdict(failures)
+    _st_selftest_summary_golden(failures)
+    if failures:
+        print(f"[self-test] FAIL: {len(failures)} check(s): {failures}")
+        return 1
+    print("[self-test] all checks passed")
+    return 0
 
 
 # --------------------------------------------------------------------- main
@@ -588,7 +955,12 @@ def main():
                     help="skip PrusaSlicer runs (its aarch64 repo-local tree only runs on the "
                          "reference host); emits ours metrics + CSV/JSON with identical math")
     ap.add_argument("--report-md", default=None, help="path for report.md (default <out>/report.md)")
+    ap.add_argument("--self-test", action="store_true",
+                    help="run embedded parser/verdict/golden checks and exit (no slicing)")
     args = ap.parse_args()
+
+    if args.self_test:
+        return run_self_tests()
 
     if args.prusa_version == "all" or args.tri_slicer:
         from bench_tri_slicer import main as tri_main

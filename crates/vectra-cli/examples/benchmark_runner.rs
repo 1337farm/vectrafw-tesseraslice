@@ -911,3 +911,356 @@ fn write_json_summary(
     let bytes = std::fs::metadata(path)?.len();
     Ok((bytes, context))
 }
+
+#[cfg(test)]
+mod tests {
+    // CLAIM-346 derisking coverage for this tool: arc-length/role parity,
+    // the parent-stage timeline rule, serializer edge cases, and the
+    // end-to-end timeline shape on the calibration cube fixture.
+    use super::*;
+    use vectra_core::vectra_ir::FeedforwardEventFlags;
+
+    /// Straight extrusion run from x0 to x1 (mm) with constant bead area.
+    fn straight_pkt(x0: f32, x1: f32, role: u8, area: f32) -> VectraIrQuinticSplinePacket {
+        VectraIrQuinticSplinePacket {
+            poly_x: [x0, x1 - x0, 0.0, 0.0, 0.0, 0.0],
+            poly_y: [0.0; 6],
+            poly_z: [0.0; 6],
+            area_poly: [area, 0.0, 0.0, 0.0],
+            duration_ticks: 4,
+            target_extruder_mm: 0.0,
+            target_hotend_temp_c: 210.0,
+            part_fan_pwm: 0,
+            reserved_pad: role,
+            feedforward_flags: FeedforwardEventFlags::NONE,
+            crc32c: 0,
+        }
+    }
+
+    #[test]
+    fn arc_length_of_straight_run_is_its_chord() {
+        let len = packet_arc_length_mm(&straight_pkt(0.0, 10.0, 1, 0.5));
+        assert!((len - 10.0).abs() < 1e-4, "straight 10mm run: {len}");
+    }
+
+    #[test]
+    fn arc_length_of_degenerate_packet_is_zero() {
+        let idle = VectraIrQuinticSplinePacket {
+            poly_x: [0.0; 6],
+            poly_y: [0.0; 6],
+            poly_z: [0.0; 6],
+            area_poly: [0.0; 4],
+            duration_ticks: 1,
+            target_extruder_mm: 0.0,
+            target_hotend_temp_c: 0.0,
+            part_fan_pwm: 0,
+            reserved_pad: 0,
+            feedforward_flags: FeedforwardEventFlags::NONE,
+            crc32c: 0,
+        };
+        assert_eq!(packet_arc_length_mm(&idle), 0.0);
+    }
+
+    #[test]
+    fn arc_length_of_curve_matches_f64_closed_form() {
+        // x = 10u, y = 20u^2 - 20u^3: a bulge peaking at y ~= 2.96.
+        let pkt = VectraIrQuinticSplinePacket {
+            poly_x: [0.0, 10.0, 0.0, 0.0, 0.0, 0.0],
+            poly_y: [0.0, 0.0, 20.0, -20.0, 0.0, 0.0],
+            poly_z: [0.0; 6],
+            area_poly: [0.5, 0.0, 0.0, 0.0],
+            duration_ticks: 4,
+            target_extruder_mm: 0.0,
+            target_hotend_temp_c: 210.0,
+            part_fan_pwm: 0,
+            reserved_pad: 3,
+            feedforward_flags: FeedforwardEventFlags::NONE,
+            crc32c: 0,
+        };
+        let len = packet_arc_length_mm(&pkt);
+        let mut expect = 0.0f64;
+        let mut prev = (0.0f64, 0.0f64);
+        for k in 1..=8u32 {
+            let u = k as f64 / 8.0;
+            let p = (10.0 * u, 20.0 * u * u - 20.0 * u * u * u);
+            expect += ((p.0 - prev.0).powi(2) + (p.1 - prev.1).powi(2)).sqrt();
+            prev = p;
+        }
+        assert!(len > 10.0 && len < 13.0, "curve longer than chord: {len}");
+        assert!((len - expect).abs() < 1e-4, "f32 horner vs f64 form: {len} vs {expect}");
+    }
+
+    #[test]
+    fn travel_only_packets_are_excluded_from_roles() {
+        let pkts = [straight_pkt(0.0, 10.0, 0, 0.0)];
+        let (deposited, coverage, roles) = analyze_packets(&pkts, 0.2, 100.0);
+        assert_eq!(deposited, 0.0);
+        assert_eq!(coverage, 0.0);
+        assert!(roles.is_empty());
+    }
+
+    #[test]
+    fn analyze_roles_sum_to_deposited_and_coverage() {
+        // Six extrusion roles, 10..60 mm, bead area 0.5 mm^2 at h = 0.2 mm
+        // (width 2.5 mm): deposited = 2.5 * 210 = 525, coverage = 5.25.
+        let pkts: Vec<_> = [1u8, 2, 3, 4, 5, 6]
+            .iter()
+            .enumerate()
+            .map(|(i, r)| straight_pkt(0.0, 10.0 * (i as f32 + 1.0), *r, 0.5))
+            .collect();
+        let (deposited, coverage, roles) = analyze_packets(&pkts, 0.2, 100.0);
+        assert!((deposited - 525.0).abs() < 1e-3, "deposited: {deposited}");
+        assert!((coverage - 5.25).abs() < 1e-6, "coverage: {coverage}");
+        for (i, r) in [1u8, 2, 3, 4, 5, 6].iter().enumerate() {
+            let want = 10.0 * (i as f64 + 1.0);
+            assert!((roles[r].len_mm - want).abs() < 1e-4, "role {r}: {}", roles[r].len_mm);
+        }
+    }
+
+    #[test]
+    fn compute_result_matches_analyze_per_role() {
+        // A (role 1, 0->10) then travel-only T (10->15) then B (role 2, 25->45):
+        // jumps 10->10 (0 mm) and 15->25 (10 mm) => travel 10 mm.
+        let pkts = vec![
+            straight_pkt(0.0, 10.0, 1, 0.5),
+            straight_pkt(10.0, 15.0, 0, 0.0),
+            straight_pkt(25.0, 45.0, 2, 0.5),
+        ];
+        let (_, _, roles) = analyze_packets(&pkts, 0.2, 100.0);
+        let r = compute_benchmark_result(
+            "m".to_string(), 100, 10, 1.0, 2.0, 1, &pkts, &[0.5], 64.0,
+        );
+        // Per-role parity between the two aggregation sites.
+        assert!((r.outer_wall_len_mm - roles[&1].len_mm).abs() < 1e-9);
+        assert!((r.inner_wall_len_mm - roles[&2].len_mm).abs() < 1e-9);
+        assert!((r.outer_wall_len_mm - 10.0).abs() < 1e-4);
+        assert!((r.inner_wall_len_mm - 20.0).abs() < 1e-4);
+        // Totals: extrusion is the role sum; travel includes the jumps into
+        // and out of the travel-only packet (physical moves, not extrusion).
+        assert!((r.total_extrusion_mm - 30.0).abs() < 1e-4);
+        assert!((r.total_travel_mm - 10.0).abs() < 1e-4);
+        assert!((r.travel_ratio - 0.25).abs() < 1e-9, "ratio: {}", r.travel_ratio);
+        // Filament 1.75 mm dia = 2.405 mm^2: 30 mm * 0.5 mm^2 / 2.405.
+        assert!((r.filament_mm - 6.237006237006238).abs() < 1e-9, "fil: {}", r.filament_mm);
+        assert_eq!(r.total_packets, 3);
+        assert_eq!(r.peak_memory_mb, 64.0);
+    }
+
+    #[test]
+    fn parent_stage_rule_covers_every_bucket() {
+        use tessera_slicer::lean_profile::Stage;
+        let parents = [
+            Stage::LayerPass,
+            Stage::Spawn,
+            Stage::BeadClip,
+            Stage::WallRings,
+            Stage::SkinWalls,
+            Stage::InfillAnchor,
+            Stage::SkinGen,
+            Stage::SkinClassify,
+            Stage::SolidClassifierBuild,
+            Stage::SolidClassifiedGen,
+            Stage::PerfProbe,
+        ];
+        for s in parents {
+            assert!(s.is_parent(), "{s:?} must be a parent (excluded from stage rows)");
+        }
+        for s in Stage::ALL {
+            let want_parent = parents.contains(&s);
+            assert_eq!(s.is_parent(), want_parent, "{s:?} parent flag");
+        }
+        // The bench_one filter mirrors this rule: retained rows are exactly
+        // the non-parent buckets, so detail rows never double-count.
+        let retained: Vec<Stage> =
+            Stage::ALL.iter().copied().filter(|s| !s.is_parent()).collect();
+        assert!(retained.contains(&Stage::Walls));
+        assert!(retained.contains(&Stage::Encode));
+        assert!(!retained.contains(&Stage::LayerPass));
+        assert!(!retained.contains(&Stage::Spawn));
+        assert_eq!(retained.len(), Stage::ALL.len() - parents.len());
+    }
+
+    #[test]
+    fn json_escape_torture() {
+        assert_eq!(json_escape("plain"), "plain");
+        assert_eq!(json_escape(""), "");
+        assert_eq!(json_escape("a\"b\\c"), "a\\\"b\\\\c");
+        assert_eq!(json_escape("ünïcodé ✓"), "ünïcodé ✓");
+    }
+
+    #[test]
+    fn csv_summary_golden() {
+        let r = BenchmarkResult {
+            model_name: "cube".to_string(),
+            stl_size_bytes: 684,
+            triangle_count: 800,
+            total_slice_time_ms: 12.5,
+            slice_time_ms: 10.0,
+            peak_memory_mb: 64.0,
+            total_layers: 10,
+            total_packets: 100,
+            total_extrusion_mm: 123.456,
+            total_travel_mm: 45.0,
+            travel_ratio: 0.25,
+            filament_mm: 6.237006237006238,
+            avg_coverage: 0.98764,
+            min_coverage: 0.9,
+            max_coverage: 1.1,
+            layers_under_extruded: 1,
+            layers_over_extruded: 2,
+            layers_severe_under: 0,
+            layers_severe_over: 3,
+            outer_wall_len_mm: 10.0,
+            inner_wall_len_mm: 20.0,
+            skin_len_mm: 30.0,
+            infill_len_mm: 40.0,
+            bridge_len_mm: 50.0,
+            support_len_mm: 60.0,
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "bench_runner_346_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("tmpdir");
+        let csv = dir.join("summary.csv");
+        write_csv_summary(&[&r], csv.to_str().expect("utf8")).expect("csv");
+        let got = std::fs::read_to_string(&csv).expect("read");
+        let want = "model,triangles,layers,packets,total_slice_ms,slice_ms,avg_coverage,min_coverage,max_coverage,under_extruded,over_extruded,severe_under,severe_over,ext_mm,travel_mm,travel_ratio,filament_mm,outer_wall,inner_wall,skin,infill,bridge,support\n\
+             cube,800,10,100,12.5,10,0.9876,0.9000,1.1000,1,2,0,3,123.5,45.0,0.2500,6.2,10.0,20.0,30.0,40.0,50.0,60.0\n";
+        assert_eq!(got, want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_summary_is_valid_json_with_timeline() {
+        let r = BenchmarkResult {
+            model_name: "cube \"x\"".to_string(),
+            stl_size_bytes: 684,
+            triangle_count: 800,
+            total_slice_time_ms: 12.5,
+            slice_time_ms: 10.0,
+            peak_memory_mb: 64.0,
+            total_layers: 10,
+            total_packets: 100,
+            total_extrusion_mm: 1.0,
+            total_travel_mm: 0.0,
+            travel_ratio: 0.0,
+            filament_mm: 0.4,
+            avg_coverage: 1.0,
+            min_coverage: 1.0,
+            max_coverage: 1.0,
+            layers_under_extruded: 0,
+            layers_over_extruded: 0,
+            layers_severe_under: 0,
+            layers_severe_over: 0,
+            outer_wall_len_mm: 1.0,
+            inner_wall_len_mm: 0.0,
+            skin_len_mm: 0.0,
+            infill_len_mm: 0.0,
+            bridge_len_mm: 0.0,
+            support_len_mm: 0.0,
+        };
+        let rep = ModelReport {
+            summary: r,
+            timeline: vec![TimelineRow {
+                seq: 1,
+                stage: "input_loading".to_string(),
+                wall_ms: 0.5,
+                cum_ms: 0.5,
+                rss_mb: Some(10.0),
+                peak_mb: Some(11.0),
+                detail: false,
+                notes: "7 \"bytes\" staged \\ done".to_string(),
+            }],
+            vir_bytes: 42,
+            vir_path: "cube.vir".to_string(),
+            overhead_ms: 0.1,
+            final_rss_mb: Some(12.0),
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "bench_runner_346j_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("tmpdir");
+        let path = dir.join("summary.json");
+        let (bytes, _) =
+            write_json_summary(&[rep], path.to_str().expect("utf8"), 99.0).expect("json");
+        assert!(bytes > 0);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("valid json");
+        assert_eq!(v["models"][0]["model"], serde_json::Value::String("cube \"x\"".to_string()));
+        assert_eq!(v["models"][0]["vir_bytes"], serde_json::json!(42));
+        assert_eq!(v["models"][0]["timeline"][0]["stage"], serde_json::Value::String("input_loading".to_string()));
+        // The hostile notes string survives the hand-rolled serializer.
+        assert!(v["models"][0]["timeline"][0]["notes"]
+            .as_str()
+            .expect("str")
+            .contains("bytes"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bench_one_cube_timeline_shape() {
+        let stl = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/calibration_cube.stl");
+        let dir = std::env::temp_dir().join(format!(
+            "bench_runner_346e_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let rep = {
+            std::fs::create_dir_all(&dir).expect("tmp vir dir");
+            bench_one(&stl, &dir, true, true).expect("cube must slice")
+        };
+        assert!(rep.summary.total_layers > 0, "layers");
+        assert!(rep.summary.total_packets > 0, "packets");
+        assert!(rep.vir_bytes > 0, "vir bytes");
+        assert_eq!(
+            std::fs::metadata(&rep.vir_path).expect("vir written").len(),
+            rep.vir_bytes
+        );
+        // Sequence numbers run 1..=n with non-decreasing cumulative times.
+        for (i, row) in rep.timeline.iter().enumerate() {
+            assert_eq!(row.seq, i + 1, "seq");
+            if i > 0 {
+                assert!(row.cum_ms >= rep.timeline[i - 1].cum_ms, "cum monotonic");
+            }
+        }
+        // Authoritative non-detail stage order; detail rows (lean-profile
+        // builds only) are marked non-additive and never enter the overhead
+        // sum, by the same filter the parent-stage rule pins above.
+        let stages: Vec<&str> =
+            rep.timeline.iter().filter(|r| !r.detail).map(|r| r.stage.as_str()).collect();
+        assert_eq!(
+            stages,
+            [
+                "input_loading",
+                "repair_validation",
+                "slicing_toolpath",
+                "quality_analysis",
+                "container_emission",
+                "file_write"
+            ]
+        );
+        for row in rep.timeline.iter().filter(|r| r.detail) {
+            assert!(row.stage.starts_with("  stage: "), "detail prefix: {}", row.stage);
+            assert!(row.notes.contains("not additive"), "detail note: {}", row.notes);
+        }
+        if !lean_profile::enabled() {
+            assert!(rep.timeline.iter().all(|r| !r.detail), "no stage rows without the feature");
+        }
+        let measured: f64 =
+            rep.timeline.iter().filter(|r| !r.detail).map(|r| r.wall_ms).sum();
+        assert!((measured + rep.overhead_ms) > 0.0);
+        assert!(rep.overhead_ms >= 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

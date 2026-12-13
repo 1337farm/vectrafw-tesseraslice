@@ -27,6 +27,7 @@ Usage:
 import argparse
 import csv
 import math
+import os
 import sys
 from collections import defaultdict
 
@@ -210,16 +211,198 @@ def layer_stats(ours_beads, ref_loops, band):
     return row
 
 
+# ------------------------------------------------------- self-test (CLAIM-346)
+
+SELFTEST_OUR_TSV = """\
+0\t0.2\t3\tPerimeter::Outer\ttrue\t5\t0,0 10,0 10,10
+1\t0.4\t7\tSkin::Top\tfalse\t2\t0,0 5,5
+this line has no tabs and is skipped
+2\t0.6\t9\tInfill::Sparse\ttrue\t0\t
+"""
+
+SELFTEST_REF_GCODE = """\
+;LAYER:0
+;Z:0.2
+;TYPE:EXTERNAL PERIMETER
+G1 X0 Y0 E0.1
+G1 X10 Y0 E0.2
+;TYPE:INTERNAL INFILL
+G1 X10 Y10 E0.3
+;LAYER:1
+;Z:0.4
+;TYPE:PERIMETER
+G1 X0 Y0 E0.5
+"""
+
+
+def _st_check(failures, name, cond, extra=""):
+    if cond:
+        print(f"  ok: {name}")
+    else:
+        print(f"  FAIL: {name} {extra}")
+        failures.append(name)
+
+
+def _st_selftest_parse_our_all(failures, tmp):
+    p = os.path.join(tmp, "our.tsv")
+    with open(p, "w") as fh:
+        fh.write(SELFTEST_OUR_TSV)
+    layers, z = parse_our_all(p)
+    _st_check(failures, "parse_our_all 7-col",
+              layers[0] == [{"role": "Perimeter::Outer", "closed": True,
+                             "pts": [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]}]
+              and z[0] == 0.2, f"got {layers[0]} z={z}")
+    _st_check(failures, "parse_our_all empty pts",
+              layers[2] == [{"role": "Infill::Sparse", "closed": True, "pts": []}],
+              f"got {layers[2]}")
+    p6 = os.path.join(tmp, "legacy.tsv")
+    with open(p6, "w") as fh:
+        fh.write("3\t1\tPerimeter::Hole\tfalse\t3\t1,2 3,4\n")
+    layers6, _ = parse_our_all(p6)
+    _st_check(failures, "parse_our_all legacy 6-col",
+              layers6[3] == [{"role": "Perimeter::Hole", "closed": False,
+                               "pts": [(1.0, 2.0), (3.0, 4.0)]}],
+              f"got {layers6[3]}")
+
+
+def _st_selftest_parse_reference(failures, tmp):
+    p = os.path.join(tmp, "ref.gcode")
+    with open(p, "w") as fh:
+        fh.write(SELFTEST_REF_GCODE)
+    layers, z = parse_reference_gcode_all(p)
+    # TYPE aliases map to canonical buckets; single-point polylines are
+    # dropped (flush keeps len >= 2 only).
+    _st_check(failures, "parse_reference outer bucket",
+              layers[0]["WALL-OUTER"] == [[(0.0, 0.0), (10.0, 0.0)]],
+              f"got {dict(layers[0])}")
+    _st_check(failures, "parse_reference z", z == {0: 0.2, 1: 0.4}, f"got {z}")
+    _st_check(failures, "parse_reference single-point drop",
+              "FILL" not in layers[0] and 1 not in layers, f"got {dict(layers)}")
+    pm = os.path.join(tmp, "mixed.gcode")
+    with open(pm, "w") as fh:
+        fh.write(";LAYER:0\n;Z:0.2\n;TYPE:SKIN\nG1 X1 Y1 E0.2\nG1 X2 Y2 E0.3\n"
+                 ";LAYER_CHANGE\n;TYPE:SKIN\nG1 X3 Y3 E0.4\nG1 X4 Y4 E0.5\n")
+    layersm, _ = parse_reference_gcode_all(pm)
+    # First marker was ;LAYER: -> the later ;LAYER_CHANGE is ignored.
+    _st_check(failures, "parse_reference mixed markers",
+              layersm[0]["SKIN"] == [[(1.0, 1.0), (2.0, 2.0)], [(3.0, 3.0), (4.0, 4.0)]],
+              f"got {dict(layersm)}")
+    pe = os.path.join(tmp, "rel.gcode")
+    with open(pe, "w") as fh:
+        fh.write("M83\n;LAYER:0\n;Z:0.2\n;TYPE:SKIN\n"
+                 "G1 X0 Y0 E0.5\nG1 X10 Y0 E0.5\nG1 X20 Y0\n"
+                 "M82\nG92 E0\nG1 X30 Y0 E1.0\nG1 X40 Y0 E2.0\n")
+    layerse, _ = parse_reference_gcode_all(pe)
+    # Relative E>0 extrudes; the E-less move breaks the polyline; after M82
+    # the second abs-E move continues it (last_e tracking, no break).
+    _st_check(failures, "parse_reference rel/abs extrusion",
+              layerse[0]["SKIN"] == [[(0.0, 0.0), (10.0, 0.0)],
+                                     [(20.0, 0.0), (30.0, 0.0), (40.0, 0.0)]],
+              f"got {dict(layerse)}")
+
+
+def _st_skin_square():
+    sq = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)]
+    ours = [{"role": "Skin::Top", "closed": True, "pts": sq}]
+    ref = {"SKIN": [list(sq)]}
+    return ours, ref
+
+
+def _st_selftest_layer_stats_golden(failures):
+    ours, ref = _st_skin_square()
+    row = layer_stats(ours, ref, 0.5)
+    # 10x10 square: 4 segments, 40 mm skin each side; identical geometry on
+    # both sides, so every chamfer distance is exactly 0.
+    # densify: 10 mm / 0.25 step = 40 points per edge x 4 edges = 160.
+    # ref_pts is 5x ours_pts: ref_geo's (cls, type) cross product re-adds the
+    # same SKIN polylines once per GEO_CLASS (distances unaffected).
+    want = {
+        "ours_OUTER_n": 0, "ours_OUTER_mm": 0.0,
+        "ours_HOLE_n": 0, "ours_HOLE_mm": 0.0,
+        "ours_WALL_n": 0, "ours_WALL_mm": 0.0,
+        "ours_SKIN_n": 4, "ours_SKIN_mm": 40.0,
+        "ours_FILL_n": 0, "ours_FILL_mm": 0.0,
+        "ours_OTHER_n": 0, "ours_OTHER_mm": 0.0,
+        "ref_OUTER_n": 0, "ref_OUTER_mm": 0.0,
+        "ref_HOLE_n": 0, "ref_HOLE_mm": 0.0,
+        "ref_WALL_n": 0, "ref_WALL_mm": 0.0,
+        "ref_SKIN_n": 4, "ref_SKIN_mm": 40.0,
+        "ref_FILL_n": 0, "ref_FILL_mm": 0.0,
+        "ref_OTHER_n": 0, "ref_OTHER_mm": 0.0,
+        "o2r_p50": 0.0, "o2r_p95": 0.0, "o2r_max": 0.0,
+        "r2o_p50": 0.0, "r2o_p95": 0.0, "r2o_max": 0.0,
+        "ours_pts": 160, "ref_pts": 800,
+        "ours_far": 0, "ours_far_frac": 0.0,
+        "outer_p95": None,
+    }
+    _st_check(failures, "layer_stats skin golden", row == want,
+              f"got {row}")
+    # A 1 mm X shift of our square: edge-overlapping points stay on the ref
+    # segments (distance 0) while off-edge points sit up to 1 mm away, so the
+    # p50 lands mid-slope at 0.5 and the far side of every edge hits 1.0.
+    shifted = [{"role": "Skin::Top", "closed": True,
+                "pts": [(x + 1.0, y) for (x, y) in _st_skin_square()[0][0]["pts"]]}]
+    row2 = layer_stats(shifted, ref, 0.5)
+    _st_check(failures, "layer_stats 1mm shift",
+              row2["o2r_p50"] == 0.5 and row2["o2r_p95"] == 1.0 and row2["o2r_max"] == 1.0
+              and row2["r2o_p50"] == 0.5 and row2["r2o_p95"] == 1.0 and row2["r2o_max"] == 1.0
+              and row2["ours_far"] == 78 and row2["ours_far_frac"] == 0.4875,
+              f"got o2r={row2['o2r_p50']}/{row2['o2r_p95']}/{row2['o2r_max']} "
+              f"r2o={row2['r2o_p50']}/{row2['r2o_p95']}/{row2['r2o_max']} far={row2['ours_far']}")
+    # Drifted past the band on every point -> the hard-defect predicate the
+    # main loop uses (far_frac > 0.01) fires.
+    _st_check(failures, "layer_stats hard-defect predicate",
+              row2["ours_far_frac"] > 0.01 and row["ours_far_frac"] <= 0.01)
+
+
+def _st_selftest_outer_bucket(failures):
+    sq = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)]
+    ours = [{"role": "Perimeter::Outer", "closed": True, "pts": sq}]
+    ref = {"WALL-OUTER": [list(sq)]}
+    row = layer_stats(ours, ref, 0.5)
+    # Current bucketing: ref WALL-OUTER length is not folded into any ref_*
+    # class row (mapping only covers ours-side OUTER/HOLE lookups), while the
+    # chamfer itself is computed over the raw WALL-OUTER geometry.
+    _st_check(failures, "layer_stats outer bucket quirk",
+              row["ours_OUTER_mm"] == 40.0 and row["ref_OUTER_mm"] == 0.0
+              and row["ref_WALL_mm"] == 0.0 and row["o2r_max"] == 0.0
+              and row["outer_p95"] == 0.0, f"got {row}")
+
+
+def run_self_tests():
+    """Dev-loop gate for this tool (CLAIM-346): parsers, stats goldens."""
+    import tempfile
+    failures = []
+    print("[self-test] diff_print_vs_prusa")
+    with tempfile.TemporaryDirectory() as tmp:
+        _st_selftest_parse_our_all(failures, tmp)
+        _st_selftest_parse_reference(failures, tmp)
+    _st_selftest_layer_stats_golden(failures)
+    _st_selftest_outer_bucket(failures)
+    if failures:
+        print(f"[self-test] FAIL: {len(failures)} check(s): {failures}")
+        return 1
+    print("[self-test] all checks passed")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("our_tsv")
-    ap.add_argument("ref_gcode")
+    ap.add_argument("our_tsv", nargs="?")
+    ap.add_argument("ref_gcode", nargs="?")
     ap.add_argument("--csv", default=None)
     ap.add_argument("--band", type=float, default=0.5)
     ap.add_argument("--top", type=int, default=15, help="worst-N table size")
     ap.add_argument("--no-align", action="store_true",
                     help="do not translate our XY to the reference bbox center")
+    ap.add_argument("--self-test", action="store_true",
+                    help="run embedded parser/stats checks and exit (no diff)")
     args = ap.parse_args()
+
+    if args.self_test:
+        sys.exit(run_self_tests())
+    if not args.our_tsv or not args.ref_gcode:
+        ap.error("our_tsv and ref_gcode are required (unless --self-test)")
 
     ours, z_ours = parse_our_all(args.our_tsv)
     ref, z_ref = parse_reference_gcode_all(args.ref_gcode)

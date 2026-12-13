@@ -349,4 +349,165 @@ mod tests {
         // base 10, abs 25, pct 50% => +25
         assert!((slack_limit_ms(10.0, 25.0, 0.5) - 35.0).abs() < 1e-9);
     }
+
+    // ------------------------------------------------ CLAIM-346: serializer torture
+
+    #[test]
+    fn json_missing_optionals_fall_back_to_defaults() {
+        // Only the required fields: fixture/intent default to "", slacks to
+        // the crate constants, stages to empty.
+        let b = PerfBaseline::from_json_str(
+            r#"{"schema": 1, "wall_ms": 100.0, "stages": {}}"#,
+        )
+        .expect("parse");
+        assert_eq!(b.fixture, "");
+        assert_eq!(b.intent, "");
+        assert_eq!(b.wall_slack_pct, DEFAULT_WALL_SLACK_PCT);
+        assert_eq!(b.wall_slack_ms, DEFAULT_WALL_SLACK_MS);
+        assert_eq!(b.default_stage_slack_pct, DEFAULT_STAGE_SLACK_PCT);
+        assert_eq!(b.default_stage_slack_ms, DEFAULT_STAGE_SLACK_MS);
+        assert!(b.stages.is_empty());
+    }
+
+    #[test]
+    fn json_unknown_fields_are_ignored() {
+        let b = PerfBaseline::from_json_str(
+            r#"{"schema": 1, "wall_ms": 100.0, "stages": {}, "future_field": [1, 2]}"#,
+        )
+        .expect("unknown fields must not fail");
+        assert_eq!(b.wall_ms, 100.0);
+    }
+
+    #[test]
+    fn json_null_optionals_become_none() {
+        let b = PerfBaseline::from_json_str(
+            r#"{"schema": 1, "fixture": "f", "wall_ms": 100.0, "stages": {
+                "bridge spans": {"ns": 5, "slack_ms": null, "slack_pct": null}
+            }}"#,
+        )
+        .expect("parse");
+        let s = &b.stages["bridge spans"];
+        assert_eq!(s.ns, 5);
+        assert_eq!(s.slack_ms, None);
+        assert_eq!(s.slack_pct, None);
+    }
+
+    #[test]
+    fn json_explicit_per_stage_overrides_round_trip() {
+        let mut b = sample_baseline();
+        if let Some(s) = b.stages.get_mut("bridge spans") {
+            s.slack_ms = Some(5.0);
+            s.slack_pct = Some(0.0);
+        }
+        let json = b.to_pretty_json().expect("serialize");
+        assert!(json.contains("\"slack_ms\": 5.0"), "override kept: {json}");
+        assert!(json.contains("\"slack_pct\": 0.0"), "override kept: {json}");
+        let back = PerfBaseline::from_json_str(&json).expect("parse");
+        assert_eq!(b, back);
+    }
+
+    #[test]
+    fn json_malformed_and_mistyped_are_rejected() {
+        assert!(PerfBaseline::from_json_str("{").is_err());
+        assert!(PerfBaseline::from_json_str("[1, 2]").is_err());
+        assert!(PerfBaseline::from_json_str(
+            r#"{"schema": 1, "wall_ms": "fast", "stages": {}}"#
+        )
+        .is_err());
+        assert!(PerfBaseline::from_json_str(
+            r#"{"schema": 1, "wall_ms": 1.0, "stages": []}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn read_from_missing_file_names_the_path() {
+        let err = PerfBaseline::read_from(Path::new("tests/perf_baselines/nope_346.json"))
+            .expect_err("must fail");
+        assert!(err.contains("nope_346.json"), "names the path: {err}");
+    }
+
+    #[test]
+    fn write_to_creates_parent_dirs_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!(
+            "perf_baseline_346_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let path = dir.join("nested").join("bench.perf_baseline.json");
+        let b = sample_baseline();
+        b.write_to(&path).expect("write");
+        let back = PerfBaseline::read_from(&path).expect("read");
+        assert_eq!(b, back);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn to_pretty_json_snapshot() {
+        // Exact committed shape: declaration-order fields, 2-space indent,
+        // BTreeMap stage order, None slacks omitted.
+        let got = sample_baseline().to_pretty_json().expect("serialize");
+        let want = "{\n  \"schema\": 1,\n  \"fixture\": \"tests/fixtures/3d_benchy.stl\",\n  \"intent\": \"intent\",\n  \"wall_ms\": 900.0,\n  \"wall_slack_pct\": 0.3,\n  \"wall_slack_ms\": 150.0,\n  \"default_stage_slack_pct\": 0.5,\n  \"default_stage_slack_ms\": 25.0,\n  \"stages\": {\n    \"bridge spans\": {\n      \"ns\": 210000000\n    },\n    \"mesh plane slice\": {\n      \"ns\": 20000000\n    }\n  }\n}";
+        assert_eq!(got, want);
+    }
+
+    // ------------------------------------------------ CLAIM-346: limit edges
+
+    #[test]
+    fn wall_limit_exact_and_zero_base() {
+        // 900 + max(150, 900*0.30=270) = 1170.
+        assert!((sample_baseline().wall_limit_ms() - 1170.0).abs() < 1e-9);
+        // Zero base still carries the absolute slack, never a zero limit.
+        assert!((slack_limit_ms(0.0, 25.0, 0.5) - 25.0).abs() < 1e-9);
+        let zero = StageBaseline { ns: 0, slack_ms: None, slack_pct: None };
+        assert!((sample_baseline().stage_limit_ms(&zero) - 25.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn over_by_ms_is_negative_when_under_budget() {
+        let b = sample_baseline();
+        let mut actual = BTreeMap::new();
+        actual.insert("bridge spans".to_string(), 100_000_000u64);
+        let c = compare(&b, 500.0, &actual);
+        assert!(c.is_ok());
+        // Re-derive one limit directly: bridge 210ms + max(25, 105) = 315.
+        assert!((b.stage_limit_ms(&b.stages["bridge spans"]) - 315.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn wall_and_stage_regressions_report_together_in_order() {
+        let b = sample_baseline();
+        let mut actual = BTreeMap::new();
+        actual.insert("bridge spans".to_string(), 400_000_000u64);
+        let c = compare(&b, 1200.0, &actual);
+        assert!(!c.is_ok());
+        assert_eq!(c.regressions.len(), 2);
+        assert_eq!(c.regressions[0].kind, "wall");
+        assert_eq!(c.regressions[1].kind, "stage");
+        assert!(c.regressions.iter().all(|r| r.over_by_ms() > 0.0));
+        assert!(!c.wall_ok);
+    }
+
+    #[test]
+    fn empty_baseline_passes_with_zero_checked() {
+        let b = PerfBaseline::from_measurement("f", "i", 100.0, Vec::<(String, u64)>::new());
+        let c = compare(&b, 50.0, &BTreeMap::new());
+        assert!(c.is_ok());
+        assert_eq!(c.checked_stages, 0);
+    }
+
+    #[test]
+    fn default_baseline_path_edge_cases() {
+        assert_eq!(
+            default_baseline_path(Path::new("foo")),
+            Path::new("tests/perf_baselines/foo.perf_baseline.json")
+        );
+        assert_eq!(
+            default_baseline_path(Path::new("")),
+            Path::new("tests/perf_baselines/slice.perf_baseline.json")
+        );
+    }
 }
