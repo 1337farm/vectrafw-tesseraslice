@@ -4716,4 +4716,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (0545095)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1152 on 2026-12-13
+**Note**: VERIFIED live on :8081: three.module.js 658900->165655B gzip, gunzip-identical; shots HTML 40623->11937B; JSON>=1KB 2629->1055B decodes; small JSON stays raw; SSE/result paths untouched; pushed 0545095 | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (0545095)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
