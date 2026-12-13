@@ -312,13 +312,17 @@ For source-by-source retention, supersession, exclusions, and execution checks, 
   ledger-only hook green on each record push. Records for
   1029/1040/1041/1002/1114/1000 used `CLAIM_GATE=off` with the justification
   carried in each ledger note (see below).
-- Standing flake (tracked, not lore): the record/push fast gate and the
-  ledger-only hook intermittently go 238/239 (`timed out 3 times` pin in
-  `test_claim_sh.sh` shard_a hung-push test) or blow the 5s fast-tier
-  budget under foreign box load (8.7 -> 3.4 over the night; same tree went
-  red then green minutes apart). Product pins verify every time. Staked
-  CLAIM-1145 (PENDING) for the generating-pass fix; until then, records use
-  the documented bypass and pushes retry into quiet windows.
-- Next: CLAIM-1145 (flaky hung-push pin); CLAIM-1113 waits on the physical
+- Standing flake (fixed at the generating pass by CLAIM-1145, VERIFIED): the
+  `timed out 3 times` pin flaked because a signal-killed push (137/143,
+  empty stderr, no watchdog flag) was misread as a rejection. `push_loop`
+  now counts 137/143 with the 124 timeouts toward the 3-streak abort; the
+  companion pins it structurally (never reaches attempt 3) with the wall
+  clock demoted to a 60s hang backstop. Loaded-box 29s stretches (3x
+  observed) vs 1s quiet-box no longer matter.
+- Hung-push streak (CLAIM-1145, VERIFIED + landed `7f800ca`): assay `840a536`
+  with `test_claim_sh.sh` 244/244 as the record gate; full `validate.sh`
+  ALL GREEN on the product push (pins 12/12, docs, catalog, oracle
+  0 regressions, headless PASS).
+- Next: CLAIM-1113 waits on the physical
   phone; stale ground remaining: 276/346/349/914/916/917/1063 (+1002-era
   renderer-v2 plate-parity follow-up if v2 becomes default).
