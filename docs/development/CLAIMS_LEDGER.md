@@ -4507,4 +4507,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,crates/vectra-layer-viz/src/flatten.rs,crates/vectra-layer-viz/src/viz.rs,crates/tessera-render/src/instance.rs
 
+### CLAIM-1143: Retire viewer sweep.js + harness + test
+**Status**: CLAIMED
+**Date**: 2026-12-12
+**Author**: AUTO
+**Files**: viewer/sweep.js,viewer/sweep_harness.html,viewer/tests/sweep_harness_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
