@@ -75,8 +75,45 @@ export FONTCONFIG_FILE=$PWD/tools/chromium-libs/fonts.conf
 export NODE_PATH=$PWD/tools/playwright/node_modules
 export PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers
 # load http://localhost:8081/viewer/ headless, assert THREE.REVISION + 0 console errors
-# (recipe proven in CLAIM-171/172; WebGL capture works headless, WebGPU canvas stays black upstream)
+# (recipe proven in CLAIM-171/172; WebGL capture works headless; the NATIVE heat
+# viewer is a different GPU path -- see "Heat pixel-proof (WebGPU)" below)
 ```
+
+## Heat pixel-proof (WebGPU) vs legacy smoke (WebGL) -- why screenshots work but heat is HOST-BLOCKED here
+
+Two different GPU paths, two different headless outcomes on this machine:
+
+| Path | What | Headless result here |
+|---|---|---|
+| WebGL (SwiftShader GLES) | legacy viewer `viewer/` (three.js r187), `tools/smoke_viewer.cjs` | **WORKS** -- screenshots, slider, telemetry all green |
+| WebGPU (`navigator.gpu`) | native viewer `crates/vectra-layer-viz` WASM via wgpu, `tools/smoke_heat_modes.py` | **HOST-BLOCKED** -- this repo's headless chromium exposes no `navigator.gpu` at all (every config tried: headless-shell, full-chrome `--headless=new`, `+swiftshader/vulkan/angle` flags, bundled `vk_swiftshader` ICD + repo-local lavapipe wired via `VK_ICD_FILENAMES`), so `requestAdapter()` is unreachable and the wasm GPU boot cannot start |
+
+That is an environment fact, not a heat-bake failure: `smoke_heat_modes.py`
+records `{"hostBlocked": true, "verdict": "HOST-BLOCKED"}` in
+`target/logs/heat-smoke-<ts>.json` and exits 0. On a WebGPU-capable host the
+same script clicks all 8 `data-mode` heat buttons, screenshots the visible
+canvas per mode, and asserts mean-abs pixel deltas vs role mode (PASS when all
+7 deltas > 0.5). `tools/install.sh` step 3b installs the script's python deps
+(`pillow`, python `playwright`) and runs the same `navigator.gpu` probe at
+install time so the verdict is known up front (`READY` vs `HOST-BLOCKED`).
+
+Repro on any host:
+
+```bash
+python3 tools/smoke_heat_modes.py   # spawns its own tools/serve.py; needs pillow + python-playwright
+cat target/logs/heat-smoke-*.json   # check hostBlocked / verdict / per-mode deltas
+```
+
+What `install.sh` guarantees for this (nothing system-wide, all repo-local):
+chromium libs + fonts (`tools/chromium-libs`, `ldd`-verified), SwiftShader ICD
+(bundled `vk_swiftshader_icd.json` next to each browser) + mesa lavapipe ICDs
+(`tools/vulkan/icd/*.json` with `libvulkan_lvp.so`, resolved via
+`LD_LIBRARY_PATH`), and the launch flags the smoke uses
+(`--enable-unsafe-swiftshader --use-angle=swiftshader
+--enable-features=AllowSwiftShaderFallback --ignore-gpu-blocklist
+--enable-webgpu`, with Playwright's WebGPU-hiding defaults dropped). If a
+future chromium build on this hardware exposes `navigator.gpu`, the same
+script flips to real pixel proof with no changes.
 
 ## What gets installed, where, and pinned versions
 

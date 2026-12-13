@@ -26,7 +26,9 @@ import time
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ARCH_DIR = "aarch64-linux-gnu" if os.uname().machine in ("aarch64", "arm64") else "x86_64-linux-gnu"
+ARCH = os.uname().machine
+ARCH_DIR = "aarch64-linux-gnu" if ARCH in ("aarch64", "arm64") else "x86_64-linux-gnu"
+ARCH_TAG = "linux-arm64" if ARCH in ("aarch64", "arm64") else "linux64"
 
 # Self-contained env: repo-local chromium libs/fonts (cf. tools/smoke_viewer.cjs).
 _libdir = os.path.join(ROOT, "tools", "chromium-libs", "root", "usr", "lib", ARCH_DIR)
@@ -36,15 +38,48 @@ _fonts = os.path.join(ROOT, "tools", "chromium-libs", "fonts.conf")
 if os.path.isfile(_fonts):
     os.environ.setdefault("FONTCONFIG_FILE", _fonts)
 os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", os.path.join(ROOT, "tools", "playwright", "browsers"))
-sys.path.insert(0, os.path.join(ROOT, "tools", "playwright", "node_modules"))
 
 MODES = ["role", "speed", "thermal", "fan", "height",
          "acceleration", "healing", "pressure"]
 
-SHELL = os.path.join(os.environ["PLAYWRIGHT_BROWSERS_PATH"],
-                     "chromium_headless_shell-1248",
-                     "chrome-headless-shell-linux-arm64" if ARCH_DIR.startswith("aarch") else "chrome-headless-shell-linux64",
-                     "chrome-headless-shell")
+_CHROM_FULL = os.path.join(os.environ["PLAYWRIGHT_BROWSERS_PATH"],
+                           "chromium-1248", "chrome-linux-" + ARCH_TAG, "chrome")
+_CHROM_SHELL = os.path.join(os.environ["PLAYWRIGHT_BROWSERS_PATH"],
+                            "chromium_headless_shell-1248",
+                            "chrome-headless-shell-" + ARCH_TAG,
+                            "chrome-headless-shell")
+# Bundled SwiftShader Vulkan driver (ships next to the browser binaries).
+_sw_icd_full = os.path.join(os.path.dirname(_CHROM_FULL), "vk_swiftshader_icd.json")
+_sw_icd_shell = os.path.join(os.path.dirname(_CHROM_SHELL), "vk_swiftshader_icd.json")
+_lvp_icd = os.path.join(ROOT, "tools", "vulkan", "icd", "lvp_icd.json")
+_icds = [p for p in (_sw_icd_full, _sw_icd_shell, _lvp_icd) if os.path.isfile(p)]
+if _icds and not os.environ.get("VK_ICD_FILENAMES"):
+    os.environ["VK_ICD_FILENAMES"] = ":".join(_icds)
+    # Bare "libvulkan_lvp.so" ICD entries resolve via LD_LIBRARY_PATH.
+    _lvp_lib = os.path.join(ROOT, "tools", "vulkan", "root", "usr", "lib", ARCH_DIR)
+    if os.path.isdir(_lvp_lib) and _lvp_lib not in os.environ.get("LD_LIBRARY_PATH", ""):
+        os.environ["LD_LIBRARY_PATH"] = _lvp_lib + ":" + os.environ["LD_LIBRARY_PATH"]
+
+# Prefer the full chromium (WebGPU-capable) over headless-shell (WebGL-only
+# upstream); fall back when the full build is absent.
+if os.path.isfile(_CHROM_FULL):
+    BROWSER_EXE = _CHROM_FULL
+elif os.path.isfile(_CHROM_SHELL):
+    BROWSER_EXE = _CHROM_SHELL
+else:
+    BROWSER_EXE = None
+
+# Flags that expose software WebGPU where the build supports it. No-ops
+# elsewhere; kept so the same script gives real proof on capable hardware.
+BROWSER_ARGS = ["--no-sandbox", "--enable-unsafe-swiftshader",
+                "--use-angle=swiftshader",
+                "--enable-features=AllowSwiftShaderFallback",
+                "--ignore-gpu-blocklist", "--enable-webgpu",
+                "--disable-gpu-sandbox"]
+# Playwright injects --disable-gpu/--disable-software-rasterizer style defaults
+# that hide navigator.gpu; drop the WebGPU-hiding ones when present.
+IGNORE_DEFAULT_ARGS = ["--disable-features=WebGPU", "--disable-gpu",
+                       "--disable-software-rasterizer"]
 
 
 def free_port():
@@ -56,16 +91,24 @@ def free_port():
 
 
 def main():
-    from playwright.sync_api import sync_playwright
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print("need python playwright: pip install playwright  (or sh tools/install.sh)", file=sys.stderr)
+        return 2
     try:
         from PIL import Image, ImageChops
     except ImportError:
-        print("need pillow: pip install pillow", file=sys.stderr)
+        print("need pillow: pip install pillow  (or sh tools/install.sh)", file=sys.stderr)
+        return 2
+    if BROWSER_EXE is None:
+        print("no chromium installed: sh tools/install.sh (playwright step)", file=sys.stderr)
         return 2
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     logdir = os.path.join(ROOT, "target", "logs")
     os.makedirs(logdir, exist_ok=True)
-    report = {"ts": ts, "modes": {}, "hostBlocked": False, "verdict": "FAIL"}
+    report = {"ts": ts, "modes": {}, "hostBlocked": False, "verdict": "FAIL",
+              "browser": os.path.relpath(BROWSER_EXE, ROOT)}
 
     url = os.environ.get("HEAT_SMOKE_URL")
     server = None
@@ -89,9 +132,9 @@ def main():
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(
-                executable_path=SHELL,
-                args=["--enable-unsafe-swiftshader", "--use-angle=swiftshader",
-                      "--enable-webgpu", "--disable-gpu-sandbox", "--no-sandbox"])
+                executable_path=BROWSER_EXE,
+                args=BROWSER_ARGS,
+                ignore_default_args=IGNORE_DEFAULT_ARGS)
             page = browser.new_page(viewport={"width": 1280, "height": 800})
             page.goto(url, wait_until="networkidle")
             page.wait_for_function(
@@ -99,12 +142,23 @@ def main():
                 "document.querySelectorAll('.btn-mini[data-mode]').length === 8",
                 timeout=90000)
             page.wait_for_timeout(4000)
-            adapter = page.evaluate("""(async () => {
-              if (!navigator.gpu) return false;
-              try { return !!(await navigator.gpu.requestAdapter()); }
-              catch (e) { return false; }
+            gpu = page.evaluate("""(async () => {
+              const st = { hasNavigatorGpu: !!navigator.gpu };
+              if (!navigator.gpu) return st;
+              try { st.adapter = !!(await navigator.gpu.requestAdapter()); }
+              catch (e) { st.error = String(e).slice(0, 160); }
+              return st;
             })()""")
-            if not adapter or not page.evaluate("() => !!window.__nativeWasm"):
+            if not gpu.get("hasNavigatorGpu"):
+                report["hostBlocked"] = True
+                report["verdict"] = "HOST-BLOCKED"
+                report["detail"] = ("no navigator.gpu in this headless chromium "
+                                    "(WebGPU not exposed by the build on this host); "
+                                    "legacy WebGL smoke still passes -- see tools/README.md")
+                print("HOST-BLOCKED: navigator.gpu absent -- recording and passing (env fact, not a heat failure)")
+                browser.close()
+                return done(0)
+            if not gpu.get("adapter") or not page.evaluate("() => !!window.__nativeWasm"):
                 report["hostBlocked"] = True
                 report["verdict"] = "HOST-BLOCKED"
                 report["detail"] = "no WebGPU adapter in headless chromium (requestAdapter()->null); wasm GPU boot cannot run here"

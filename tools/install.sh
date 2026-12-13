@@ -84,7 +84,11 @@ fi
 # with FATAL SkFontMgr_FontConfigInterface when a page draws canvas text.
 # Proven on Debian trixie aarch64 (rootless, no sudo): ldd on the bundled
 # headless shell reports zero "not found" with LD_LIBRARY_PATH below, and the
-# browser launches (verified: CLAIM-1137 heat-mode pixel smoke, 8/8 modes).
+# legacy WebGL viewer smoke (tools/smoke_viewer.cjs, three.js) passes headless
+# via SwiftShader GLES. The NATIVE heat viewer (vectra-layer-viz WASM via wgpu)
+# needs the WebGPU navigator.gpu API instead -- absent in headless chromium on
+# adapter-less hosts (requestAdapter unreachable) -- so tools/smoke_heat_modes.py
+# records HOST-BLOCKED there. Different GPU paths; see tools/README.md.
 CHROMIUM_APT_PKGS="libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libnss3 libnspr4 fontconfig fonts-dejavu-core libavahi-client3 libavahi-common3"
 LIBDIR="$TOOLS/chromium-libs"
 case "$(uname -m)" in
@@ -147,6 +151,49 @@ EOF
   fi
   fi
 fi
+
+# --------------------------------- 3b. Heat-smoke python deps + WebGPU probe
+# tools/smoke_heat_modes.py needs python playwright + pillow; the browsers it
+# drives come from the playwright step above. The probe below launches the
+# same browser the same way and reports whether navigator.gpu exists here:
+# READY (real pixel proof possible) vs HOST-BLOCKED (WebGPU absent; the heat
+# script records that and exits 0 -- legacy WebGL smoke is unaffected).
+if ! python3 -c "import PIL, playwright" 2>/dev/null; then
+  log "installing python deps for heat smoke (pillow, playwright)"
+  pip install --quiet pillow playwright 2>&1 | tail -1 || \
+    log "WARN: pip install pillow/playwright failed -- heat smoke will report its own hint"
+else
+  log "python heat-smoke deps present (pillow + playwright)"
+fi
+verify_webgpu() {
+  VK_FULL="$(ls -d "$TOOLS/playwright/browsers"/chromium-*/chrome-linux-*/chrome 2>/dev/null | head -1)"
+  [ -f "$VK_FULL" ] || VK_FULL="$(ls -d "$TOOLS/playwright/browsers"/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell 2>/dev/null | head -1)"
+  [ -n "${VK_FULL:-}" ] && [ -f "$VK_FULL" ] || { echo "HOST-BLOCKED (no browser yet)"; return 1; }
+  # Ask Chrome itself (SystemInfo.getInfo, browser target): featureStatus.webgpu
+  # is "enabled" only when a usable adapter exists. about:blank probing does
+  # NOT work (opaque origin is not a secure context, so navigator.gpu is always
+  # hidden there); this needs no page at all.
+  VK_ICD_FILENAMES="$(dirname -- "$VK_FULL")/vk_swiftshader_icd.json" \
+    LD_LIBRARY_PATH="$_CHROM_LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    FONTCONFIG_FILE="$LIBDIR/fonts.conf" PLAYWRIGHT_BROWSERS_PATH="$TOOLS/playwright/browsers" \
+    python3 - "$VK_FULL" <<'PYEOF' 2>/dev/null
+import sys
+from playwright.sync_api import sync_playwright
+exe = sys.argv[1]
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=exe, args=["--no-sandbox", "--enable-unsafe-swiftshader",
+        "--use-angle=swiftshader", "--enable-features=AllowSwiftShaderFallback"],
+        ignore_default_args=["--disable-gpu", "--disable-software-rasterizer"])
+    s = b.new_browser_cdp_session()
+    print(s.send("SystemInfo.getInfo")["gpu"]["featureStatus"].get("webgpu", "?"))
+    b.close()
+PYEOF
+}
+_webgpu="$(verify_webgpu 2>/dev/null || true)"
+case "$_webgpu" in
+  *enabled*) log "webgpu probe: READY (SystemInfo webgpu=$_webgpu -- heat pixel-proof can run)" ;;
+  *)         log "webgpu probe: HOST-BLOCKED (SystemInfo webgpu=${_webgpu:-unknown} -- browser heat smoke records HOST-BLOCKED; use tools/smoke_heat_native.py for real pixel proof, WebGL smoke unaffected)" ;;
+esac
 
 # ------------------------------------------------------- 4. PrusaSlicer CLI
 PSDIR="$TOOLS/prusaslicer"

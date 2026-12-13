@@ -70,14 +70,27 @@ case "$(fixtures_cli_freshness "$CLI")" in
     ;;
 esac
 
+# Slice to a unique temp file and rename atomically: parallel suite shards
+# (and parallel suites) re-slice the same target/<fixture>.vir paths, and a
+# reader md5sum-ing a half-written file measures garbage. mv(1) onto an
+# existing path is atomic, so $OUT is always a complete slice.
+# NOTE (CLAIM-1144): the temp name MUST end in ".vir". The slicer keys its
+# writer on the output extension and silently writes nothing (rc 0) for any
+# other suffix — verified 2026-12-12 — so ".slice.XXXXXX" pinned every
+# fixture to the empty-file md5. --suffix keeps uniqueness + same-dir atomic
+# rename while staying writable.
+OUT_TMP="$(mktemp --suffix=.vir "$OUT.tmp.XXXXXX")" || exit 1
+trap 'rm -f "$OUT_TMP"' EXIT
 if [ "$CLI_KIND" = release ]; then
   # Fresh by mtime means the binary postdates every source, which is the same
   # evidence the pin workflow has always trusted; record it as a fingerprint so
   # a later checkout's newer mtimes cannot be mistaken for staleness.
   fixtures_stamp_cli "$CLI"
-  "$CLI" slice "$STL" "$OUT" "$INTENT"
+  "$CLI" slice "$STL" "$OUT_TMP" "$INTENT"
 else
-  cargo run -q -p vectra-cli -- slice "$STL" "$OUT" "$INTENT"
+  cargo run -q -p vectra-cli -- slice "$STL" "$OUT_TMP" "$INTENT"
 fi
+mv -f "$OUT_TMP" "$OUT"
+trap - EXIT
 
 md5sum "$OUT"
