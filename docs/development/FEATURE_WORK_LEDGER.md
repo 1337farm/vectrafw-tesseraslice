@@ -323,6 +323,13 @@ For source-by-source retention, supersession, exclusions, and execution checks, 
   with `test_claim_sh.sh` 244/244 as the record gate; full `validate.sh`
   ALL GREEN on the product push (pins 12/12, docs, catalog, oracle
   0 regressions, headless PASS).
+- Batch 2026-12-13 (VERIFIED, all pushed): 276 OOB-gate (role-aware emit,
+  by-design) + 346 bench self-tests + 349 brick/scarf + 914 ledger-authority
+  docs + 917 ledger_cli assay 10/10 + 1148 fast-tier budget (recorded overhang
+  row fast->full, cube-only 1895ms) + 1146 viewer(pkg) freshness self-healing
+  (validate rebuild-if-stale, serve boot WARN, check_fresh --web-only) +
+  1147 input-path rAF elimination (sync slider flush, play-gated wasm loop,
+  change-cached HUD). 1063 RELEASED (owner keeps the 1064 removal).
 - Next: CLAIM-1113 waits on the physical
-  phone; stale ground remaining: 276/346/349/914/916/917/1063 (+1002-era
+  phone; stale ground remaining: 916 (+1002-era
   renderer-v2 plate-parity follow-up if v2 becomes default).
