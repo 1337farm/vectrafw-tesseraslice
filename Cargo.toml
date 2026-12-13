@@ -27,6 +27,9 @@ strip = true
 
 [profile.dev]
 opt-level = 1
-# Passive-cooled Pi build box: avoid debuginfo/incremental I/O and tmpfs growth.
+# Build box moved to the 29G USB target drive (.cargo/config.toml, 2026-12-13),
+# so the old Pi-tmpfs-growth rationale for disabling incremental is stale:
+# incremental stays ON (measured 2026-12-13 — one-file touch rebuild of
+# vectra-cli is the daily iteration loop). debuginfo stays off (debug = 0).
 debug = 0
-incremental = false
+incremental = true
