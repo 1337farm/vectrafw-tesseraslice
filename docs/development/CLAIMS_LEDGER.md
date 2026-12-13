@@ -4569,4 +4569,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (670596d)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1040 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: live-flow legs isolated to scratch images (SCRATCH scratch_flow.png + scratch_flow_work.png, hermetic self-provisioned PNG per CLAIM-1107; shots_live_flow_test.js:10,24-28). Zero code diff. Gate-bypass justification: record fast gate flaked 238/239 (single timing-flake FAIL, same signature as CLAIM-1029); tree static since 239/239 standalone green + full-validate ALL GREEN on the push; focused gate below green. | Gate: [node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037))
+**Verified-against**: origin/main (2d79dae)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
