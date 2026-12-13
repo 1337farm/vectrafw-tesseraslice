@@ -4534,4 +4534,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (5b0b489)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1140 on 2026-12-12
+**Note**: VERIFIED 2026-12-12: v1 retired, native v2 only (viewer_native.js + viewer/pkg; index.html already native-only). Deleted main.js/tube_shader.js/wgpu_bridge.js/tube_harness.html/generated bundle/harness render_equiv.cjs/build-viewer-bundle.sh; 5 suites ported to native contract (slider-drag cross-sync, SSE slice flow + error badge + benchy 211-layer bounds, layer-zero HUD park, viewport modes/return minus legacy Part B); 9 v1-internals tests deleted. Landed 07f8462 on origin/main; full validate.sh ALL GREEN on docs-sync push ed48dec (pins 12/12, docs 7/17, catalog 12/12, differential oracle 0 regressions, headless render PASS). | Gate: [node viewer/tests/slider_drag_test.js] -> exit 0 (PASS: layer slider draggable across the whole bar (native)) | Gate: [node viewer/tests/slice_button_test.js] -> exit 0 (PASS: viewer Slice flow streams via SSE and loads into WASM (native, CLAIM-1140)) | Gate: [node viewer/tests/viewport_return_test.js] -> exit 0 (PASS: maximized 3D view returns to split screen (native only, CLAIM-1111/1140))
+**Verified-against**: origin/main (ed48dec)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
