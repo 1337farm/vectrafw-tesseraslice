@@ -1386,7 +1386,7 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
   fi
   # fixtures.sh stamp records the tree's real fingerprint.
   if [ -x "$ROOT/target/release/vectra-cli" ] && sh "$ROOT/tools/fixtures.sh" stamp >/dev/null 2>&1 &&
-     [ "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_source_digest)" = "$(sed 's/^[^:]*://' "$ROOT/target/release/vectra-cli.sources.md5" 2>/dev/null)" ]; then
+     [ "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_source_digest)" = "$(cut -d: -f2 "$ROOT/target/release/vectra-cli.sources.md5" 2>/dev/null)" ]; then
     ok "fixtures.sh stamp writes the tree's source fingerprint beside the binary"
   else
     bad "fixtures.sh stamp did not record a usable fingerprint"

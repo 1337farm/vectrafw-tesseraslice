@@ -190,7 +190,15 @@ fixtures_newer_source() {
 # render-only members (tessera-render, vectra-layer-viz) cannot change the
 # release slicer binary - cargo reports it Fresh through their changes - so
 # demanding a rebuild for them blocked pushes on unrelated renderer work.
-FIXTURES_STAMP_VERSION=v3
+# v4 (CLAIM-1114 follow-up): the stamp also records the directory set, space-
+# joined, because a cold-cache host falls back to "crates" while a warm-cache
+# host resolves the true 9-dir closure: digests over different sets can never
+# match, so the old compare-against-today's-set reads "stale" on a binary
+# that is actually fresh. Comparing over the RECORDED set answers the real
+# question - "was this binary built from these sources" - on any host.
+# A pre-v4 stamp carries no set and keeps the old semantics (digest over
+# today's set, then the mtime fallback).
+FIXTURES_STAMP_VERSION=v4
 
 fixtures_cli_stamp() {
   echo "$1.sources.md5"
@@ -212,7 +220,9 @@ fixtures_repo_dir() {
   echo "$_r"
 }
 
-fixtures_source_digest() {
+fixtures_source_digest_for() {
+  # Digest over an explicit repo-relative dir list (the stamp's recorded set).
+  # fixtures_source_digest() below is the same formula over today's set.
   _repo="$(fixtures_repo_dir)"
   (
     cd "$_repo" || exit 1
@@ -221,7 +231,7 @@ fixtures_source_digest() {
     # sort -k2 re-orders by path so xargs batching can never change the digest;
     # with no input files xargs runs md5sum once on /dev/null (never hangs).
     {
-      for _d in $(fixtures_slicer_dirs); do
+      for _d in "$@"; do
         [ -d "$_d" ] || continue
         find "$_d" -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -print
       done
@@ -234,10 +244,18 @@ fixtures_source_digest() {
   ) | LC_ALL=C sort -k2 | md5sum | cut -d' ' -f1
 }
 
+fixtures_source_digest() {
+  # Digest over today's slicer-closure set.
+  # shellcheck disable=SC2046: fixtures_slicer_dirs prints one dir per line,
+  # repo-relative crate paths never contain spaces.
+  fixtures_source_digest_for $(fixtures_slicer_dirs)
+}
+
 # Record the fingerprint of the tree a binary was just used/built from.
 fixtures_stamp_cli() {
   [ -f "$1" ] || return 1
-  printf '%s:%s\n' "$FIXTURES_STAMP_VERSION" "$(fixtures_source_digest)" > "$(fixtures_cli_stamp "$1")"
+  _dirs="$(fixtures_slicer_dirs | paste -sd' ' -)"
+  printf '%s:%s:%s\n' "$FIXTURES_STAMP_VERSION" "$(fixtures_source_digest)" "$_dirs" > "$(fixtures_cli_stamp "$1")"
 }
 
 # missing | fresh | stale | stale-mtime
@@ -252,7 +270,25 @@ fixtures_cli_freshness() {
     _s="$(cat "$_stamp")"
     case "$_s" in
       "$FIXTURES_STAMP_VERSION":*)
-        if [ "${_s#*:}" = "$(fixtures_source_digest)" ]; then
+        _rest="${_s#*:}"
+        case "$_rest" in
+          *:*)
+            # v4+: digest plus the recorded dir set - recompute over the
+            # recorded set so cold-cache (fallback "crates") and warm-cache
+            # (closure) hosts agree on a binary built from this tree.
+            _want="${_rest%%:*}"
+            _set="${_rest#*:}"
+            # shellcheck disable=SC2086: the set is space-joined
+            # repo-relative crate paths, which never contain spaces.
+            if [ "$_want" = "$(fixtures_source_digest_for $_set)" ]; then
+              echo fresh
+            else
+              echo stale
+            fi
+            return 0
+            ;;
+        esac
+        if [ "$_rest" = "$(fixtures_source_digest)" ]; then
           echo fresh
         else
           echo stale
