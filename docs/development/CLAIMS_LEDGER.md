@@ -4544,4 +4544,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (2d14b6e)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1084 on 2026-12-12
+**Note**: NO-CHANGE 2026-12-12: superseded by the shipped slide-up sheet design (CLAIM-1126/1129/1130/1132). The ask was a guaranteed identity share plus a resizable preview/details split. The share is delivered: frame identity (date + name + Copy + Lock + Delete) lives in the always-visible sheet head row (82px peek) with the updated stamp + notes in the panel — pinned by the review and sheet suites. The resizable-split mechanism contradicts the shipped slide-up design (peek/head/panel, no split divider anywhere in serve.py); building it now would fight the current UX and needs an owner call. Zero code diff. Re-open as a new OWNER item if a resizable split is still wanted. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023)) | Gate: [node viewer/tests/shots_sheet_test.js] -> exit 0 (PASS: bottom-sheet marks footer + cards (CLAIM-1120))
+**Verified-against**: origin/main (d68f9c9)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
