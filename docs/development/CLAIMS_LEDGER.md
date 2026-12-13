@@ -4645,4 +4645,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (3ac4fd1)
 **Verified**: true
 
+### CLAIM-1147: viewer input latency: synchronous slider flush, play-gated wasm loop, change-cached HUD (abandon input-path rAF)
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,crates/vectra-layer-viz/index.html
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
