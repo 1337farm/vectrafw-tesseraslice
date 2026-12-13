@@ -4635,4 +4635,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (2d5711b)
 **Verified**: true
 
+### VERIFICATION: CLAIM-276 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: OOB gate test green (2.25s, benchy). Release dump_layer benchy L1: 81 bead TSV rows, max exceedance 0.059mm by Support::OrganicTree (exempt by design); original 0.55mm/360-point signature absent. Resolved by 67b3b0b (role-aware OOB gate, OFF_PART_ROLES + 20mm envelope): off-part emit is by-design, not a defect. | Gate: [cargo test -p tessera-slicer --test out_of_bounds_print_paths] -> exit 0 (test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.27s)
+**Verified-against**: origin/main (3ac4fd1)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
