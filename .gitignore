@@ -1,6 +1,9 @@
 # Rust build targets
 target/
 **/target/
+# repo target/ is a symlink to the 29G build drive (CLAIM-1146 era): the
+# slash-suffixed patterns above only match directories, not the symlink.
+/target
 
 # Server-sliced model served next to the standalone viewer (symlink to target/)
 viewer/benchy.vir

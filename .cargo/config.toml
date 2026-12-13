@@ -1,4 +1,12 @@
 # Cargo configuration for bare-metal ARM Cortex-M4 and host builds
+#
+# Build drive (2026-12-13): all cargo output goes to the 29G USB build drive
+# (/media/dan/spare-usb/vectra-target); repo target/ is a symlink to it so
+# every gate/script path keeps working. Keeps LTO release builds off the
+# 4G /tmp tmpfs (was: ~/.cargo/config.toml target-dir=/tmp/cargo-target).
+
+[build]
+target-dir = "/media/dan/spare-usb/vectra-target"
 
 [alias]
 build-mainboard = "build --package vectra-mcu-main --target thumbv7em-none-eabihf -Zbuild-std=core,alloc --config target.thumbv7em-none-eabihf.rustflags=[\"-C\",\"link-arg=-Tcrates/vectra-mcu-main/link.x\"]"
