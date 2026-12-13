@@ -4523,4 +4523,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (7f01a8b)
 **Verified**: true
 
+### CLAIM-1144: Take over heat-lane tooling: WebGPU probe, atomic slice writes, pin correction
+**Status**: CLAIMED
+**Date**: 2026-12-12
+**Author**: AUTO
+**Files**: tools/README.md,tools/fixtures.md5,tools/install.sh,tools/slice_fixture.sh,tools/smoke_heat_modes.py,tools/smoke_heat_native.py
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
