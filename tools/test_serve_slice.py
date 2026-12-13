@@ -322,6 +322,26 @@ def test_release_api():
         check("default cube result uses VPB1 VIRC packet codec 1",
               len(data) >= 8 and struct.unpack_from("<H", data, 6)[0] == 1)
 
+        # blocking slice with gzip: level-1 payload, byte-exact and fast
+        # (CLAIM-1150: the gzip default level 9 cost 4839ms on benchy-size
+        # output vs 602ms at level 1 for 3% more bytes).
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=300)
+        c.request("POST", "/api/slice?name=calibration_cube.stl", body=body,
+                  headers={"Content-Type": "application/octet-stream",
+                           "Content-Length": str(len(body)),
+                           "Accept-Encoding": "gzip"})
+        r = c.getresponse()
+        wire = r.read()
+        check("POST /api/slice gzip -> 200 with gzip content encoding",
+              r.status == 200 and r.getheader("Content-Encoding") == "gzip")
+        try:
+            raw = gzip.decompress(wire)
+        except OSError:
+            raw = b""
+        check("gzip blocking result decompresses to VIRC .vir", raw[:4] == VIR_MAGIC)
+        check("gzip blocking result is the deterministic level-1 payload",
+              bool(raw) and wire == gzip.compress(raw, compresslevel=1, mtime=0))
+
         # server-default benchy slice
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
         c.request("POST", "/api/slice?default=benchy")
@@ -345,6 +365,43 @@ def test_release_api():
         r = c.getresponse()
         start_j = json.loads(r.read())
         check("POST /api/slice/start?model=calibration_cube -> 200 job", r.status == 200 and "job" in start_j)
+
+        # result path with gzip: poll the cube job to completion, then fetch
+        # compressed (this is the phone Slice-button path, CLAIM-1150).
+        cube_job = start_j.get("job")
+        check("cube job id present for gzip result probe", bool(cube_job))
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+        c.request("GET", "/api/slice/progress?job=" + cube_job)
+        r = c.getresponse()
+        terminal = None
+        deadline = time.time() + 110
+        while time.time() < deadline:
+            line = r.readline()
+            if not line:
+                break
+            line = line.strip()
+            if line.startswith(b"data: "):
+                ev = json.loads(line[6:])
+                if ev.get("event") in ("complete", "error"):
+                    terminal = ev
+                    break
+        r.read()
+        check("cube job reached complete over progress",
+              terminal is not None and terminal.get("event") == "complete")
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        c.request("GET", "/api/slice/result?job=" + cube_job,
+                  headers={"Accept-Encoding": "gzip"})
+        r = c.getresponse()
+        wire = r.read()
+        check("GET /api/slice/result gzip -> 200 with gzip content encoding",
+              r.status == 200 and r.getheader("Content-Encoding") == "gzip")
+        try:
+            raw = gzip.decompress(wire)
+        except OSError:
+            raw = b""
+        check("gzip slice/result decompresses to VIRC .vir", raw[:4] == VIR_MAGIC)
+        check("slice/result gzip is the deterministic level-1 payload",
+              bool(raw) and wire == gzip.compress(raw, compresslevel=1, mtime=0))
 
         # multi-slicer benchmark endpoint test
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)

@@ -877,7 +877,7 @@ def _accepts_gzip(headers):
 # so only the first hit pays (~0.4s benchy, ~1s bunny at level 1).
 _GZIP_CACHE = {}
 _GZIP_CACHE_LOCK = threading.Lock()
-_GZIP_STATIC_EXTS = (".vir", ".gcode")
+_GZIP_STATIC_EXTS = (".vir", ".gcode", ".wasm")
 
 
 def _gzipped_static_payload(fs_path):
@@ -904,6 +904,15 @@ def _gzipped_static_payload(fs_path):
         while len(_GZIP_CACHE) > 8:
             _GZIP_CACHE.pop(next(iter(_GZIP_CACHE)))
     return payload
+
+
+# One-shot slice responses (blocking POST /api/slice, GET /api/slice/result)
+# are each fetched exactly once — no cache amortizes the cost — so the level
+# dominates latency: benchy 8.3MB took 4839ms at the gzip default (level 9)
+# vs 602ms at level 1 for 3% more bytes (measured 2026-12-13, CLAIM-1150).
+# mtime=0 keeps the bytes deterministic, so tests pin the exact payload.
+def _gzip_result_payload(data):
+    return gzip.compress(data, compresslevel=1, mtime=0)
 
 
 def sanitize_shot(name):
@@ -1188,7 +1197,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     # ------------------------------------------------------------- GET
     def _serve_static_maybe_gzip(self, upath):
-        """Serve a static `.vir`/`.gcode` file with gzip when accepted.
+        """Serve a static `.vir`/`.gcode`/`.wasm` file with gzip when accepted.
 
         Returns True when this request was fully answered (caller returns).
         Range requests fall through to the stock handler: ranges address
@@ -1350,7 +1359,7 @@ class Handler(SimpleHTTPRequestHandler):
             out_file = job["out_path"]
             data = open(out_file, "rb").read()
             gzip_result = _accepts_gzip(self.headers)
-            payload = gzip.compress(data, mtime=0) if gzip_result else data
+            payload = _gzip_result_payload(data) if gzip_result else data
             self.send_response(200)
             if job.get("format") == "gcode":
                 self.send_header("Content-Type", "text/x-gcode; charset=utf-8")
@@ -1522,7 +1531,7 @@ class Handler(SimpleHTTPRequestHandler):
 
             data = open(out_path, "rb").read()
             gzip_result = _accepts_gzip(self.headers)
-            payload = gzip.compress(data, mtime=0) if gzip_result else data
+            payload = _gzip_result_payload(data) if gzip_result else data
             self.send_response(200)
             if format_type == "gcode":
                 self.send_header("Content-Type", "text/x-gcode; charset=utf-8")
