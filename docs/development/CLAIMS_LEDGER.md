@@ -4677,4 +4677,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (25e6807)
 **Verified**: true
 
+### CLAIM-1149: v2 plate one-sided (solid above, see-through below) + bg separated from bed
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: crates/tessera-render/src/v2.rs,crates/tessera-render/src/plate_v2.wgsl,crates/vectra-layer-viz/src/viz.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
