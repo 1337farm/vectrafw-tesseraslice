@@ -57,7 +57,7 @@ claim_net() {
     *[!0-9]*) to=120 ;;
   esac
   local pid wpid rc=0 flag timedout=0
-  flag="$(mktemp /tmp/claim_net.XXXXXX)" || return 1
+  flag="$(mktemp /tmp/claim_net.XXXXXX)" || { echo "claim_net: mktemp /tmp/claim_net.XXXXXX failed" >&2; return 1; }
   rm -f "$flag" "$flag.timedout"
   "$@" & pid=$!
   ( sleep "$to" & sp=$!
@@ -450,14 +450,18 @@ push_loop() {
     # a row abort the loop, while a lone timeout falls through to the normal
     # fetch/rebase recovery below (the no-divergence refusal is skipped — a
     # timeout is not a rejection, so origin still being an ancestor is normal).
-    if [ "$push_rc" = 124 ]; then
+    # A push killed by an external signal (137 SIGKILL / 143 SIGTERM, e.g. the
+    # OOM killer under parallel-shard load) dies silently with empty stderr,
+    # which the old code misread as a rejection and misdiagnosed as
+    # "no upstream divergence" (CLAIM-1145): count them with the timeouts.
+    if [ "$push_rc" = 124 ] || [ "$push_rc" = 137 ] || [ "$push_rc" = 143 ]; then
       timeouts=$((timeouts + 1))
       timed_out=1
       if [ "$timeouts" -ge 3 ]; then
         cat "$err_file" >&2
         die "push timed out 3 times in a row (${CLAIM_NET_TIMEOUT:-120}s each) — the network or remote is down, resolve manually"
       fi
-      info "push timed out after ${CLAIM_NET_TIMEOUT:-120}s (attempt $attempt) — syncing with origin and retrying"
+      info "push attempt $attempt failed (rc=$push_rc) — syncing with origin and retrying"
     else
       timeouts=0
       timed_out=0
@@ -475,19 +479,20 @@ push_loop() {
     if [ "$timed_out" = 0 ]; then
       info "push rejected (attempt $attempt) — syncing with origin and retrying"
     fi
-    # A fetch that only times out is the same outage as a hung push, not a new
-    # failure: count it toward the streak so a loaded host (or a dead network)
-    # still aborts with the streak diagnosis instead of masking it as
+    # A fetch that only times out (or is signal-killed like a push above) is
+    # the same outage as a hung push, not a new failure: count it toward the
+    # streak so a loaded host (or a dead network) still aborts with the
+    # streak diagnosis instead of masking it as
     # "git fetch failed mid-push-loop". A fast fetch failure is still fatal.
     fetch_rc=0
     claim_net git fetch origin "$branch" || fetch_rc=$?
-    if [ "$fetch_rc" = 124 ]; then
+    if [ "$fetch_rc" = 124 ] || [ "$fetch_rc" = 137 ] || [ "$fetch_rc" = 143 ]; then
       timeouts=$((timeouts + 1))
       if [ "$timeouts" -ge 3 ]; then
         cat "$err_file" >&2
         die "push timed out 3 times in a row (${CLAIM_NET_TIMEOUT:-120}s each) — the network or remote is down, resolve manually"
       fi
-      info "fetch also timed out after ${CLAIM_NET_TIMEOUT:-120}s (attempt $attempt) — retrying push"
+      info "fetch attempt $attempt failed (rc=$fetch_rc) — retrying push"
       continue
     elif [ "$fetch_rc" != 0 ]; then
       die "git fetch failed mid-push-loop"
@@ -502,7 +507,7 @@ push_loop() {
     fi
     if [ "$timed_out" = 0 ] && git merge-base --is-ancestor "origin/$branch" HEAD; then
       cat "$err_file" >&2
-      die "push rejected but no upstream divergence — inspect $err_file"
+      die "push rejected but no upstream divergence (push_rc=$push_rc timeouts=$timeouts) — inspect $err_file"
     fi
     if ! git rebase "origin/$branch"; then
       local conflicts f reappended=0

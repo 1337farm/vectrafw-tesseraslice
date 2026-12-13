@@ -758,10 +758,42 @@ out="$( ( cd "$REPO" && env -i PATH="$TMP/fakebin:/usr/bin:/bin" HOME="$TMP/home
 elapsed=$(( $(date +%s) - start ))
 expect_rc 1 "$rc" "three consecutive push timeouts abort"
 expect_contains "$out" "timed out 3 times" "the abort names the timeout streak"
+case "$out" in *"timed out 3 times"*) ;; *) printf 'DIAG hung-push (rc=%s elapsed=%ss) output:\n%s\n' "$rc" "$elapsed" "$out" ;; esac
 if [ "$elapsed" -lt 20 ]; then
   ok "the abort is bounded (${elapsed}s, not MAX_ATTEMPTS hangs)"
 else
   bad "the abort took too long (${elapsed}s)"
+fi
+git -C "$REPO" reset -q --hard HEAD~1
+echo "--- net timeout: a signal-killed push counts toward the streak, not a rejection ---"
+mkdir -p "$TMP/fakebin2"
+printf '#!/bin/sh\nif [ "$1" = push ]; then kill -9 $$; fi\nexec %s "$@"\n' "$real_git" > "$TMP/fakebin2/git"
+chmod +x "$TMP/fakebin2/git"
+start="$(date +%s)"
+out="$( ( cd "$REPO" && env -i PATH="$TMP/fakebin2:/usr/bin:/bin" HOME="$TMP/home" \
+    GIT_TERMINAL_PROMPT=0 CLAIM_PUSH_MODE=git CLAIM_NET_TIMEOUT=2 \
+    bash tools/claim.sh stake CLAIM-091 "Killed remote" --files z ) 2>&1 )"; rc=$?
+elapsed=$(( $(date +%s) - start ))
+expect_rc 1 "$rc" "three consecutive signal-killed pushes abort"
+expect_contains "$out" "timed out 3 times" "the abort names the timeout streak even for signal deaths"
+expect_contains "$out" "push attempt 2 failed (rc=137)" "attempts run and the signal-death rc is captured"
+# Load-independent pin: the streak must abort before attempt 3. A wall clock
+# cannot pin this class — quiet-box MAX_ATTEMPTS burns finish in seconds
+# while a loaded box stretches 3 instant attempts to ~29s (observed
+# 2026-12-13, /tmp/claim_1145_green2.log:178) — so the attempt count, not the
+# seconds, proves the fix. The old code printed "attempt 4".."attempt 20"
+# then "still failing after"; the fixed loop dies on the streak instead.
+case "$out" in
+  *"attempt 3"*|*"attempt 4"*|*"attempt 5"*|*"attempt 6"*|*"attempt 7"*|*"attempt 8"*|*"attempt 9"*|*"still failing after"*)
+    bad "the loop burned past the 3-streak abort (rc=$rc elapsed=${elapsed}s)"
+    printf 'DIAG signal-kill-streak (rc=%s elapsed=%ss) output:\n%s\n' "$rc" "$elapsed" "$out" ;;
+  *) ok "the loop aborts on the 3-streak, never reaching attempt 3" ;;
+esac
+if [ "$elapsed" -lt 60 ]; then
+  ok "the abort stays bounded (${elapsed}s)"
+else
+  bad "the abort took too long (${elapsed}s)"
+  printf 'DIAG signal-kill-bound (rc=%s elapsed=%ss) output:\n%s\n' "$rc" "$elapsed" "$out"
 fi
 git -C "$REPO" reset -q --hard HEAD~1
 }
