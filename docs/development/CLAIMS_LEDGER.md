@@ -4694,4 +4694,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Author**: AUTO
 **Files**: tools/serve.py,tools/test_serve_slice.py
 
+### VERIFICATION: CLAIM-1150 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: one-shot slice responses (POST /api/slice, GET /api/slice/result) now gzip level 1 via _gzip_result_payload (benchy 8.3MB: 4839ms L9 -> 602ms L1, +3% bytes, measured); static gzip exts gain .wasm (435KB->189KB, application/wasm preserved). Push 0e21207..26517b8 ALL GREEN (pins 12/12, docs 7/17, catalog 12/12, oracle 0 regressions, headless PASS). test_serve_slice.py green incl. 6 new byte-exact level-1 pins (wire == gzip.compress(raw,1,mtime=0)) on both paths. SSE progress already gzip-streamed; no websockets in tree (SSE+fetch only), viewer unchanged (transparent decode). | Gate: [python3 tools/test_serve_slice.py] -> exit 0 (PASS: serve.py slice API (release/VPB1 + debug/VPB1))
+**Verified-against**: origin/main (26517b8)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
