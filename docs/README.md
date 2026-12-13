@@ -106,9 +106,10 @@ Every hash above lives in `tools/fixtures.md5`, the one machine-readable source:
 `current` pins must be quoted here and reproduced by a slice, `superseded` ones
 need an `md5-note: <fixture>` tag wherever they are quoted, `recorded` rows are
 measurements: the verifier slices them, but no doc has to quote them. `tier`
-decides when a pin is re-derived: `fast` rows (cube, overhang — well under a
-second each) are checked by the **fast** gate, everything else (benchy, dragon
-and the eight catalog models) only by the full one, so a stale cheap pin fails at
+decides when a pin is re-derived: the `fast` row (cube — ~2s a slice on a
+USB-backed target dir, measured 1895ms for the tier 2026-12-13) is checked by
+the **fast** gate, everything else (benchy, dragon, overhang and the eight
+catalog models) only by the full one, so a stale cheap pin fails at
 commit time instead of at the next full run. The catalog rows stay `full` on
 purpose: `tools/slice_fixture.sh` re-stamps the slicer fingerprint per slice, so
 six rows in the fast tier cost 5.6 s against a 5 s budget, while the catalog gate
@@ -147,7 +148,7 @@ Superseded history stays in the chain table above, so there is one place per fac
 | benchy | `5b1323c73a7d5075a162acc46e737f7d` | current | full |
 | cube | `a2aaffb9952087abe4d648a9cf0e99dd` | current | fast |
 | dragon | `8cf06eb3e8567a7540101332e1670ca6` | recorded | full |
-| overhang | `2a4ceb7cab6787bd3fe08f04669f3d7a` | recorded | fast |
+| overhang | `2a4ceb7cab6787bd3fe08f04669f3d7a` | recorded | full |
 | calibration_cube | `29536135b4048d913bc04792768dd666` | recorded | full |
 | tolerance_gauge | `15c0a26b31ad1036aca46543a6c10a3d` | recorded | full |
 | bridge_torture | `a833a060b4d345818b6ff02c4b06e6f5` | recorded | full |

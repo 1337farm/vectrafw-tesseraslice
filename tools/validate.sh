@@ -10,7 +10,7 @@
 #                     screenshots/pixel analysis) + wasm viewer pkg self-healing
 #                     freshness (rebuild-if-stale, CLAIM-1146).
 #   --fast            py_compile + fixture md5 doc pins + fast fixture pins
-#                     (cube, overhang) + claim tooling self-tests
+#                     (cube; overhang is full-only since CLAIM-1148) + claim tooling self-tests
 #                     + viewer unit tests
 #                     only: no browser, no rustc audit builds, no smoke. On a
 #                     credential-less cloud host a missing tool is an explicit
@@ -293,9 +293,13 @@ step_web_pkg() {
 
 step_fixture_pins_fast() {
   echo "[validate] fast fixture pins (tools/verify_fixture_pins.sh --tier fast)"
-  # cube and overhang slice in well under a second each, so a stale cheap pin
-  # is caught at commit time instead of at the next full run. benchy and dragon
-  # stay full-only, and a host without target/release/vectra-cli gets an
+  # cube slices in ~2s on this host (measured 2145ms quiet-box 2026-12-13;
+  # the release binary pages in from the USB-backed target dir), so the
+  # cheap current pin is still caught at commit time instead of at the next
+  # full run. overhang moved to full-only (CLAIM-1148): the pair measured
+  # 5365ms against the 5000ms fast budget, and overhang is a recorded
+  # reference-only row — still re-derived by every full gate (--tier all).
+  # benchy and dragon stay full-only, and a host without target/release/vectra-cli gets an
   # explicit SKIP rather than a cargo build.
   if [ ! -f tools/verify_fixture_pins.sh ]; then
     echo "[validate] SKIP fast fixture pins (tools/verify_fixture_pins.sh missing)"

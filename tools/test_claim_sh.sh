@@ -1288,13 +1288,13 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
   # ---- a green gate says how much it verified ----
   if [ -x "$ROOT/target/release/vectra-cli" ] && [ -z "${VECTRA_CLI_BIN:-}" ]; then
     sumfast=$(cd "$ROOT" && FIXTURES_FAST_BUDGET_MS=60000 sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1 | tail -1)
-    if printf '%s' "$sumfast" | grep -qE "verified 2 of 2 row\(s\), 0 skipped, [0-9]+ ms \(tier fast\)"; then
+    if printf '%s' "$sumfast" | grep -qE "verified 1 of 1 row\(s\), 0 skipped, [0-9]+ ms \(tier fast\)"; then
       ok "the pin verifier summarises rows verified, skipped and elapsed ms"
     else
       bad "the pin verifier summary lost its counts: $sumfast"
     fi
     sumskip=$(cd "$ROOT" && VECTRA_CLI_BIN="$TMP/absent-cli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1 | grep "fixture-pins")
-    if printf '%s' "$sumskip" | grep -qE "checked 0 of 2 row\(s\), 2 skipped"; then
+    if printf '%s' "$sumskip" | grep -qE "checked 0 of 1 row\(s\), 1 skipped"; then
       ok "the pin verifier summary shows a skip as 0 checked rather than implying work"
     else
       bad "the pin verifier skip summary is wrong: $sumskip"
@@ -1450,15 +1450,17 @@ fi
 shard_d() {
 [ "${SHARD_BG:-0}" = 1 ] && trap - EXIT
 TMP="$SHARD_TMP"
-# Tier split: cube and overhang are cheap enough for the fast gate, benchy and
-# dragon stay full-only, and an unknown tier is a schema error.
+# Tier split (CLAIM-1148): cube alone is cheap enough for the fast gate
+# (~2s on a USB-backed target dir); overhang is a recorded reference-only
+# row so it moved to full, where it is still re-derived every full gate.
+# benchy and dragon stay full-only, and an unknown tier is a schema error.
 if [ -x "$ROOT/target/release/vectra-cli" ] || command -v cargo >/dev/null 2>&1 || [ -x "$ROOT/tools/rust/cargo/bin/cargo" ]; then
   fastout=$(sh "$ROOT/tools/verify_fixture_pins.sh" --tier fast 2>&1)
   if printf '%s' "$fastout" | grep -q "cube" &&
-     printf '%s' "$fastout" | grep -q "overhang" &&
+     ! printf '%s' "$fastout" | grep -q "overhang" &&
      ! printf '%s' "$fastout" | grep -q "benchy" &&
      ! printf '%s' "$fastout" | grep -q "dragon"; then
-    ok "the fast tier verifies cube and overhang only"
+    ok "the fast tier verifies cube only (overhang moved to full by CLAIM-1148)"
   else
     bad "the fast tier did not restrict itself to the fast fixtures"
   fi
@@ -1466,8 +1468,9 @@ if [ -x "$ROOT/target/release/vectra-cli" ] || command -v cargo >/dev/null 2>&1 
   # Exact row names, not substrings: the full tier now holds calibration_cube,
   # so a bare "cube" grep would read the catalog model as the fast one.
   if printf '%s' "$fullout" | grep -qE "^  ok +benchy " &&
-     ! printf '%s' "$fullout" | grep -qE "^  ok +(cube|overhang) "; then
-    ok "the full tier keeps benchy and excludes the fast fixtures"
+     printf '%s' "$fullout" | grep -qE "^  ok +overhang " &&
+     ! printf '%s' "$fullout" | grep -qE "^  ok +cube "; then
+    ok "the full tier keeps benchy and overhang and excludes the fast cube"
   else
     bad "the full tier did not restrict itself to the full fixtures"
   fi
