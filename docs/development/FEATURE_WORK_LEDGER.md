@@ -330,6 +330,14 @@ For source-by-source retention, supersession, exclusions, and execution checks, 
   (validate rebuild-if-stale, serve boot WARN, check_fresh --web-only) +
   1147 input-path rAF elimination (sync slider flush, play-gated wasm loop,
   change-cached HUD). 1063 RELEASED (owner keeps the 1064 removal).
+- CLAIM-1149 (VERIFIED 2026-12-13, pushed `36007b1`, ledger-only hook 244/244):
+  v2 plate one-sided (Back-cull: solid slab + neon grid from above, see-through
+  to deep-navy `V2_CLEAR_RGB=[0.045,0.075,0.19]` from below, blue gap 0.127 over
+  bed) + `cargo test -p tessera-render v2` 13/13; product push `4732e14..3d058e8`
+  full gate ALL GREEN. Phone acceptance (stamp g3d058e85af7c, platform looks
+  great). Fixture-stamp mtime lesson: parallel branch churn leaves sources
+  mtime-newer than the binary and fails `test_claim_sh.sh:1424` — the fix is
+  `stamp --build`, never `--force` (digest equality alone does not satisfy the
+  plain-`stamp` freshness check).
 - Next: CLAIM-1113 waits on the physical
-  phone; stale ground remaining: 916 (+1002-era
-  renderer-v2 plate-parity follow-up if v2 becomes default).
+  phone; stale ground remaining: 916.
