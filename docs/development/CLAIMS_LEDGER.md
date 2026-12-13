@@ -4554,4 +4554,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (82c9b94)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1036 on 2026-12-12
+**Note**: VERIFIED 2026-12-12: gallery no-reload delivered and green on current HEAD. Two-tap card delete animates the card away in place (leaving class), drops the count, inserts the single empty state, removes the file, with zero full-page reloads and no fallback submit — pinned by the live_flow gallery leg. Row-level no-reload API callbacks covered by the review suite. Landed long ago; this assay closes the stale CLAIMED reservation with fresh gate evidence (prior record attempt hit a claim self-test load-flake, 238/239; standalone re-run exit 0). Zero code diff. | Gate: [node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037)) | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (44cdb3e)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
