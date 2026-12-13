@@ -567,7 +567,10 @@ async function main() {
       if (doc.querySelectorAll('form[data-edit]').length !== 0) return null;
       var hs = doc.querySelectorAll('h2');
       if (hs.length !== 1 || hs[0].textContent !== 'Marks (0)') return null;
-      if (!mc.querySelector('p.shots-empty')) return null;
+      // BROKEN-1133: exactly one empty state — the delete done() path used
+      // to append a second p.shots-empty after __shotsCount() added one.
+      var delEmpties = mc.querySelectorAll('p.shots-empty');
+      if (delEmpties.length !== 1) return null;
       return true;
     }, 'delete clears to empty-state');
     check('delete returns the review to empty-state (overlay+rows gone, count 0)', true);

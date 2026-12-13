@@ -163,6 +163,9 @@ async function main() {
     serve.indexOf('closest("#lock-toggle")') >= 0 &&
     serve.indexOf('DOMContentLoaded",shotsLockSync') >= 0 &&
     serve.indexOf('tg.__wired') < 0);
+  check('lock toggle blurs after tap, no stuck highlight ring (1133)',
+    serve.indexOf('__shotsLockSet(!window.__shotsLocked());') >= 0 &&
+    serve.indexOf('if(tg.blur)tg.blur();') >= 0);
   check('locked gate runs before any drag is created',
     serve.indexOf('__shotsLocked&&window.__shotsLocked())return;') >= 0 &&
     serve.indexOf('__shotsLocked&&window.__shotsLocked())return;') <
