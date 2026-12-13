@@ -4667,4 +4667,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (2aec872)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1146 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: viewer(pkg) freshness self-healing landed — validate.sh rebuilds the wasm web pkg when stale (serial, after the reader wave), serve.py warns at boot when the web side is stale, check_fresh.py --web-only resolves the real target dir via cargo metadata with multi-candidate newest-artifact probing. Web side verified FRESH via --web-only; rebuild byte counts 435,445 recorded in the stake. | Gate: [sh tools/validate.sh] -> exit 0 ([validate] ALL GREEN — pins 12 of 12 rows verified, 0 skipped, 77738 ms (tier all); docs 7 of 17 rows verified, 9839 ms; catalog 12 of 12 models verified, 692 ms)
+**Verified-against**: origin/main (e5ece37)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
