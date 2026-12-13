@@ -4699,4 +4699,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (26517b8)
 **Verified**: true
 
+### CLAIM-1151: Layer-0 home travel: seed entry hop from machine home (bed center)
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/flatten.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
