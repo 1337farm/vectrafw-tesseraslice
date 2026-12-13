@@ -145,7 +145,10 @@ fn flat_layers_to_records(flat: &[FlatLayer]) -> Vec<Layer> {
             segs.push(Seg {
                 a: [s[0], s[1]],
                 b: [e[0], e[1]],
-                extrude: true,
+                // Jump-derived travels ride the same playback lane as beads
+                // (dur = beads + travels); viz keys travel rendering/HUD/pick
+                // off this flag, never off `role`/`line_type` alone.
+                extrude: playback.extrude,
                 dur: playback.duration_secs,
                 _line_reserved: 0, // was index into Layer::lines; no longer used
                 role: playback.role,
@@ -787,7 +790,7 @@ mod tests {
             for (sa, sb) in la.segs.iter().zip(lb.segs.iter()) {
                 assert_eq!(sa.a, sb.a);
                 assert_eq!(sa.b, sb.b);
-                assert_eq!(sa.role, sb.role);
+                assert_eq!((sa.extrude, sa.role), (sb.extrude, sb.role));
                 assert!((sa.dur - sb.dur).abs() < 1e-6);
             }
         }

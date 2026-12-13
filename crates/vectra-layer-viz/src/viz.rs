@@ -1905,8 +1905,14 @@ mod tests {
                 "role {role} missing"
             );
         }
-        let extruded: usize = panel.instances.iter().filter(|i| i.line_type != 0).count();
-        assert!(extruded >= 12);
+        // Bead presence keys off the role-code range 1..=12 (the (extrude,
+        // role) contract at the instance level: instances carry no `extrude`
+        // flag). `line_type != 0` would conflate travel hairlines (row 0)
+        // with beads and count furniture/nozzle rows; role 0 is travel or
+        // unknown-role, never a printed bead.
+        let extruded: usize =
+            panel.instances.iter().filter(|i| (1..=12).contains(&i.line_type)).count();
+        assert_eq!(extruded, 12);
     }
 
     #[test]

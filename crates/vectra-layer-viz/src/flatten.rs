@@ -15,6 +15,23 @@ use tessera_export::vir_container::{VirPrefix, VirReader};
 use tessera_render::ToolpathSegmentInstance;
 
 const TICK_SECONDS: f32 = 0.000_250;
+/// Travel speed for derived inter-packet jumps (mm/s). Derivation: typical
+/// FDM travel feedrates sit in the 100-150 mm/s band (PrusaSlicer default
+/// travel is 130 mm/s, Bambu/Cura defaults higher); 120 mm/s is a
+/// conservative in-band value. It only sets playhead dwell of derived
+/// travels, pinned numerically by the jump-derivation tests below.
+const TRAVEL_SPEED_MM_S: f32 = 120.0;
+/// Drawn travel hairline section (mm): identical to the gcode-path
+/// `push_travel` hairline (`viz.rs`) so `.vir`-derived travels and `.gcode`
+/// travels render pixel-identically (thin slate-grey `line_type` 0 tubes).
+/// Inside the 0.05..=2.5 mm bead clamp by construction.
+const TRAVEL_WIDTH_MM: f32 = 0.12;
+/// Travel tube height (mm): matches `push_travel`, not the layer height.
+const TRAVEL_HEIGHT_MM: f32 = 0.12;
+/// 2D-degeneracy epsilon (mm^2): mirrors the `push_travel` hop skip
+/// (`dx*dx + dy*dy < 1e-12`) so flatten and viz agree exactly on which
+/// derived jumps draw geometry and which stay dwell-only.
+const TRAVEL_DEGEN_EPS_SQ: f32 = 1e-12;
 /// Midpoint-chord deviation in mm below which a curved span is accepted as
 /// straight. Derivation: the fixed-16 probe on benchy showed 90.7% of pieces
 /// are visually straight at 0.02 mm (12.0% kept at 0.01 mm, 9.3% at 0.02 mm,
@@ -35,6 +52,10 @@ const SUBDIV_MAX_PIECES: usize = 32;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlaybackSegment {
     pub instance_index: Option<usize>,
+    /// False for jump-derived travels (dwell- or hairline-geometry): the
+    /// viz travel branches (`prefix_instances`, `panel_for` suffix, HUD,
+    /// heat ambient/zero contract) key off this, never off `line_type`.
+    pub extrude: bool,
     pub start_pos: [f32; 3],
     pub end_pos: [f32; 3],
     pub role: u32,
@@ -62,6 +83,11 @@ pub struct FlatLayer {
     pub instances: Vec<ToolpathSegmentInstance>,
     /// `ranges[b]` indexes `instances` for line-type bucket `b`.
     pub ranges: [Range<usize>; 4],
+    /// Jump-derived travel hairlines (5th lane, outside the 4 role buckets
+    /// so `ranges`/`build_layer_instances` and LOD/hero routing never
+    /// misbucket them). Thin `line_type` 0 tubes, same section as the
+    /// gcode-path `push_travel` hairlines.
+    pub travels: Vec<ToolpathSegmentInstance>,
     /// Packet-ordered playback, independent of the draw buckets above.
     pub playback: Vec<PlaybackSegment>,
     /// World-space bounds over all segments (for camera fit + culling).
@@ -72,7 +98,13 @@ pub struct FlatLayer {
 
 impl FlatLayer {
     pub fn is_empty(&self) -> bool {
-        self.instances.is_empty()
+        // Beads AND travels both empty: a travel-only layer (sparse beads
+        // linked by derived jumps, or stationary packets joined by jumps)
+        // is non-empty wherever emptiness gates rendering, so layer-87-style
+        // layers reach the bead pipeline instead of blanking. Truly-empty
+        // layers (no beads, no travels) still read empty so `union_bbox`
+        // keeps skipping them.
+        self.instances.is_empty() && self.travels.is_empty()
     }
 }
 
@@ -181,7 +213,77 @@ pub fn flatten_prefix_layer(
     let packets = prefix
         .packets_for(layer)
         .map_err(|e| format!("vir layer {layer}: {e:?}"))?;
-    Ok(flatten_one_layer(layer, z_mm, prev_z_mm, &packets))
+    // Entry-hop seed resolved from the same container: end (+ fan) of the
+    // immediately preceding layer. Streaming arrives in file order, so
+    // layer-1 is complete whenever layer is requested; unavailable (or
+    // empty predecessor) -> None, identical to the range path. No caller
+    // changes: web.rs keeps threading only `prev_z_mm`.
+    let prev_end: Option<([f32; 3], f32)> = if layer == 0 {
+        None
+    } else {
+        prefix.packets_for(layer - 1).ok().and_then(|pkts| {
+            pkts.last()
+                .map(|p| (p.eval_position(1.0), p.part_fan_pwm as f32 / 255.0))
+        })
+    };
+    let (layer_out, next_prev, _) = flatten_one_layer(layer, z_mm, prev_z_mm, prev_end, &packets);
+    Ok((layer_out, next_prev))
+}
+
+/// What one intra-layer jump `a -> b` emits. Zero-length jumps (continuous
+/// extrusion path) emit nothing at all; 2D-degenerate Z-hops and non-finite
+/// jumps keep playback dwell without draw geometry (the nozzle still
+/// animates through them, mirroring `push_travel` + the stationary-packet
+/// dwell rule).
+#[derive(Clone, Copy, Debug)]
+enum TravelEmit {
+    /// Fully degenerate jump: no geometry, no dwell.
+    Skip,
+    /// Drawn hairline instance plus its timed playback.
+    Draw(ToolpathSegmentInstance, f32),
+    /// Dwell-only playback (duration, no geometry).
+    Dwell(f32),
+}
+
+/// Derive one strictly intra-layer travel hop `a -> b` (packet `k` end to
+/// packet `k+1` start, or the previous layer's end to this layer's first
+/// packet start). Duration is span length over [`TRAVEL_SPEED_MM_S`] on the
+/// same seconds basis as packet tick durations, so layer `dur` = beads +
+/// travels. Width/height are the fixed hairline section (inside the bead
+/// clamp); heat fields are ambient/zero per the viz travel contract and
+/// baked downstream from the emitted `Seg`.
+fn derive_travel(a: [f32; 3], b: [f32; 3]) -> TravelEmit {
+    if !(a.iter().chain(&b).all(|v| v.is_finite())) {
+        // Non-finite jump (mirrors the `adaptive_spans` non-finite guard):
+        // no instance; minimal single-tick dwell keeps `locate` well-defined.
+        return TravelEmit::Dwell(TICK_SECONDS);
+    }
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let dz = b[2] - a[2];
+    let len_sq = dx * dx + dy * dy + dz * dz;
+    if len_sq <= 1e-12 {
+        // Zero-gap: continuous path, nothing emitted (not even dwell).
+        return TravelEmit::Skip;
+    }
+    let dur = len_sq.sqrt() / TRAVEL_SPEED_MM_S;
+    if dx * dx + dy * dy < TRAVEL_DEGEN_EPS_SQ {
+        // Pure Z-hop lift/drop collapses to a 2D point: dwell duration
+        // preserved, geometry skipped (viz `push_travel` agrees).
+        return TravelEmit::Dwell(dur);
+    }
+    TravelEmit::Draw(
+        ToolpathSegmentInstance::new(
+            a,
+            b,
+            0,
+            TRAVEL_WIDTH_MM,
+            TRAVEL_WIDTH_MM,
+            TRAVEL_HEIGHT_MM,
+            TRAVEL_HEIGHT_MM,
+        ),
+        dur,
+    )
 }
 
 /// Single-layer tessellation worker shared by [`flatten_layer_range`]
@@ -192,8 +294,9 @@ fn flatten_one_layer(
     li: u32,
     z_mm: f32,
     prev_z_mm: f32,
+    prev_end: Option<([f32; 3], f32)>,
     packets: &[vectra_core::vectra_ir::VectraIrQuinticSplinePacket],
-) -> (FlatLayer, f32) {
+) -> (FlatLayer, f32, Option<([f32; 3], f32)>) {
     // Layer height from elevation delta; first layer uses its own z.
     let mut h_mm = if li == 0 { z_mm } else { z_mm - prev_z_mm };
     let prev_z_mm = z_mm;
@@ -202,6 +305,8 @@ fn flatten_one_layer(
     }
     let mut typed: [Vec<ToolpathSegmentInstance>; 4] =
         [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    // Jump-derived travel hairlines (5th lane, outside the role buckets).
+    let mut travels: Vec<ToolpathSegmentInstance> = Vec::new();
     // Bucket/local draw index (if any), endpoints, role, duration and the
     // per-span bead-physics result; packet order is retained independently
     // of the draw buckets.
@@ -218,9 +323,20 @@ fn flatten_one_layer(
         f32,
         f32,
         f32,
+        bool,
     )> = Vec::new();
     let mut bbox_min = [f32::INFINITY; 3];
     let mut bbox_max = [f32::NEG_INFINITY; 3];
+    // Previous packet end + fan state: seeded from the previous layer's
+    // last packet (`prev_end`), then chained packet-to-packet. The hop from
+    // the previous layer belongs to the entering layer. Empty layers return
+    // `None` below so the chain breaks there and every derived travel
+    // stays strictly intra-layer (adjacent file-order layers only; never
+    // synthesized across the post-flatten z-sort).
+    let mut prev_state: Option<([f32; 3], f32)> = prev_end;
+    // Set once per packet below; returned so the range loop can thread the
+    // chain without re-evaluating endpoints.
+    let mut cur_end: Option<([f32; 3], f32)> = None;
     for pkt in packets {
         // Adaptive spans tile [0,1] exactly: straight packets yield one
         // span, curved packets bisect until the midpoint-chord deviation
@@ -235,6 +351,48 @@ fn flatten_one_layer(
         use tessera_render::line_type_for_role_code;
         let bucket = line_type_for_role_code(pkt.reserved_pad) as usize;
         let mut s = pkt.eval_position(0.0);
+        // Inter-packet jump (or entry hop): previous end -> this start,
+        // emitted into playback in packet order with travel geometry in
+        // the 5th lane. Dwell endpoints join the bbox (the nozzle travels
+        // there during this layer); non-finite jumps cannot.
+        if let Some((a, fan)) = prev_state {
+            match derive_travel(a, s) {
+                TravelEmit::Skip => {}
+                TravelEmit::Dwell(dur) => {
+                    for p in [a, s] {
+                        for ax in 0..3 {
+                            if p[ax] < bbox_min[ax] {
+                                bbox_min[ax] = p[ax];
+                            }
+                            if p[ax] > bbox_max[ax] {
+                                bbox_max[ax] = p[ax];
+                            }
+                        }
+                    }
+                    pending_playback.push((
+                        0, None, a, s, 0, dur, 25.0, fan, 0.0, 0.0, TRAVEL_WIDTH_MM,
+                        TRAVEL_HEIGHT_MM, false,
+                    ));
+                }
+                TravelEmit::Draw(inst, dur) => {
+                    for p in [a, s] {
+                        for ax in 0..3 {
+                            if p[ax] < bbox_min[ax] {
+                                bbox_min[ax] = p[ax];
+                            }
+                            if p[ax] > bbox_max[ax] {
+                                bbox_max[ax] = p[ax];
+                            }
+                        }
+                    }
+                    travels.push(inst);
+                    pending_playback.push((
+                        0, None, a, s, 0, dur, 25.0, fan, 0.0, 0.0, TRAVEL_WIDTH_MM,
+                        TRAVEL_HEIGHT_MM, false,
+                    ));
+                }
+            }
+        }
         let piece_count = spans.len();
         for (piece, (u0, u1)) in spans.iter().enumerate() {
             let e = pkt.eval_position(*u1);
@@ -294,15 +452,22 @@ fn flatten_one_layer(
                     span_press,
                     width,
                     h_mm,
+                    true,
                 ));
             } else if duration > 0.0 {
                 // A stationary timed packet is playback dwell, not draw
                 // geometry. Keep it without emitting a degenerate tube.
                 // Dwell carries ambient temps and no healing/pressure.
-                pending_playback.push((bucket, None, s, e, line_type as u32, duration, 25.0, fan_01, 0.0, 0.0, width, h_mm));
+                pending_playback.push((bucket, None, s, e, line_type as u32, duration, 25.0, fan_01, 0.0, 0.0, width, h_mm, true));
             }
             s = e;
         }
+        // `s` is now eval(1.0): spans tile [0,1] exactly, so the next
+        // packet's jump starts here. Advance the in-layer hop source AND
+        // the returned chain end (the outer loop threads the latter across
+        // layers); without the former only entry-hops would ever derive.
+        cur_end = Some((s, fan_01));
+        prev_state = cur_end;
     }
     let mut instances = Vec::new();
     let mut ranges = [0..0, 0..0, 0..0, 0..0];
@@ -314,8 +479,9 @@ fn flatten_one_layer(
     let playback = pending_playback
         .into_iter()
         .map(
-            |(bucket, index, start_pos, end_pos, role, duration_secs, temp_c, fan_01, heal_dh, pressure_mpa, width_mm, height_mm)| PlaybackSegment {
+            |(bucket, index, start_pos, end_pos, role, duration_secs, temp_c, fan_01, heal_dh, pressure_mpa, width_mm, height_mm, extrude)| PlaybackSegment {
                 instance_index: index.map(|index| ranges[bucket].start + index),
+                extrude,
                 start_pos,
                 end_pos,
                 role,
@@ -337,11 +503,12 @@ fn flatten_one_layer(
         z_mm,
         instances,
         ranges,
+        travels,
         playback,
         bbox_min,
         bbox_max,
     };
-    (layer, prev_z_mm)
+    (layer, prev_z_mm, cur_end)
 }
 
 /// Shared per-layer packet loop behind [`flatten_vir`] and
@@ -354,6 +521,19 @@ fn flatten_layer_range(
 ) -> Result<(Vec<FlatLayer>, f32), String> {
     let mut layers = Vec::with_capacity(count as usize);
     let mut prev_z_mm = prev_z_in.unwrap_or(0.0f32);
+    // Entry-hop seed: end (+ fan) of the immediately preceding file-order
+    // layer. None at file start or when it holds no packets: empty layers
+    // break the chain (flatten_one_layer returns None for them) so every
+    // derived travel stays strictly intra-layer, and any tiling of
+    // [0, n) derives byte-identical entry hops to the atomic parse.
+    let mut prev_end: Option<([f32; 3], f32)> = if start == 0 {
+        None
+    } else {
+        reader.packets_from(start - 1).ok().and_then(|pkts| {
+            pkts.last()
+                .map(|p| (p.eval_position(1.0), p.part_fan_pwm as f32 / 255.0))
+        })
+    };
     for li in start..start + count {
         let entry = reader
             .layer_entry(li)
@@ -362,8 +542,9 @@ fn flatten_layer_range(
         let packets = reader
             .packets_from(li)
             .map_err(|e| format!("vir layer {li}: {e:?}"))?;
-        let (layer, next_prev) = flatten_one_layer(li, z_mm, prev_z_mm, &packets);
+        let (layer, next_prev, next_end) = flatten_one_layer(li, z_mm, prev_z_mm, prev_end, &packets);
         prev_z_mm = next_prev;
+        prev_end = next_end;
         layers.push(layer);
     }
     Ok((layers, prev_z_mm))

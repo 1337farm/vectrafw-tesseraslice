@@ -209,26 +209,31 @@ fn rnd09_model_and_nozzle_keep_packet_order_across_role_buckets() {
 
     assert_eq!(model.layers.len(), 1);
     let segs = &model.layers[0].segs;
+    // A 10 mm gap separates the packets, so flatten derives one travel hop
+    // between them: playback stays in packet order [A, travel, B],
+    // independent of render draw buckets.
+    assert_eq!(segs.len(), 3, "bead A, derived travel, bead B");
+    assert!(segs[0].extrude && !segs[1].extrude && segs[2].extrude);
     let actual_order: Vec<(u32, [f32; 2], [f32; 2])> =
         segs.iter().map(|seg| (seg.role, seg.a, seg.b)).collect();
-    let first_quarter_tip = nozzle_tip(&panel_at(&model, 0.25));
-    let third_quarter_tip = nozzle_tip(&panel_at(&model, 0.75));
-
     assert_eq!(
         actual_order,
-        vec![(4, [0.0, 0.0], [10.0, 0.0]), (1, [20.0, 0.0], [30.0, 0.0])],
-        "playback must remain [A, B], independent of render draw buckets"
+        vec![
+            (4, [0.0, 0.0], [10.0, 0.0]),
+            (0, [10.0, 0.0], [20.0, 0.0]),
+            (1, [20.0, 0.0], [30.0, 0.0]),
+        ],
+        "playback must remain [A, travel, B], independent of render draw buckets"
     );
-    assert_eq!(
-        first_quarter_tip,
-        [5.0, 0.0, 0.2],
-        "nozzle must traverse A first"
-    );
-    assert_eq!(
-        third_quarter_tip,
-        [25.0, 0.0, 0.2],
-        "nozzle must traverse B second"
-    );
+    // Mid-bead probe fractions come from the timed segs (bead A spans
+    // [0, 1.0] s, the travel ride follows, bead B closes), not wall-clock
+    // quarters — layer dur is beads + travels now.
+    let total = model.layers[0].dur();
+    let mid_a = nozzle_tip(&panel_at(&model, 0.5 * segs[0].dur / total));
+    assert_eq!(mid_a, [5.0, 0.0, 0.2], "nozzle must traverse A first");
+    let mid_b_at = segs[0].dur + segs[1].dur + 0.5 * segs[2].dur;
+    let mid_b = nozzle_tip(&panel_at(&model, mid_b_at / total));
+    assert_eq!(mid_b, [25.0, 0.0, 0.2], "nozzle must traverse B second");
 }
 
 #[test]

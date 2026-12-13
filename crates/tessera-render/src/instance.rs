@@ -38,7 +38,13 @@ pub const VERTEX_STRIDE_BYTES: usize = 28;
 pub struct ToolpathSegmentInstance {
     /// Control point `i` (mm, Z-up world).
     pub start_pos: [f32; 3],
-    /// [`LineType`] discriminant (0..=3).
+    /// Role code consumed by the shader (`line_type`). In the viz path this
+    /// is the `.vir`/`.gcode` role code 0..=12 (0 = travel hairline /
+    /// unknown-role, 1..=12 = printed bead roles) plus furniture rows 13/14,
+    /// chrome 15..=20 and nozzle 21 — NOT the legacy [`LineType`] 0..=3
+    /// slicer buckets below. `LineType::OuterWall = 0` collides with travel
+    /// row 0 by value, so consumers must key travel-vs-bead off
+    /// `(extrude, role)`, never off `line_type` alone.
     pub line_type: u32,
     /// Control point `i+1` (mm, Z-up world).
     pub end_pos: [f32; 3],
