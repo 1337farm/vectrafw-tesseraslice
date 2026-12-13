@@ -4594,4 +4594,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (977e283)
 **Verified**: true
 
+### CLAIM-1145: Harden hung-push abort pin against timing flake under parallel shards + load
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: tools/test_claim_sh.sh,tools/claim.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
