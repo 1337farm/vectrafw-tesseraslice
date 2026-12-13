@@ -4662,4 +4662,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Author**: AUTO
 **Files**: tools/fixtures.md5,tools/validate.sh
 
+### VERIFICATION: CLAIM-1148 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: fast tier exceeded its 5000ms cost budget (5365ms quiet-box, 6555-7619ms loaded) so every ledger record gate went red. Root cause measured, not guessed: per-fixture timing 2145ms cube + 1993ms overhang — the release binary pages in from the USB-backed target dir, so the gate's 'well under a second each' comment was stale. Fix at the generating pass per the gate's own FAIL message: recorded/reference-only overhang row moved fast->full in tools/fixtures.md5 (still re-derived by every --tier all full gate); fast tier is cube-only, 1895ms. Suite tier-split checks, summary-count pins (1 of 1), validate.sh header+step comments, and the docs/README.md generated tier table + prose updated to the new contract. | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (244 passed, 0 failed)
+**Verified-against**: origin/main (2aec872)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
