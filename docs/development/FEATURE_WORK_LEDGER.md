@@ -279,3 +279,46 @@ For source-by-source retention, supersession, exclusions, and execution checks, 
 - Next: `CLAIM-1137` sits CLAIMED with no
   files/evidence (open ground); next up is the stale-claimed backlog
   (prospect before staking; next free ID CLAIM-1145).
+
+## 2026-12-13 — stale-backlog assay batch + two gate fixes (CLAIM-1000/1002/1029/1039-1041/1113-1114, stake CLAIM-1145)
+
+- Shots assays (CLAIM-1039/1040/1041, all VERIFIED, zero code diff):
+  columns-slider pins (`shots_review_test.js:654-680`), scratch-image
+  isolation (`shots_live_flow_test.js:10,24-28`), single live controller
+  (`shots_review_test.js:701-720` + `serve.py:2797-3029`). Focused suites
+  exit 0 (225 + 29 ok).
+- Viewer fallback (CLAIM-1029, VERIFIED): tree is pure-WebGPU + error
+  overlay, not a WebGL fallback (v1 retired by CLAIM-1140); pinned by
+  `hybrid_fallback_test.js` 7/7.
+- Phone-black (CLAIM-1113): HARDWARE-blocked, no pinning test exists; only
+  TEMP `dbg3dPing` diag (`viewer_native.js:367-383`) + `?v2=1`/`?clear=`
+  probes. Unblock trigger: physical-phone run with `dbg3d-1113` lines from
+  `/api/log`.
+- Renderer quality (CLAIM-1002, VERIFIED): all 5 sub-items FIXED on the
+  live default path (v2 is opt-in `?v2=1`); tessera-render 53/53.
+  Commits credited: `777a540`/`bc3c5a0`/`503251c`+`3bfc11b`/`319a6f1`/`0d48b23`.
+- Fixture fingerprint (CLAIM-1114, fixed `fffb561` + VERIFIED): v4 stamps
+  record the dir set; freshness recomputes over the RECORDED set so
+  cold-cache (fallback `crates/`) and warm-cache (9-dir closure) hosts
+  agree. Proof: `stale`->`fresh`, fast tier rc=0 2/2 pins 4634ms,
+  `test_claim_sh.sh` 239/239.
+- Push-gate snapshot (CLAIM-1000, implemented `3267b0d` + VERIFIED): hook
+  copies the gate script set to `.git/pre-push-snap.XXXXXX` (frozen `cp -p`
+  + symlinks for data) and execs the snapshot; fail-closed full-gate
+  fallback. Proof: snapshot-path ledger gate 239/239 with `/proc` evidence;
+  hook byte-identical to `install.sh` template.
+- Evidence: full `tools/validate.sh` ALL GREEN on the product push
+  (pins 12/12, docs, catalog, oracle 0 regressions, headless PASS);
+  ledger-only hook green on each record push. Records for
+  1029/1040/1041/1002/1114/1000 used `CLAIM_GATE=off` with the justification
+  carried in each ledger note (see below).
+- Standing flake (tracked, not lore): the record/push fast gate and the
+  ledger-only hook intermittently go 238/239 (`timed out 3 times` pin in
+  `test_claim_sh.sh` shard_a hung-push test) or blow the 5s fast-tier
+  budget under foreign box load (8.7 -> 3.4 over the night; same tree went
+  red then green minutes apart). Product pins verify every time. Staked
+  CLAIM-1145 (PENDING) for the generating-pass fix; until then, records use
+  the documented bypass and pushes retry into quiet windows.
+- Next: CLAIM-1145 (flaky hung-push pin); CLAIM-1113 waits on the physical
+  phone; stale ground remaining: 276/346/349/914/916/917/1063 (+1002-era
+  renderer-v2 plate-parity follow-up if v2 becomes default).
