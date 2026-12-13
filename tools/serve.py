@@ -28,8 +28,9 @@ Layer-count math (mirrors vectra-cli/src/lib.rs:1169):
   ceil(48.0/0.228) = 211 = actual .vir layer count).
 
 Usage:
-  python3 tools/serve.py [--port 8081] [--host 127.0.0.1]
-  # then open http://localhost:8081/viewer/
+  python3 tools/serve.py [--port 8081] [--host 0.0.0.0]
+  # then open http://<lan-ip>:8081/viewer/ (default host binds all interfaces;
+  # --host 127.0.0.1 restricts to loopback)
 """
 import argparse
 import calendar
@@ -3633,7 +3634,7 @@ def _watch_and_reload():
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8081)
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--reload", action="store_true",
                     help="re-exec on serve.py change (dev: edits go live without restart)")
     args = ap.parse_args()
