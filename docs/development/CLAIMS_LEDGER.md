@@ -4518,4 +4518,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (0902e67)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1143 on 2026-12-12
+**Note**: VERIFIED 2026-12-12: viewer/sweep.js + sweep_harness.html + tests/sweep_harness_test.js deleted (503 lines, no shim, zero referrers incl. widened docs/tools grep). Commits 70cae9e+0902e67 on origin/main. Gates: viewer 29/29 node PASS post-delete (glob auto-adapt); full validate ALL GREEN on product push (pins 12/12, differential oracle 0 regressions, headless render PASS). History-only docs hits left append-only per protocol. | Gate: [node viewer/tests/viewport_return_test.js] -> exit 0 (PASS: maximized 3D view returns to split screen (native only, CLAIM-1111/1140))
+**Verified-against**: origin/main (7f01a8b)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
