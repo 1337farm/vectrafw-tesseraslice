@@ -4529,4 +4529,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/README.md,tools/fixtures.md5,tools/install.sh,tools/slice_fixture.sh,tools/smoke_heat_modes.py,tools/smoke_heat_native.py
 
+### VERIFICATION: CLAIM-1144 on 2026-12-12
+**Note**: VERIFIED 2026-12-12: adopted heat-lane tooling (WebGPU probe, atomic slice writes, browser selection, README section, smoke_heat_native.py). Rejected bogus cube re-pin to empty md5 (heat raced its own non-atomic write); root-caused deeper: slicer keys writer on .vir extension, silent rc-0 empty output otherwise — template now mktemp --suffix=.vir. Fast tier green (cube a2aaffb9, overhang); full validate ALL GREEN on push 5b0b489 (pins 12/12, docs 7/17, catalog 12/12); test_claim_sh 239/239 standalone (one timing-flake retry on timeout-streak message). | Gate: [sh tools/verify_fixture_pins.sh --tier fast --release-only] -> exit 0 ([fixture-pins] OK: verified 2 of 2 row(s), 0 skipped, 2505 ms (tier fast))
+**Verified-against**: origin/main (5b0b489)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
