@@ -4600,4 +4600,19 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/test_claim_sh.sh,tools/claim.sh
 
+### VERIFICATION: CLAIM-1145 on 2026-12-13
+**Note**: CLAIM-1145 VERIFIED: silent signal-death pushes (137/143) now count toward the hung-push streak instead of misdiagnosing as "push rejected but no upstream divergence".
+
+Root cause: claim_net maps watchdog kills to 124 via a .timedout flag; a push killed by an EXTERNAL force (OOM/SIGKILL under parallel-shard + box load) exits 137/143 with empty stderr (wait suppresses the shell's Killed notice) and no flag. push_loop treated any non-124 as a rejection, hit the no-divergence die, and flaked red far from the cause.
+
+Fix (tools/claim.sh): push path and fetch path count 137/143 with the 124 timeouts toward the 3-streak abort; same exit codes, no behavior change beyond abort classification. No-divergence die now prints (push_rc=.. timeouts=..); per-attempt infos print rc= instead of the statically wrong "timed out after Ns". mktemp failure in claim_net is now loud (was silent rc=1, same class of silent-misread).
+
+Regression test (tools/test_claim_sh.sh): deterministic companion — fake git `kill -9 $$` on push (silent signal death, the exact field signature: rc=1, empty stderr, no watchdog flag). Red-first without fix: companion fails exactly like the field flake ("missing: timed out 3 times" + 28s MAX_ATTEMPTS burn). Green with fix.
+
+Attempt-count pin (load-independent): asserts rc=1 + streak message + "push attempt 2 failed (rc=137)" present + no "attempt 3..9"/"still failing after" (old code printed attempt 4..20). Wall clock cannot pin this class: quiet-box MAX_ATTEMPTS burns finish in ~6s while a loaded box stretches 3 instant attempts to ~29s (observed 2x: parallel-suite /tmp/claim_1145_green2.log:178 and serial-shard log shard_a.log:177; quiet-box probes /tmp/claim1145_probe, /tmp/claim1145_probe2 diverged-bare = 1s). 60s backstop kept as hang-catch only (2x margin over observed; true burn under same load ~= 200s). (Serial driver tally never printed: the author edited the test file mid-run and bash's incremental re-read crashed on shifted lines — self-inflicted, no repo impact; shard logs already written remain valid.)
+
+Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 239 existing + 5 signal-kill asserts, third consecutive 29s loaded-box observation green via the structural pin); quiet-box probes 1s rc=1 + streak; red-first log /tmp/claim_1145_redfirst.log. | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (244 passed, 0 failed)
+**Verified-against**: origin/main (f07a240)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
