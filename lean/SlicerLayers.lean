@@ -579,4 +579,42 @@ theorem defer_seglen_pins :
     ∧ ((if true then 3 + 4 else 0) = (3 + (if true then 4 else 0))) := by
   decide
 
+/- CLAIM-349: early-break of the per-layer world scans at `layer > cur`.
+`world.perimeters` iterates `EntityId`-ascending; ids are monotonic in spawn
+order and walls spawn in ascending layer order, so the visited layer indices
+are non-decreasing. Once an entry with `layer > cur` is met, every remaining
+entry fails the `== cur` guard, hence filtering the scanned prefix (`xs`)
+gives the same collected set as filtering the whole scan (`xs ++ ys`).
+Model: layers as `Int`s, guard as `decide (l = cur)`. -/
+
+/-- LAYER-SCAN-BREAK LEMMA: entries past `cur` never satisfy the guard, so
+stopping the scan at the break point leaves the filtered result unchanged. -/
+theorem layer_scan_break : ∀ (xs ys : List Int) (cur : Int),
+    (∀ y ∈ ys, cur < y) →
+    ((xs ++ ys).filter (fun l => decide (l = cur))) =
+      (xs.filter (fun l => decide (l = cur))) := by
+  intro xs ys cur h
+  rw [List.filter_append]
+  have hempty : (ys.filter (fun l => decide (l = cur))) = [] := by
+    induction ys with
+    | nil => rfl
+    | cons y tl ih =>
+      have hhead : cur < y := h y (List.Mem.head tl)
+      have htail : ∀ z ∈ tl, cur < z :=
+        fun z hz => h z (List.mem_cons_of_mem _ hz)
+      have hne : y ≠ cur := by omega
+      have hcond : decide (y = cur) = false := decide_eq_false hne
+      simp only [List.filter_cons, hcond]
+      exact ih htail
+  rw [hempty, List.append_nil]
+
+/-- Executable pins: breaking at the first layer past `cur` keeps the
+collected ids; empty and no-match scans stay empty. -/
+theorem layer_scan_break_pins :
+    (([0, 1, 1, 2, 3].filter (fun l => decide (l = 1))) = [1, 1])
+    ∧ ((([1, 1] ++ [2, 3]).filter (fun l => decide (l = 1))) = [1, 1])
+    ∧ ((([0, 2].filter (fun l => decide (l = 1)))) = ([] : List Int))
+    ∧ ((([0, 1, 2].filter (fun l => decide (l = 9)))) = ([] : List Int)) := by
+  decide
+
 end TesseraSliceSpec

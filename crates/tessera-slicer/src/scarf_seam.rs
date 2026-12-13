@@ -47,19 +47,26 @@ impl ScarfJointSeamPass {
 
     /// Applies a continuous 3.5 deg complementary scarf-joint flow taper to all closed outer perimeters on layers $\ge 1$.
     pub fn run_pass(&self, world: &mut SliceWorld) -> usize {
-        let outer_ids: Vec<EntityId> = world
-            .perimeters
-            .iter()
-            .filter(|(_, m)| {
-                if let Some(cur) = self.current_layer {
-                    if m.layer_index != cur {
-                        return false;
-                    }
+        // CLAIM-349 break: `perimeters` iterates `EntityId`-ascending and
+        // ids are monotonic in spawn order with walls spawned in ascending
+        // layer order (see the `BrickStackPerimeterPass::run_pass` note),
+        // so iteration is non-decreasing in `layer_index`: once past `cur`
+        // no later entry can satisfy the `== cur` guard and the scan stops.
+        // Unguarded (`None`) keeps the old full scan.
+        let mut outer_ids: Vec<EntityId> = Vec::new();
+        for (id, m) in &world.perimeters {
+            if let Some(cur) = self.current_layer {
+                if m.layer_index > cur {
+                    break;
                 }
-                m.concentric_ring_index == 0 && m.layer_index >= 1
-            })
-            .map(|(id, _)| *id)
-            .collect();
+                if m.layer_index != cur {
+                    continue;
+                }
+            }
+            if m.concentric_ring_index == 0 && m.layer_index >= 1 {
+                outer_ids.push(*id);
+            }
+        }
 
         let mut modified = 0usize;
         let steps = self.ramp_subdivisions.max(2);

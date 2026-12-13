@@ -156,10 +156,35 @@ impl BrickStackPerimeterPass {
     pub fn run_pass(&self, world: &mut SliceWorld, layer_height_mm: f64) {
         let mut target_entities: Vec<(EntityId, PerimeterLoopComponent)> = Vec::new();
         let mut ring_entries: Vec<((u32, u32, u32), EntityId)> = Vec::new();
+        // CLAIM-349: early-break + current-layer-only index.
+        //
+        // Derivation. `world.perimeters` is a `BTreeMap<EntityId, _>` and
+        // `EntityId`s are strictly monotonic in spawn order
+        // (`spawn_perimeter` allocates `next_id` then increments; eviction
+        // never resets it). Walls are spawned in ascending layer order (the
+        // pipeline compiles layer `L` right after spawning `L`'s walls) and
+        // every entity spawned *during* this pass (the straddle courses
+        // below) carries this run's layer, so iteration is non-decreasing
+        // in `layer_index`. Hence once `meta.layer_index > cur`, every
+        // remaining entry fails the `== cur` guard: `break` drops nothing
+        // the guard would keep, and `continue` on `< cur` skips only
+        // non-matching lower layers. Further, every `ring_range` probe
+        // below keys on `(island, meta.layer_index, ring)` with `meta`
+        // drawn from `target_entities` (all `== cur` when guarded), so
+        // lower-layer entries can never match a probe: skipping their
+        // `ring_entries` push yields identical equal-ranges (CLAIM-348's
+        // restriction, re-applied to the CLAIM-910 fused scan). Unguarded
+        // (`None`) keeps the old full scan.
         for (id, meta) in &world.perimeters {
-            if self.current_layer.map_or(true, |cur| meta.layer_index == cur)
-                && meta.concentric_ring_index % 2 == 1
-                && meta.concentric_ring_index < 128
+            if let Some(cur) = self.current_layer {
+                if meta.layer_index > cur {
+                    break;
+                }
+                if meta.layer_index != cur {
+                    continue;
+                }
+            }
+            if meta.concentric_ring_index % 2 == 1 && meta.concentric_ring_index < 128
             {
                 target_entities.push((*id, meta.clone()));
             }
@@ -390,7 +415,14 @@ impl BrickStackPerimeterPass {
         let mut modulated = 0usize;
 
         for (id, meta) in &world.perimeters {
+            // CLAIM-349 break: iteration is non-decreasing in `layer_index`
+            // (monotonic `EntityId` spawn order, layers spawned ascending;
+            // see the `run_pass` note), so past `cur` no later entry can
+            // satisfy the guard.
             if let Some(cur) = self.current_layer {
+                if meta.layer_index > cur {
+                    break;
+                }
                 if meta.layer_index != cur {
                     continue;
                 }
