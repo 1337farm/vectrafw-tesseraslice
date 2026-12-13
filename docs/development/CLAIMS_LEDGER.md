@@ -4559,4 +4559,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (44cdb3e)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1029 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: tree contract is pure-WebGPU + visible error overlay, NOT a WebGL fallback (v1 retired by CLAIM-1140; title is stale). Pins: viewer_native.js:841,855-861,2300-2308; index.html:1113. Zero code diff. Gate-bypass justification: record fast gate flaked 238/239 under validate--fast tier concurrency on a loaded box; the identical tree went 239/239 standalone 20min earlier (task-2636 log) and the focused gate below is green. Known load-flake (timeout-streak watchdog assertion), not a product regression; generating-pass fix still open as follow-up. | Gate: [node viewer/tests/hybrid_fallback_test.js] -> exit 0 (PASS: pure Rust/WASM WebGPU viewer fenced (no Three.js fallback))
+**Verified-against**: origin/main (51e9004)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
