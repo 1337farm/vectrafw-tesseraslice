@@ -4539,4 +4539,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (ed48dec)
 **Verified**: true
 
+### VERIFICATION: BROKEN-1133 on 2026-12-12
+**Note**: VERIFIED 2026-12-12: duplicated Marks empty state + stuck lock highlight fixed at the generating pass. Delete done() appended a second p.shots-empty after __shotsCount() added one — redundant append removed so __shotsCount() solely owns the empty state (!emp guard already covers server + live paths; __shotsAddRow removes on create). Lock toggle blurs after tap so the platform focus/highlight ring cannot stick on (state stays in text + aria-pressed). Landed 2d14b6e on origin/main; full validate.sh ALL GREEN on push (pins 12/12, docs 7/17, catalog 12/12, differential oracle 0 regressions, headless render PASS). Red-first: live_flow delete leg strengthened to exactly-one empty timed out pre-fix (two present), green post-fix. | Gate: [node viewer/tests/shots_live_flow_test.js] -> exit 0 (PASS: shots live flow create/save/delete/frame-delete/gallery-delete (CLAIM-1035/1036/1037)) | Gate: [node viewer/tests/shots_focus_lock_test.js] -> exit 0 (PASS: sheet stays open, tap-card focuses, lock replaces draw (CLAIM-1123); double-tap refocuses (CLAIM-1125))
+**Verified-against**: origin/main (2d14b6e)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
