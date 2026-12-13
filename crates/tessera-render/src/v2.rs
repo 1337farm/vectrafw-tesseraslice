@@ -61,8 +61,11 @@ pub struct PlateVertex {
 /// Derivation: A=(0,0,0), B=(220,0,0), C=(220,220,0), D=(0,220,0).
 /// Triangles (A,B,C) and (A,C,D): (B-A)x(C-A) =
 /// (220,0,0)x(220,220,0) = (0*0-0*220, 0*220-220*0, 220*220-0*220) = +Z,
-/// so the face normal is up even though the pipeline (like the tube one)
-/// culls nothing.
+/// so the face normal is up. The plate pipeline culls back faces against
+/// this winding (front = Ccw): the quad reads solid from above and vanishes
+/// from below, where the clear color shows through instead. Pinned by
+/// `plate_winding_faces_up` (both triangles) — flip the winding and the
+/// one-sided rule inverts.
 pub fn plate_quad() -> ([PlateVertex; 4], [u32; 6]) {
     let (lo, hi) = (PLATE_MIN_MM, PLATE_MAX_MM);
     let verts = [
@@ -125,11 +128,15 @@ pub fn create_plate_pipeline(
             })],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         }),
-        // Single upward quad, but culling stays OFF by design (same rule as
-        // the tube pipeline): a flipped plate must never vanish.
+        // One-sided plate (solid above, see-through below): the quad
+        // winding is CCW-from-above (+Z normal, pinned by
+        // `plate_winding_faces_up`), so culling back faces keeps the solid
+        // read looking down and drops every fragment looking up — the v2
+        // clear shows through instead. Beads keep cull-off (probe rule:
+        // flipped content must never vanish); only the bed slab is gated.
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: None,
+            cull_mode: Some(wgpu::Face::Back),
             front_face: wgpu::FrontFace::Ccw,
             ..Default::default()
         },
@@ -149,6 +156,18 @@ pub fn create_plate_pipeline(
         cache: None,
     })
 }
+
+/// V2 frame clear color (display 0..1): deep navy, deliberately NOT black —
+/// "cleared but empty" must read differently from "nothing was presented"
+/// (black). Separated from the bed slab so the one-sided plate reads
+/// unambiguously: every channel sits above `BED_RGB`, the blue gap (0.127)
+/// carrying the distinction while the peak (0.19) keeps the deep-navy read.
+/// Derivation: bed blue 0.063 vs the old clear 0.13 already differed, but on
+/// a phone both crushed to near-black; +0.06 blue lifts the gap past the
+/// panel-tint lift (`panel_bg` tops out near 0.05+bg_f) without touching the
+/// neon grid contrast (grid channels start at 0.16). Pinned numerically by
+/// `v2_clear_separated_from_bed` — retune there, not here.
+pub const V2_CLEAR_RGB: [f32; 3] = [0.045, 0.075, 0.19];
 
 /// V2 flat-bead pipeline. Same vertex/instance buffer layouts and the
 /// same `Globals` bind-group layout as the v1 tube pipeline (the bead
@@ -414,6 +433,53 @@ mod tests {
         assert!(n[2] > 0.0, "up-facing (+Z), got {n:?}");
         assert_eq!(n[0], 0.0);
         assert_eq!(n[1], 0.0);
+    }
+
+    #[test]
+    fn plate_both_tris_face_up_one_sided_rule() {
+        // The Back-cull rule culls per-triangle: EVERY tri must face +Z,
+        // or the flipped one punches a see-through hole looking down while
+        // the rest reads solid. Tri 0 is pinned above; pin tri 1 identically.
+        let (verts, idx) = plate_quad();
+        let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let cross = |u: [f32; 3], v: [f32; 3]| {
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]
+        };
+        for t in 0..2 {
+            let a = verts[idx[3 * t] as usize].pos;
+            let n = cross(
+                sub(verts[idx[3 * t + 1] as usize].pos, a),
+                sub(verts[idx[3 * t + 2] as usize].pos, a),
+            );
+            assert_eq!(n, [0.0, 0.0, 48400.0], "tri {t} must face straight up");
+        }
+    }
+
+    #[test]
+    fn v2_clear_separated_from_bed() {
+        // The one-sided plate reads through to this clear from below: pin
+        // the exact color and its separation from BED_RGB so a retune stays
+        // deliberate ("slightly different", still deep navy, never black).
+        assert_eq!(V2_CLEAR_RGB, [0.045, 0.075, 0.19]);
+        for c in 0..3 {
+            assert!(
+                V2_CLEAR_RGB[c] > BED_RGB[c],
+                "clear must sit above bed on every channel (c={c})"
+            );
+            assert!(
+                V2_CLEAR_RGB[c] <= 0.25,
+                "clear must keep the deep-navy read (c={c})"
+            );
+        }
+        let blue_gap = V2_CLEAR_RGB[2] - BED_RGB[2];
+        assert!(
+            (0.10..=0.16).contains(&blue_gap),
+            "blue carries the distinction: gap {blue_gap:.3}, want 0.10..=0.16"
+        );
     }
 
     #[test]

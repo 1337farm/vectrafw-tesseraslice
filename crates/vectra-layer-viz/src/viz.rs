@@ -1365,7 +1365,7 @@ pub fn encode_v2_frame(
             view: color_view,
             resolve_target,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(resolve_clear(clear, [0.03, 0.05, 0.13])),
+                load: wgpu::LoadOp::Clear(resolve_clear(clear, tessera_render::v2::V2_CLEAR_RGB)),
                 store: wgpu::StoreOp::Store,
             },
             depth_slice: None,
