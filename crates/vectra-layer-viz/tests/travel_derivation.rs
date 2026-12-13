@@ -127,8 +127,10 @@ fn bead_and_travel_counts(p: &viz::Panel) -> (usize, usize) {
 
 #[test]
 fn travel_gap_between_packets_emits_exactly_one_travel_with_duration() {
-    // A [0,0]->[10,0], 10 mm XY gap, B [20,0]->[30,0]; 1.0 s beads each.
-    let a = straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4_000);
+    // A starts at machine home ([110,110], CLAIM-1151) so the layer-0
+    // entry hop Skips and this probe pins only the inter-packet gap;
+    // gap travel runs [120,110] -> B [20,0]->[30,0]. 1.0 s beads each.
+    let a = straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 1, 4_000);
     let b = straight_packet([20.0, 0.0, 0.2], [30.0, 0.0, 0.2], 1, 4_000);
     let bytes = sealed_vir(&[a, b]);
     let m = model::load_vir("gap.vir", &bytes).expect("valid gap .vir must load");
@@ -148,7 +150,7 @@ fn travel_gap_between_packets_emits_exactly_one_travel_with_duration() {
     assert!(layer.segs[0].extrude && layer.segs[2].extrude);
     let travel = &layer.segs[1];
     assert!(!travel.extrude, "middle seg must be the derived travel");
-    assert_eq!(travel.a, [10.0, 0.0]);
+    assert_eq!(travel.a, [120.0, 110.0]);
     assert_eq!(travel.b, [20.0, 0.0]);
     assert!(travel.dur > 0.0, "emitted travel carries duration");
     // Layer dur = beads + travels by design (L87 goes ~zero -> non-zero).
@@ -169,9 +171,10 @@ fn travel_gap_between_packets_emits_exactly_one_travel_with_duration() {
 
 #[test]
 fn travel_zero_gap_emits_no_travel() {
-    // B starts exactly where A ends: no jump, no travel, no dwell.
-    let a = straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4_000);
-    let b = straight_packet([10.0, 0.0, 0.2], [20.0, 0.0, 0.2], 1, 4_000);
+    // B starts exactly where A ends: no jump, no travel, no dwell. A
+    // starts at home so the layer-0 entry hop Skips (this pins contiguity).
+    let a = straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 1, 4_000);
+    let b = straight_packet([120.0, 110.0, 0.2], [130.0, 110.0, 0.2], 1, 4_000);
     let bytes = sealed_vir(&[a, b]);
     let m = model::load_vir("contig.vir", &bytes).expect("valid .vir must load");
 
@@ -192,11 +195,13 @@ fn travel_zero_gap_emits_no_travel() {
 fn travel_duration_scales_with_gap_length() {
     // Travel speed is a constant: doubling the gap doubles the duration.
     // (Pins linearity without knowing the speed constant.)
+    // A starts at home (entry hop Skips) so `travels` is exactly the gap
+    // hop this linearity probe pins.
     let vir_for_gap = |gap: f32| {
-        let a = straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4_000);
+        let a = straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 1, 4_000);
         let b = straight_packet(
-            [10.0 + gap, 0.0, 0.2],
-            [20.0 + gap, 0.0, 0.2],
+            [120.0 + gap, 110.0, 0.2],
+            [130.0 + gap, 110.0, 0.2],
             1,
             4_000,
         );
@@ -221,8 +226,10 @@ fn travel_duration_scales_with_gap_length() {
 fn travel_zhop_degenerate_skipped_but_dwell_preserved() {
     // Same-XY jump (pure Z lift 0.2 -> 0.5): no 2D geometry, but the move
     // takes time — dwell duration is preserved, nozzle still animates.
-    let a = straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4_000);
-    let b = straight_packet([10.0, 0.0, 0.5], [20.0, 0.0, 0.5], 1, 4_000);
+    // A starts at home (entry hop Skips): the only jump is the pure-Z
+    // lift this degeneracy probe pins.
+    let a = straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 1, 4_000);
+    let b = straight_packet([120.0, 110.0, 0.5], [130.0, 110.0, 0.5], 1, 4_000);
     let bytes = sealed_vir(&[a, b]);
     let m = model::load_vir("zhop.vir", &bytes).expect("valid .vir must load");
 
@@ -347,7 +354,9 @@ fn travel_stationary_packets_joined_by_jump_are_non_empty() {
     // geometry at all, but the derived jump draws one hairline — the layer
     // reads non-empty (`is_empty` keys off beads AND travels) so
     // travel-linked layers reach the bead pipeline instead of blanking.
-    let a = straight_packet([0.0, 0.0, 0.2], [0.0, 0.0, 0.2], 1, 4_000);
+    // `a` sits exactly at machine home: the layer-0 entry hop Skips, so
+    // the a->b jump is the one pinned hairline (dwell, travel, dwell).
+    let a = straight_packet([110.0, 110.0, 0.2], [110.0, 110.0, 0.2], 1, 4_000);
     let b = straight_packet([50.0, 0.0, 0.2], [50.0, 0.0, 0.2], 1, 4_000);
     let bytes = sealed_vir(&[a, b]);
     let flat = flatten::flatten_vir(&bytes).expect("valid .vir must flatten");
@@ -367,7 +376,9 @@ fn travels_not_counted_as_outer_walls() {
     // travel presence, and the travel draws thin + distinct, never as a
     // bead (whatever line_type encoding the implementer chooses — width
     // separation is encoding-proof).
-    let a = straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4_000);
+    // A starts at home (entry hop Skips) so exactly the gap travel
+    // separates the bead counts this probe pins.
+    let a = straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 1, 4_000);
     let b = straight_packet([20.0, 0.0, 0.2], [30.0, 0.0, 0.2], 1, 4_000);
     let bytes = sealed_vir(&[a, b]);
     let m = model::load_vir("outer.vir", &bytes).expect("valid .vir must load");
@@ -394,7 +405,9 @@ fn travel_hairline_renders_in_all_heat_modes() {
     // heat modes (headless GPU capture is environmentally blocked, so
     // panel + pure-function assertions are the acceptance). Travel physics
     // per `viz::heat_albedo`: ambient temp, zero healing/pressure/flow.
-    let a = straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4_000);
+    // A starts at home (entry hop Skips) so `find(!extrude)` is the gap
+    // travel whose speed/heat this probe pins, in every mode.
+    let a = straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 1, 4_000);
     let b = straight_packet([20.0, 0.0, 0.2], [30.0, 0.0, 0.2], 1, 4_000);
     let bytes = sealed_vir(&[a, b]);
     let m = model::load_vir("heat.vir", &bytes).expect("valid .vir must load");

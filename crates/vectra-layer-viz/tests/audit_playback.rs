@@ -104,21 +104,23 @@ fn control_curved_packet_eval_has_equal_endpoints_and_bowed_midpoint() {
 
 #[test]
 fn control_valid_straight_vir_loads_with_nonempty_duration() {
-    let straight = straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4_000);
+    // Fixture starts at machine home ([110,110]): the layer-0 entry hop
+    // Skips, so this control pins the bead load, not the home hop.
+    let straight = straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 1, 4_000);
     let bytes = sealed_vir(&[straight]);
     assert!(bytes.starts_with(b"VIRC"));
 
     let flat = flatten::flatten_vir(&bytes).expect("valid sealed .vir must flatten");
     assert_eq!(flat.len(), 1);
     assert_eq!(flat[0].instances.len(), 1);
-    assert_eq!(flat[0].instances[0].start_pos, [0.0, 0.0, 0.2]);
-    assert_eq!(flat[0].instances[0].end_pos, [10.0, 0.0, 0.2]);
+    assert_eq!(flat[0].instances[0].start_pos, [110.0, 110.0, 0.2]);
+    assert_eq!(flat[0].instances[0].end_pos, [120.0, 110.0, 0.2]);
 
     let model = model::load_vir("straight.vir", &bytes).expect("valid sealed .vir must load");
     assert_eq!(model.layers.len(), 1);
     assert_eq!(model.layers[0].segs.len(), 1);
-    assert_eq!(model.layers[0].segs[0].a, [0.0, 0.0]);
-    assert_eq!(model.layers[0].segs[0].b, [10.0, 0.0]);
+    assert_eq!(model.layers[0].segs[0].a, [110.0, 110.0]);
+    assert_eq!(model.layers[0].segs[0].b, [120.0, 110.0]);
     assert!(model.layers[0].segs[0].dur.is_finite());
     assert!(model.layers[0].segs[0].dur > 0.0);
     assert!(model.total_dur > 0.0);
@@ -202,7 +204,9 @@ fn rnd08_curved_quintic_tessellates_and_bounds_include_interior() {
 fn rnd09_model_and_nozzle_keep_packet_order_across_role_buckets() {
     // A is written first but belongs to the later infill draw bucket. B is
     // written second and belongs to the earlier outer-wall draw bucket.
-    let a = straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 4, 4_000);
+    // A starts at machine home (entry hop Skips): playback stays in
+    // packet order [A, travel, B], independent of render draw buckets.
+    let a = straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 4, 4_000);
     let b = straight_packet([20.0, 0.0, 0.2], [30.0, 0.0, 0.2], 1, 4_000);
     let bytes = sealed_vir(&[a, b]);
     let model = model::load_vir("ordered.vir", &bytes).expect("valid ordered .vir must load");
@@ -219,8 +223,8 @@ fn rnd09_model_and_nozzle_keep_packet_order_across_role_buckets() {
     assert_eq!(
         actual_order,
         vec![
-            (4, [0.0, 0.0], [10.0, 0.0]),
-            (0, [10.0, 0.0], [20.0, 0.0]),
+            (4, [110.0, 110.0], [120.0, 110.0]),
+            (0, [120.0, 110.0], [20.0, 0.0]),
             (1, [20.0, 0.0], [30.0, 0.0]),
         ],
         "playback must remain [A, travel, B], independent of render draw buckets"
@@ -230,7 +234,7 @@ fn rnd09_model_and_nozzle_keep_packet_order_across_role_buckets() {
     // quarters — layer dur is beads + travels now.
     let total = model.layers[0].dur();
     let mid_a = nozzle_tip(&panel_at(&model, 0.5 * segs[0].dur / total));
-    assert_eq!(mid_a, [5.0, 0.0, 0.2], "nozzle must traverse A first");
+    assert_eq!(mid_a, [115.0, 110.0, 0.2], "nozzle must traverse A first");
     let mid_b_at = segs[0].dur + segs[1].dur + 0.5 * segs[2].dur;
     let mid_b = nozzle_tip(&panel_at(&model, mid_b_at / total));
     assert_eq!(mid_b, [25.0, 0.0, 0.2], "nozzle must traverse B second");
@@ -238,7 +242,8 @@ fn rnd09_model_and_nozzle_keep_packet_order_across_role_buckets() {
 
 #[test]
 fn rnd10_packet_ticks_drive_model_playback_duration() {
-    let straight = straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4_000);
+    // Fixture starts at home: no entry hop, total stays exactly the ticks.
+    let straight = straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 1, 4_000);
     let bytes = sealed_vir(&[straight]);
     let model = model::load_vir("duration.vir", &bytes).expect("valid timed .vir must load");
 
@@ -254,7 +259,9 @@ fn rnd10_packet_ticks_drive_model_playback_duration() {
 
 #[test]
 fn rnd10_pure_z_packet_with_differing_endpoint_z_is_not_discarded() {
-    let vertical = straight_packet([3.0, 4.0, 0.2], [3.0, 4.0, 0.4], 1, 4_000);
+    // Vertical bead at home XY: the layer-0 entry hop Skips (zero 2D gap),
+    // so the pure-Z packet stands alone as this probe requires.
+    let vertical = straight_packet([110.0, 110.0, 0.2], [110.0, 110.0, 0.4], 1, 4_000);
     let bytes = sealed_vir(&[vertical]);
 
     // The flatten representation is 3D and proves that the fixture really has
@@ -262,8 +269,8 @@ fn rnd10_pure_z_packet_with_differing_endpoint_z_is_not_discarded() {
     // model retention and packet-timed playback are its strongest assertions.
     let flat = flatten::flatten_vir(&bytes).expect("valid vertical .vir must flatten");
     assert_eq!(flat[0].instances.len(), 1);
-    assert_eq!(flat[0].instances[0].start_pos, [3.0, 4.0, 0.2]);
-    assert_eq!(flat[0].instances[0].end_pos, [3.0, 4.0, 0.4]);
+    assert_eq!(flat[0].instances[0].start_pos, [110.0, 110.0, 0.2]);
+    assert_eq!(flat[0].instances[0].end_pos, [110.0, 110.0, 0.4]);
 
     let model = model::load_vir("vertical.vir", &bytes).expect("valid vertical .vir must load");
     assert_eq!(model.layers.len(), 1);

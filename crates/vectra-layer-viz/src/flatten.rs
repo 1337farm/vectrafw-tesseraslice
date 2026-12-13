@@ -13,6 +13,7 @@
 use std::ops::Range;
 use tessera_export::vir_container::{VirPrefix, VirReader};
 use tessera_render::ToolpathSegmentInstance;
+use vectra_core::hardware_map::toolhead_eboard::ENDSTOP_ORIGIN_MM;
 
 const TICK_SECONDS: f32 = 0.000_250;
 /// Travel speed for derived inter-packet jumps (mm/s). Derivation: typical
@@ -333,7 +334,20 @@ fn flatten_one_layer(
     // `None` below so the chain breaks there and every derived travel
     // stays strictly intra-layer (adjacent file-order layers only; never
     // synthesized across the post-flatten z-sort).
-    let mut prev_state: Option<([f32; 3], f32)> = prev_end;
+    // Layer 0 has no previous layer, so seed machine home instead: XY =
+    // bed center (`ENDSTOP_ORIGIN_MM` = 110 mm per
+    // `vectra_core::hardware_map::toolhead_eboard`, sampled from the
+    // physical 110 mm mid-travel endstop mark; `homing_coordinator`
+    // documents the origin there), Z collapsed to this layer's elevation
+    // so the entry hop draws as the flat layer-0 travel hairline, and
+    // part fan off (0.0) at print start. Exact-home starts Skip via the
+    // existing zero-gap epsilon; empty layer 0 emits nothing; `li > 0`
+    // with a broken chain stays `None` (no synthesized hops mid-print).
+    let mut prev_state: Option<([f32; 3], f32)> = prev_end.or(if li == 0 {
+        Some(([ENDSTOP_ORIGIN_MM, ENDSTOP_ORIGIN_MM, z_mm], 0.0))
+    } else {
+        None
+    });
     // Set once per packet below; returned so the range loop can thread the
     // chain without re-evaluating endpoints.
     let mut cur_end: Option<([f32; 3], f32)> = None;
@@ -639,19 +653,30 @@ mod tests {
 
         // Adaptive: bows 1.0 mm off-chord, so it subdivides — but far fewer
         // than the old fixed 16, and spans still tile [0,1] exactly.
+        // Layer 0 also gains the machine-home entry hop: [110,110,0.2] ->
+        // packet start [0,0,0.2], length sqrt(110^2+110^2) at 120 mm/s.
         assert!(layer.instances.len() >= 2, "bows subdivide");
         assert!(layer.instances.len() <= SUBDIV_MAX_PIECES);
-        assert_eq!(layer.playback.len(), layer.instances.len());
+        assert_eq!(layer.playback.len(), layer.instances.len() + 1);
+        let home = layer.playback[0];
+        assert!(!home.extrude);
+        assert_eq!(home.instance_index, None);
+        assert_eq!(home.start_pos, [110.0, 110.0, 0.2]);
+        assert_eq!(home.end_pos, [0.0, 0.0, 0.2]);
+        let home_hop = (110.0f32.hypot(110.0)) / TRAVEL_SPEED_MM_S;
+        assert!((home.duration_secs - home_hop).abs() < 1e-4);
         assert!(layer.bbox_max[0] >= 0.5);
-        assert_eq!(
-            layer
+        assert!(
+            (layer
                 .playback
                 .iter()
                 .map(|segment| segment.duration_secs)
-                .sum::<f32>(),
-            4_001.0 * TICK_SECONDS
+                .sum::<f32>()
+                - (4_001.0 * TICK_SECONDS + home_hop))
+            .abs()
+                < 1e-3
         );
-        for (index, segment) in layer.playback.iter().enumerate() {
+        for (index, segment) in layer.playback[1..].iter().enumerate() {
             assert_eq!(segment.instance_index, Some(index));
         }
         // Spans are contiguous: each piece starts where the last ended.
@@ -716,8 +741,15 @@ mod tests {
         let bytes = container_with_layers(&[(200000, vec![stationary])]);
         let layers = flatten_vir(&bytes).expect("flatten");
         assert!(layers[0].instances.is_empty());
-        assert_eq!(layers[0].playback.len(), 1);
-        let playback = layers[0].playback[0];
+        // Layer-0 home entry hop first: [110,110,0.2] -> [5,0,0.2] draws
+        // (2D length ~152.4 mm), then the stationary dwell as before.
+        assert_eq!(layers[0].playback.len(), 2);
+        let hop = layers[0].playback[0];
+        assert!(!hop.extrude);
+        assert_eq!(hop.start_pos, [110.0, 110.0, 0.2]);
+        assert_eq!(hop.end_pos, [5.0, 0.0, 0.2]);
+        assert_eq!(layers[0].travels.len(), 1);
+        let playback = layers[0].playback[1];
         assert_eq!(playback.instance_index, None);
         assert_eq!(playback.start_pos, [5.0, 0.0, 0.2]);
         assert_eq!(playback.end_pos, playback.start_pos);
@@ -818,6 +850,56 @@ mod tests {
         // Clamp: start/count past the end yield no layers, never a panic.
         assert!(flatten_vir_range(&bytes, 99, 10).expect("clamp").is_empty());
         assert!(flatten_vir_range(&bytes, 5, 10).expect("clamp-end").is_empty());
+    }
+
+    #[test]
+    fn flatten_layer0_home_travel_starts_at_bed_center() {
+        // CLAIM-1151: layer 0 shows the travel from machine home (bed
+        // center [110,110], `ENDSTOP_ORIGIN_MM`) to the first bead start,
+        // flat at the layer elevation with the fan off.
+        let bytes = container_with_layers(&[(200000, vec![straight_packet(0.0, 10.0, 1, 0.084)])]);
+        let layers = flatten_vir(&bytes).expect("flatten");
+        let layer = &layers[0];
+        assert_eq!(layer.travels.len(), 1);
+        let hop = layer.playback[0];
+        assert!(!hop.extrude);
+        assert_eq!(hop.instance_index, None);
+        assert_eq!(hop.start_pos, [110.0, 110.0, 0.2]);
+        assert_eq!(hop.end_pos, [0.0, 0.0, 0.2]);
+        assert_eq!(hop.fan_01, 0.0);
+        let expect = (110.0f32.hypot(110.0)) / TRAVEL_SPEED_MM_S;
+        assert!((hop.duration_secs - expect).abs() < 1e-4);
+        // Nozzle path is contiguous: home hop ends where bead 1 starts.
+        assert_eq!(layer.playback[1].start_pos, hop.end_pos);
+        assert!(layer.playback[1].extrude);
+    }
+
+    #[test]
+    fn flatten_broken_chain_above_layer0_stays_hop_free() {
+        // CLAIM-1151: `li > 0` with no predecessor (empty layer 0 breaks
+        // the chain) must NOT synthesize a home hop mid-print.
+        let bytes = container_with_layers(&[
+            (200000, vec![]),
+            (400000, vec![straight_packet(0.0, 10.0, 1, 0.084)]),
+        ]);
+        let layers = flatten_vir(&bytes).expect("flatten");
+        assert_eq!(layers.len(), 2);
+        assert!(layers[1].travels.is_empty());
+        assert!(!layers[1].playback.is_empty());
+        assert!(layers[1].playback[0].extrude);
+    }
+
+    #[test]
+    fn flatten_packet_starting_at_home_emits_no_hop() {
+        // CLAIM-1151: a first bead starting exactly at home hits the
+        // existing zero-gap epsilon -> Skip, no phantom travel.
+        let mut at_home = straight_packet(110.0, 120.0, 1, 0.084);
+        at_home.poly_y = [110.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        at_home.seal();
+        let bytes = container_with_layers(&[(200000, vec![at_home])]);
+        let layers = flatten_vir(&bytes).expect("flatten");
+        assert!(layers[0].travels.is_empty());
+        assert_eq!(layers[0].playback.len(), layers[0].instances.len());
     }
 
     #[test]

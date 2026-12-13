@@ -88,10 +88,12 @@ fn sorted(mut layers: Vec<flatten::FlatLayer>) -> Vec<flatten::FlatLayer> {
 
 #[test]
 fn probe_empty_layer_is_empty_and_breaks_entry_chain() {
-    // L0 ends at x=10; L1 empty; L2 single packet at x=0..5. The empty
-    // layer must read empty AND break the entry-hop chain, so L2 derives
-    // no entry travel (strictly intra-layer travels).
-    let l0 = vec![straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4)];
+    // L0 starts at machine home ([110,110], CLAIM-1151: entry hop Skips);
+    // L1 empty; L2 single packet at x=0..5. The empty layer must read
+    // empty AND break the entry-hop chain, so L2 derives no entry travel
+    // (strictly intra-layer travels). This probe pins the empty-break,
+    // not the home hop.
+    let l0 = vec![straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 1, 4)];
     let l2 = vec![straight_packet([0.0, 0.0, 0.6], [5.0, 0.0, 0.6], 1, 4)];
     let bytes = sealed_vir_layers(&[
         (200_000, l0),
@@ -149,9 +151,11 @@ fn probe_empty_layer_is_empty_and_breaks_entry_chain() {
 
 #[test]
 fn probe_single_packet_layer_emits_no_travels() {
+    // Single packet starting at machine home: the layer-0 entry hop Skips
+    // (zero-gap), so nothing to jump from/to — pins the Skip arm.
     let bytes = sealed_vir_layers(&[(
         200_000,
-        vec![straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4)],
+        vec![straight_packet([110.0, 110.0, 0.2], [120.0, 110.0, 0.2], 1, 4)],
     )]);
     let flat = flatten::flatten_vir(&bytes).expect("flatten");
     assert_eq!(flat.len(), 1);
@@ -173,7 +177,8 @@ fn probe_inf_jump_emits_no_geometry_keeps_dwell_without_panic() {
     // unconditionally, so +/-Inf (unlike NaN, whose comparisons are false)
     // propagates into bbox_max/min. Bead spans share the pattern, so any
     // hardening belongs at container validation, not in derive_travel.
-    let a = straight_packet([0.0, 0.0, 0.2], [5.0, 0.0, 0.2], 1, 4);
+    // `a` starts at home (entry hop Skips): the only jump is the +Inf one.
+    let a = straight_packet([110.0, 110.0, 0.2], [5.0, 0.0, 0.2], 1, 4);
     let b = straight_packet([f32::INFINITY, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4);
     let bytes = sealed_vir_layers(&[(200_000, vec![a, b])]);
     let flat = flatten::flatten_vir(&bytes).expect("flatten must not panic");
@@ -191,7 +196,9 @@ fn probe_inf_jump_emits_no_geometry_keeps_dwell_without_panic() {
 #[test]
 fn probe_huge_finite_jump_stays_sane() {
     // 1e6 mm gap: representable, duration = len / 120 mm/s, one hairline.
-    let a = straight_packet([0.0, 0.0, 0.2], [5.0, 0.0, 0.2], 1, 4);
+    // `a` starts at home (entry hop Skips): the only travel is the huge
+    // but finite gap this sanity probe pins.
+    let a = straight_packet([110.0, 110.0, 0.2], [5.0, 0.0, 0.2], 1, 4);
     let b = straight_packet([1_000_005.0, 0.0, 0.2], [1_000_010.0, 0.0, 0.2], 1, 4);
     let bytes = sealed_vir_layers(&[(200_000, vec![a, b])]);
     let flat = flatten::flatten_vir(&bytes).expect("flatten");
@@ -216,7 +223,9 @@ fn probe_overflow_scale_jump_never_panics() {
     // is +Inf (same f32-sqrt pattern as the bead span-speed path — any
     // hardening belongs there jointly, not in travel code alone). Pinned
     // here: flatten succeeds without panic and emits at most one travel.
-    let a = straight_packet([0.0, 0.0, 0.2], [5.0, 0.0, 0.2], 1, 4);
+    // `a` starts at home (entry hop Skips): at most the overflow jump
+    // itself may draw; flatten must not panic either way.
+    let a = straight_packet([110.0, 110.0, 0.2], [5.0, 0.0, 0.2], 1, 4);
     let b = straight_packet([1e20, 0.0, 0.2], [1e20 + 5.0, 0.0, 0.2], 1, 4);
     let flat = flatten::flatten_vir(&sealed_vir_layers(&[(200_000, vec![a, b])]))
         .expect("flatten must not panic");
@@ -225,11 +234,12 @@ fn probe_overflow_scale_jump_never_panics() {
 
 #[test]
 fn probe_many_packet_layer_travel_count_and_timing() {
-    // 500 packets, 5 mm gaps: exactly 499 travels, total travel dur exact.
+    // 500 packets, 5 mm gaps, rowed at y=110 starting from home x=110:
+    // the layer-0 entry hop Skips so exactly the 499 internal jumps draw.
     let mut pkts = Vec::new();
     for i in 0..500u32 {
-        let x = (i as f32) * 10.0;
-        pkts.push(straight_packet([x, 0.0, 0.2], [x + 5.0, 0.0, 0.2], 1, 4));
+        let x = 110.0 + (i as f32) * 10.0;
+        pkts.push(straight_packet([x, 110.0, 0.2], [x + 5.0, 110.0, 0.2], 1, 4));
     }
     let bytes = sealed_vir_layers(&[(200_000, pkts)]);
     let t0 = std::time::Instant::now();
@@ -269,9 +279,11 @@ fn probe_concurrent_disjoint_range_flatten_matches_atomic() {
     let bytes = sealed_vir_layers(&layers);
     let atomic = flatten::flatten_vir(&bytes).expect("atomic");
     for (li, l) in atomic.iter().enumerate() {
-        // One internal 10 mm jump per layer, plus (li > 0) the 20 mm
-        // entry hop from the previous layer's end (x=20 -> x=0).
-        assert_eq!(l.travels.len(), if li == 0 { 1 } else { 2 });
+        // Every layer carries 2 travels: the internal 10 mm jump, plus
+        // the entry hop — machine-home hop on L0 (CLAIM-1151), previous
+        // layer's end (x=20 -> x=0) above. Chunked ranges seed identically.
+        assert_eq!(l.travels.len(), 2, "layer {li}");
+        let _ = li;
     }
 
     let b = &bytes;
