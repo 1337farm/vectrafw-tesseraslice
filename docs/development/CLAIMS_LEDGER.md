@@ -4615,4 +4615,8 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (f07a240)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1063 on 2026-12-13
+**Note**: RELEASED — Owner decision 2026-12-13: keep the CLAIM-1064 removal (VERIFIED 2026-12-06, capture button+fallback gone, absence fence green) — 1063's revert is rejected and superseded by 1064
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
