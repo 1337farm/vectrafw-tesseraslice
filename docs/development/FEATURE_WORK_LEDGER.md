@@ -349,3 +349,19 @@ For source-by-source retention, supersession, exclusions, and execution checks, 
   already gzip-streamed, no websockets exist in-tree (SSE+fetch only), viewer
   unchanged. `test_serve_slice.py` green incl. 6 new byte-exact level-1 pins.
   Both pushes ALL GREEN (full gate on product, 244/244 ledger-only on record).
+- CLAIM-1151 (VERIFIED 2026-12-13, product `94980d8`): layer-0 home travel —
+  `flatten_one_layer` seeds machine home ([110,110] = ENDSTOP_ORIGIN_MM, fan
+  off, Z collapsed to the layer) when li == 0 with no predecessor, so the
+  travel hairline + nozzle animation start at home; exact-home starts Skip,
+  empty layer 0 and li > 0 chain-breaks unaffected. Orthogonal fixtures now
+  start beads at home (pins hold verbatim); entry-behavior pins updated with
+  derivation. `cargo test -p vectra-layer-viz` green (114+15+8+7+9); product
+  push full gate ALL GREEN (12/12 pins).
+- CLAIM-1152 (VERIFIED 2026-12-13, product `0545095`): gzip everywhere except
+  the live slice stream — static text exts (three.js 659KB->166KB +
+  1.47MB->378KB at level 1, cached), JSON bodies >= 1 KB, shots shell
+  40KB->12KB; SSE keeps opt-in `?gzip=1`, one-shot results already level 1,
+  `.stl` excluded (binary barely compresses; slicing reads from disk). Live
+  curl on :8081: sizes + gunzip-identical + JSON decodes, small bodies stay
+  raw. One pre-push flake (fast fixture 6393ms vs 5000ms on a loaded box;
+  re-ran 2328ms green, push retried clean) — transient, not the diff.
