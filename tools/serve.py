@@ -870,14 +870,27 @@ def _accepts_gzip(headers):
 
 # Static `.vir` containers are byte-plane-transposed (great gzip substrate)
 # but SimpleHTTPRequestHandler serves them raw: benchy 8.0MB -> 3.5MB,
-# bunny 73MB -> 14MB at gzip -1. Serve gzip when the client accepts it so
+# bunny 73MB -> 14MB at gzip -1. Text assets were equally raw: the vendored
+# three.js alone is 659KB + 1.47MB per viewer load (166KB + 378KB gzipped,
+# ~50ms once, cached). CLAIM-1152 serves gzip when the client accepts it so
 # fetch transfer (usually the slowest leg on tailscale/cell) shrinks 2-5x.
 # Browsers transparently decode before the stream reader, so the viewer's
 # byte pump is unchanged; the compressed bytes are cached by (mtime, size)
 # so only the first hit pays (~0.4s benchy, ~1s bunny at level 1).
+# Carve-out: the live slice stream is NOT compressed on demand here —
+# `_sse_progress` keeps its opt-in `?gzip=1` (sync-flushed per event; the
+# default raw stream preserves live delivery) and one-shot slice results
+# already gzip at level 1. Everything else (static bytes, JSON, shots
+# HTML) compresses whenever the client accepts it.
 _GZIP_CACHE = {}
 _GZIP_CACHE_LOCK = threading.Lock()
 _GZIP_STATIC_EXTS = (".vir", ".gcode", ".wasm")
+# Text assets: viewer HTML/JS/CSS/JSON + vendored three.js. `.stl` is
+# deliberately excluded: binary STL (the common case) barely compresses
+# while large ASCII STLs would burn seconds on demand; slicing reads
+# models from disk, never over this wire.
+_GZIP_TEXT_EXTS = (".html", ".htm", ".js", ".mjs", ".css", ".json",
+                   ".svg", ".txt", ".wgsl", ".xml", ".map")
 
 
 def _gzipped_static_payload(fs_path):
@@ -1197,14 +1210,14 @@ class Handler(SimpleHTTPRequestHandler):
 
     # ------------------------------------------------------------- GET
     def _serve_static_maybe_gzip(self, upath):
-        """Serve a static `.vir`/`.gcode`/`.wasm` file with gzip when accepted.
+        """Serve a static binary or text asset with gzip when accepted.
 
         Returns True when this request was fully answered (caller returns).
         Range requests fall through to the stock handler: ranges address
         the encoded bytes and the viewer never uses them. HEAD answers
         headers only.
         """
-        if not upath.endswith(_GZIP_STATIC_EXTS):
+        if not upath.endswith(_GZIP_STATIC_EXTS + _GZIP_TEXT_EXTS):
             return False
         if self.headers.get("Range"):
             return False
@@ -2510,6 +2523,12 @@ class Handler(SimpleHTTPRequestHandler):
         raw = doc.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        # CLAIM-1152: the shell inlines ~45 CSS blobs + the SPA script
+        # (100s of KB); gzip it like every other text asset when accepted.
+        if _accepts_gzip(self.headers):
+            raw = _gzip_result_payload(raw)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -3611,8 +3630,14 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
+        # CLAIM-1152: gzip JSON bodies >= 1 KB when accepted (level 1 is
+        # sub-ms at API sizes; small errors stay raw, zero overhead).
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        if len(body) >= 1024 and _accepts_gzip(self.headers):
+            body = _gzip_result_payload(body)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
