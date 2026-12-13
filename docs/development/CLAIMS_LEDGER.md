@@ -4625,4 +4625,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Author**: AUTO
 **Files**: tools/validate.sh,tools/serve.py,tools/check_fresh.py
 
+### VERIFICATION: CLAIM-349 on 2026-12-13
+**Note**: VERIFIED 2026-12-13, landed 3fedd9c (pushed 9c50ab1 stack, full gate ALL GREEN). brick_stack lib 22 passed, scarf lib 5 passed, lake build exit 0 (Lean 4.36). Re-applies CLAIM-348 current-layer restriction regressed by CLAIM-910 fused scan (break on layer_index>cur, derivation in comments); constraint_set edge-filter site no longer exists (910 removed it) — fused scan covers it. Benchy md5 pin NOT re-run (nightly-only). Full-gate differential oracle: 0 regressions. | Gate: [cargo test -p tessera-slicer --lib brick_stack] -> exit 0 (test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 428 filtered out; finished in 0.01s) | Gate: [cargo test -p tessera-slicer --lib scarf] -> exit 0 (test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 445 filtered out; finished in 0.00s) | Gate: [cd lean && lake build] -> exit 0 (Build completed successfully (64 jobs).)
+**Verified-against**: origin/main (654b6ff)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
