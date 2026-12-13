@@ -4564,4 +4564,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (51e9004)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1039 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: gallery columns slider pinned (ships default 1/row, explicit repeat(N,1fr), persists via __shotsCols+localStorage, guards empty nodes; shots_review_test.js:654-680). Zero code diff. | Gate: [node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (670596d)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
