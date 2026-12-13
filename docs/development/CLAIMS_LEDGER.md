@@ -4630,4 +4630,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (654b6ff)
 **Verified**: true
 
+### VERIFICATION: CLAIM-346 on 2026-12-13
+**Note**: VERIFIED 2026-12-13, landed f3f3a82 (pushed 9c50ab1 stack, full gate ALL GREEN). 3x --self-test exit 0 (bench_vs_prusa 36 checks, tri + diff), py_compile, lib perf_baseline 22 passed, example benchmark_runner 11 passed. Follow-up candidates (not fixed, out of scope): 5x ref_geo cross-product duplication in layer_stats; ref WALL-OUTER length in the no-class row. | Gate: [python3 scripts/bench_vs_prusa.py --self-test && python3 scripts/bench_tri_slicer.py --self-test && python3 scripts/diff_print_vs_prusa.py --self-test] -> exit 0 ([self-test] all checks passed) | Gate: [cargo test -p vectra-cli --lib perf_baseline] -> exit 0 (test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.00s) | Gate: [cargo test -p vectra-cli --example benchmark_runner] -> exit 0 (test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s)
+**Verified-against**: origin/main (2d5711b)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
