@@ -4711,4 +4711,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Author**: AUTO
 **Files**: tools/serve.py
 
+### VERIFICATION: CLAIM-1151 on 2026-12-13
+**Note**: VERIFIED: home hop seeded in flatten_one_layer (li==0, prev_end None -> [110,110,z], fan 0); full validate ALL GREEN 12/12 pins; pushed 94980d8 | Gate: [cargo test -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (0545095)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
