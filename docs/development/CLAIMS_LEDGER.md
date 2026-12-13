@@ -4683,4 +4683,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Author**: AUTO
 **Files**: crates/tessera-render/src/v2.rs,crates/tessera-render/src/plate_v2.wgsl,crates/vectra-layer-viz/src/viz.rs
 
+### VERIFICATION: CLAIM-1149 on 2026-12-13
+**Note**: VERIFIED 2026-12-13: v2 plate one-sided (Back-cull, solid above / see-through below) + V2_CLEAR_RGB=[0.045,0.075,0.19] separated from BED_RGB (blue gap 0.127, max ch 0.19 deep navy). cargo test -p tessera-render v2: 13 passed incl. plate_both_tris_face_up_one_sided_rule + v2_clear_separated_from_bed. Push 4732e14..3d058e8 ALL GREEN (pins 12/12, docs 7/17, catalog 12/12, oracle 0 regressions, headless PASS). Phone acceptance: user sees g3d058e85af7c 21:40 UTC, build platform looks great. fixtures stamp v4:8ccf853d. | Gate: [cargo test -p tessera-render v2] -> exit 0 (test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 42 filtered out; finished in 0.03s)
+**Verified-against**: origin/main (3d058e8)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
