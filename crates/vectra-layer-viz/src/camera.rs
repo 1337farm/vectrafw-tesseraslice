@@ -243,6 +243,24 @@ impl OrbitCamera {
         self.pitch_rad = (self.pitch_rad + dy * 0.0088).clamp(-1.55, 1.55);
     }
 
+    /// Absolute view-direction preset in degrees (CLAIM-1154): the sidebar
+    /// Camera Angles buttons used to set real three.js angles, but the
+    /// native port wired every button to plain `fit` — Top/Front/Side never
+    /// changed direction. `set_view` restores presets: yaw/pitch replace the
+    /// orbit angles while target + distance survive, so the caller can
+    /// `set_view` then `fit_to_bbox` (which preserves yaw/pitch) to frame
+    /// the model from the chosen side.
+    /// Non-finite input keeps the current angles (CLAIM-1003 NaN rule);
+    /// pitch clamps to ±1.55 rad like `drag` so `look_at` never sees a
+    /// view-parallel up vector (top-down stays 0.02 rad off-axis).
+    pub fn set_view(&mut self, yaw_deg: f32, pitch_deg: f32) {
+        if !yaw_deg.is_finite() || !pitch_deg.is_finite() {
+            return;
+        }
+        self.yaw_rad = yaw_deg.to_radians();
+        self.pitch_rad = pitch_deg.to_radians().clamp(-1.55, 1.55);
+    }
+
     /// Wheel/pinch zoom (`delta > 0` zooms in). Distance stays in sane bounds.
     /// Non-finite deltas are dropped (CLAIM-1003): `powf(NaN)` poisons
     /// `dist_mm` past the clamp (NaN comparisons are false, so `clamp`
@@ -448,6 +466,34 @@ mod tests {
         assert!(approx(c.dist_mm, 100.0));
         c.zoom_by_ratio(1e9);
         assert!(c.dist_mm <= 20000.0);
+    }
+
+    #[test]
+    fn set_view_pins_preset_angles_and_survives_junk() {
+        // CLAIM-1154: sidebar presets drive set_view(yaw_deg, pitch_deg).
+        // Degrees convert to radians; target + distance are untouched so a
+        // follow-up fit_to_bbox frames the model from the chosen side.
+        let mut c = OrbitCamera::default();
+        c.target = [110.0, 110.0, 5.0];
+        c.dist_mm = 300.0;
+        c.set_view(-90.0, 0.0); // front: camera on the -Y side, level
+        assert!(approx(c.yaw_rad, -std::f32::consts::FRAC_PI_2));
+        assert!(approx(c.pitch_rad, 0.0));
+        let e = c.eye();
+        assert!(approx(e[0], 110.0) && approx(e[1], -190.0) && approx(e[2], 5.0));
+        assert!(approx(c.target[0], 110.0) && approx(c.dist_mm, 300.0));
+        c.set_view(0.0, 88.8); // top: overhead, inside the ±1.55 clamp
+        assert!(c.pitch_rad <= 1.55);
+        let top = c.eye();
+        assert!((top[0] - 110.0).abs() < 10.0 && (top[1] - 110.0).abs() < 10.0);
+        assert!(top[2] > 300.0);
+        c.set_view(0.0, 95.0); // over the pole: clamps, never NaN
+        assert!(approx(c.pitch_rad, 1.55));
+        let (y, p) = (c.yaw_rad, c.pitch_rad);
+        c.set_view(f32::NAN, 0.0); // junk keeps current angles (CLAIM-1003)
+        assert!(approx(c.yaw_rad, y) && approx(c.pitch_rad, p));
+        c.set_view(0.0, f32::INFINITY);
+        assert!(approx(c.yaw_rad, y) && approx(c.pitch_rad, p));
     }
 
     #[test]

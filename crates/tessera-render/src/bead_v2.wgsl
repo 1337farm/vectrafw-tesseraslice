@@ -24,6 +24,10 @@ struct Globals {
     role_color: array<vec4<f32>, 15>,
     // Visualization heatmap mode (mirrors slicer_pbr.wgsl): 0 = role
     // colors, 1..7 = baked per-instance heat albedo. Only .x is read.
+    // CLAIM-1154: .y = feature-visibility bitmask (bit N = line_type N
+    // drawn, see `line_visible`), .z = render-effect flags
+    // (1 smooth, 2 droop, 4 wave; 8 lines is a pipeline switch, not read
+    // here). .w unused. Buffer stays 352 bytes (Rust packs the same vec4).
     color_mode: vec4<u32>,
 };
 
@@ -50,6 +54,10 @@ struct BeadOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) @interpolate(flat) line_type: u32,
     @location(1) @interpolate(flat) heat: vec3<f32>,
+    // World-space tube-radial direction (unit-tube cross-section scaled by
+    // W x H in-shader). Interpolated, so the fragment gets the smooth
+    // analytic normal for the SMOOTH flag — no normal attribute needed.
+    @location(2) radial: vec3<f32>,
 };
 
 @vertex
@@ -71,11 +79,28 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> BeadOut {
     const VERTICAL_OVERLAP: f32 = 1.18;
     let radial_offset = (right * (vertex.local_pos.x * instance.extrusion_width))
                       + (up * (vertex.local_pos.y * instance.layer_height * VERTICAL_OVERLAP));
-    let world_pos = instance.start_pos + (forward * (vertex.local_pos.z * seg_len)) + radial_offset;
+    var world_pos = instance.start_pos + (forward * (vertex.local_pos.z * seg_len)) + radial_offset;
+
+    // CLAIM-1154 Volumetric card, GPU port of the retired v1 vertex effects
+    // (viewer/main.js pre-CLAIM-1140): droop sags bridge (5) / overhang (7)
+    // mid-spans by half a layer (`droop_sag`: 0.5*lh*sin(pi*t), zero at the
+    // anchors); wave grows 0.3 mm / 4 mm ribs on overhang (7) spans
+    // (`wave_offset`) along the in-plane perpendicular. Squish itself is
+    // inherent — the W x H tube scaling above — so the flag only adds sag.
+    let flags = u_globals.color_mode.z;
+    let t = vertex.local_pos.z;
+    if ((flags & 2u) != 0u && (instance.line_type == 5u || instance.line_type == 7u)) {
+        world_pos.z -= 0.5 * instance.layer_height * sin(3.14159265 * t);
+    }
+    if ((flags & 4u) != 0u && instance.line_type == 7u) {
+        let s = t * seg_len;
+        world_pos += right * (0.3 * sin(6.28318531 * s / 4.0));
+    }
 
     out.clip_position = u_globals.view_proj * vec4<f32>(world_pos, 1.0);
     out.line_type = instance.line_type;
     out.heat = instance.heat;
+    out.radial = radial_offset;
     return out;
 }
 
@@ -150,5 +175,21 @@ fn role_albedo_for(line_type: u32, heat: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: BeadOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(role_albedo_for(in.line_type, in.heat), 1.0);
+    // CLAIM-1154 Feature Visibility Filter: bit N of color_mode.y draws
+    // line_type N (Rust `line_visible`; furniture/chrome rules match).
+    if (in.line_type <= 21u && ((u_globals.color_mode.y >> in.line_type) & 1u) == 0u) {
+        discard;
+    }
+    var albedo = role_albedo_for(in.line_type, in.heat);
+    // CLAIM-1154 Tube Shader (smooth): lambert term on the interpolated
+    // tube-radial, fixed key light. Flat (flag off) keeps the exact legacy
+    // albedo — the default-on smooth only adds depth cueing. Degenerate
+    // (zero-length span) radials fall back to +Z instead of NaN.
+    if ((u_globals.color_mode.z & 1u) != 0u) {
+        let rl = length(in.radial);
+        let n = select(vec3<f32>(0.0, 0.0, 1.0), in.radial / max(rl, 1e-6), rl > 1e-6);
+        let dif = max(dot(n, normalize(vec3<f32>(0.4, -0.5, 0.75))), 0.0) * 0.45 + 0.55;
+        albedo *= dif;
+    }
+    return vec4<f32>(albedo, 1.0);
 }

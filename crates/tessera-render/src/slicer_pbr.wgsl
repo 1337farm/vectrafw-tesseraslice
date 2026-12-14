@@ -9,6 +9,8 @@ struct Globals {
     // modes (velocity, thermal, fan, Z-layer, vol. flow, weld healing,
     // backpressure). vec4<u32> so Rust repr(C) and WGSL agree on offsets;
     // only .x is read.
+    // CLAIM-1154: .y = feature-visibility bitmask (see `shade()` discard);
+    // .z render flags are v2-only. Buffer stays 352 bytes either way.
     color_mode: vec4<u32>,
 };
 
@@ -150,6 +152,15 @@ fn shade(
     heat: vec3<f32>,
     clip_pos: vec4<f32>,
 ) -> vec4<f32> {
+    // CLAIM-1154 Feature Visibility Filter (v1 path): same mask rule as the
+    // v2 bead shader — bit N of color_mode.y draws line_type N. Both v1
+    // entries (meshed hero + LOD impostor) funnel through `shade()`, so one
+    // discard covers them. Render-effect flags (.z) are v2-only: v1 keeps
+    // its PBR look (smooth by construction; droop/wave were never baked
+    // into the v1 vertex stage).
+    if (line_type <= 21u && ((u_globals.color_mode.y >> line_type) & 1u) == 0u) {
+        discard;
+    }
     let V = normalize(u_globals.camera_pos - world_pos);
     let T = normalize(segment_dir);
 

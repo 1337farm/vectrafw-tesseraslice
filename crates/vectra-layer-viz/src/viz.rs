@@ -38,6 +38,9 @@ pub struct PanelDraw {
     /// (`VizGpu::impostor_vb/ib` + ray-cast pipeline); the tail uses the
     /// hero octagon.
     pub lod_count: u32,
+    /// Render-effect flags mirror (`Panel::RENDER_*`, CLAIM-1154): the
+    /// LINES bit routes this panel through the line-preview pipeline.
+    pub render_flags: u32,
 }
 
 #[derive(Clone)]
@@ -55,6 +58,14 @@ pub struct Panel {
     pub role_color: [[f32; 4]; 15],
     /// Heatmap mode (0 = role). Baked into `heat_rgb`; uniform mirror.
     pub color_mode: u32,
+    /// Feature-visibility bitmask (CLAIM-1154): bit N = `line_type` N drawn.
+    /// Roles 0..=12 + orifice 13 + nozzle 21 are checkbox-driven; reticle 14
+    /// + debug chrome 15..=20 stay on. Mirrored into the `color_mode` vec4's
+    /// `.y` by `make_globals`, so toggles re-upload 352 bytes, no rebuild.
+    pub feature_mask: u32,
+    /// Render-effect flags (CLAIM-1154): SMOOTH/DROOP/WAVE/LINES. Mirrored
+    /// into `color_mode.z`; same zero-rebuild path as `feature_mask`.
+    pub render_flags: u32,
     pub bg: [f32; 4],
     pub viewport: (f32, f32, f32, f32), // x, y, w, h px
 }
@@ -65,6 +76,7 @@ impl Panel {
             viewport: self.viewport,
             instance_count: self.instances.len() as u32,
             lod_count: self.lod_count,
+            render_flags: self.render_flags,
         }
     }
 }
@@ -93,6 +105,9 @@ pub struct VizGpu {
     /// albedo fragment. Shares the tube `Globals` bind-group layout (reads
     /// `view_proj` + the role palette prefix).
     pub bead_pipeline: wgpu::RenderPipeline,
+    /// V2 line-preview pipeline (CLAIM-1154 Volumetric card, off state):
+    /// same instance buffers as the bead pass, LineList centerlines.
+    pub line_pipeline: wgpu::RenderPipeline,
     /// V2 plate pipeline + quad (CLAIM-1115): plate-only visibility probe.
     /// Shares the tube `Globals` bind-group layout (the v2 shader reads only
     /// the `view_proj` prefix).
@@ -789,6 +804,12 @@ pub fn init(
         cfg.msaa_count(),
         &tube_bgl,
     );
+    let line_pipeline = tessera_render::v2::create_line_pipeline(
+        &device,
+        format,
+        cfg.msaa_count(),
+        &tube_bgl,
+    );
     let plate_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("plate-v2-vb"),
         contents: bytemuck::cast_slice(&plate_verts),
@@ -814,6 +835,7 @@ pub fn init(
         impostor_ib,
         impostor_tube_count: impostor.indices.len() as u32,
         bead_pipeline,
+        line_pipeline,
         plate_pipeline,
         plate_axes_pipeline,
         plate_vb,
@@ -850,6 +872,12 @@ impl VizGpu {
     pub fn camera_fit_to_bbox(&mut self, min: [f32; 3], max: [f32; 3]) {
         self.camera.fit_to_bbox(min, max);
     }
+
+    /// Mirror `OrbitCamera::set_view` (CLAIM-1154 camera presets).
+    /// Target + distance survive; the caller composes with `fit_to_bbox`.
+    pub fn camera_set_view(&mut self, yaw_deg: f32, pitch_deg: f32) {
+        self.camera.set_view(yaw_deg, pitch_deg);
+    }
 }
 
 pub fn make_globals(p: &Panel) -> tessera_render::Globals {
@@ -860,8 +888,61 @@ pub fn make_globals(p: &Panel) -> tessera_render::Globals {
         base_color: [1.0, 1.0, 1.0],
         subsurface_strength: 0.0,
         role_color: p.role_color,
-        color_mode: [p.color_mode, 0, 0, 0],
+        // `.x` heat mode; `.y` feature mask, `.z` render flags (CLAIM-1154).
+        // Trailing `.w` stays 0: the 352-byte layout is unchanged, so the v1
+        // shader (which reads only `.x`) keeps validating its prefix.
+        color_mode: [p.color_mode, p.feature_mask, p.render_flags, 0],
     }
+}
+
+/// CLAIM-1154 display constants: sidebar Feature Visibility Filter +
+/// Volumetric card, ported from the retired v1 checkbox set
+/// (`viewer/main.js` pre-CLAIM-1140) to GPU state.
+impl Panel {
+    /// Bit N = `line_type` N drawn. Bits 0..=21 cover travel (0), roles
+    /// 1..=12, orifice 13, reticle 14, debug chrome 15..=20, nozzle 21.
+    pub const FEATURE_MASK_ALL: u32 = 0x003F_FFFF;
+    /// Bit N of the mask for one `line_type` (N <= 21 fits the u32).
+    pub const fn feature_bit(line_type: u32) -> u32 {
+        1u32 << line_type
+    }
+    /// Render-effect flags in `render_flags` / `color_mode.z`.
+    pub const RENDER_SMOOTH: u32 = 1 << 0; // Tube Shader: lambert shading
+    pub const RENDER_DROOP: u32 = 1 << 1; // Squish & Droop: mid-span sag
+    pub const RENDER_WAVE: u32 = 1 << 2; // Wave overhang stabilizer ribs
+    pub const RENDER_LINES: u32 = 1 << 3; // Volumetric off: line preview
+    /// Sidebar checkbox defaults: tubes + smooth + droop on, wave/lines off.
+    pub const RENDER_FLAGS_DEFAULT: u32 = Self::RENDER_SMOOTH | Self::RENDER_DROOP;
+}
+
+/// Mask predicate, mirrored by the bead/v1 fragment shaders' discard:
+/// `line_type <= 21` obeys its bit, everything else (future chrome) draws.
+/// Tested below; the WGSL side is pinned by `line_mode_...` render tests
+/// plus naga full-validation of both shader sources.
+pub fn line_visible(feature_mask: u32, line_type: u32) -> bool {
+    if line_type > 21 {
+        return true;
+    }
+    (feature_mask & Panel::feature_bit(line_type)) != 0
+}
+
+/// Mid-span droop sag in mm (CLAIM-1154 squish & droop): bridge (5) and
+/// overhang (7) spans sag half a layer at mid-span, zero at the anchors —
+/// `sin(pi*t)` with `t` the axial 0..1 segment parameter. Squish itself is
+/// inherent (tubes scale by extrusion width x layer height in-shader); this
+/// flag adds the gravity sag the v1 builder used to bake into vertices.
+/// Derivation: sag(t) = lh/2 * sin(pi*t); max lh/2 at t=1/2, ends pinned.
+pub fn droop_sag(t_frac: f32, layer_h_mm: f32) -> f32 {
+    0.5 * layer_h_mm * (std::f32::consts::PI * t_frac).sin()
+}
+
+/// Wave-stabilizer rib offset in mm (CLAIM-1154): overhang (7) spans grow
+/// sinusoidal stiffening ribs, amplitude 0.3 mm, wavelength 4.0 mm, along
+/// the segment's in-plane perpendicular. `s_mm` = axial mm from the span
+/// start (`local_pos.z * seg_len` in-shader).
+/// Derivation: off(s) = 0.3 * sin(2*pi*s/4); zeroes at anchors mod 4 mm.
+pub fn wave_offset(s_mm: f32) -> f32 {
+    0.3 * (std::f32::consts::TAU * s_mm / 4.0).sin()
 }
 
 /// Panel background color: faint tint-scaled lift over near-black.
@@ -1066,6 +1147,11 @@ pub fn assemble_panel(
         camera_pos: cam.eye(),
         role_color: tint_palette(tint),
         color_mode: heat.mode as u32,
+        // Display state defaults: full visibility, smooth + droop on. The
+        // wasm loop stamps the live App values right after build/refresh
+        // (uniform-only, zero rebuild); headless/pick keep the defaults.
+        feature_mask: Panel::FEATURE_MASK_ALL,
+        render_flags: Panel::RENDER_FLAGS_DEFAULT,
         bg,
         viewport: vp,
     }
@@ -1169,6 +1255,11 @@ pub fn pick(panel: &Panel, ndc_x: f32, ndc_y: f32) -> Option<[f32; 3]> {
     let mut best: Option<([f32; 3], f32)> = None;
     for i in &panel.instances {
         if !(1..=12).contains(&i.line_type) {
+            continue;
+        }
+        // CLAIM-1154: hidden roles are not pickable (tap-to-pivot lands on
+        // what the user actually sees).
+        if !line_visible(panel.feature_mask, i.line_type) {
             continue;
         }
         let (t, pt, d) = ray_segment_closest(ro, rd, i.start_pos, i.end_pos);
@@ -1427,18 +1518,30 @@ pub fn encode_v2_frame(
         pass.draw_indexed(0..g.plate_count, 0, 0..1);
         // Flat beads from the same instance buffer v1 draws: lod region
         // and hero tail both through the flat pipeline + octagon mesh.
+        // CLAIM-1154 Volumetric card: LINES bit routes the panel through
+        // the line-preview pipeline instead (1px role-color centerlines,
+        // the v1 `chk-volumetric` lines look). Same instance buffer on
+        // slot 0, 2 non-indexed verts per instance; LOD split is moot for
+        // lines (no mesh), so the whole panel draws in one call.
         if p.instance_count > 0 {
             let lod = p.lod_count.min(p.instance_count);
-            pass.set_pipeline(&g.bead_pipeline);
-            pass.set_bind_group(0, &globals_bgs[i], &[]);
-            pass.set_vertex_buffer(0, g.tube_vb.slice(..));
-            pass.set_index_buffer(g.tube_ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.set_vertex_buffer(1, panel_bufs[i].slice(..));
-            if lod > 0 {
-                pass.draw_indexed(0..g.tube_count, 0, 0..lod);
-            }
-            if p.instance_count > lod {
-                pass.draw_indexed(0..g.tube_count, 0, lod..p.instance_count);
+            if (p.render_flags & Panel::RENDER_LINES) != 0 {
+                pass.set_pipeline(&g.line_pipeline);
+                pass.set_bind_group(0, &globals_bgs[i], &[]);
+                pass.set_vertex_buffer(0, panel_bufs[i].slice(..));
+                pass.draw(0..2, 0..p.instance_count);
+            } else {
+                pass.set_pipeline(&g.bead_pipeline);
+                pass.set_bind_group(0, &globals_bgs[i], &[]);
+                pass.set_vertex_buffer(0, g.tube_vb.slice(..));
+                pass.set_index_buffer(g.tube_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_vertex_buffer(1, panel_bufs[i].slice(..));
+                if lod > 0 {
+                    pass.draw_indexed(0..g.tube_count, 0, 0..lod);
+                }
+                if p.instance_count > lod {
+                    pass.draw_indexed(0..g.tube_count, 0, lod..p.instance_count);
+                }
             }
         }
     }
@@ -1570,6 +1673,101 @@ mod tests {
         );
         let g = make_globals(&vel);
         assert_eq!(g.color_mode[0], 1);
+    }
+
+    #[test]
+    fn display_state_packs_into_color_mode_yz() {
+        // CLAIM-1154: defaults are full-visibility + smooth/droop; the mask
+        // and flags ride color_mode[.y/.z] with the 352-byte layout intact.
+        let mut p = Panel {
+            instances: vec![],
+            lod_count: 0,
+            view_proj: [[0.0; 4]; 4],
+            camera_pos: [0.0; 3],
+            role_color: [[0.0; 4]; 15],
+            color_mode: 3,
+            feature_mask: Panel::FEATURE_MASK_ALL,
+            render_flags: Panel::RENDER_FLAGS_DEFAULT,
+            bg: [0.0; 4],
+            viewport: (0., 0., 800., 600.),
+        };
+        let g = make_globals(&p);
+        assert_eq!(g.color_mode, [3, Panel::FEATURE_MASK_ALL, Panel::RENDER_FLAGS_DEFAULT, 0]);
+        assert_eq!(std::mem::size_of::<tessera_render::Globals>(), 352);
+        p.feature_mask &= !Panel::feature_bit(4); // hide infill
+        p.render_flags |= Panel::RENDER_WAVE;
+        let g2 = make_globals(&p);
+        assert!(!line_visible(g2.color_mode[1], 4));
+        assert!(line_visible(g2.color_mode[1], 1));
+        assert_eq!(g2.color_mode[2] & Panel::RENDER_WAVE, Panel::RENDER_WAVE);
+    }
+
+    #[test]
+    fn line_visible_bits_roles_and_chrome() {
+        // CLAIM-1154: every checkbox bit does what its label says; reticle
+        // (14) + debug chrome (15..=20) have no checkbox and always draw.
+        let all = Panel::FEATURE_MASK_ALL;
+        for lt in 0..=12u32 {
+            assert!(line_visible(all, lt), "role {lt} visible by default");
+        }
+        assert!(line_visible(all, 13) && line_visible(all, 21)); // nozzle set
+        assert!(line_visible(all, 14)); // reticle chrome
+        for lt in 15..=20u32 {
+            assert!(line_visible(all, lt), "debug {lt} always draws");
+        }
+        let no_travel = all & !Panel::feature_bit(0);
+        assert!(!line_visible(no_travel, 0));
+        assert!(line_visible(no_travel, 1));
+        let nozzle_off = all & !(Panel::feature_bit(13) | Panel::feature_bit(21));
+        assert!(!line_visible(nozzle_off, 13) && !line_visible(nozzle_off, 21));
+        assert!(line_visible(nozzle_off, 14)); // reticle survives nozzle-off
+        assert!(line_visible(all, 22)); // future chrome draws
+        assert!(line_visible(all, 99));
+    }
+
+    #[test]
+    fn droop_sag_pins_half_layer_midspan() {
+        // CLAIM-1154: sag(t) = lh/2 * sin(pi*t) — zero at anchors, half a
+        // layer at mid-span, linear in layer height. 1e-5 pins the WGSL port.
+        let lh = 0.2f32;
+        assert!((droop_sag(0.0, lh)).abs() < 1e-6);
+        assert!((droop_sag(1.0, lh)).abs() < 1e-6);
+        assert!((droop_sag(0.5, lh) - 0.1).abs() < 1e-5);
+        assert!((droop_sag(0.5, 0.3) - 0.15).abs() < 1e-5);
+        assert!((droop_sag(0.25, lh) - 0.1 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn wave_offset_pins_amplitude_and_wavelength() {
+        // CLAIM-1154: 0.3 mm * sin(2*pi*s/4) — zeroes every 2 mm, peaks 0.3.
+        assert!((wave_offset(0.0)).abs() < 1e-6);
+        assert!((wave_offset(2.0)).abs() < 1e-5);
+        assert!((wave_offset(4.0)).abs() < 1e-5);
+        assert!((wave_offset(1.0) - 0.3).abs() < 1e-5);
+        assert!((wave_offset(3.0) + 0.3).abs() < 1e-5);
+    }
+
+    #[test]
+    fn draw_spec_carries_render_flags_for_line_routing() {
+        // CLAIM-1154: encode_v2_frame routes on PanelDraw.render_flags, so
+        // draw_spec must carry them — otherwise the Volumetric toggle could
+        // never reach the LineList branch.
+        let mut p = Panel {
+            instances: vec![],
+            lod_count: 0,
+            view_proj: [[0.0; 4]; 4],
+            camera_pos: [0.0; 3],
+            role_color: [[0.0; 4]; 15],
+            color_mode: 0,
+            feature_mask: Panel::FEATURE_MASK_ALL,
+            render_flags: Panel::RENDER_FLAGS_DEFAULT | Panel::RENDER_LINES,
+            bg: [0.0; 4],
+            viewport: (0.0, 0.0, 8.0, 8.0),
+        };
+        let d = p.draw_spec();
+        assert_eq!(d.render_flags & Panel::RENDER_LINES, Panel::RENDER_LINES);
+        p.render_flags = Panel::RENDER_FLAGS_DEFAULT;
+        assert_eq!(p.draw_spec().render_flags & Panel::RENDER_LINES, 0);
     }
 
     #[test]
@@ -2619,6 +2817,8 @@ mod tests {
             camera_pos: cam.eye(),
             role_color: tint_palette([1.0, 1.0, 1.0]),
             color_mode: 0,
+            feature_mask: Panel::FEATURE_MASK_ALL,
+            render_flags: Panel::RENDER_FLAGS_DEFAULT,
             bg: [0.5, 0.5, 0.5, 1.0],
             viewport: vp,
         };

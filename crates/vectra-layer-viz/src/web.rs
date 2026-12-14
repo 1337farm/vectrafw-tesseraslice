@@ -34,6 +34,11 @@ struct App {
     /// ambient/nozzle inputs). Baked per-instance at panel build; every
     /// setter that changes it must invalidate prefix+content caches.
     heat: viz::HeatSpec,
+    /// Sidebar display state (CLAIM-1154): feature-visibility bitmask +
+    /// render-effect flags. Uniform-only (re-uploaded per frame from the
+    /// cached panel by `make_globals`) — setters render, never rebuild.
+    feature_mask: u32,
+    render_flags: u32,
     model_gen: usize,
     prefix_keys: [Option<(usize, usize)>; 2],
     prefixes: [viz::Prefix; 2],
@@ -323,6 +328,10 @@ fn build_panels(
             };
             viz::refresh_camera(&mut p, vp, &app.gpu.camera);
             p.bg = viz::panel_bg(tint, app.bg_f);
+            // CLAIM-1154: stamp live display state (uniform-only toggle —
+            // no instance rebuild; `make_globals` re-uploads below).
+            p.feature_mask = app.feature_mask;
+            p.render_flags = app.render_flags;
             let need = p.instances.len();
             let stride = std::mem::size_of::<tessera_render::ToolpathSegmentInstance>();
             let fits =
@@ -368,6 +377,10 @@ fn build_panels(
             let p = app.panels[slot].as_mut().expect("cached panel");
             viz::refresh_camera(p, vp, &app.gpu.camera);
             p.bg = viz::panel_bg(tint, app.bg_f);
+            // CLAIM-1154: stamp live display state (uniform-only toggle —
+            // no instance rebuild; `make_globals` re-uploads below).
+            p.feature_mask = app.feature_mask;
+            p.render_flags = app.render_flags;
         }
         let p: &Panel = app.panels[slot].as_ref().expect("cached panel");
         app.gpu.queue.write_buffer(
@@ -561,6 +574,8 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             layout_side: true,
             bg_f: 0.02,
             heat: viz::HeatSpec::role(),
+            feature_mask: viz::Panel::FEATURE_MASK_ALL,
+            render_flags: viz::Panel::RENDER_FLAGS_DEFAULT,
             model_gen: 0,
             prefix_keys: [None, None],
             prefixes: [viz::Prefix::default(), viz::Prefix::default()],
@@ -1017,6 +1032,34 @@ pub fn viz_set_color_mode(mode: u32, amb_c: f32, noz_c: f32) -> Result<String, J
     })
 }
 
+/// Feature-visibility bitmask (CLAIM-1154): bit N = `line_type` N drawn.
+/// Uniform-only — the cached panel is stamped + re-rendered, no instance
+/// rebuild (see the render-loop stamp). Never throws; out-of-range bits
+/// simply match nothing / everything per `line_visible`.
+#[wasm_bindgen]
+pub fn viz_set_feature_mask(mask: u32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.feature_mask = mask;
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+/// Render-effect flags (CLAIM-1154): SMOOTH/DROOP/WAVE/LINES bits (see
+/// `Panel::RENDER_*`). Uniform-only like the feature mask.
+#[wasm_bindgen]
+pub fn viz_set_render_flags(flags: u32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.render_flags = flags;
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
 #[wasm_bindgen]
 pub fn viz_set_layout_side(side: bool) -> Result<String, JsValue> {
     APP.with(|c| {
@@ -1247,7 +1290,7 @@ pub fn viz_pick(slot: u32, ndc_x: f32, ndc_y: f32) -> String {
             Some(v) => v,
             None => return "null".to_string(),
         };
-        let p = viz::panel_for(
+        let mut p = viz::panel_for(
             m,
             app.layer_idx,
             app.t_frac,
@@ -1257,10 +1300,27 @@ pub fn viz_pick(slot: u32, ndc_x: f32, ndc_y: f32) -> String {
             &app.gpu.camera,
             &app.heat,
         );
+        // CLAIM-1154: picking respects the visibility filter.
+        p.feature_mask = app.feature_mask;
+        p.render_flags = app.render_flags;
         match viz::pick(&p, ndc_x, ndc_y) {
             Some(pt) => format!("{:.3},{:.3},{:.3}", pt[0], pt[1], pt[2]),
             None => "null".to_string(),
         }
+    })
+}
+
+/// Absolute view-direction preset in degrees (CLAIM-1154): sidebar camera
+/// buttons call this, then `viz_camera_fit` (fit preserves yaw/pitch) and
+/// `viz_render_now`. No render here — mirrors `viz_camera_drag`, so the
+/// shell composes the present. Non-finite input is a no-op in `set_view`.
+#[wasm_bindgen]
+pub fn viz_camera_set_view(yaw_deg: f32, pitch_deg: f32) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.gpu.camera_set_view(yaw_deg, pitch_deg);
+        Ok(())
     })
 }
 

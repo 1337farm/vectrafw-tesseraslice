@@ -45,6 +45,10 @@ pub const PLATE_V2_WGSL: &str = include_str!("plate_v2.wgsl");
 /// V2 flat-bead shader source (step 2): same sweep as v1, flat albedo out.
 pub const BEAD_V2_WGSL: &str = include_str!("bead_v2.wgsl");
 
+/// V2 line-preview shader source (CLAIM-1154): same instance buffers as
+/// the bead pass drawn as a LineList (volumetric off = 1px centerlines).
+pub const LINE_V2_WGSL: &str = include_str!("line_v2.wgsl");
+
 /// One position-only vertex; world position == bed position (z = 0,
 /// Z-up world like v1 plate tubes).
 #[repr(C)]
@@ -225,7 +229,6 @@ pub fn create_plate_axes_pipeline(
         cache: None,
     })
 }
-
 /// V2 frame clear color (display 0..1): deep navy, deliberately NOT black —
 /// "cleared but empty" must read differently from "nothing was presented"
 /// (black). Separated from the bed slab so the one-sided plate reads
@@ -286,6 +289,74 @@ pub fn create_bead_pipeline(
             topology: wgpu::PrimitiveTopology::TriangleList,
             cull_mode: None,
             front_face: wgpu::FrontFace::Cw,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// V2 line-preview pipeline (CLAIM-1154 Volumetric card, off state).
+/// Same `Globals` bind-group layout (reads `view_proj` + role palette +
+/// mask bits), same instance buffer layout as the bead pipeline, but
+/// LineList topology with NO vertex buffer: endpoints come from the
+/// instance + `vertex_index`, so the only bound buffer is the per-panel
+/// instance buffer on slot 0 and each instance draws 2 vertices
+/// non-indexed. Culling is meaningless for lines (kept None); depth
+/// test stays Less so hidden lines hide like hidden beads.
+pub fn create_line_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    samples: u32,
+    globals_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("line-v2-layout"),
+        bind_group_layouts: &[Some(globals_bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("line-v2"),
+        source: wgpu::ShaderSource::Wgsl(LINE_V2_WGSL.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("line-v2-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(crate::instance_buffer_layout())],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            strip_index_format: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            cull_mode: None,
+            front_face: wgpu::FrontFace::Ccw,
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -472,6 +543,36 @@ mod tests {
             assert!(
                 !super::BEAD_V2_WGSL.contains(banned),
                 "flat bead shader must not contain lighting ({banned})"
+            );
+        }
+    }
+
+    #[test]
+    fn line_shader_draws_centerlines_in_role_hues() {
+        // LineList contract: endpoint select off vertex_index, no tube
+        // mesh inputs, same role chain + heat override as the bead pass so
+        // lines match bead hues.
+        for marker in [
+            "@builtin(vertex_index)",
+            "role_albedo_for",
+            "u_globals.role_color[14]",
+            "u_globals.view_proj * vec4<f32>(world_pos, 1.0)",
+            "u_globals.role_color[12].rgb",
+        ] {
+            assert!(
+                super::LINE_V2_WGSL.contains(marker),
+                "line shader marker ({marker})"
+            );
+        }
+        // Same visibility contract as the bead pass: the feature mask
+        // discards hidden roles, so the filter hides lines too.
+        assert!(super::LINE_V2_WGSL.contains("color_mode.y"));
+        // Lines are unlit by design (v1 lines mode was plain
+        // LineBasicMaterial): no lambert, no smooth flag read.
+        for banned in ["aces", "NdotL", "roughness", "bead_profile"] {
+            assert!(
+                !super::LINE_V2_WGSL.contains(banned),
+                "line shader must stay unlit ({banned})"
             );
         }
     }
