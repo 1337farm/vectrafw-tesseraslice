@@ -4765,4 +4765,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (80c33c0)
 **Verified**: true
 
+### VERIFICATION: CLAIM-384 on 2026-12-14
+**Note**: VERIFIED 2026-12-14: added IslandLocator::locate_with + schedule_key_indexed using ScanParityIndex::parity_odd in island_schedule.rs and wired it into pipeline.rs per-layer grouping. Bit-identical to locate/schedule_key; unit test locate_with_matches_locate_on_nested_and_concave_polygons + 11/11 island_schedule lib tests pass. | Gate: [cargo test -p tessera-slicer --lib island_schedule] -> exit 0 (test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 440 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (9afde08)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
