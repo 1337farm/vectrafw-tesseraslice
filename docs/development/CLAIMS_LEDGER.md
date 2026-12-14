@@ -4770,4 +4770,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (9afde08)
 **Verified**: true
 
+### VERIFICATION: CLAIM-385 on 2026-12-14
+**Note**: VERIFIED 2026-12-14: skip empty (island, phase) groups in pipeline.rs schedule loop before allocating Vec or calling plan_layer_travel_owned_from; bit-identical output, 11/11 island_schedule lib tests pass, validate.sh fast+full green. | Gate: [cargo test -p tessera-slicer --lib island_schedule] -> exit 0 (test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 440 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (071fdb3)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
