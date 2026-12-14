@@ -4743,4 +4743,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (b68e088)
 **Verified**: true
 
+### CLAIM-1155: Build stamp 12-hour AM/PM
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/build_localtime_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
