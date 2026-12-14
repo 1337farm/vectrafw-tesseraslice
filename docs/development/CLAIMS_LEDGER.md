@@ -4732,4 +4732,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (953f6b1)
 **Verified**: true
 
+### CLAIM-1154: Dead sidebar controls: camera presets + feature filter + volumetric card
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/camera.rs,crates/tessera-render/src/v2.rs,crates/tessera-render/src/bead_v2.wgsl,crates/tessera-render/src/slicer_pbr.wgsl
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
