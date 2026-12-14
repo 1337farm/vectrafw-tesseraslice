@@ -1020,6 +1020,19 @@ pub fn suffix_instances(
         instances.extend(crate::nozzle::barrel_instances(cur));
         instances.extend(crate::nozzle::orifice_instances(cur));
         instances.extend(crate::nozzle::reticle_instances(cur));
+        // Layer-0 home marker (CLAIM-1153): machine home is the bed-center
+        // ENDSTOP origin the entry hop starts from; at fit zoom the 0.12 mm
+        // hairline is sub-pixel, so anchor it with the same bed-reticle
+        // geometry the tip carries — static, every playhead position, layer
+        // 0 only. Same bed z (0.05) and line_type 14 as the tip reticle, so
+        // it reads as position chrome, not a bead (unpickable, untinted).
+        if li == 0 {
+            instances.extend(crate::nozzle::reticle_instances([
+                vectra_core::hardware_map::toolhead_eboard::ENDSTOP_ORIGIN_MM,
+                vectra_core::hardware_map::toolhead_eboard::ENDSTOP_ORIGIN_MM,
+                z,
+            ]));
+        }
     }
     instances
 }
@@ -1760,6 +1773,61 @@ mod tests {
             .collect();
         assert_eq!(done.len(), 1);
         assert!((done[0].end_pos[1] - 10.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn layer0_suffix_marks_machine_home_with_bed_reticle() {
+        // CLAIM-1153: machine home (bed-center ENDSTOP origin) is where the
+        // layer-0 entry hop starts; at fit zoom the 0.12 mm hairline is
+        // sub-pixel, so the suffix anchors it with the tip's bed-reticle
+        // geometry — static across the whole layer-0 scrub, layer 0 only.
+        let seg = |a: [f32; 2], b: [f32; 2]| Seg {
+            a,
+            b,
+            extrude: true,
+            dur: 1.0,
+            _line_reserved: 0,
+            role: 1,
+            temp_c: 200.0,
+            fan_01: 0.0,
+            heal_dh: 0.0,
+            pressure_mpa: 0.0,
+            width_mm: 0.42,
+            height_mm: 0.2,
+        };
+        let m = Model {
+            name: "home".into(),
+            layers: vec![
+                Layer { z: 0.2, segs: vec![seg([0.0, 0.0], [10.0, 0.0])], t0: 0.0 },
+                Layer { z: 0.4, segs: vec![seg([10.0, 0.0], [20.0, 0.0])], t0: 1.0 },
+            ],
+            total_dur: 2.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [20.0, 0.0],
+        };
+        // Reticle instances rooted at home: ring starts on the 3.5 mm
+        // circle, crosshair starts 5.25 mm out — both within 6 mm of
+        // [110,110] at bed z. The tip reticle rides [0..20, 0], far away.
+        let home_count = |ss: &Vec<tessera_render::ToolpathSegmentInstance>| {
+            ss.iter()
+                .filter(|i| {
+                    i.line_type == crate::nozzle::RETICLE_LINE_TYPE
+                        && {
+                            let dx = i.start_pos[0] - 110.0;
+                            let dy = i.start_pos[1] - 110.0;
+                            dx * dx + dy * dy < 36.0
+                        }
+                        && (i.start_pos[2] - crate::nozzle::RETICLE_Z_MM).abs() < 1e-6
+                })
+                .count()
+        };
+        let want = crate::nozzle::RETICLE_SEGS as usize + 2;
+        for t_frac in [0.0, 0.5, 1.0] {
+            let s0 = suffix_instances(&m, 0, t_frac, &HeatSpec::role());
+            assert_eq!(home_count(&s0), want, "home reticle at layer-0 t_frac {t_frac}");
+        }
+        let s1 = suffix_instances(&m, 1, 1.0, &HeatSpec::role());
+        assert_eq!(home_count(&s1), 0, "no home reticle above layer 0");
     }
 
     #[test]
@@ -2654,14 +2722,32 @@ mod tests {
             .collect();
         assert_eq!(groove.len(), 1);
         assert!((ori[0].start_pos[2] - (tip[2] + 0.01)).abs() < 1e-6);
-        // reticle: 32 ring segs + crosshair on the bed under the tip (z=0.05).
+        // reticle: 32 ring segs + crosshair on the bed under the tip (z=0.05),
+        // plus the identical static set at machine home on layer 0
+        // (CLAIM-1153 home marker anchors the entry hop): 2 x 34 total.
         let ret: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 14).collect();
-        let tip_ret: Vec<_> = ret
+        let bed_ret: Vec<_> = ret
             .iter()
             .filter(|i| (i.start_pos[2] - crate::nozzle::RETICLE_Z_MM).abs() < 1e-6)
             .collect();
-        assert_eq!(tip_ret.len() as u32, crate::nozzle::RETICLE_SEGS + 2);
-        assert!(tip_ret.iter().all(|i| (i.start_pos[2] - crate::nozzle::RETICLE_Z_MM).abs() < 1e-6));
+        assert_eq!(bed_ret.len(), 2 * (crate::nozzle::RETICLE_SEGS + 2) as usize);
+        // Tip set centers on the tip, home set on bed center [110,110].
+        let near = |x: f32, y: f32, cx: f32, cy: f32| {
+            let dx = x - cx;
+            let dy = y - cy;
+            dx * dx + dy * dy < 36.0
+        };
+        let tip_set = bed_ret
+            .iter()
+            .filter(|i| near(i.start_pos[0], i.start_pos[1], tip[0], tip[1]))
+            .count();
+        let home_set = bed_ret
+            .iter()
+            .filter(|i| near(i.start_pos[0], i.start_pos[1], 110.0, 110.0))
+            .count();
+        assert_eq!(tip_set as u32, crate::nozzle::RETICLE_SEGS + 2);
+        assert_eq!(home_set as u32, crate::nozzle::RETICLE_SEGS + 2);
+        assert!(bed_ret.iter().all(|i| (i.start_pos[2] - crate::nozzle::RETICLE_Z_MM).abs() < 1e-6));
         // bed's own green center cross (z=0, flat row 17 = legacy 0x00d26a).
         let bed_cross: Vec<_> =
             panel.instances.iter().filter(|i| i.line_type == 17).collect();
