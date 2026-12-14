@@ -4760,4 +4760,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/viewer_native.js,viewer/tests/version_lockstep_test.js
 
+### VERIFICATION: CLAIM-1156 on 2026-12-13
+**Note**: VERIFIED: /api/version answers live per request with server/slicer commit+built_utc+dirty AND viewer sha12+viewer_built_utc over viewer/index.html+viewer_native.js; header stamp renders both 12-hour local times (g<commit>[*] ui <hash>), degrades to commit-only. version_lockstep_test 16/16, viewer loop 32/32, live curl proves 5 keys, product push 46f4b88..80c33c0 full gate ALL GREEN (pins 12/12, headless PASS). | Gate: [node viewer/tests/version_lockstep_test.js] -> exit 0 (version_lockstep: all checks passed)
+**Verified-against**: origin/main (80c33c0)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
