@@ -2339,6 +2339,8 @@
   // server ships UTC "YYYY-MM-DD HH:MM UTC"; fmtLocal3d already proved
   // the local pattern for stage lines in CLAIM-1141). Unparseable stamps
   // fall through verbatim — a version stamp must never break the 3D boot.
+  // 12-hour wall-clock with AM/PM (user directive 2026-12-14); the numeric
+  // offset stays so the zone is unambiguous.
   function fmtBuildLocal(utcStr) {
     try {
       var m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) UTC$/.exec(String(utcStr || ''));
@@ -2347,8 +2349,10 @@
       if (isNaN(d.getTime())) return String(utcStr);
       var p = function (n) { n = String(n); return n.length < 2 ? '0' + n : n; };
       var off = -d.getTimezoneOffset(), a = Math.abs(off); // minutes east of UTC
+      var h24 = d.getHours(), ap = h24 < 12 ? 'AM' : 'PM', h12 = h24 % 12;
+      if (h12 === 0) h12 = 12; // midnight and noon both render as 12
       return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
-        p(d.getHours()) + ':' + p(d.getMinutes()) +
+        h12 + ':' + p(d.getMinutes()) + ' ' + ap +
         ' ' + (off >= 0 ? '+' : '-') + p(Math.floor(a / 60)) + ':' + p(a % 60);
     } catch (_) { try { return String(utcStr); } catch (__) { return ''; } }
   }

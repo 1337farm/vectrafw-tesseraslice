@@ -32,11 +32,18 @@ if (m) {
   const sign = offMin >= 0 ? '+' : '-';
   const aa = Math.abs(offMin);
   const pad = (n) => String(n).padStart(2, '0');
+  const h24 = d.getHours(), ap = h24 < 12 ? 'AM' : 'PM';
+  let h12 = h24 % 12; if (h12 === 0) h12 = 12;
   const want = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
-    pad(d.getHours()) + ':' + pad(d.getMinutes()) +
+    h12 + ':' + pad(d.getMinutes()) + ' ' + ap +
     ' ' + sign + pad(Math.floor(aa / 60)) + ':' + pad(aa % 60);
   const got = fmtBuildLocal('2026-12-13 23:37 UTC');
-  check('UTC stamp renders as local wall-clock + offset (' + got + ')', got === want);
+  check('UTC stamp renders as local 12-hour wall-clock + offset (' + got + ')', got === want);
+  check('stamp carries AM/PM', / (AM|PM) /.test(got));
+  const hm = / (\d{1,2}):(\d{2}) (AM|PM) /.exec(got);
+  check('stamp hour is 12-hour (1-12)', !!hm && +hm[1] >= 1 && +hm[1] <= 12);
+  check('AM/PM matches local hour', !!hm && ((d.getHours() < 12 ? 'AM' : 'PM') === hm[3]));
+  check('no 24-hour hour leaks into the stamp', !/ ([2-9]\d):\d{2} /.test(got));
   check('no UTC suffix leaks into the stamp', got.indexOf('UTC') === -1 && got.indexOf('Z') === -1);
   // Fallback: unparseable stamps pass through verbatim (never blank the boot).
   check('unknown stamp passes through', fmtBuildLocal('unknown') === 'unknown');
