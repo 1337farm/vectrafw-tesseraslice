@@ -1052,12 +1052,63 @@
     }
     if (speedSlider) speedSlider.addEventListener('input', function (e) { setSpeed(parseFloat(e.target.value)); });
 
-    // camera presets: all fit for now (bbox-driven, matches Rust fit_to_bbox)
+    // camera presets: absolute view directions (CLAIM-1154) — set_view +
+    // fit (fit_to_bbox preserves yaw/pitch) + present. Falls back to
+    // bare fit when the export is missing (older wasm).
     var cams = ['cam-iso', 'cam-dimetric', 'cam-trimetric', 'cam-top', 'cam-front', 'cam-side'];
     cams.forEach(function (id) {
       var el = $(id);
-      if (el) el.addEventListener('click', function () { fitAndPresent(); });
+      if (el) el.addEventListener('click', function () {
+        var a = camPresetAngles(id);
+        try {
+          if (W && ready && a && W.viz_camera_set_view) { W.viz_camera_set_view(a[0], a[1]); fitAndPresent(); }
+          else fitAndPresent();
+        } catch (_) { fitAndPresent(); }
+      });
     });
+
+    // Feature Visibility Filter (CLAIM-1154): checkbox state -> feature
+    // mask uniform (no instance rebuild; missing boxes default to shown).
+    var FILTER_BOXES = [
+      ['chk-outer-wall', 'outer'], ['chk-inner-wall', 'inner'],
+      ['chk-infill', 'infill'], ['chk-solid-skin', 'skin'],
+      ['chk-bridge', 'bridge'], ['chk-overhang', 'overhang'],
+      ['chk-support', 'support'], ['chk-travel', 'travel']
+    ];
+    var applyFeatureFilter = function () {
+      var st = {};
+      FILTER_BOXES.forEach(function (pair) {
+        var el = $(pair[0]);
+        st[pair[1]] = !el || !!el.checked;
+      });
+      var nz = $('chk-nozzle-indicator');
+      st.nozzle = !nz || !!nz.checked;
+      try { if (W && ready && W.viz_set_feature_mask) syncHud(W.viz_set_feature_mask(featureMaskFor(st))); } catch (_) {}
+    };
+    FILTER_BOXES.forEach(function (pair) {
+      var el = $(pair[0]);
+      if (el && !el.__nativeWired) { el.__nativeWired = true; el.addEventListener('change', applyFeatureFilter); }
+    });
+
+    // Volumetric Fluid Dynamics & Kinodynamics card (CLAIM-1154): checkbox
+    // state -> render flags uniform. The nozzle toggle lives on the mask
+    // (bits 13+21), so it funnels through applyFeatureFilter instead.
+    var applyRenderFlags = function () {
+      var g = function (id, dflt) { var el = $(id); return el ? !!el.checked : dflt; };
+      var st = {
+        volumetric: g('chk-volumetric', true),
+        tube: g('chk-tube-shader', true),
+        squish: g('chk-squish-droop', true),
+        wave: g('chk-wave-stabilizer', false)
+      };
+      try { if (W && ready && W.viz_set_render_flags) syncHud(W.viz_set_render_flags(renderFlagsFor(st))); } catch (_) {}
+    };
+    ['chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(function (id) {
+      var el = $(id);
+      if (el && !el.__nativeWired) { el.__nativeWired = true; el.addEventListener('change', applyRenderFlags); }
+    });
+    var nzBox = $('chk-nozzle-indicator');
+    if (nzBox && !nzBox.__nativeWired) { nzBox.__nativeWired = true; nzBox.addEventListener('change', applyFeatureFilter); }
 
     // file inputs
     var fp = $('file-picker');
@@ -2300,6 +2351,59 @@
         p(d.getHours()) + ':' + p(d.getMinutes()) +
         ' ' + (off >= 0 ? '+' : '-') + p(Math.floor(a / 60)) + ':' + p(a % 60);
     } catch (_) { try { return String(utcStr); } catch (__) { return ''; } }
+  }
+  // CLAIM-1154: dead-sidebar revival. Pure view-state mappers (no DOM, no
+  // wasm), extracted + unit-pinned by viewer/tests/display_controls_test.js.
+  // Camera presets: absolute view directions in degrees for
+  // viz_camera_set_view(yaw, pitch). fit_to_bbox preserves yaw/pitch, so a
+  // preset click = set_view + fit + present. Derived from the orbit basis
+  // (eye = target + dist*(cp*cy, cp*sy, sp)): yaw -90 = -Y (front XZ),
+  // yaw 0 = +X (side YZ), pitch 88.8 = overhead (top XY). The three
+  // three-quarter views differ in azimuth/altitude like classic
+  // iso/dimetric/trimetric down-the-corner shots.
+  var CAM_PRESETS = {
+    'cam-iso': [-40.1, 34.4],
+    'cam-dimetric': [-45.0, 26.6],
+    'cam-trimetric': [-30.0, 22.0],
+    'cam-top': [0.0, 88.8],
+    'cam-front': [-90.0, 0.0],
+    'cam-side': [0.0, 0.0]
+  };
+  function camPresetAngles(id) {
+    var a = CAM_PRESETS[id];
+    return a ? [a[0], a[1]] : null;
+  }
+  // Feature Visibility Filter: checkbox state -> viz_set_feature_mask bits.
+  // Bit N draws line_type N (Rust Panel::FEATURE_MASK_ALL = bits 0..21);
+  // support covers 6 + brim 8, nozzle covers orifice 13 + toolhead 21.
+  // Roles without a checkbox (9..12, reticle 14, debug 15..20) stay on:
+  // the mask starts at ALL and only clears unchecked roles.
+  function featureMaskFor(st) {
+    var mask = 0x003FFFFF;
+    if (!st.outer) mask &= ~(1 << 1);
+    if (!st.inner) mask &= ~(1 << 2);
+    if (!st.skin) mask &= ~(1 << 3);
+    if (!st.infill) mask &= ~(1 << 4);
+    if (!st.bridge) mask &= ~(1 << 5);
+    if (!st.support) mask &= ~((1 << 6) | (1 << 8));
+    if (!st.overhang) mask &= ~(1 << 7);
+    if (!st.travel) mask &= ~(1 << 0);
+    if (!st.nozzle) mask &= ~((1 << 13) | (1 << 21));
+    return mask >>> 0;
+  }
+  // Volumetric Fluid Dynamics & Kinodynamics card: checkbox state ->
+  // viz_set_render_flags bits (Rust Panel::RENDER_*). Volumetric OFF
+  // routes the panel through the LineList centerline pipeline; tube =
+  // smooth lambert, squish = bridge/overhang mid-span sag, wave =
+  // overhang ribs. Defaults (checked,checked,checked,unchecked) give
+  // SMOOTH|DROOP = RENDER_FLAGS_DEFAULT.
+  function renderFlagsFor(st) {
+    var f = 0;
+    if (st.tube) f |= 1;
+    if (st.squish) f |= 2;
+    if (st.wave) f |= 4;
+    if (!st.volumetric) f |= 8;
+    return f;
   }
   function wireBuildVersion() {
     var el = $('build-version');
