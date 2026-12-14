@@ -3978,6 +3978,9 @@ impl TesseraStreamingPipeline {
             let Some(ids) = island_phase_groups.get(&island).map(|g| &g[phase]) else {
                 continue;
             };
+            if ids.is_empty() {
+                continue;
+            }
             if let Some(planner) = &planner {
                 let group: Vec<ExtrusionBeadComponent> = ids
                     .iter()
