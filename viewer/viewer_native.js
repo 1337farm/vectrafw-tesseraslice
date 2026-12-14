@@ -2284,6 +2284,23 @@
   // which build rendered it. Plain static file servers have no API — the
   // "…" placeholder then stays, and any fetch failure is silent by
   // design (a version stamp must never break the 3D boot).
+  // CLAIM-1153: the stamp renders in the viewer's LOCAL timezone (the
+  // server ships UTC "YYYY-MM-DD HH:MM UTC"; fmtLocal3d already proved
+  // the local pattern for stage lines in CLAIM-1141). Unparseable stamps
+  // fall through verbatim — a version stamp must never break the 3D boot.
+  function fmtBuildLocal(utcStr) {
+    try {
+      var m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) UTC$/.exec(String(utcStr || ''));
+      if (!m) return String(utcStr);
+      var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
+      if (isNaN(d.getTime())) return String(utcStr);
+      var p = function (n) { n = String(n); return n.length < 2 ? '0' + n : n; };
+      var off = -d.getTimezoneOffset(), a = Math.abs(off); // minutes east of UTC
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
+        p(d.getHours()) + ':' + p(d.getMinutes()) +
+        ' ' + (off >= 0 ? '+' : '-') + p(Math.floor(a / 60)) + ':' + p(a % 60);
+    } catch (_) { try { return String(utcStr); } catch (__) { return ''; } }
+  }
   function wireBuildVersion() {
     var el = $('build-version');
     if (!el || !window.fetch) return;
@@ -2303,7 +2320,7 @@
         return r.json();
       }).then(function (v) {
         if (!v || !v.commit || v.commit === 'unknown') { stampFallback(); return; }
-        el.textContent = 'g' + v.commit + (v.dirty ? '*' : '') + ' \u00B7 ' + v.built_utc;
+        el.textContent = 'g' + v.commit + (v.dirty ? '*' : '') + ' · ' + fmtBuildLocal(v.built_utc);
       }).catch(function () { stampFallback(); });
     } catch (_) { stampFallback(); }
   }

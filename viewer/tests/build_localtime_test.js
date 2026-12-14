@@ -1,0 +1,48 @@
+// Regression test: the header build stamp renders in the viewer's LOCAL
+// timezone, not UTC (CLAIM-1153). /api/version ships commit UTC as
+// "YYYY-MM-DD HH:MM UTC"; fmtBuildLocal re-renders it as local wall-clock
+// + numeric offset. Unparseable stamps fall through verbatim (never break
+// the 3D boot).
+//
+// Run: node viewer/tests/build_localtime_test.js   (exit 0 = pass)
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+const js = fs.readFileSync(path.join(__dirname, '..', 'viewer_native.js'), 'utf8');
+
+let failures = 0;
+function check(name, cond) {
+  if (cond) console.log('ok   - ' + name);
+  else { failures++; console.error('FAIL - ' + name); }
+}
+
+// 1. The stamp path formats via fmtBuildLocal, not raw built_utc.
+check('stamp renders via fmtBuildLocal(v.built_utc)',
+  /fmtBuildLocal\(v\.built_utc\)/.test(js));
+check('fmtBuildLocal helper ships in viewer_native.js', /function fmtBuildLocal\(utcStr\)/.test(js));
+
+// 2. Functional: extract fmtBuildLocal and verify local rendering.
+const m = js.match(/function fmtBuildLocal\(utcStr\) \{[\s\S]*?\n  \}/);
+check('fmtBuildLocal source is extractable for eval', !!m);
+if (m) {
+  const fmtBuildLocal = new Function(m[0] + '\nreturn fmtBuildLocal;')();
+  const d = new Date(Date.UTC(2026, 11, 13, 23, 37)); // server UTC stamp
+  const offMin = -d.getTimezoneOffset();
+  const sign = offMin >= 0 ? '+' : '-';
+  const aa = Math.abs(offMin);
+  const pad = (n) => String(n).padStart(2, '0');
+  const want = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+    pad(d.getHours()) + ':' + pad(d.getMinutes()) +
+    ' ' + sign + pad(Math.floor(aa / 60)) + ':' + pad(aa % 60);
+  const got = fmtBuildLocal('2026-12-13 23:37 UTC');
+  check('UTC stamp renders as local wall-clock + offset (' + got + ')', got === want);
+  check('no UTC suffix leaks into the stamp', got.indexOf('UTC') === -1 && got.indexOf('Z') === -1);
+  // Fallback: unparseable stamps pass through verbatim (never blank the boot).
+  check('unknown stamp passes through', fmtBuildLocal('unknown') === 'unknown');
+  check('garbage stamp passes through', fmtBuildLocal('not a date') === 'not a date');
+  check('empty stamp passes through', fmtBuildLocal('') === '');
+}
+
+if (failures) { console.error('FAILURES: ' + failures); process.exit(1); }
+console.log('build_localtime: all checks passed');
