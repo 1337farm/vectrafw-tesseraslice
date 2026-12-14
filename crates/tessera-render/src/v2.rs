@@ -157,6 +157,75 @@ pub fn create_plate_pipeline(
     })
 }
 
+/// Below-plate axes pipeline (CLAIM-1153): same quad, same `Globals` layout,
+/// `fs_axes_below` entry (cross-only, coverage as alpha). Front-culling
+/// keeps ONLY the back faces, so this pass exists solely from below: over
+/// the clear (plate wrote nothing — it culls the other way), under the
+/// beads. ALPHA blending feathers the 1.4 mm strips; depth writes stay on
+/// (painted-glass rule: the strips occlude the model behind them exactly
+/// where the glass paint sits). From above every fragment is culled, so
+/// the pass costs one 6-index draw and changes nothing looking down.
+///
+/// Derivation: `cross_is_red` (|y|<=>|x|) is the crisp X-wins-ties arm
+/// rule — the shader's `select(0.0, 1.0, adb >= 0.0)` matches it exactly,
+/// ties included, so the mirror and the pixels agree everywhere.
+pub fn create_plate_axes_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    samples: u32,
+    globals_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("plate-axes-layout"),
+        bind_group_layouts: &[Some(globals_bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("plate-axes"),
+        source: wgpu::ShaderSource::Wgsl(PLATE_V2_WGSL.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("plate-axes-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(plate_buffer_layout())],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_axes_below"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: Some(wgpu::Face::Front),
+            front_face: wgpu::FrontFace::Ccw,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// V2 frame clear color (display 0..1): deep navy, deliberately NOT black —
 /// "cleared but empty" must read differently from "nothing was presented"
 /// (black). Separated from the bed slab so the one-sided plate reads
@@ -334,13 +403,17 @@ pub fn cross_weight(x_mm: f32, y_mm: f32, w_mm: f32) -> f32 {
     band_cov(c, w_mm)
 }
 
-/// Cross arm blend mirror (0 = Y arm green, 1 = X arm red): the shader's
-/// `band_cov(|px|-|py|)` over the diagonal arm boundary.
-pub fn cross_red_mix(x_mm: f32, y_mm: f32, w_mm: f32) -> f32 {
-    band_cov(
-        (x_mm - PLATE_CENTER_MM).abs() - (y_mm - PLATE_CENTER_MM).abs(),
-        w_mm,
-    )
+/// Cross arm selector mirror (0 = Y arm green, 1 = X arm red): the shader's
+/// crisp `select(0.0, 1.0, adb >= 0.0)` step over the diagonal arm boundary
+/// (CLAIM-1153) — X wins ties, so the center line is single red, never a
+/// red-green blend. Identical to `cross_is_red` as a float; kept separate
+/// because coverage callers want the mix weight, not the predicate.
+pub fn cross_red_mix(x_mm: f32, y_mm: f32, _w_mm: f32) -> f32 {
+    if cross_is_red(x_mm, y_mm) {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 /// Whether the shader paints the orange border band here (strictly inside
@@ -605,11 +678,18 @@ mod tests {
         // Cross bar: full on the arm, gone 1 mm off, symmetric feather.
         assert_eq!(cross_weight(160.0, 110.0, 0.2), 1.0);
         assert_eq!(cross_weight(160.0, 112.0, 0.2), 0.0);
-        // Arm blend: 1 (red) on the X arm, 0 (green) on the Y arm,
-        // 0.5 exactly on the diagonal boundary.
+        // Arm selector: 1 (red) on the X arm, 0 (green) on the Y arm,
+        // X wins ties crisply (CLAIM-1153) — the center line is single
+        // red, never a red-green blend. Matches `cross_is_red` exactly.
         assert_eq!(cross_red_mix(160.0, 110.0, 0.2), 1.0);
         assert_eq!(cross_red_mix(110.0, 160.0, 0.2), 0.0);
-        let diag = cross_red_mix(150.0, 150.0, 0.2);
-        assert!((diag - 0.5).abs() < 1e-5, "diagonal midpoint, got {diag}");
+        assert_eq!(cross_red_mix(150.0, 150.0, 0.2), 1.0, "diagonal tie goes red");
+        assert_eq!(cross_red_mix(110.0, 110.0, 0.2), 1.0, "bed center goes red");
+        assert_eq!(cross_red_mix(140.0, 150.0, 0.2), 0.0, "|dy|>|dx| stays green");
+        // cross_is_red agrees with the mix on every probe above.
+        for (x, y, want) in [(160.0, 110.0, true), (110.0, 160.0, false), (150.0, 150.0, true), (110.0, 110.0, true), (140.0, 150.0, false)] {
+            assert_eq!(cross_is_red(x, y), want, "cross_is_red({x}, {y})");
+            assert_eq!(cross_red_mix(x, y, 0.2), if want { 1.0 } else { 0.0 });
+        }
     }
 }

@@ -97,6 +97,11 @@ pub struct VizGpu {
     /// Shares the tube `Globals` bind-group layout (the v2 shader reads only
     /// the `view_proj` prefix).
     pub plate_pipeline: wgpu::RenderPipeline,
+    /// Below-plate axes pipeline (CLAIM-1153): `fs_axes_below` cross-only
+    /// pass through a Front-culling pipeline, so the red/green center cross
+    /// still reads looking up after the one-sided plate culls itself away.
+    /// Same quad buffers as the plate; drawn right after it, before beads.
+    pub plate_axes_pipeline: wgpu::RenderPipeline,
     pub plate_vb: wgpu::Buffer,
     pub plate_ib: wgpu::Buffer,
     pub plate_count: u32,
@@ -778,6 +783,12 @@ pub fn init(
         cfg.msaa_count(),
         &tube_bgl,
     );
+    let plate_axes_pipeline = tessera_render::v2::create_plate_axes_pipeline(
+        &device,
+        format,
+        cfg.msaa_count(),
+        &tube_bgl,
+    );
     let plate_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("plate-v2-vb"),
         contents: bytemuck::cast_slice(&plate_verts),
@@ -804,6 +815,7 @@ pub fn init(
         impostor_tube_count: impostor.indices.len() as u32,
         bead_pipeline,
         plate_pipeline,
+        plate_axes_pipeline,
         plate_vb,
         plate_ib,
         plate_count: plate_indices.len() as u32,
@@ -1391,6 +1403,13 @@ pub fn encode_v2_frame(
         }
         pass.set_viewport(x, y, w, h, 0.0, 1.0);
         pass.set_pipeline(&g.plate_pipeline);
+        pass.set_bind_group(0, &globals_bgs[i], &[]);
+        pass.draw_indexed(0..g.plate_count, 0, 0..1);
+        // Below-plate axes (CLAIM-1153): same quad through the
+        // Front-culling cross-only pass, so looking up keeps the red/green
+        // center cross after the one-sided plate culls itself away. Culled
+        // to nothing from above; depth-writing painted-glass strips below.
+        pass.set_pipeline(&g.plate_axes_pipeline);
         pass.set_bind_group(0, &globals_bgs[i], &[]);
         pass.draw_indexed(0..g.plate_count, 0, 0..1);
         // Flat beads from the same instance buffer v1 draws: lod region

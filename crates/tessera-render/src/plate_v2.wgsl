@@ -87,12 +87,37 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let b = max(abs(px), abs(py)) - 108.2;
     col = mix(col, vec3<f32>(0.35, 0.92, 1.00), band_cov(b, fwidth(b)));
     // Center cross through the bed center: X arm red (v1 X axis), Y arm
-    // neon laser green (origin reads where they meet).
+    // neon laser green (origin reads where they meet). The arm boundary is
+    // a crisp X-wins-ties step (CLAIM-1153): the old smooth band_cov blend
+    // painted a red-green gradient diamond at the center, so the middle
+    // line read red AND green. `adb >= 0` matches the Rust mirror
+    // `cross_is_red` (|y|<=|x|) exactly, ties included.
     let c = 0.7 - min(abs(px), abs(py));
     let adb = abs(px) - abs(py);
-    let arm = band_cov(adb, fwidth(adb));
+    let arm: f32 = select(0.0, 1.0, adb >= 0.0);
     let cross_col = mix(vec3<f32>(0.05, 0.95, 0.42), vec3<f32>(0.90, 0.22, 0.28), arm);
     col = mix(col, cross_col, band_cov(c, fwidth(c)));
 
     return vec4<f32>(col, 1.0);
+}
+
+// Below-plate axes (CLAIM-1153): the one-sided plate culls its back faces,
+// so looking up shows only the clear color — the red/green center cross
+// vanishes with it. This entry repaints JUST the cross (same colors, same
+// crisp X-wins-ties arm rule) with the cross coverage as alpha, drawn
+// through a Front-culling pipeline so it exists only from below, over the
+// clear, before the beads. Painted-glass behavior: depth writes stay on,
+// so the 1.4 mm strips occlude the model behind them exactly where the
+// glass paint sits.
+@fragment
+fn fs_axes_below(in: VertexOut) -> @location(0) vec4<f32> {
+    let px = in.world.x - 110.0;
+    let py = in.world.y - 110.0;
+    let c = 0.7 - min(abs(px), abs(py));
+    let cov = band_cov(c, fwidth(c));
+    if (cov <= 0.0) { discard; }
+    let adb = abs(px) - abs(py);
+    let arm: f32 = select(0.0, 1.0, adb >= 0.0);
+    let cross_col = mix(vec3<f32>(0.05, 0.95, 0.42), vec3<f32>(0.90, 0.22, 0.28), arm);
+    return vec4<f32>(cross_col, cov);
 }
