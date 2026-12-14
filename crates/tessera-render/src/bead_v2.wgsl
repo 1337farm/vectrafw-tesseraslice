@@ -80,6 +80,12 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> BeadOut {
     let radial_offset = (right * (vertex.local_pos.x * instance.extrusion_width))
                       + (up * (vertex.local_pos.y * instance.layer_height * VERTICAL_OVERLAP));
     var world_pos = instance.start_pos + (forward * (vertex.local_pos.z * seg_len)) + radial_offset;
+    // Extend end-cap centers by 0.5 * extrusion_width along +/-forward so
+    // adjacent segments on curved paths overlap cleanly without V-notches.
+    if (vertex.local_pos.x == 0.0 && vertex.local_pos.y == 0.0) {
+        let cap_dir = select(-1.0, 1.0, vertex.local_pos.z >= 0.5);
+        world_pos += forward * (cap_dir * 0.5 * instance.extrusion_width);
+    }
 
     // CLAIM-1154 Volumetric card, GPU port of the retired v1 vertex effects
     // (viewer/main.js pre-CLAIM-1140): droop sags bridge (5) / overhang (7)
