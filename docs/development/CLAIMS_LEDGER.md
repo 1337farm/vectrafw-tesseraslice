@@ -4721,4 +4721,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (0545095)
 **Verified**: true
 
+### CLAIM-1153: Viewer stamp local-time + home-travel visibility + grid axis colors
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,crates/vectra-layer-viz/src/viz.rs,crates/tessera-render/src/v2.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
