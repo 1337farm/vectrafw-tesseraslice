@@ -381,3 +381,11 @@ For source-by-source retention, supersession, exclusions, and execution checks, 
   pin 12 AM/PM, numeric offset kept). build_localtime_test 12/12 green,
   full viewer/tests loop green, product push full gate ALL GREEN
   (pins 12/12, headless PASS).
+- CLAIM-1156 (VERIFIED 2026-12-14, record `84ccd53`, product `80c33c0`):
+  lockstep version stamp — /api/version answers live per request (no more
+  startup-frozen time) with server/slicer commit+built_utc+dirty AND viewer
+  sha12+viewer_built_utc over viewer/index.html+viewer_native.js. Header
+  shows both 12-hour local times (`g<commit>[*] · … · ui <hash> · …`);
+  missing viewer fields degrade to commit-only. version_lockstep_test
+  16/16, viewer loop 32/32, live curl proves all five keys, product push
+  full gate ALL GREEN (pins 12/12, headless PASS).
