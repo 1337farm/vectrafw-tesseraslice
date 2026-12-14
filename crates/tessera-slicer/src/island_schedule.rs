@@ -136,6 +136,20 @@ impl<'a> IslandLocator<'a> {
             })
             .map(|(idx, _, _)| *idx)
     }
+
+    /// Index of the smallest outer contour containing `p`, using a prebuilt
+    /// [`ScanParityIndex`] over the same `contours` slice. Bit-identical to
+    /// [`Self::locate`].
+    pub(crate) fn locate_with(
+        &self,
+        p: [f64; 2],
+        parity: &crate::infill_patterns::ScanParityIndex,
+    ) -> Option<u32> {
+        self.outers
+            .iter()
+            .find(|(idx, bb, _)| bb.may_contain(p) && parity.parity_odd(*idx as usize, p[0], p[1]))
+            .map(|(idx, _, _)| *idx)
+    }
 }
 
 /// Schedule key for one bead.
@@ -146,26 +160,51 @@ impl<'a> IslandLocator<'a> {
 /// * Part phases use the containing outer contour, else `fallback` (beads clipped onto
 ///   the boundary).
 #[inline]
-pub fn schedule_key(
-    phase: usize,
-    first_pt: Option<[f64; 2]>,
-    fallback: u32,
-    locator: &IslandLocator<'_>,
-) -> u32 {
+fn schedule_key_phase_override(phase: usize, fallback: u32) -> Option<u32> {
     if phase <= PRE_WALL_LAST_PHASE {
-        return fallback;
+        return Some(fallback);
     }
     if phase == SUPPORT_PHASE {
-        return SUPPORT_KEY;
+        return Some(SUPPORT_KEY);
     }
     // Perimeters and thermal bridge spans have deterministic contour-anchored island IDs.
     // Preserving their assigned island ID guarantees topological DAG sort order across
     // concentric rings (e.g. brick-stacked courses preceding inner/outer walls) is never
     // fractured across disjoint island schedule keys.
     if phase == 5 || phase == 6 {
-        return fallback;
+        return Some(fallback);
+    }
+    None
+}
+
+#[inline]
+pub fn schedule_key(
+    phase: usize,
+    first_pt: Option<[f64; 2]>,
+    fallback: u32,
+    locator: &IslandLocator<'_>,
+) -> u32 {
+    if let Some(k) = schedule_key_phase_override(phase, fallback) {
+        return k;
     }
     first_pt.and_then(|p| locator.locate(p)).unwrap_or(fallback)
+}
+
+/// Indexed variant of [`schedule_key`] using a prebuilt [`ScanParityIndex`].
+#[inline]
+pub(crate) fn schedule_key_indexed(
+    phase: usize,
+    first_pt: Option<[f64; 2]>,
+    fallback: u32,
+    locator: &IslandLocator<'_>,
+    parity: &crate::infill_patterns::ScanParityIndex,
+) -> u32 {
+    if let Some(k) = schedule_key_phase_override(phase, fallback) {
+        return k;
+    }
+    first_pt
+        .and_then(|p| locator.locate_with(p, parity))
+        .unwrap_or(fallback)
 }
 
 /// True for bed-level groups (purge / adhesion) that are not part islands or support.
@@ -364,6 +403,51 @@ mod tests {
         assert_eq!(schedule_key(3, Some([5.0, 5.0]), 90_000, &loc), 90_000);
         // Off-contour part bead falls back.
         assert_eq!(schedule_key(5, Some([50.0, 50.0]), 7, &loc), 7);
+    }
+
+    #[test]
+    fn locate_with_matches_locate_on_nested_and_concave_polygons() {
+        let concave = PolygonContour2D {
+            vertices: vec![
+                [60.0, 0.0],
+                [80.0, 0.0],
+                [80.0, 20.0],
+                [74.0, 20.0],
+                [74.0, 6.0],
+                [66.0, 6.0],
+                [66.0, 20.0],
+                [60.0, 20.0],
+            ],
+            signed_area_mm2: 316.0,
+        };
+        let contours = vec![
+            square(0.0, 0.0, 40.0, true),
+            square(10.0, 10.0, 30.0, false),
+            square(15.0, 15.0, 25.0, true),
+            concave,
+        ];
+        let loc = IslandLocator::new(&contours);
+        let contour_refs: Vec<&PolygonContour2D> = contours.iter().collect();
+        let parity = crate::infill_patterns::ScanParityIndex::build(&contour_refs);
+        let probes = [
+            [2.0, 2.0],
+            [9.5, 20.0],
+            [12.0, 12.0],
+            [20.0, 20.0],
+            [100.0, 100.0],
+            [63.0, 15.0],
+            [70.0, 15.0],
+            [70.0, 3.0],
+            [77.0, 15.0],
+        ];
+        for p in probes {
+            assert_eq!(loc.locate_with(p, &parity), loc.locate(p), "probe {p:?}");
+            assert_eq!(
+                schedule_key_indexed(7, Some(p), 999, &loc, &parity),
+                schedule_key(7, Some(p), 999, &loc),
+                "schedule_key probe {p:?}"
+            );
+        }
     }
 
     /// Mirrors Lean `schedule_complete`: every non-empty group appears exactly once.
