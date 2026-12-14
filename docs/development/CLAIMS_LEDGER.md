@@ -4738,4 +4738,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/camera.rs,crates/tessera-render/src/v2.rs,crates/tessera-render/src/bead_v2.wgsl,crates/tessera-render/src/slicer_pbr.wgsl
 
+### VERIFICATION: CLAIM-1154 on 2026-12-13
+**Note**: VERIFIED: all three control groups live on ?v2=1. Camera presets call viz_camera_set_view+fit+present (6 distinct views, fallback fit-only). Filter maps 8 checkboxes to feature-mask bits via viz_set_feature_mask (mask discard in bead_v2 + slicer_pbr + line_v2). Volumetric card maps to viz_set_render_flags: volumetric off routes LineList pipeline (line_v2.wgsl), tube=smooth lambert, squish=droop sag, wave=ribs, nozzle=mask bits 13+21. Gates: tessera-render 56 pass (naga incl. line_v2), vectra-layer-viz lib 121 pass serial, wasm check green, display_controls_test 48 checks green, viewer tests loop green, push-gate validate ALL GREEN (pins 12/12 tier all, headless PASS). Timing test playback_frame_rebuilds_only_the_suffix flakes only under foreign load (hp release rustc, load 5.5); passes serially. Landed 2f60be9 + b68e088, pushed b983911..b68e088. | Gate: [cargo test -p tessera-render] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (b68e088)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
