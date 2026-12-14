@@ -2409,6 +2409,20 @@
     if (!st.volumetric) f |= 8;
     return f;
   }
+  // CLAIM-1156: lockstep stamp — the server/slicer commit AND the viewer
+  // asset hash, each with its own local time, read from the same live tree
+  // in one /api/version request so the halves cannot disagree. Missing
+  // viewer fields (old server, plain static hosting) degrade to the
+  // commit-only stamp. Pure view-state (no DOM), pinned by
+  // viewer/tests/version_lockstep_test.js. Never throws: worst case the
+  // commit-only stamp, never a blank boot.
+  function formatBuildStamp(v) {
+    try {
+      var base = 'g' + v.commit + (v.dirty ? '*' : '') + ' · ' + fmtBuildLocal(v.built_utc);
+      if (!v.viewer || v.viewer === 'unknown' || !v.viewer_built_utc) return base;
+      return base + ' · ui ' + String(v.viewer).slice(0, 12) + ' · ' + fmtBuildLocal(v.viewer_built_utc);
+    } catch (_) { try { return 'g' + v.commit; } catch (__) { return ''; } }
+  }
   function wireBuildVersion() {
     var el = $('build-version');
     if (!el || !window.fetch) return;
@@ -2428,7 +2442,7 @@
         return r.json();
       }).then(function (v) {
         if (!v || !v.commit || v.commit === 'unknown') { stampFallback(); return; }
-        el.textContent = 'g' + v.commit + (v.dirty ? '*' : '') + ' · ' + fmtBuildLocal(v.built_utc);
+        el.textContent = formatBuildStamp(v);
       }).catch(function () { stampFallback(); });
     } catch (_) { stampFallback(); }
   }

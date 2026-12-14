@@ -35,6 +35,7 @@ Usage:
 import argparse
 import calendar
 import gzip
+import hashlib
 import html
 import json
 import math
@@ -90,6 +91,43 @@ def _build_version():
 
 
 BUILD_VERSION = _build_version()
+
+# CLAIM-1156: lockstep build identity. The header stamp used to freeze at
+# server startup (git HEAD commit time only), so a dirty tree or an old
+# daemon showed a stale time and hid viewer-asset drift. /api/version now
+# answers every request from the live tree: the server/slicer side (git HEAD
+# + commit UTC + dirty, via _build_version) AND the viewer side (sha256 over
+# the served viewer assets + newest asset mtime in the same UTC shape, so
+# the viewer reuses one local-time formatter). Both halves are read in the
+# same request, so the two hashes can never disagree about tree state.
+# Stdlib only; failures degrade field-wise to "unknown", never 500.
+VIEWER_STAMP_FILES = ("viewer/index.html", "viewer/viewer_native.js")
+
+
+def _viewer_version():
+    try:
+        newest = 0.0
+        h = hashlib.sha256()
+        for rel in VIEWER_STAMP_FILES:
+            p = os.path.join(REPO, rel)
+            with open(p, "rb") as f:
+                h.update(f.read())
+            mt = os.path.getmtime(p)
+            if mt > newest:
+                newest = mt
+        stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(newest))
+        return {"viewer": h.hexdigest()[:12], "viewer_built_utc": stamp}
+    except Exception:
+        return {"viewer": "unknown", "viewer_built_utc": "unknown"}
+
+
+def _live_version():
+    try:
+        v = _build_version()
+        v.update(_viewer_version())
+        return v
+    except Exception:
+        return dict(BUILD_VERSION)
 
 # Shots review (CLAIM-1008): hosted render frames + pixel-anchored review.
 # Images live in tools/shots/img/ (served statically); every mark the user
@@ -1249,7 +1287,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             return
         if u.path == "/api/version":
-            return self._json(200, BUILD_VERSION)
+            return self._json(200, _live_version())
         if u.path == "/api/logs":
             try:
                 tail = int(q.get("tail", ["200"])[0] or 200)
