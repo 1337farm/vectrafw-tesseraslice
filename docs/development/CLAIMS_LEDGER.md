@@ -4749,4 +4749,9 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/build_localtime_test.js
 
+### VERIFICATION: CLAIM-1155 on 2026-12-13
+**Note**: VERIFIED: header build stamp renders 12-hour AM/PM (e.g. 2026-12-13 6:37 PM -05:00); midnight/noon pin 12 AM/PM; offset kept. build_localtime_test 12/12 green; full viewer/tests loop green; product push f8954af..681aeec full gate ALL GREEN (pins 12/12, headless PASS). | Gate: [node viewer/tests/build_localtime_test.js] -> exit 0 (build_localtime: all checks passed)
+**Verified-against**: origin/main (681aeec)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
