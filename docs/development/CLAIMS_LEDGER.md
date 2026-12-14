@@ -4754,4 +4754,10 @@ Evidence: full parallel suite 244 passed / 0 failed (/tmp/claim_1145_final.log; 
 **Verified-against**: origin/main (681aeec)
 **Verified**: true
 
+### CLAIM-1156: Version stamp lockstep: server+slicer and viewer hashes
+**Status**: CLAIMED
+**Date**: 2026-12-13
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/viewer_native.js,viewer/tests/version_lockstep_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
