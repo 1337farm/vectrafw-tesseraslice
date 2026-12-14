@@ -365,3 +365,19 @@ For source-by-source retention, supersession, exclusions, and execution checks, 
   curl on :8081: sizes + gunzip-identical + JSON decodes, small bodies stay
   raw. One pre-push flake (fast fixture 6393ms vs 5000ms on a loaded box;
   re-ran 2328ms green, push retried clean) — transient, not the diff.
+- CLAIM-1153 (VERIFIED 2026-12-13, record `2dc6311`, product `953f6b1`):
+  header build stamp renders in viewer-local timezone (was UTC), static
+  machine-home reticle on layer 0, v2 plate center cross + below-plate axes
+  pass. Full validate.sh ALL GREEN pre-push (12/12 pins, oracle 0
+  regressions, headless 16.3%); viewer 29/29 PASS, wasm check exit 0.
+- CLAIM-1154 (VERIFIED 2026-12-13, record `f8954af`, product `b68e088`
+  on core `2f60be9`): dead ?v2=1 sidebar controls live — 6 camera presets
+  via viz_camera_set_view+fit+present, 8 filter checkboxes via
+  viz_set_feature_mask (mask discard in bead_v2 + slicer_pbr + line_v2),
+  volumetric card via viz_set_render_flags (LineList line_v2.wgsl).
+  display_controls_test 48 checks green; full gate ALL GREEN.
+- CLAIM-1155 (VERIFIED 2026-12-14, record `82fa78c`, product `681aeec`):
+  header build stamp renders 12-hour AM/PM (`6:37 PM -05:00`; midnight/noon
+  pin 12 AM/PM, numeric offset kept). build_localtime_test 12/12 green,
+  full viewer/tests loop green, product push full gate ALL GREEN
+  (pins 12/12, headless PASS).
