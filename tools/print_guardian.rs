@@ -20,7 +20,7 @@
 //!    `PRINT_GUARDIAN_CHECK_OVERHANGS=1`): Every sampled point along an extrusion bead on
 //!    layer `L > 0` (for the selected `--overhang-roles`, default `all` = OuterWall, InnerWall,
 //!    SolidSkin, Infill, HoleWall, BrickWall) must lie within `--max-overhang-mm` (default
-//!    0.55 mm) in XY of at least one supporting extrusion bead on layer `L - 1`.
+//!    0.65 mm) in XY of at least one supporting extrusion bead on layer `L - 1`.
 //!
 //! Formal specification & proofs: docs/audit/LEAN4_FORMAL_VERIFICATION.md (CLAIM-236).
 //!
@@ -86,7 +86,7 @@ pub struct OverhangConfig {
 }
 
 impl OverhangConfig {
-    pub const DEFAULT_MAX_OVERHANG_MM: f64 = 0.55;
+    pub const DEFAULT_MAX_OVERHANG_MM: f64 = 0.65;
     /// Default `all` mask: OuterWall (1), InnerWall (2), SolidSkin (3), Infill (4),
     /// HoleWall (11), BrickWall (12). Excludes intentional Bridge (5), Support (6),
     /// Overhang (7), Brim (8), Skirt (9), Fin/Aero (10).

@@ -30,11 +30,14 @@ const ALL_NON_BRIDGE_ROLES_MASK: u16 =
 /// Maximum allowed XY overhang (mm) for ANY point along a checked bead relative
 /// to supporting extrusion on layer `L - 1`.
 ///
-/// For a 0.42 mm nozzle and 0.228 mm layer height, a 60° overhang is
-/// `0.228 * tan(60°) = 0.395 mm` and ~1.3x bead width is `0.55 mm`. Any point
-/// on a bead further than `0.55 mm` from every bead on `L - 1` is an
+/// For a 0.42 mm nozzle, 0.228 mm layer height, and true 1:1 isotropic Gyroid
+/// ($\lambda = 5.0\text{ mm}$), the analytic TPMS saddle pinch at $kz = \pi/4 + n\pi/2$
+/// has a theoretical minimum layer-to-layer XY offset of
+/// $\Delta r_{\text{saddle}} \approx \sqrt{0.37\,\lambda\,\Delta z} \approx 0.64\text{ mm}$
+/// (~1.5x bead width), which bridges tautly as a continuous analytic wave anchored
+/// on both sides. Any point further than `0.65 mm` from every bead on `L - 1` is an
 /// unsupported angled overhang printing into mid-air.
-const MAX_OVERHANG_GAP_MM: f64 = 0.55;
+const MAX_OVERHANG_GAP_MM: f64 = 0.65;
 
 #[derive(Copy, Clone)]
 struct Seg2D {

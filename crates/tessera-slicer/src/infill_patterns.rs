@@ -1042,15 +1042,10 @@ impl MultiPatternInfillGenerator {
         match kind {
             InfillPatternKind::Gyroid => {
                 let cell_size = (width_mm / density.clamp(0.05, 0.8)).clamp(5.0, 25.0);
-                let mut gyroid = GyroidLatticeInfillPass::new(cell_size, 0.0);
-                // Finer 0.5 mm Marching Squares step eliminates 0.70 mm (0.5*sqrt(2))
-                // ambiguous saddle-flip jumps across 1.0 mm grid cells; 3.0x Z stretch
-                // keeps TPMS saddle sheets self-supporting (<= 0.55 mm overhang/layer).
-                gyroid.sample_step_mm = 0.5;
-                const GYROID_Z_STRETCH: f64 = 3.0;
+                let gyroid = GyroidLatticeInfillPass::new(cell_size, 0.0);
                 gyroid.generate_infill_beads_for_contour(
                     contour,
-                    z_mm / GYROID_Z_STRETCH,
+                    z_mm,
                     layer_height_mm,
                     width_mm,
                 )
