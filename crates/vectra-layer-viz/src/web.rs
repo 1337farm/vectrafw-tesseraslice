@@ -17,6 +17,7 @@ use crate::viz::{self, Panel, PanelDraw, VizGpu};
 
 struct ModelSweptCache {
     model_gen: usize,
+    layer_count: usize,
     heat_key: (u8, u32, u32),
     vb: wgpu::Buffer,
     ib: wgpu::Buffer,
@@ -463,7 +464,11 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         if let Some(m) = app.models[slot].as_ref() {
             if !m.layers.is_empty() {
                 let needs_build = match &app.model_swept[slot] {
-                    Some(c) => c.model_gen != app.model_gen || c.heat_key != heat_key,
+                    Some(c) => {
+                        c.model_gen != app.model_gen
+                            || c.layer_count != m.layers.len()
+                            || c.heat_key != heat_key
+                    }
                     None => true,
                 };
                 if needs_build {
@@ -484,7 +489,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                                 continue;
                             }
                             let (lv, li) =
-                                tessera_render::sweep::sweep_segments_to_mesh(slice, 5);
+                                tessera_render::sweep::sweep_segments_to_mesh(slice, 4);
                             if !li.is_empty() {
                                 let base_v = all_verts.len() as u32;
                                 all_verts.extend_from_slice(&lv);
@@ -508,6 +513,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                             });
                         app.model_swept[slot] = Some(ModelSweptCache {
                             model_gen: app.model_gen,
+                            layer_count: m.layers.len(),
                             heat_key,
                             vb,
                             ib,
@@ -520,7 +526,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                 if let Some(cache) = &app.model_swept[slot] {
                     let li = app.layer_idx.min(m.layers.len().saturating_sub(1));
                     let prior_cnt = if li > 0 {
-                        cache.layer_idx_end[li - 1]
+                        cache.layer_idx_end.get(li - 1).copied().unwrap_or(0)
                     } else {
                         0
                     };
