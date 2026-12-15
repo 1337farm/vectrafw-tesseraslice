@@ -354,8 +354,8 @@ pub fn sweep_segments_to_mesh(
     const VERTICAL_OVERLAP: f32 = 1.18;
     const CONTIGUOUS_EPS2: f32 = 1e-6; // (0.001 mm)^2
 
-    let mut verts = Vec::new();
-    let mut indices = Vec::new();
+    let mut verts = Vec::with_capacity(segments.len() * sides + 2);
+    let mut indices = Vec::with_capacity(segments.len() * sides * 6);
     let mut i = 0;
     while i < segments.len() {
         let first = &segments[i];

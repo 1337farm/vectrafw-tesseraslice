@@ -450,7 +450,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     };
                 }
             }
-            let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(&p.instances, 8);
+            let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(&p.instances, 6);
             if si.is_empty() {
                 app.swept_cache[slot] = None;
                 return None;

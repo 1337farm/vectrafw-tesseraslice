@@ -887,6 +887,9 @@
       // no tonemap) so the phone can discriminate surface/present faults
       // from scene-content faults. Set before first present.
       // v2 swept-tube renderer is now the sole render path.
+      fetch('/api/slice/status').then(function (r) { return r.ok ? r.json() : null; }).then(function (st) {
+        if (st && st.default_stl_info && st.default_stl_info.mesh) setMeshStats(st.default_stl_info.mesh);
+      }).catch(function () {});
       // Phone-probe clear override: ?clear=magenta|red|lime|blue|white|r,g,b
       // replaces the frame clear color (both pipelines) so a present fault
       // (screen stays black) reads differently from a content fault (the
