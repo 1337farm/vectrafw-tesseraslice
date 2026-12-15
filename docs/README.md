@@ -75,13 +75,15 @@ the probe rejects a `.vir` hashed any other way. The pin has moved twice, both t
 
 | fixture | md5 | era |
 | --- | --- | --- |
-| benchy | `fe57c9bbfca573e60f66ddc15b90fdcf` | current — since 2026-12-15 (sparse infill hole-clipping fix) |
+| benchy | `b8a8c4d52cb34c4a18e5ba4cd7a9f217` | current — since 2026-12-15 (self-supporting 0.5mm / 3x Z-stretch Gyroid infill) |
+| benchy | `fe57c9bb…` | 2026-12-15 sparse infill hole-clipping fix |
 | benchy | `5b1323c7…` | CLAIM-924 (`0682718`, 2026-11-26) → 2026-12-15 |
 | benchy | `ea0a39af…` | CLAIM-304 (2026-11-13) → CLAIM-924 |
 | benchy | `24ca14d8…` | before CLAIM-304 |
 | benchy | `0572c7dd…` | VPB1-only delivery (`b9580a9`, 2026-11-22) → CLAIM-924 |
 | benchy | `20a9bb6f…` | quoted for 2026-11-23; reproducible from neither the 11-22 nor 11-23 tree under this intent, so non-canonical or local |
-| cube | `a2aaffb9952087abe4d648a9cf0e99dd` | current — since between 2026-11-14 and 2026-11-19 |
+| cube | `66c316caaca563d2d4b03964e2cde0c8` | current — since 2026-12-15 (self-supporting 0.5mm / 3x Z-stretch Gyroid infill) |
+| cube | `a2aaffb9…` | 2026-11-19 → 2026-12-15 |
 | cube | `8ae1d47b…` | the 2026-11-09…14 pin |
 
 The cube's move is its own change, not CLAIM-924: the benchy slice was still
@@ -146,18 +148,18 @@ Superseded history stays in the chain table above, so there is one place per fac
 <!-- fixtures-table:start -->
 | fixture | pin | status | tier |
 | --- | --- | --- | --- |
-| benchy | `fe57c9bbfca573e60f66ddc15b90fdcf` | current | full |
-| cube | `a2aaffb9952087abe4d648a9cf0e99dd` | current | fast |
-| dragon | `8e9b7463f986efe3e6ba8d9a668de388` | recorded | full |
-| overhang | `2605d63cb5b21443aa440e02c605913a` | recorded | full |
-| calibration_cube | `29536135b4048d913bc04792768dd666` | recorded | full |
-| tolerance_gauge | `466340f1f0b4810f7f9a4adb0d00c39c` | recorded | full |
-| bridge_torture | `a833a060b4d345818b6ff02c4b06e6f5` | recorded | full |
-| thin_feature_stress | `7f1efa92b157438322706a6f34f7f0ad` | recorded | full |
-| autodesk_kickstarter_fdm | `d3bb078f6c34af9707b6c2f6f247844c` | recorded | full |
-| all_in_one_torture | `dc3382b13d390a64c1298db2213126e0` | recorded | full |
-| print_in_place_flexi_rex | `f31297d65b496192a4be4f5304d7f19d` | recorded | full |
-| stanford_bunny | `9535ed8689010eb9b1c3a455e87a7dfb` | recorded | full |
+| benchy | `b8a8c4d52cb34c4a18e5ba4cd7a9f217` | current | full |
+| cube | `66c316caaca563d2d4b03964e2cde0c8` | current | fast |
+| dragon | `d71fba25fa2ac78b73802bbdcc6bb63f` | recorded | full |
+| overhang | `74c0324da656038531ba90bfd41fa2d0` | recorded | full |
+| calibration_cube | `089b3e7bdf8fd6750bdc967949ed9742` | recorded | full |
+| tolerance_gauge | `1a443fe77f1867c7aa9ef40ac50921ed` | recorded | full |
+| bridge_torture | `8748ddb07eb22b6879e0d60f6527f96d` | recorded | full |
+| thin_feature_stress | `0f7e1a60f9d68e46d0d7610982104fb0` | recorded | full |
+| autodesk_kickstarter_fdm | `23c585c281d7de23003a1cc06910b405` | recorded | full |
+| all_in_one_torture | `78496bfd947d6872fc082052925ad389` | recorded | full |
+| print_in_place_flexi_rex | `6caf55b563e83b9f88851116f04a3bbc` | recorded | full |
+| stanford_bunny | `e4d5c6c704ebe0af2bdc58b070716eaa` | recorded | full |
 <!-- fixtures-table:end -->
 
 `stl-md5` is the fixture file's own md5. A re-exported or swapped model is then

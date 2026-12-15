@@ -1,4 +1,5 @@
 # Handoff: heat-lane tooling takeover (CLAIM-1144, 2026-12-12)
+<!-- md5-note: cube -->
 
 The heat lane went inactive with 6 uncommitted files. CLAIM-1144 adopted them
 minus one bad hunk; everything below is on `origin/main` (stake `80c8071`,

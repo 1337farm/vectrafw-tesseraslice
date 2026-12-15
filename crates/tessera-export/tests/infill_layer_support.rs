@@ -16,15 +16,14 @@ const ROLE_SKIN: u8 = 3;
 const ROLE_INFILL: u8 = 4;
 const ROLE_BRIDGE: u8 = 5;
 
-/// Maximum allowed XY distance (mm) from an infill bead's closest point to any
-/// supporting extrusion segment on layer `L - 1`.
+/// Maximum allowed XY overhang (mm) for ANY point along an infill bead relative
+/// to supporting extrusion on layer `L - 1`.
 ///
-/// A valid infill line either sits directly on layer `L - 1` infill/skin/bridge
-/// (distance ~0 mm) or crosses perpendicular/angled infill on `L - 1` (distance
-/// 0 mm at the crossing) or anchors into a wall on `L - 1` (distance <= 1 bead
-/// width). Any bead whose *entire* span stays > 1.5 mm from every bead on `L - 1`
-/// is floating over a void / missing layer.
-const MAX_UNSUPPORTED_GAP_MM: f64 = 1.5;
+/// For a 0.42 mm nozzle and 0.228 mm layer height, a 60° overhang is
+/// `0.228 * tan(60°) = 0.395 mm` and ~1.3x bead width is `0.55 mm`. Any point
+/// on an infill bead further than `0.55 mm` from every bead on `L - 1` is an
+/// unsupported angled overhang printing into mid-air.
+const MAX_OVERHANG_GAP_MM: f64 = 0.55;
 
 #[derive(Copy, Clone)]
 struct Seg2D {
@@ -71,27 +70,37 @@ fn packet_to_segs(pkt: &VectraIrQuinticSplinePacket) -> [Seg2D; 2] {
     ]
 }
 
-fn min_dist_to_layer_below(pkt: &VectraIrQuinticSplinePacket, below: &[Seg2D]) -> f64 {
+/// Worst (maximum) XY distance from sampled points along `pkt` to the nearest
+/// supporting segment on layer `L - 1`. Returns `(worst_dist_mm, worst_xy)`.
+fn max_overhang_to_layer_below(pkt: &VectraIrQuinticSplinePacket, below: &[Seg2D]) -> (f64, [f32; 2]) {
     if below.is_empty() {
-        return f64::INFINITY;
+        let p = pkt.eval_position(0.5);
+        return (f64::INFINITY, [p[0], p[1]]);
     }
     let samples = [0.0f32, 0.25, 0.5, 0.75, 1.0];
-    let mut best_d2 = f64::INFINITY;
+    let mut worst_d = 0.0f64;
+    let mut worst_pt = [0.0f32; 2];
     for u in samples {
         let p = pkt.eval_position(u);
         let px = p[0] as f64;
         let py = p[1] as f64;
+        let mut best_d2 = f64::INFINITY;
         for &s in below {
             let d2 = point_to_seg_dist2(px, py, s);
             if d2 < best_d2 {
                 best_d2 = d2;
                 if best_d2 <= 1e-6 {
-                    return 0.0;
+                    break;
                 }
             }
         }
+        let d = best_d2.sqrt();
+        if d > worst_d {
+            worst_d = d;
+            worst_pt = [p[0], p[1]];
+        }
     }
-    best_d2.sqrt()
+    (worst_d, worst_pt)
 }
 
 fn assert_infill_layers_supported(vir_path: &Path) {
@@ -150,30 +159,28 @@ fn assert_infill_layers_supported(vir_path: &Path) {
             // Check 1: layer L-1 must have extrusion below if layer L has infill.
             let missing_below_layer = prev_total_extrude == 0;
 
-            // Check 2: every infill bead on layer L must be within MAX_UNSUPPORTED_GAP_MM
-            // of at least one supporting extrusion segment on layer L-1.
+            // Check 2: EVERY sampled point along each infill bead on layer L must be
+            // within MAX_OVERHANG_GAP_MM of at least one supporting extrusion segment
+            // on layer L-1 (no unsupported angled overhangs).
             let mut unsupported_count = 0usize;
             let mut worst_gap = 0.0f64;
-            let mut worst_sample: Option<([f32; 3], [f32; 3])> = None;
+            let mut worst_sample: Option<[f32; 2]> = None;
 
             for pkt in &cur_infill {
-                let gap = min_dist_to_layer_below(pkt, &prev_segs);
-                if gap > MAX_UNSUPPORTED_GAP_MM {
+                let (gap, pt) = max_overhang_to_layer_below(pkt, &prev_segs);
+                if gap > MAX_OVERHANG_GAP_MM {
                     unsupported_count += 1;
                     if gap > worst_gap {
                         worst_gap = gap;
-                        worst_sample = Some((pkt.eval_position(0.0), pkt.eval_position(1.0)));
+                        worst_sample = Some(pt);
                     }
                 }
             }
 
             if missing_below_layer || unsupported_count > 0 {
                 let sample_str = match worst_sample {
-                    Some((a, b)) => format!(
-                        "worst=({:.2},{:.2})->({:.2},{:.2}) gap={:.2}mm",
-                        a[0], a[1], b[0], b[1], worst_gap
-                    ),
-                    None => "gap<=1.50mm".to_string(),
+                    Some(pt) => format!("worst_pt=({:.2},{:.2}) overhang={:.2}mm", pt[0], pt[1], worst_gap),
+                    None => format!("overhang<={MAX_OVERHANG_GAP_MM:.2}mm"),
                 };
                 failures.push(format!(
                     "layer {layer} (z={z_mm:.3}mm): infill_beads={} unsupported={}/{} \
