@@ -67,8 +67,6 @@ fn role_albedo_for(line_type: u32, heat: vec3<f32>) -> vec3<f32> {
         role_albedo = u_globals.role_color[11].rgb;
     } else if (line_type == 13u) {
         role_albedo = u_globals.role_color[13].rgb;
-    } else if (line_type == 14u) {
-        role_albedo = u_globals.role_color[14].rgb;
     } else if (line_type == 15u) {
         role_albedo = vec3<f32>(0.015, 0.30, 0.56);
         flat_chrome = true;
