@@ -100,9 +100,17 @@ check('filter boxes wired to viz_set_feature_mask',
 check('volumetric card wired to viz_set_render_flags', /W\.viz_set_render_flags\(renderFlagsFor\(st\)\)/.test(js));
 check('nozzle toggle funnels through the mask', /chk-nozzle-indicator[\s\S]{0,400}applyFeatureFilter/.test(js));
 ['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin',
- 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-travel'].forEach((id) => {
+ 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-travel',
+ 'chk-skirt', 'chk-hole-wall', 'chk-aero', 'chk-brick'].forEach((id) => {
   check('filter listens on ' + id, js.indexOf(id) !== -1);
 });
+if (featureMaskFor) {
+  const allOn = { outer: 1, inner: 1, skin: 1, infill: 1, bridge: 1, support: 1, overhang: 1, travel: 1, nozzle: 1, skirt: true, aero: true, hole: true, brick: true };
+  check('skirt off clears bit 9', featureMaskFor({ ...allOn, skirt: false }) === (0x003FFFFF & ~(1 << 9)));
+  check('aero off clears bit 10', featureMaskFor({ ...allOn, aero: false }) === (0x003FFFFF & ~(1 << 10)));
+  check('hole off clears bit 11', featureMaskFor({ ...allOn, hole: false }) === (0x003FFFFF & ~(1 << 11)));
+  check('brick off clears bit 12', featureMaskFor({ ...allOn, brick: false }) === (0x003FFFFF & ~(1 << 12)));
+}
 ['cam-iso', 'cam-dimetric', 'cam-trimetric', 'cam-top', 'cam-front', 'cam-side'].forEach((id) => {
   check('preset map covers ' + id, new RegExp("'" + id + "': \\[").test(js));
 });

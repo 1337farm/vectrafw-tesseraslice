@@ -1076,7 +1076,9 @@
       ['chk-outer-wall', 'outer'], ['chk-inner-wall', 'inner'],
       ['chk-infill', 'infill'], ['chk-solid-skin', 'skin'],
       ['chk-bridge', 'bridge'], ['chk-overhang', 'overhang'],
-      ['chk-support', 'support'], ['chk-travel', 'travel']
+      ['chk-support', 'support'], ['chk-travel', 'travel'],
+      ['chk-skirt', 'skirt'], ['chk-hole-wall', 'hole'],
+      ['chk-aero', 'aero'], ['chk-brick', 'brick']
     ];
     var applyFeatureFilter = function () {
       var st = {};
@@ -2157,9 +2159,22 @@
         if (liveChk[ci].checked) cloneChk[ci].setAttribute('checked', 'checked');
         else cloneChk[ci].removeAttribute('checked');
       }
-      // Preserve scrollTop/scrollLeft of scrolled inner containers (e.g. #sidebar)
-      // because XMLSerializer/SVG foreignObject always resets scroll offsets to 0.
+      // Preserve scrollTop/scrollLeft of scrolled inner containers (e.g. .content)
+      // and document.body/window scroll (mobile portrait where body scrolls under
+      // sticky #viewport-container) because SVG foreignObject resets scroll to 0.
+      var bodySy = (document.body ? document.body.scrollTop : 0) || (window.scrollY || window.pageYOffset || 0);
       try {
+        if (bodySy > 0) {
+          var cside = clone.querySelector('#sidebar');
+          var cvc = clone.querySelector('#viewport-container');
+          if (cside) {
+            cside.style.transform = 'translateY(' + (-bodySy) + 'px)';
+          }
+          if (cvc) {
+            cvc.style.position = 'relative';
+            cvc.style.zIndex = '20';
+          }
+        }
         var liveAll = doc.querySelectorAll('*');
         var cloneAll = clone.querySelectorAll('*');
         for (var si = 0; si < liveAll.length && si < cloneAll.length; si++) {
@@ -2167,8 +2182,13 @@
           var sl = liveAll[si].scrollLeft || 0;
           if ((st > 0 || sl > 0) && liveAll[si] !== doc && liveAll[si] !== document.body) {
             var cel = cloneAll[si];
+            var cs = window.getComputedStyle(liveAll[si]);
+            if (liveAll[si].clientHeight > 0) cel.style.height = liveAll[si].clientHeight + 'px';
             cel.style.overflow = 'hidden';
             var wrap = document.createElement('div');
+            wrap.style.display = cs.display || 'block';
+            if (cs.flexDirection) wrap.style.flexDirection = cs.flexDirection;
+            if (cs.gap) wrap.style.gap = cs.gap;
             wrap.style.transform = 'translate(' + (-sl) + 'px, ' + (-st) + 'px)';
             while (cel.firstChild) wrap.appendChild(cel.firstChild);
             cel.appendChild(wrap);
@@ -2420,6 +2440,10 @@
     if (!st.support) mask &= ~((1 << 6) | (1 << 8));
     if (!st.overhang) mask &= ~(1 << 7);
     if (!st.travel) mask &= ~(1 << 0);
+    if (st.skirt === false) mask &= ~(1 << 9);
+    if (st.aero === false) mask &= ~(1 << 10);
+    if (st.hole === false) mask &= ~(1 << 11);
+    if (st.brick === false) mask &= ~(1 << 12);
     if (!st.nozzle) mask &= ~((1 << 13) | (1 << 21));
     return mask >>> 0;
   }
