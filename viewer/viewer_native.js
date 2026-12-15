@@ -2150,6 +2150,31 @@
         cfields[k].setAttribute('value', live[k].value);
         if (cfields[k].tagName === 'TEXTAREA') cfields[k].textContent = live[k].value;
       }
+      // Preserve live checkbox/radio checked state in the serialized clone.
+      var liveChk = doc.querySelectorAll('input[type=checkbox], input[type=radio]');
+      var cloneChk = clone.querySelectorAll('input[type=checkbox], input[type=radio]');
+      for (var ci = 0; ci < liveChk.length && ci < cloneChk.length; ci++) {
+        if (liveChk[ci].checked) cloneChk[ci].setAttribute('checked', 'checked');
+        else cloneChk[ci].removeAttribute('checked');
+      }
+      // Preserve scrollTop/scrollLeft of scrolled inner containers (e.g. #sidebar)
+      // because XMLSerializer/SVG foreignObject always resets scroll offsets to 0.
+      try {
+        var liveAll = doc.querySelectorAll('*');
+        var cloneAll = clone.querySelectorAll('*');
+        for (var si = 0; si < liveAll.length && si < cloneAll.length; si++) {
+          var st = liveAll[si].scrollTop || 0;
+          var sl = liveAll[si].scrollLeft || 0;
+          if ((st > 0 || sl > 0) && liveAll[si] !== doc && liveAll[si] !== document.body) {
+            var cel = cloneAll[si];
+            cel.style.overflow = 'hidden';
+            var wrap = document.createElement('div');
+            wrap.style.transform = 'translate(' + (-sl) + 'px, ' + (-st) + 'px)';
+            while (cel.firstChild) wrap.appendChild(cel.firstChild);
+            cel.appendChild(wrap);
+          }
+        }
+      } catch (_) {}
       var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '">' +
         '<foreignObject width="100%" height="100%">' +
         new XMLSerializer().serializeToString(clone) +

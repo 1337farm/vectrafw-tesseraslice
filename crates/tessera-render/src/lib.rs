@@ -537,6 +537,7 @@ mod tests {
             ("plate_v2.wgsl", v2::PLATE_V2_WGSL),
             ("bead_v2.wgsl", v2::BEAD_V2_WGSL),
             ("line_v2.wgsl", v2::LINE_V2_WGSL),
+            ("swept_v2.wgsl", v2::SWEPT_V2_WGSL),
         ] {
             let module = naga::front::wgsl::parse_str(src)
                 .unwrap_or_else(|e| panic!("{name} parses: {e:?}"));

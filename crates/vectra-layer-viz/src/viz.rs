@@ -1526,7 +1526,7 @@ pub fn encode_v2_frame(
     aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     panels: &[PanelDraw],
     panel_bufs: &[wgpu::Buffer],
-    swept_bufs: &[Option<(wgpu::Buffer, wgpu::Buffer, u32)>],
+    swept_bufs: &[Vec<(wgpu::Buffer, wgpu::Buffer, u32)>],
     globals_bgs: &[wgpu::BindGroup],
     clear: Option<[f32; 3]>,
 ) {
@@ -1593,13 +1593,15 @@ pub fn encode_v2_frame(
                 pass.set_bind_group(0, &globals_bgs[i], &[]);
                 pass.set_vertex_buffer(0, panel_bufs[i].slice(..));
                 pass.draw(0..2, 0..p.instance_count);
-            } else if let Some(Some((svb, sib, scount))) = swept_bufs.get(i) {
-                if *scount > 0 {
-                    pass.set_pipeline(&g.swept_pipeline);
-                    pass.set_bind_group(0, &globals_bgs[i], &[]);
-                    pass.set_vertex_buffer(0, svb.slice(..));
-                    pass.set_index_buffer(sib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..*scount, 0, 0..1);
+            } else if let Some(draws) = swept_bufs.get(i).filter(|d| !d.is_empty()) {
+                pass.set_pipeline(&g.swept_pipeline);
+                pass.set_bind_group(0, &globals_bgs[i], &[]);
+                for (svb, sib, scount) in draws {
+                    if *scount > 0 {
+                        pass.set_vertex_buffer(0, svb.slice(..));
+                        pass.set_index_buffer(sib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..*scount, 0, 0..1);
+                    }
                 }
             } else {
                 pass.set_pipeline(&g.bead_pipeline);

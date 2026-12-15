@@ -521,12 +521,12 @@ fn run() -> i32 {
     let aa_ref = aa.as_ref().map(|t| (&t.color, &t.depth));
     if v2 {
         g.set_v2(true);
-        let swept_bufs: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>> = panels
+        let swept_bufs: Vec<Vec<(wgpu::Buffer, wgpu::Buffer, u32)>> = panels
             .iter()
             .map(|p| {
-                let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(&p.instances, 8);
+                let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(&p.instances, 6);
                 if si.is_empty() {
-                    return None;
+                    return Vec::new();
                 }
                 let vb = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("swept-v2-vb"),
@@ -538,7 +538,7 @@ fn run() -> i32 {
                     contents: bytemuck::cast_slice(&si),
                     usage: wgpu::BufferUsages::INDEX,
                 });
-                Some((vb, ib, si.len() as u32))
+                vec![(vb, ib, si.len() as u32)]
             })
             .collect();
         viz::encode_v2_frame(

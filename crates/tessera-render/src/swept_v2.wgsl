@@ -1,14 +1,23 @@
 // Swept-tube v2 bead shader: renders continuous parallel-transport swept
 // hulls (`sweep::SweptVertex`) with smooth normals, feature-mask discard,
 // and role/heat albedo matching `bead_v2.wgsl`.
+//
+// IMPORTANT: `Globals` MUST match `tessera_render::Globals` (352 bytes) and
+// `bead_v2.wgsl` field-for-field so `role_color` (offset 96) and `color_mode`
+// (offset 336) align with the uniform buffer uploaded by `make_globals`.
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    camera_pos: vec4<f32>,
-    light_dir: vec4<f32>,
-    layer_range: vec4<f32>,
+    camera_pos: vec3<f32>,
+    _pad0: f32,
+    base_color: vec3<f32>,
+    subsurface_strength: f32,
+    role_color: array<vec4<f32>, 15>,
+    // .x = heat mode (0 = role colors, 1..7 = heat),
+    // .y = feature-visibility bitmask (bit N = line_type N drawn),
+    // .z = render-effect flags (bit 0 = smooth lambert),
+    // .w = unused.
     color_mode: vec4<u32>,
-    role_color: array<vec4<f32>, 14>,
 };
 
 @group(0) @binding(0)
@@ -67,6 +76,8 @@ fn role_albedo_for(line_type: u32, heat: vec3<f32>) -> vec3<f32> {
         role_albedo = u_globals.role_color[11].rgb;
     } else if (line_type == 13u) {
         role_albedo = u_globals.role_color[13].rgb;
+    } else if (line_type == 14u) {
+        role_albedo = u_globals.role_color[14].rgb;
     } else if (line_type == 15u) {
         role_albedo = vec3<f32>(0.015, 0.30, 0.56);
         flat_chrome = true;
@@ -91,7 +102,7 @@ fn role_albedo_for(line_type: u32, heat: vec3<f32>) -> vec3<f32> {
     } else {
         role_albedo = u_globals.role_color[0].rgb;
     }
-    if (!flat_chrome && u_globals.color_mode.x != 0u) {
+    if (u_globals.color_mode.x != 0u && line_type <= 12u) {
         return heat;
     }
     return role_albedo;
@@ -99,13 +110,15 @@ fn role_albedo_for(line_type: u32, heat: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
-    let mask = u_globals.color_mode.y;
-    if (in.line_type < 32u && (mask & (1u << in.line_type)) == 0u) {
+    if (in.line_type <= 21u && ((u_globals.color_mode.y >> in.line_type) & 1u) == 0u) {
         discard;
     }
-    let albedo = role_albedo_for(in.line_type, in.heat);
-    let nl = length(in.normal);
-    let n = select(vec3<f32>(0.0, 0.0, 1.0), in.normal / max(nl, 1e-6), nl > 1e-6);
-    let dif = max(dot(n, normalize(vec3<f32>(0.4, -0.5, 0.75))), 0.0) * 0.45 + 0.55;
-    return vec4<f32>(albedo * dif, 1.0);
+    var albedo = role_albedo_for(in.line_type, in.heat);
+    if ((u_globals.color_mode.z & 1u) != 0u) {
+        let nl = length(in.normal);
+        let n = select(vec3<f32>(0.0, 0.0, 1.0), in.normal / max(nl, 1e-6), nl > 1e-6);
+        let dif = max(dot(n, normalize(vec3<f32>(0.4, -0.5, 0.75))), 0.0) * 0.45 + 0.55;
+        albedo *= dif;
+    }
+    return vec4<f32>(albedo, 1.0);
 }

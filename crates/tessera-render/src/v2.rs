@@ -656,6 +656,22 @@ mod tests {
     }
 
     #[test]
+    fn swept_v2_globals_layout_matches_bead_v2() {
+        let rc = super::SWEPT_V2_WGSL
+            .find("role_color: array<vec4<f32>, 15>,")
+            .expect("swept_v2.wgsl must declare role_color[15] matching Globals");
+        let cm = super::SWEPT_V2_WGSL
+            .find("color_mode: vec4<u32>,")
+            .expect("swept_v2.wgsl must declare color_mode");
+        assert!(
+            rc < cm,
+            "role_color[15] (offset 96) must precede color_mode (offset 336) in Globals"
+        );
+        assert!(super::SWEPT_V2_WGSL.contains("u_globals.color_mode.x != 0u && line_type <= 12u"));
+        assert!(super::SWEPT_V2_WGSL.contains("u_globals.color_mode.y"));
+    }
+
+    #[test]
     fn plate_spans_legacy_bed_extent() {
         let (verts, _) = plate_quad();
         for v in &verts {

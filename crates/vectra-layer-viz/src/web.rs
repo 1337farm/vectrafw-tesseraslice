@@ -15,6 +15,15 @@ use crate::model::{
 use tessera_export::vir_container::{open_prefix, VirReader};
 use crate::viz::{self, Panel, PanelDraw, VizGpu};
 
+struct ModelSweptCache {
+    model_gen: usize,
+    heat_key: (u8, u32, u32),
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    /// `layer_idx_end[L]` = index count in `ib` covering all layers `0..=L`.
+    layer_idx_end: Vec<u32>,
+}
+
 struct App {
     gpu: VizGpu,
     surface: wgpu::Surface<'static>,
@@ -47,6 +56,7 @@ struct App {
     /// (0 = full upload, `usize::MAX` = resident prefix is already up to date).
     prefix_dirty_from: [usize; 2],
     content_keys: [Option<(usize, usize, u32)>; 2],
+    model_swept: [Option<ModelSweptCache>; 2],
     swept_cache: [Option<(usize, usize, u32, wgpu::Buffer, wgpu::Buffer, u32)>; 2],
     panels: [Option<Panel>; 2],
     inst_bufs: [Option<wgpu::Buffer>; 2],
@@ -428,48 +438,143 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
     let aa = app.aa.as_ref().map(|t| (&t.color, &t.depth));
-    let swept_bufs: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>> = app
-        .panels
-        .iter()
-        .enumerate()
-        .filter_map(|(slot, opt_p)| opt_p.as_ref().map(|p| (slot, p)))
-        .take(panels.len())
-        .map(|(slot, p)| {
-            if (p.render_flags & Panel::RENDER_LINES) != 0 {
-                return None;
-            }
-            let ptr = p.instances.as_ptr() as usize;
-            let len = p.instances.len();
-            let flags = p.render_flags;
-            if let Some((c_ptr, c_len, c_flags, vb, ib, cnt)) = &app.swept_cache[slot] {
-                if *c_ptr == ptr && *c_len == len && *c_flags == flags {
-                    return if *cnt > 0 {
-                        Some((vb.clone(), ib.clone(), *cnt))
+    let heat_key = (
+        app.heat.mode as u8,
+        app.heat.amb_c.to_bits(),
+        app.heat.noz_c.to_bits(),
+    );
+    let mut swept_bufs: Vec<Vec<(wgpu::Buffer, wgpu::Buffer, u32)>> =
+        Vec::with_capacity(panels.len());
+    for slot in 0..2 {
+        let Some(p) = app.panels[slot].as_ref() else {
+            continue;
+        };
+        if swept_bufs.len() >= panels.len() {
+            break;
+        }
+        if (p.render_flags & Panel::RENDER_LINES) != 0 {
+            swept_bufs.push(Vec::new());
+            continue;
+        }
+        let mut draws = Vec::with_capacity(2);
+        // 1) Resident per-model swept buffer for frozen prior layers (0..li):
+        //    built ONCE per (model_gen, heat) so layer scrubbing is O(1) draw!
+        let mut prior_drawn = false;
+        if let Some(m) = app.models[slot].as_ref() {
+            if !m.layers.is_empty() {
+                let needs_build = match &app.model_swept[slot] {
+                    Some(c) => c.model_gen != app.model_gen || c.heat_key != heat_key,
+                    None => true,
+                };
+                if needs_build {
+                    let mut all_verts = Vec::new();
+                    let mut all_indices = Vec::new();
+                    let mut layer_idx_end = Vec::with_capacity(m.layers.len());
+                    let mut tmp_prefix = viz::Prefix::default();
+                    for layer in &m.layers {
+                        tmp_prefix.lod.clear();
+                        tmp_prefix.hero.clear();
+                        viz::append_layer_instances(
+                            &mut tmp_prefix,
+                            core::slice::from_ref(layer),
+                            &app.heat,
+                        );
+                        for slice in [&tmp_prefix.lod[..], &tmp_prefix.hero[..]] {
+                            if slice.is_empty() {
+                                continue;
+                            }
+                            let (lv, li) =
+                                tessera_render::sweep::sweep_segments_to_mesh(slice, 5);
+                            if !li.is_empty() {
+                                let base_v = all_verts.len() as u32;
+                                all_verts.extend_from_slice(&lv);
+                                all_indices.extend(li.into_iter().map(|idx| base_v + idx));
+                            }
+                        }
+                        layer_idx_end.push(all_indices.len() as u32);
+                    }
+                    if !all_indices.is_empty() {
+                        let vb =
+                            app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("swept-model-vb"),
+                                contents: bytemuck::cast_slice(&all_verts),
+                                usage: wgpu::BufferUsages::VERTEX,
+                            });
+                        let ib =
+                            app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("swept-model-ib"),
+                                contents: bytemuck::cast_slice(&all_indices),
+                                usage: wgpu::BufferUsages::INDEX,
+                            });
+                        app.model_swept[slot] = Some(ModelSweptCache {
+                            model_gen: app.model_gen,
+                            heat_key,
+                            vb,
+                            ib,
+                            layer_idx_end,
+                        });
                     } else {
-                        None
+                        app.model_swept[slot] = None;
+                    }
+                }
+                if let Some(cache) = &app.model_swept[slot] {
+                    let li = app.layer_idx.min(m.layers.len().saturating_sub(1));
+                    let prior_cnt = if li > 0 {
+                        cache.layer_idx_end[li - 1]
+                    } else {
+                        0
                     };
+                    if prior_cnt > 0 {
+                        draws.push((cache.vb.clone(), cache.ib.clone(), prior_cnt));
+                    }
+                    prior_drawn = true;
                 }
             }
-            let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(&p.instances, 6);
+        }
+        // 2) Active layer + nozzle/reticle suffix (only ~1 layer of segments!):
+        let start = if prior_drawn {
+            app.prefixes[slot].len().min(p.instances.len())
+        } else {
+            0
+        };
+        let suffix = &p.instances[start..];
+        let ptr = suffix.as_ptr() as usize;
+        let len = suffix.len();
+        let flags = p.render_flags;
+        let cached = match &app.swept_cache[slot] {
+            Some((c_ptr, c_len, c_flags, vb, ib, cnt))
+                if *c_ptr == ptr && *c_len == len && *c_flags == flags =>
+            {
+                Some((*cnt, vb.clone(), ib.clone()))
+            }
+            _ => None,
+        };
+        if let Some((cnt, vb, ib)) = cached {
+            if cnt > 0 {
+                draws.push((vb, ib, cnt));
+            }
+        } else {
+            let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(suffix, 6);
             if si.is_empty() {
                 app.swept_cache[slot] = None;
-                return None;
+            } else {
+                let vb = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("swept-suffix-vb"),
+                    contents: bytemuck::cast_slice(&sv),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let ib = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("swept-suffix-ib"),
+                    contents: bytemuck::cast_slice(&si),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                let cnt = si.len() as u32;
+                app.swept_cache[slot] = Some((ptr, len, flags, vb.clone(), ib.clone(), cnt));
+                draws.push((vb, ib, cnt));
             }
-            let vb = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("swept-v2-vb"),
-                contents: bytemuck::cast_slice(&sv),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            let ib = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("swept-v2-ib"),
-                contents: bytemuck::cast_slice(&si),
-                usage: wgpu::BufferUsages::INDEX,
-            });
-            let cnt = si.len() as u32;
-            app.swept_cache[slot] = Some((ptr, len, flags, vb.clone(), ib.clone(), cnt));
-            Some((vb, ib, cnt))
-        })
-        .collect();
+        }
+        swept_bufs.push(draws);
+    }
     viz::encode_v2_frame(
         &app.gpu,
         &mut enc,
@@ -626,6 +731,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             prefixes: [viz::Prefix::default(), viz::Prefix::default()],
             prefix_dirty_from: [usize::MAX, usize::MAX],
             content_keys: [None, None],
+            model_swept: [None, None],
             swept_cache: [None, None],
             panels: [None, None],
             inst_bufs: [None, None],
