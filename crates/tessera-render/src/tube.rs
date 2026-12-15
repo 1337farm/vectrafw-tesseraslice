@@ -115,6 +115,13 @@ pub fn unit_tube_octagon() -> TubeMesh {
     unit_tube_ngon(TUBE_SIDES)
 }
 
+/// Build the LOD impostor quad: 4 vertices, 6 indices (2 triangles).
+/// Vertices are the ribbon corners: `x` in {-0.5, +0.5} is the side sign,
+/// `z` in {0.0, 1.0} the tube end; `y` is unused (0.0). Normals are zero
+/// (the impostor shader rebuilds the frame from the instance) and the
+/// profile is 0.0 (the fragment derives it from the ray hit). Winding is
+/// arbitrary: the impostor pipeline disables culling because the
+/// shader-expanded ribbon winding is view-dependent.
 pub fn unit_tube_impostor() -> TubeMesh {
     TubeMesh {
         positions: vec![
@@ -128,14 +135,6 @@ pub fn unit_tube_impostor() -> TubeMesh {
         indices: vec![0, 1, 2, 2, 1, 3],
     }
 }
-
-/// Build the LOD impostor quad: 4 vertices, 6 indices (2 triangles).
-/// Vertices are the ribbon corners: `x` in {-0.5, +0.5} is the side sign,
-/// `z` in {0.0, 1.0} the tube end; `y` is unused (0.0). Normals are zero
-/// (the impostor shader rebuilds the frame from the instance) and the
-/// profile is 0.0 (the fragment derives it from the ray hit). Winding is
-/// arbitrary: the impostor pipeline disables culling because the
-/// shader-expanded ribbon winding is view-dependent.
 
 #[cfg(test)]
 mod tests {

@@ -20,9 +20,6 @@ use bytemuck::{Pod, Zeroable};
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
 use crate::instance::ToolpathSegmentInstance;
 
-#[cfg(test)]
-use vectra_core::vectra_ir::FeedforwardEventFlags;
-
 /// One swept station: centerline point + unit tangent + full width/height.
 #[derive(Copy, Clone, Debug)]
 pub struct SweepStation {
@@ -119,19 +116,60 @@ pub fn sample_packet_adaptive(
         .collect()
 }
 
-/// Parallel-transport frames: each normal is the previous normal minus its
-/// tangent component, renormalized. No Frenet flips on near-straight runs.
-/// Returns (normals, binormals), one per station.
-pub fn parallel_transport_frames(tangents: &[[f32; 3]]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+enum UnitRing {
+    Stack { data: [(f32, f32); 32], len: usize },
+    Heap(Vec<(f32, f32)>),
+}
+
+impl UnitRing {
+    fn new(sides: usize) -> Self {
+        let angle_cs = |i: usize| -> (f32, f32) {
+            let theta = -core::f32::consts::FRAC_PI_2
+                + 2.0 * core::f32::consts::PI * (i as f32) / (sides as f32);
+            (theta.cos(), theta.sin())
+        };
+        if sides <= 32 {
+            let mut data = [(0.0f32, 0.0f32); 32];
+            for (i, slot) in data[..sides].iter_mut().enumerate() {
+                *slot = angle_cs(i);
+            }
+            Self::Stack { data, len: sides }
+        } else {
+            Self::Heap((0..sides).map(angle_cs).collect())
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[(f32, f32)] {
+        match self {
+            Self::Stack { data, len } => &data[..*len],
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
+fn parallel_transport_frames_from_iter<I>(
+    count: usize,
+    first_tangent: [f32; 3],
+    tangents: I,
+    normals: &mut Vec<[f32; 3]>,
+    binormals: &mut Vec<[f32; 3]>,
+) where
+    I: Iterator<Item = [f32; 3]>,
+{
+    #[inline]
     fn dot(a: &[f32; 3], b: &[f32; 3]) -> f32 {
         a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
     }
+    #[inline]
     fn sub(a: &[f32; 3], b: &[f32; 3]) -> [f32; 3] {
         [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
     }
+    #[inline]
     fn scale(a: &[f32; 3], s: f32) -> [f32; 3] {
         [a[0] * s, a[1] * s, a[2] * s]
     }
+    #[inline]
     fn cross(a: &[f32; 3], b: &[f32; 3]) -> [f32; 3] {
         [
             a[1] * b[2] - a[2] * b[1],
@@ -139,28 +177,37 @@ pub fn parallel_transport_frames(tangents: &[[f32; 3]]) -> (Vec<[f32; 3]>, Vec<[
             a[0] * b[1] - a[1] * b[0],
         ]
     }
+    #[inline]
     fn norm(a: &[f32; 3]) -> f32 {
         (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
     }
-    let n = tangents.len();
-    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(n);
-    let mut binormals: Vec<[f32; 3]> = Vec::with_capacity(n);
-    let first = if n > 0 { tangents[0] } else { [1.0, 0.0, 0.0] };
-    let reference: [f32; 3] = if first[2].abs() > 0.9 {
+
+    normals.clear();
+    binormals.clear();
+    if count == 0 {
+        return;
+    }
+    normals.reserve(count);
+    binormals.reserve(count);
+
+    let reference: [f32; 3] = if first_tangent[2].abs() > 0.9 {
         [1.0, 0.0, 0.0]
     } else {
         [0.0, 0.0, 1.0]
     };
-    let mut nv = sub(&reference, &scale(&first, dot(&reference, &first)));
+    let mut nv = sub(
+        &reference,
+        &scale(&first_tangent, dot(&reference, &first_tangent)),
+    );
     let mut nl = norm(&nv);
     if nl < 1e-9 {
         nv = [1.0, 0.0, 0.0];
         nl = 1.0;
     }
     nv = scale(&nv, 1.0 / nl);
-    for t in tangents.iter() {
+    for t in tangents {
         if !normals.is_empty() {
-            nv = sub(&nv, &scale(t, dot(&nv, t)));
+            nv = sub(&nv, &scale(&t, dot(&nv, &t)));
             let l = norm(&nv);
             if l < 1e-9 {
                 let fb: [f32; 3] = if t[2].abs() > 0.9 {
@@ -168,17 +215,35 @@ pub fn parallel_transport_frames(tangents: &[[f32; 3]]) -> (Vec<[f32; 3]>, Vec<[
                 } else {
                     [0.0, 0.0, 1.0]
                 };
-                nv = sub(&fb, &scale(t, dot(&fb, t)));
+                nv = sub(&fb, &scale(&t, dot(&fb, &t)));
                 let l2 = norm(&nv).max(1e-9);
                 nv = scale(&nv, 1.0 / l2);
             } else {
                 nv = scale(&nv, 1.0 / l);
             }
         }
-        let b = cross(t, &nv);
+        let b = cross(&t, &nv);
         let bl = norm(&b).max(1e-9);
         normals.push(nv);
         binormals.push(scale(&b, 1.0 / bl));
+    }
+}
+
+/// Parallel-transport frames: each normal is the previous normal minus its
+/// tangent component, renormalized. No Frenet flips on near-straight runs.
+/// Returns (normals, binormals), one per station.
+pub fn parallel_transport_frames(tangents: &[[f32; 3]]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let n = tangents.len();
+    let mut normals = Vec::with_capacity(n);
+    let mut binormals = Vec::with_capacity(n);
+    if n > 0 {
+        parallel_transport_frames_from_iter(
+            n,
+            tangents[0],
+            tangents.iter().copied(),
+            &mut normals,
+            &mut binormals,
+        );
     }
     (normals, binormals)
 }
@@ -193,41 +258,62 @@ pub fn sweep_tube(
 ) -> SweptHull {
     assert!(sides >= 3, "tube needs at least 3 sides");
     assert!(stations.len() >= 2, "need at least 2 stations");
-    let tangents: Vec<[f32; 3]> = stations.iter().map(|s| s.tangent).collect();
-    let (normals, binormals) = parallel_transport_frames(&tangents);
-    let mut hull = SweptHull::default();
+
+    let n_r = stations.len();
+    let mut normals = Vec::with_capacity(n_r);
+    let mut binormals = Vec::with_capacity(n_r);
+    parallel_transport_frames_from_iter(
+        n_r,
+        stations[0].tangent,
+        stations.iter().map(|s| s.tangent),
+        &mut normals,
+        &mut binormals,
+    );
+
+    let ring_cs = UnitRing::new(sides);
+    let cs = ring_cs.as_slice();
+    let total_verts = n_r * sides + usize::from(cap_start) + usize::from(cap_end);
+    let total_indices =
+        (n_r - 1) * sides * 6 + (usize::from(cap_start) + usize::from(cap_end)) * sides * 3;
+    let mut hull = SweptHull {
+        positions: Vec::with_capacity(total_verts),
+        normals: Vec::with_capacity(total_verts),
+        indices: Vec::with_capacity(total_indices),
+        rings: Vec::with_capacity(n_r),
+    };
+
     for (r, st) in stations.iter().enumerate() {
         let mut ring = Vec::with_capacity(sides);
         let w2 = st.width_mm / 2.0;
         let h2 = st.height_mm / 2.0;
-        for i in 0..sides {
-            let theta = -core::f32::consts::FRAC_PI_2
-                + 2.0 * core::f32::consts::PI * (i as f32) / (sides as f32);
-            let (cn, sn) = (theta.cos(), theta.sin());
+        let w2s = w2.max(1e-9);
+        let h2s = h2.max(1e-9);
+        let nrm = normals[r];
+        let bin = binormals[r];
+        for &(cn, sn) in cs {
             ring.push(hull.positions.len() as u32);
             hull.positions.push([
-                st.pos[0] + normals[r][0] * cn * w2 + binormals[r][0] * sn * h2,
-                st.pos[1] + normals[r][1] * cn * w2 + binormals[r][1] * sn * h2,
-                st.pos[2] + normals[r][2] * cn * w2 + binormals[r][2] * sn * h2,
+                st.pos[0] + nrm[0] * cn * w2 + bin[0] * sn * h2,
+                st.pos[1] + nrm[1] * cn * w2 + bin[1] * sn * h2,
+                st.pos[2] + nrm[2] * cn * w2 + bin[2] * sn * h2,
             ]);
-            let w2s = w2.max(1e-9);
-            let h2s = h2.max(1e-9);
-            let nx = normals[r][0] * cn / w2s + binormals[r][0] * sn / h2s;
-            let ny = normals[r][1] * cn / w2s + binormals[r][1] * sn / h2s;
-            let nz = normals[r][2] * cn / w2s + binormals[r][2] * sn / h2s;
+            let nx = nrm[0] * cn / w2s + bin[0] * sn / h2s;
+            let ny = nrm[1] * cn / w2s + bin[1] * sn / h2s;
+            let nz = nrm[2] * cn / w2s + bin[2] * sn / h2s;
             let l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-9);
             hull.normals.push([nx / l, ny / l, nz / l]);
         }
         hull.rings.push(ring);
     }
-    let n_r = stations.len();
     for r in 0..n_r - 1 {
+        let r0 = (r * sides) as u32;
+        let r1 = ((r + 1) * sides) as u32;
         for i in 0..sides {
             let j = if i + 1 == sides { 0 } else { i + 1 };
-            let a = hull.rings[r][i];
-            let b = hull.rings[r][j];
-            let c = hull.rings[r + 1][j];
-            let d = hull.rings[r + 1][i];
+            let a = r0 + i as u32;
+            let b = r0 + j as u32;
+            let c = r1 + j as u32;
+            let d = r1 + i as u32;
             hull.indices.extend_from_slice(&[a, b, c, a, c, d]);
         }
     }
@@ -238,19 +324,19 @@ pub fn sweep_tube(
         hull.normals.push([-t[0], -t[1], -t[2]]);
         for i in 0..sides {
             let j = if i + 1 == sides { 0 } else { i + 1 };
-            hull.indices.extend_from_slice(&[c, hull.rings[0][j], hull.rings[0][i]]);
+            hull.indices.extend_from_slice(&[c, j as u32, i as u32]);
         }
     }
     if cap_end {
         let c = hull.positions.len() as u32;
         let last = n_r - 1;
+        let r_last = (last * sides) as u32;
         hull.positions.push(stations[last].pos);
         hull.normals.push(stations[last].tangent);
         for i in 0..sides {
             let j = if i + 1 == sides { 0 } else { i + 1 };
-            hull
-                .indices
-                .extend_from_slice(&[c, hull.rings[last][i], hull.rings[last][j]]);
+            hull.indices
+                .extend_from_slice(&[c, r_last + i as u32, r_last + j as u32]);
         }
     }
     hull
@@ -345,15 +431,190 @@ fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
     dx * dx + dy * dy + dz * dz
 }
 
+#[derive(Default)]
+struct SweepScratch {
+    pts: Vec<[f32; 3]>,
+    widths: Vec<f32>,
+    heights: Vec<f32>,
+    heats: Vec<[f32; 3]>,
+    tangents: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    binormals: Vec<[f32; 3]>,
+}
+
+fn sweep_run_into(
+    run: &[ToolpathSegmentInstance],
+    sides: usize,
+    unit_ring: &[(f32, f32)],
+    scratch: &mut SweepScratch,
+    verts: &mut Vec<SweptVertex>,
+    indices: &mut Vec<u32>,
+) {
+    const VERTICAL_OVERLAP: f32 = 1.18;
+
+    let n = run.len() + 1;
+    scratch.pts.clear();
+    scratch.widths.clear();
+    scratch.heights.clear();
+    scratch.heats.clear();
+    scratch.tangents.clear();
+    scratch.pts.reserve(n);
+    scratch.widths.reserve(n);
+    scratch.heights.reserve(n);
+    scratch.heats.reserve(n);
+    scratch.tangents.reserve(n);
+
+    scratch.pts.push(run[0].start_pos);
+    scratch.widths.push(run[0].extrusion_width.max(0.05));
+    scratch
+        .heights
+        .push((run[0].layer_height * VERTICAL_OVERLAP).max(0.02));
+    scratch.heats.push(run[0].heat_rgb);
+    for seg in run {
+        scratch.pts.push(seg.end_pos);
+        scratch.widths.push(seg.extrusion_width.max(0.05));
+        scratch
+            .heights
+            .push((seg.layer_height * VERTICAL_OVERLAP).max(0.02));
+        scratch.heats.push(seg.heat_rgb);
+    }
+
+    let pts = &scratch.pts;
+    for k in 0..n {
+        let t = if k == 0 {
+            norm3([
+                pts[1][0] - pts[0][0],
+                pts[1][1] - pts[0][1],
+                pts[1][2] - pts[0][2],
+            ])
+        } else if k + 1 == n {
+            norm3([
+                pts[n - 1][0] - pts[n - 2][0],
+                pts[n - 1][1] - pts[n - 2][1],
+                pts[n - 1][2] - pts[n - 2][2],
+            ])
+        } else {
+            let d0 = norm3([
+                pts[k][0] - pts[k - 1][0],
+                pts[k][1] - pts[k - 1][1],
+                pts[k][2] - pts[k - 1][2],
+            ]);
+            let d1 = norm3([
+                pts[k + 1][0] - pts[k][0],
+                pts[k + 1][1] - pts[k][1],
+                pts[k + 1][2] - pts[k][2],
+            ]);
+            let sum = [d0[0] + d1[0], d0[1] + d1[1], d0[2] + d1[2]];
+            if sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] > 1e-6 {
+                norm3(sum)
+            } else {
+                d1
+            }
+        };
+        scratch.tangents.push(t);
+    }
+
+    parallel_transport_frames_from_iter(
+        n,
+        scratch.tangents[0],
+        scratch.tangents.iter().copied(),
+        &mut scratch.normals,
+        &mut scratch.binormals,
+    );
+
+    let line_type = run[0].line_type;
+    let base_v = verts.len() as u32;
+    verts.reserve(n * sides + 2);
+    indices.reserve((n - 1) * sides * 6 + 6 * sides);
+
+    for r in 0..n {
+        let pos_r = scratch.pts[r];
+        let w2 = scratch.widths[r] / 2.0;
+        let h2 = scratch.heights[r] / 2.0;
+        let w2s = w2.max(1e-9);
+        let h2s = h2.max(1e-9);
+        let nrm = scratch.normals[r];
+        let bin = scratch.binormals[r];
+        let heat = scratch.heats[r];
+        for &(cn, sn) in unit_ring {
+            let pos = [
+                pos_r[0] + nrm[0] * cn * w2 + bin[0] * sn * h2,
+                pos_r[1] + nrm[1] * cn * w2 + bin[1] * sn * h2,
+                pos_r[2] + nrm[2] * cn * w2 + bin[2] * sn * h2,
+            ];
+            let nx = nrm[0] * cn / w2s + bin[0] * sn / h2s;
+            let ny = nrm[1] * cn / w2s + bin[1] * sn / h2s;
+            let nz = nrm[2] * cn / w2s + bin[2] * sn / h2s;
+            let l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-9);
+            verts.push(SweptVertex {
+                pos,
+                normal: [nx / l, ny / l, nz / l],
+                heat,
+                line_type,
+            });
+        }
+    }
+
+    // Preserve exact cap-center heat assignment from `(vi / sides).min(n - 1)`:
+    // both start cap center (`vi = n * sides`) and end cap center (`vi = n * sides + 1`)
+    // receive `heats[n - 1]`.
+    let cap_heat = scratch.heats[n - 1];
+    let c_start = verts.len() as u32;
+    let t0 = scratch.tangents[0];
+    verts.push(SweptVertex {
+        pos: scratch.pts[0],
+        normal: [-t0[0], -t0[1], -t0[2]],
+        heat: cap_heat,
+        line_type,
+    });
+    let c_end = verts.len() as u32;
+    let t_last = scratch.tangents[n - 1];
+    verts.push(SweptVertex {
+        pos: scratch.pts[n - 1],
+        normal: t_last,
+        heat: cap_heat,
+        line_type,
+    });
+
+    for r in 0..n - 1 {
+        let r0 = base_v + (r * sides) as u32;
+        let r1 = base_v + ((r + 1) * sides) as u32;
+        for i in 0..sides {
+            let j = if i + 1 == sides { 0 } else { i + 1 };
+            let a = r0 + i as u32;
+            let b = r0 + j as u32;
+            let c = r1 + j as u32;
+            let d = r1 + i as u32;
+            indices.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+    for i in 0..sides {
+        let j = if i + 1 == sides { 0 } else { i + 1 };
+        indices.extend_from_slice(&[c_start, base_v + j as u32, base_v + i as u32]);
+    }
+    let r_last = base_v + ((n - 1) * sides) as u32;
+    for i in 0..sides {
+        let j = if i + 1 == sides { 0 } else { i + 1 };
+        indices.extend_from_slice(&[c_end, r_last + i as u32, r_last + j as u32]);
+    }
+}
+
 /// Group contiguous extrusion segments (`line_type != 14`) into continuous
 /// polylines and sweep each with parallel-transport frames (`sweep_tube`).
 pub fn sweep_segments_to_mesh(
     segments: &[ToolpathSegmentInstance],
     sides: usize,
 ) -> (Vec<SweptVertex>, Vec<u32>) {
-    const VERTICAL_OVERLAP: f32 = 1.18;
+    assert!(sides >= 3, "tube needs at least 3 sides");
     const CONTIGUOUS_EPS2: f32 = 1e-6; // (0.001 mm)^2
 
+    if segments.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let unit_ring = UnitRing::new(sides);
+    let ring_cs = unit_ring.as_slice();
+    let mut scratch = SweepScratch::default();
     let mut verts = Vec::with_capacity(segments.len() * sides + 2);
     let mut indices = Vec::with_capacity(segments.len() * sides * 6);
     let mut i = 0;
@@ -378,74 +639,14 @@ pub fn sweep_segments_to_mesh(
             }
         }
 
-        let run = &segments[i..end];
-        let mut pts: Vec<[f32; 3]> = Vec::with_capacity(run.len() + 1);
-        let mut widths: Vec<f32> = Vec::with_capacity(run.len() + 1);
-        let mut heights: Vec<f32> = Vec::with_capacity(run.len() + 1);
-        let mut heats: Vec<[f32; 3]> = Vec::with_capacity(run.len() + 1);
-
-        pts.push(run[0].start_pos);
-        widths.push(run[0].extrusion_width.max(0.05));
-        heights.push((run[0].layer_height * VERTICAL_OVERLAP).max(0.02));
-        heats.push(run[0].heat_rgb);
-        for seg in run {
-            pts.push(seg.end_pos);
-            widths.push(seg.extrusion_width.max(0.05));
-            heights.push((seg.layer_height * VERTICAL_OVERLAP).max(0.02));
-            heats.push(seg.heat_rgb);
-        }
-
-        let n = pts.len();
-        let mut stations = Vec::with_capacity(n);
-        for k in 0..n {
-            let t = if k == 0 {
-                norm3([pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]])
-            } else if k + 1 == n {
-                norm3([
-                    pts[n - 1][0] - pts[n - 2][0],
-                    pts[n - 1][1] - pts[n - 2][1],
-                    pts[n - 1][2] - pts[n - 2][2],
-                ])
-            } else {
-                let d0 = norm3([
-                    pts[k][0] - pts[k - 1][0],
-                    pts[k][1] - pts[k - 1][1],
-                    pts[k][2] - pts[k - 1][2],
-                ]);
-                let d1 = norm3([
-                    pts[k + 1][0] - pts[k][0],
-                    pts[k + 1][1] - pts[k][1],
-                    pts[k + 1][2] - pts[k][2],
-                ]);
-                let sum = [d0[0] + d1[0], d0[1] + d1[1], d0[2] + d1[2]];
-                if sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] > 1e-6 {
-                    norm3(sum)
-                } else {
-                    d1
-                }
-            };
-            stations.push(SweepStation {
-                pos: pts[k],
-                tangent: t,
-                width_mm: widths[k],
-                height_mm: heights[k],
-            });
-        }
-
-        let hull = sweep_tube(&stations, sides, true, true);
-        let base_v = verts.len() as u32;
-        for (vi, (&pos, &normal)) in hull.positions.iter().zip(hull.normals.iter()).enumerate() {
-            let station_idx = (vi / sides).min(n - 1);
-            verts.push(SweptVertex {
-                pos,
-                normal,
-                heat: heats[station_idx],
-                line_type: first.line_type,
-            });
-        }
-        for idx in hull.indices {
-            indices.push(base_v + idx);
-        }
+        sweep_run_into(
+            &segments[i..end],
+            sides,
+            ring_cs,
+            &mut scratch,
+            &mut verts,
+            &mut indices,
+        );
 
         i = end;
     }
@@ -456,12 +657,7 @@ pub fn sweep_segments_to_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bytemuck::{Pod, Zeroable};
-use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
-use crate::instance::ToolpathSegmentInstance;
-
-#[cfg(test)]
-use vectra_core::vectra_ir::FeedforwardEventFlags;
+    use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 
     /// Real benchy gyroid packet (captured 2026-11-26, packet 44776, role 4):
     /// 1.28 mm chord, 0.256 mm sagitta — the squiggly infill case.
@@ -568,5 +764,294 @@ use vectra_core::vectra_ir::FeedforwardEventFlags;
         assert_eq!(verts.len(), 34);
         assert!(!indices.is_empty());
         assert!(verts.iter().all(|v| v.line_type == 1));
+    }
+
+    fn ref_sweep_segments_to_mesh(
+        segments: &[ToolpathSegmentInstance],
+        sides: usize,
+    ) -> (Vec<SweptVertex>, Vec<u32>) {
+        const VERTICAL_OVERLAP: f32 = 1.18;
+        const CONTIGUOUS_EPS2: f32 = 1e-6;
+
+        let mut verts = Vec::with_capacity(segments.len() * sides + 2);
+        let mut indices = Vec::with_capacity(segments.len() * sides * 6);
+        let mut i = 0;
+        while i < segments.len() {
+            let first = &segments[i];
+            if first.line_type == 14 || dist2(first.start_pos, first.end_pos) < 1e-12 {
+                i += 1;
+                continue;
+            }
+            let mut end = i + 1;
+            while end < segments.len() {
+                let prev = &segments[end - 1];
+                let next = &segments[end];
+                if next.line_type == first.line_type
+                    && dist2(prev.end_pos, next.start_pos) <= CONTIGUOUS_EPS2
+                    && dist2(next.start_pos, next.end_pos) >= 1e-12
+                {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let run = &segments[i..end];
+            let mut pts = Vec::with_capacity(run.len() + 1);
+            let mut widths = Vec::with_capacity(run.len() + 1);
+            let mut heights = Vec::with_capacity(run.len() + 1);
+            let mut heats = Vec::with_capacity(run.len() + 1);
+
+            pts.push(run[0].start_pos);
+            widths.push(run[0].extrusion_width.max(0.05));
+            heights.push((run[0].layer_height * VERTICAL_OVERLAP).max(0.02));
+            heats.push(run[0].heat_rgb);
+            for seg in run {
+                pts.push(seg.end_pos);
+                widths.push(seg.extrusion_width.max(0.05));
+                heights.push((seg.layer_height * VERTICAL_OVERLAP).max(0.02));
+                heats.push(seg.heat_rgb);
+            }
+
+            let n = pts.len();
+            let mut stations = Vec::with_capacity(n);
+            for k in 0..n {
+                let t = if k == 0 {
+                    norm3([
+                        pts[1][0] - pts[0][0],
+                        pts[1][1] - pts[0][1],
+                        pts[1][2] - pts[0][2],
+                    ])
+                } else if k + 1 == n {
+                    norm3([
+                        pts[n - 1][0] - pts[n - 2][0],
+                        pts[n - 1][1] - pts[n - 2][1],
+                        pts[n - 1][2] - pts[n - 2][2],
+                    ])
+                } else {
+                    let d0 = norm3([
+                        pts[k][0] - pts[k - 1][0],
+                        pts[k][1] - pts[k - 1][1],
+                        pts[k][2] - pts[k - 1][2],
+                    ]);
+                    let d1 = norm3([
+                        pts[k + 1][0] - pts[k][0],
+                        pts[k + 1][1] - pts[k][1],
+                        pts[k + 1][2] - pts[k][2],
+                    ]);
+                    let sum = [d0[0] + d1[0], d0[1] + d1[1], d0[2] + d1[2]];
+                    if sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] > 1e-6 {
+                        norm3(sum)
+                    } else {
+                        d1
+                    }
+                };
+                stations.push(SweepStation {
+                    pos: pts[k],
+                    tangent: t,
+                    width_mm: widths[k],
+                    height_mm: heights[k],
+                });
+            }
+
+            let hull = sweep_tube(&stations, sides, true, true);
+            let base_v = verts.len() as u32;
+            for (vi, (&pos, &normal)) in hull.positions.iter().zip(hull.normals.iter()).enumerate() {
+                let station_idx = (vi / sides).min(n - 1);
+                verts.push(SweptVertex {
+                    pos,
+                    normal,
+                    heat: heats[station_idx],
+                    line_type: first.line_type,
+                });
+            }
+            for idx in hull.indices {
+                indices.push(base_v + idx);
+            }
+
+            i = end;
+        }
+        (verts, indices)
+    }
+
+    fn assert_swept_mesh_bit_identical(
+        got: &(Vec<SweptVertex>, Vec<u32>),
+        want: &(Vec<SweptVertex>, Vec<u32>),
+    ) {
+        assert_eq!(got.0.len(), want.0.len(), "vertex count mismatch");
+        assert_eq!(got.1, want.1, "index buffer mismatch");
+        for (idx, (a, b)) in got.0.iter().zip(want.0.iter()).enumerate() {
+            assert_eq!(
+                bytemuck::bytes_of(a),
+                bytemuck::bytes_of(b),
+                "vertex {idx} differs bit-wise: got={a:?} want={b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sweep_segments_matches_reference_across_edge_cases() {
+        let mk = |s: [f32; 3], e: [f32; 3], lt: u32, w: f32, h: f32, heat: [f32; 3]| {
+            ToolpathSegmentInstance {
+                start_pos: s,
+                extrusion_width: w,
+                end_pos: e,
+                layer_height: h,
+                heat_rgb: heat,
+                line_type: lt,
+            }
+        };
+
+        let mixed = vec![
+            // Leading travel & zero-length degenerate.
+            mk([0.0, 0.0, 0.2], [1.0, 0.0, 0.2], 14, 0.4, 0.2, [0.0, 0.0, 0.0]),
+            mk([1.0, 0.0, 0.2], [1.0, 0.0, 0.2], 1, 0.4, 0.2, [0.1, 0.2, 0.3]),
+            // Run 1: varying heat_rgb (verifies cap-center heat invariant), 180-deg reversal,
+            // and micro-gap within CONTIGUOUS_EPS2.
+            mk([1.0, 0.0, 0.2], [3.0, 0.0, 0.2], 1, 0.42, 0.20, [0.1, 0.0, 0.0]),
+            mk([3.0005, 0.0, 0.2], [1.0, 0.0, 0.2], 1, 0.45, 0.22, [0.9, 0.4, 0.2]),
+            // Zero-length break inside same line_type forces run split.
+            mk([1.0, 0.0, 0.2], [1.0, 0.0, 0.2], 1, 0.42, 0.20, [0.2, 0.2, 0.2]),
+            // Run 2: vertical tangent (+Z and -Z) on role 2.
+            mk([1.0, 0.0, 0.2], [1.0, 0.0, 2.2], 2, 0.38, 0.18, [0.2, 0.8, 0.1]),
+            mk([1.0, 0.0, 2.2], [1.0, 0.0, 0.5], 2, 0.40, 0.20, [0.3, 0.7, 0.9]),
+            // Line-type switch without gap starts a new run.
+            mk([1.0, 0.0, 0.5], [4.0, 2.0, 0.5], 4, 0.50, 0.25, [0.6, 0.6, 0.6]),
+            // Travel break then final clamped minimum width/height run.
+            mk([4.0, 2.0, 0.5], [10.0, 10.0, 0.5], 14, 0.4, 0.2, [0.0; 3]),
+            mk([10.0, 10.0, 0.5], [12.0, 10.0, 0.5], 3, 0.001, 0.001, [1.0, 0.5, 0.0]),
+        ];
+
+        for sides in [3usize, 6, 8, 40] {
+            let got = sweep_segments_to_mesh(&mixed, sides);
+            let want = ref_sweep_segments_to_mesh(&mixed, sides);
+            assert_swept_mesh_bit_identical(&got, &want);
+
+            // Empty and travel/degenerate-only slices stay empty.
+            let empty_res = sweep_segments_to_mesh(&[], sides);
+            assert!(empty_res.0.is_empty() && empty_res.1.is_empty());
+            let travel_only = [
+                mk([0.0, 0.0, 0.0], [5.0, 0.0, 0.0], 14, 0.4, 0.2, [0.0; 3]),
+                mk([5.0, 0.0, 0.0], [5.0, 0.0, 0.0], 1, 0.4, 0.2, [0.0; 3]),
+            ];
+            let tr_res = sweep_segments_to_mesh(&travel_only, sides);
+            assert!(tr_res.0.is_empty() && tr_res.1.is_empty());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "tube needs at least 3 sides")]
+    fn sweep_segments_panics_when_sides_lt_3_even_on_empty() {
+        let _ = sweep_segments_to_mesh(&[], 2);
+    }
+
+    #[test]
+    fn sweep_tube_edge_cases_caps_sides_and_zero_tangent() {
+        let stations = [
+            SweepStation {
+                pos: [0.0, 0.0, 0.2],
+                tangent: [1.0, 0.0, 0.0],
+                width_mm: 0.42,
+                height_mm: 0.22,
+            },
+            SweepStation {
+                pos: [2.0, 0.5, 0.4],
+                tangent: [0.0, 0.0, 1.0],
+                width_mm: 0.46,
+                height_mm: 0.24,
+            },
+            SweepStation {
+                pos: [2.0, 0.5, 2.4],
+                tangent: [0.0, 0.0, 1.0],
+                width_mm: 0.42,
+                height_mm: 0.22,
+            },
+        ];
+
+        for sides in [3usize, 6, 40] {
+            for (cap_s, cap_e) in [(true, false), (false, true)] {
+                let hull = sweep_tube(&stations, sides, cap_s, cap_e);
+                assert_eq!(hull.rings.len(), stations.len());
+                assert_eq!(
+                    hull.positions.len(),
+                    stations.len() * sides + usize::from(cap_s) + usize::from(cap_e)
+                );
+                let expected_idx = (stations.len() - 1) * sides * 6
+                    + (usize::from(cap_s) + usize::from(cap_e)) * sides * 3;
+                assert_eq!(hull.indices.len(), expected_idx);
+                let (_, _, _, _, _, boundary, degenerate, nan) = audit_hull(&hull);
+                assert_eq!(nan, 0, "sides={sides}");
+                assert_eq!(degenerate, 0, "sides={sides}");
+                assert_eq!(boundary, sides, "exactly one open ring of {sides} edges");
+            }
+        }
+
+        // Zero-tangent fallback: must stay finite with no NaNs.
+        let zero_t = [
+            SweepStation {
+                pos: [0.0, 0.0, 0.0],
+                tangent: [0.0, 0.0, 0.0],
+                width_mm: 0.4,
+                height_mm: 0.2,
+            },
+            SweepStation {
+                pos: [1.0, 0.0, 0.0],
+                tangent: [0.0, 0.0, 0.0],
+                width_mm: 0.4,
+                height_mm: 0.2,
+            },
+        ];
+        let hull = sweep_tube(&zero_t, 6, true, true);
+        assert_eq!(hull.positions.len(), 2 * 6 + 2);
+        assert!(hull
+            .positions
+            .iter()
+            .chain(hull.normals.iter())
+            .all(|v| v[0].is_finite() && v[1].is_finite() && v[2].is_finite()));
+    }
+
+    #[test]
+    fn bench_sweep_segments_to_mesh_10k() {
+        let mut segs = Vec::with_capacity(10_000);
+        let mut pos = [0.0f32, 0.0, 0.2];
+        for idx in 0..10_000usize {
+            let angle = (idx as f32) * 0.13;
+            let is_travel = idx % 25 == 24;
+            let next = if is_travel {
+                [pos[0] + 3.0, pos[1] + 1.5, pos[2] + 0.2]
+            } else {
+                [
+                    pos[0] + angle.cos() * 0.8,
+                    pos[1] + angle.sin() * 0.8,
+                    pos[2],
+                ]
+            };
+            segs.push(ToolpathSegmentInstance {
+                start_pos: pos,
+                extrusion_width: 0.42,
+                end_pos: next,
+                layer_height: 0.2,
+                heat_rgb: [(idx % 10) as f32 * 0.1, 0.4, 0.7],
+                line_type: if is_travel { 14 } else { ((idx / 25) % 4 + 1) as u32 },
+            });
+            pos = next;
+        }
+
+        let t0 = std::time::Instant::now();
+        let got = sweep_segments_to_mesh(&segs, 8);
+        let new_dt = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        let want = ref_sweep_segments_to_mesh(&segs, 8);
+        let ref_dt = t1.elapsed();
+
+        assert_swept_mesh_bit_identical(&got, &want);
+        eprintln!(
+            "[bench] sweep_segments_to_mesh 10k segments (sides=8): new={:.3}ms vs ref={:.3}ms (verts={}, indices={})",
+            new_dt.as_secs_f64() * 1000.0,
+            ref_dt.as_secs_f64() * 1000.0,
+            got.0.len(),
+            got.1.len(),
+        );
     }
 }

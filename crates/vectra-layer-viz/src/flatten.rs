@@ -109,6 +109,45 @@ impl FlatLayer {
     }
 }
 
+/// Fixed-capacity stack buffer of `[0, 1]` parameter spans for one packet.
+/// Eliminates per-packet heap allocations in [`adaptive_spans`].
+#[derive(Clone, Copy, Debug)]
+struct SpanArray {
+    spans: [(f32, f32); SUBDIV_MAX_PIECES],
+    len: usize,
+}
+
+impl SpanArray {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            spans: [(0.0, 0.0); SUBDIV_MAX_PIECES],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, span: (f32, f32)) {
+        debug_assert!(self.len < SUBDIV_MAX_PIECES);
+        self.spans[self.len] = span;
+        self.len += 1;
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[(f32, f32)] {
+        &self.spans[..self.len]
+    }
+}
+
+impl std::ops::Deref for SpanArray {
+    type Target = [(f32, f32)];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
 /// Tessellation spans for one packet: intervals tiling [0,1] in order.
 /// Straight packets yield exactly one span; curved packets bisect until the
 /// midpoint-chord deviation falls below [`SUBDIV_EPS_MM`], capped at
@@ -116,18 +155,23 @@ impl FlatLayer {
 /// Shared endpoints are re-evaluated deterministically by the caller, so
 /// adjacent spans always meet exactly; durations stay proportional to span
 /// width. Non-finite evaluations terminate subdivision (never split).
-fn adaptive_spans(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket) -> Vec<(f32, f32)> {
+fn adaptive_spans(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket) -> SpanArray {
     let curved = pkt.poly_x[2..]
         .iter()
         .chain(&pkt.poly_y[2..])
         .chain(&pkt.poly_z[2..])
         .any(|c| *c != 0.0);
+    let mut out = SpanArray::new();
     if !curved {
-        return vec![(0.0, 1.0)];
+        out.push((0.0, 1.0));
+        return out;
     }
-    let mut out = Vec::new();
-    let mut stack = vec![(0.0f32, 1.0f32)];
-    while let Some((a, b)) = stack.pop() {
+    let mut stack = [(0.0f32, 0.0f32); SUBDIV_MAX_PIECES];
+    let mut stack_len = 1usize;
+    stack[0] = (0.0, 1.0);
+    while stack_len > 0 {
+        stack_len -= 1;
+        let (a, b) = stack[stack_len];
         let m = (a + b) * 0.5;
         let s = pkt.eval_position(a);
         let e = pkt.eval_position(b);
@@ -144,9 +188,10 @@ fn adaptive_spans(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket) -> 
         let finite = dev.is_finite()
             && s.iter().chain(e.iter()).chain(mid.iter()).all(|v| v.is_finite());
         // +1 for the two children replacing this span; cap counts final spans.
-        if finite && dev > SUBDIV_EPS_MM && out.len() + stack.len() + 2 <= SUBDIV_MAX_PIECES {
-            stack.push((m, b));
-            stack.push((a, m));
+        if finite && dev > SUBDIV_EPS_MM && out.len + stack_len + 2 <= SUBDIV_MAX_PIECES {
+            stack[stack_len] = (m, b);
+            stack[stack_len + 1] = (a, m);
+            stack_len += 2;
         } else {
             out.push((a, b));
         }
@@ -308,24 +353,11 @@ fn flatten_one_layer(
         [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     // Jump-derived travel hairlines (5th lane, outside the role buckets).
     let mut travels: Vec<ToolpathSegmentInstance> = Vec::new();
-    // Bucket/local draw index (if any), endpoints, role, duration and the
-    // per-span bead-physics result; packet order is retained independently
-    // of the draw buckets.
-    let mut pending_playback: Vec<(
-        usize,
-        Option<usize>,
-        [f32; 3],
-        [f32; 3],
-        u32,
-        f32,
-        f32,
-        f32,
-        f32,
-        f32,
-        f32,
-        f32,
-        bool,
-    )> = Vec::new();
+    // Playback segments stored directly in packet order alongside a `u8`
+    // bucket side-list (`u8::MAX` sentinel for `None` / travel / dwell items),
+    // avoiding 32-bit `usize` bit-packing issues on `wasm32`.
+    let mut playback: Vec<PlaybackSegment> = Vec::with_capacity(packets.len());
+    let mut playback_buckets: Vec<u8> = Vec::with_capacity(packets.len());
     let mut bbox_min = [f32::INFINITY; 3];
     let mut bbox_max = [f32::NEG_INFINITY; 3];
     // Previous packet end + fan state: seeded from the previous layer's
@@ -351,6 +383,7 @@ fn flatten_one_layer(
     // Set once per packet below; returned so the range loop can thread the
     // chain without re-evaluating endpoints.
     let mut cur_end: Option<([f32; 3], f32)> = None;
+    use tessera_render::line_type_for_role_code;
     for pkt in packets {
         // Adaptive spans tile [0,1] exactly: straight packets yield one
         // span, curved packets bisect until the midpoint-chord deviation
@@ -362,7 +395,6 @@ fn flatten_one_layer(
         let line_type = pkt.reserved_pad; // raw role code 0..12, not bucketed
         let width = (pkt.area_poly[0] / h_mm).clamp(0.05, 2.5);
         let fan_01 = pkt.part_fan_pwm as f32 / 255.0;
-        use tessera_render::line_type_for_role_code;
         let bucket = line_type_for_role_code(pkt.reserved_pad) as usize;
         let mut s = pkt.eval_position(0.0);
         // Inter-packet jump (or entry hop): previous end -> this start,
@@ -383,10 +415,21 @@ fn flatten_one_layer(
                             }
                         }
                     }
-                    pending_playback.push((
-                        0, None, a, s, 0, dur, 25.0, fan, 0.0, 0.0, TRAVEL_WIDTH_MM,
-                        TRAVEL_HEIGHT_MM, false,
-                    ));
+                    playback_buckets.push(u8::MAX);
+                    playback.push(PlaybackSegment {
+                        instance_index: None,
+                        extrude: false,
+                        start_pos: a,
+                        end_pos: s,
+                        role: 0,
+                        duration_secs: dur,
+                        temp_c: 25.0,
+                        fan_01: fan,
+                        heal_dh: 0.0,
+                        pressure_mpa: 0.0,
+                        width_mm: TRAVEL_WIDTH_MM,
+                        height_mm: TRAVEL_HEIGHT_MM,
+                    });
                 }
                 TravelEmit::Draw(inst, dur) => {
                     for p in [a, s] {
@@ -400,10 +443,21 @@ fn flatten_one_layer(
                         }
                     }
                     travels.push(inst);
-                    pending_playback.push((
-                        0, None, a, s, 0, dur, 25.0, fan, 0.0, 0.0, TRAVEL_WIDTH_MM,
-                        TRAVEL_HEIGHT_MM, false,
-                    ));
+                    playback_buckets.push(u8::MAX);
+                    playback.push(PlaybackSegment {
+                        instance_index: None,
+                        extrude: false,
+                        start_pos: a,
+                        end_pos: s,
+                        role: 0,
+                        duration_secs: dur,
+                        temp_c: 25.0,
+                        fan_01: fan,
+                        heal_dh: 0.0,
+                        pressure_mpa: 0.0,
+                        width_mm: TRAVEL_WIDTH_MM,
+                        height_mm: TRAVEL_HEIGHT_MM,
+                    });
                 }
             }
         }
@@ -418,11 +472,11 @@ fn flatten_one_layer(
             } else {
                 packet_duration * (u1 - u0)
             };
-            let _ = u0;
             elapsed_duration += duration;
             let inst =
                 ToolpathSegmentInstance::new(s, e, line_type as u32, width, width, h_mm, h_mm);
-            if inst.len_sq() > 1e-12 {
+            let len_sq = inst.len_sq();
+            if len_sq > 1e-12 {
                 for p in [s, e] {
                     for a in 0..3 {
                         if p[a] < bbox_min[a] {
@@ -437,10 +491,7 @@ fn flatten_one_layer(
                 // port): 3D span speed + packet fan/nozzle + layer Z give
                 // the decayed bead temp, reptation healing and melt
                 // backpressure stored on the playback record.
-                let span_len = ((e[0] - s[0]).powi(2)
-                    + (e[1] - s[1]).powi(2)
-                    + (e[2] - s[2]).powi(2))
-                .sqrt();
+                let span_len = len_sq.sqrt();
                 let span_speed = if duration > 1e-9 { span_len / duration } else { 0.0 };
                 let (span_temp, span_heal, span_press) = crate::viz::bead_physics(
                     span_speed,
@@ -453,26 +504,40 @@ fn flatten_one_layer(
                 );
                 let bucket_index = typed[bucket].len();
                 typed[bucket].push(inst);
-                pending_playback.push((
-                    bucket,
-                    Some(bucket_index),
-                    s,
-                    e,
-                    line_type as u32,
-                    duration,
-                    span_temp,
+                playback_buckets.push(bucket as u8);
+                playback.push(PlaybackSegment {
+                    instance_index: Some(bucket_index),
+                    extrude: true,
+                    start_pos: s,
+                    end_pos: e,
+                    role: line_type as u32,
+                    duration_secs: duration,
+                    temp_c: span_temp,
                     fan_01,
-                    span_heal,
-                    span_press,
-                    width,
-                    h_mm,
-                    true,
-                ));
+                    heal_dh: span_heal,
+                    pressure_mpa: span_press,
+                    width_mm: width,
+                    height_mm: h_mm,
+                });
             } else if duration > 0.0 {
                 // A stationary timed packet is playback dwell, not draw
                 // geometry. Keep it without emitting a degenerate tube.
                 // Dwell carries ambient temps and no healing/pressure.
-                pending_playback.push((bucket, None, s, e, line_type as u32, duration, 25.0, fan_01, 0.0, 0.0, width, h_mm, true));
+                playback_buckets.push(u8::MAX);
+                playback.push(PlaybackSegment {
+                    instance_index: None,
+                    extrude: true,
+                    start_pos: s,
+                    end_pos: e,
+                    role: line_type as u32,
+                    duration_secs: duration,
+                    temp_c: 25.0,
+                    fan_01,
+                    heal_dh: 0.0,
+                    pressure_mpa: 0.0,
+                    width_mm: width,
+                    height_mm: h_mm,
+                });
             }
             s = e;
         }
@@ -483,32 +548,21 @@ fn flatten_one_layer(
         cur_end = Some((s, fan_01));
         prev_state = cur_end;
     }
-    let mut instances = Vec::new();
+    let total_instances: usize = typed.iter().map(Vec::len).sum();
+    let mut instances = Vec::with_capacity(total_instances);
     let mut ranges = [0..0, 0..0, 0..0, 0..0];
     for (b, bucket) in typed.into_iter().enumerate() {
         let start = instances.len();
         instances.extend(bucket);
         ranges[b] = start..instances.len();
     }
-    let playback = pending_playback
-        .into_iter()
-        .map(
-            |(bucket, index, start_pos, end_pos, role, duration_secs, temp_c, fan_01, heal_dh, pressure_mpa, width_mm, height_mm, extrude)| PlaybackSegment {
-                instance_index: index.map(|index| ranges[bucket].start + index),
-                extrude,
-                start_pos,
-                end_pos,
-                role,
-                duration_secs,
-                temp_c,
-                fan_01,
-                heal_dh,
-                pressure_mpa,
-                width_mm,
-                height_mm,
-            },
-        )
-        .collect();
+    for (seg, &bucket) in playback.iter_mut().zip(playback_buckets.iter()) {
+        if bucket != u8::MAX {
+            if let Some(idx) = &mut seg.instance_index {
+                *idx += ranges[bucket as usize].start;
+            }
+        }
+    }
     if bbox_min[0] == f32::INFINITY {
         bbox_min = [0.0; 3];
         bbox_max = [0.0; 3];
@@ -711,7 +765,7 @@ mod tests {
         noisy.poly_x[2] = 1e-7;
         noisy.poly_y[3] = -1e-7;
         noisy.seal();
-        assert_eq!(adaptive_spans(&noisy), vec![(0.0, 1.0)]);
+        assert_eq!(adaptive_spans(&noisy).as_slice(), &[(0.0, 1.0)]);
     }
 
     #[test]
@@ -937,5 +991,179 @@ mod tests {
         assert_eq!(cut.layer_count(), 3);
         assert_eq!(cut.available_layers(), 0);
         assert!(matches!(open_prefix(&bytes[..10]), Err(VirError::Truncated)));
+    }
+
+    fn reference_adaptive_spans(pkt: &VectraIrQuinticSplinePacket) -> Vec<(f32, f32)> {
+        let curved = pkt.poly_x[2..]
+            .iter()
+            .chain(&pkt.poly_y[2..])
+            .chain(&pkt.poly_z[2..])
+            .any(|c| *c != 0.0);
+        if !curved {
+            return vec![(0.0, 1.0)];
+        }
+        let mut out = Vec::new();
+        let mut stack = vec![(0.0f32, 1.0f32)];
+        while let Some((a, b)) = stack.pop() {
+            let m = (a + b) * 0.5;
+            let s = pkt.eval_position(a);
+            let e = pkt.eval_position(b);
+            let mid = pkt.eval_position(m);
+            let chord = [
+                (s[0] + e[0]) * 0.5,
+                (s[1] + e[1]) * 0.5,
+                (s[2] + e[2]) * 0.5,
+            ];
+            let dx = mid[0] - chord[0];
+            let dy = mid[1] - chord[1];
+            let dz = mid[2] - chord[2];
+            let dev = (dx * dx + dy * dy + dz * dz).sqrt();
+            let finite = dev.is_finite()
+                && s.iter().chain(e.iter()).chain(mid.iter()).all(|v| v.is_finite());
+            if finite && dev > SUBDIV_EPS_MM && out.len() + stack.len() + 2 <= SUBDIV_MAX_PIECES {
+                stack.push((m, b));
+                stack.push((a, m));
+            } else {
+                out.push((a, b));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn adaptive_spans_stack_matches_reference_across_curves_and_edges() {
+        // Straight
+        let straight = straight_packet(0.0, 10.0, 1, 0.084);
+        assert_eq!(
+            adaptive_spans(&straight).as_slice(),
+            reference_adaptive_spans(&straight).as_slice()
+        );
+
+        // Cubic
+        let mut cubic = straight_packet(0.0, 10.0, 1, 0.084);
+        cubic.poly_y = [0.0, 0.0, 1.5, -1.5, 0.0, 0.0];
+        cubic.seal();
+        assert_eq!(
+            adaptive_spans(&cubic).as_slice(),
+            reference_adaptive_spans(&cubic).as_slice()
+        );
+
+        // Quintic
+        let mut quintic = straight_packet(0.0, 15.0, 2, 0.084);
+        quintic.poly_x = [1.0, 8.0, 3.0, -2.0, 1.5, -0.8];
+        quintic.poly_y = [2.0, 4.0, -5.0, 6.0, -2.5, 1.2];
+        quintic.poly_z = [0.2, 0.0, 0.1, -0.2, 0.15, -0.05];
+        quintic.seal();
+        let q_spans = adaptive_spans(&quintic);
+        assert_eq!(q_spans.as_slice(), reference_adaptive_spans(&quintic).as_slice());
+        assert!(q_spans.len() > 1 && q_spans.len() <= SUBDIV_MAX_PIECES);
+
+        // Tightly curved hitting SUBDIV_MAX_PIECES = 32 cap
+        let mut tight = straight_packet(0.0, 0.0, 1, 0.084);
+        tight.poly_x = [0.0, 0.0, 128.0, -128.0, 0.0, 0.0];
+        tight.poly_y = [0.0, 0.0, 64.0, -64.0, 32.0, -32.0];
+        tight.seal();
+        let t_spans = adaptive_spans(&tight);
+        assert_eq!(t_spans.len(), SUBDIV_MAX_PIECES);
+        assert_eq!(t_spans.as_slice(), reference_adaptive_spans(&tight).as_slice());
+
+        // Non-finite packets (NaN, +Inf, -Inf)
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut non_finite = straight_packet(0.0, 10.0, 1, 0.084);
+            non_finite.poly_x[3] = bad;
+            non_finite.seal();
+            let nf_spans = adaptive_spans(&non_finite);
+            assert_eq!(nf_spans.as_slice(), reference_adaptive_spans(&non_finite).as_slice());
+            assert_eq!(nf_spans.as_slice(), &[(0.0, 1.0)]);
+        }
+    }
+
+    #[test]
+    fn flatten_one_layer_edge_cases() {
+        // 1. Empty packets on layer 0 and layer > 0
+        let (l0, pz0, end0) = flatten_one_layer(0, 0.2, 0.0, None, &[]);
+        assert!(l0.is_empty());
+        assert!(l0.playback.is_empty());
+        assert_eq!(l0.bbox_min, [0.0; 3]);
+        assert_eq!(l0.bbox_max, [0.0; 3]);
+        assert!((pz0 - 0.2).abs() < 1e-6);
+        assert!(end0.is_none());
+
+        let (l1, pz1, end1) = flatten_one_layer(1, 0.4, 0.2, None, &[]);
+        assert!(l1.is_empty());
+        assert!(l1.playback.is_empty());
+        assert!((pz1 - 0.4).abs() < 1e-6);
+        assert!(end1.is_none());
+
+        // 2. Stationary dwell packet (len_sq <= 1e-12) with duration > 0 vs duration == 0
+        let dwell_pkt = straight_packet(110.0, 110.0, 4, 0.084);
+        let mut dwell_at_home = dwell_pkt;
+        dwell_at_home.poly_y = [110.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        dwell_at_home.poly_z[0] = 0.4;
+        dwell_at_home.duration_ticks = 8;
+        dwell_at_home.seal();
+        let mut zero_dur = dwell_at_home;
+        zero_dur.poly_z[0] = 0.4;
+        zero_dur.duration_ticks = 0;
+        zero_dur.seal();
+        let (ld, _, _) = flatten_one_layer(1, 0.4, 0.2, Some(([110.0, 110.0, 0.2], 0.5)), &[dwell_at_home, zero_dur]);
+        assert!(ld.instances.is_empty());
+        // Only the Z-hop dwell from 0.2->0.4 plus the stationary timed bead dwell (zero_dur skipped).
+        assert_eq!(ld.playback.len(), 2);
+        assert!(!ld.playback[0].extrude);
+        assert_eq!(ld.playback[1].instance_index, None);
+        assert!(ld.playback[1].extrude);
+        assert!((ld.playback[1].duration_secs - 8.0 * TICK_SECONDS).abs() < 1e-7);
+        assert_eq!(ld.playback[1].temp_c, 25.0);
+
+        // 3. Non-finite packet endpoints do not panic
+        let mut nan_pkt = straight_packet(0.0, 10.0, 1, 0.084);
+        nan_pkt.poly_x[0] = f32::NAN;
+        nan_pkt.seal();
+        let (lnan, _, _) = flatten_one_layer(1, 0.4, 0.2, Some(([0.0, 0.0, 0.2], 0.0)), &[nan_pkt]);
+        assert!(lnan.instances.is_empty());
+        assert!(!lnan.playback.is_empty());
+
+        // 4. prev_z_mm fallback when elevation delta <= 0.05 mm
+        let pkt = straight_packet(0.0, 10.0, 1, 0.084);
+        let (l_fb, _, _) = flatten_one_layer(1, 0.21, 0.20, None, &[pkt]);
+        let expected_width = 0.084 / 0.2;
+        assert!(
+            (l_fb.instances[0].extrusion_width - expected_width).abs() < 1e-5,
+            "degenerate delta must fall back to h_mm=0.2: got {}",
+            l_fb.instances[0].extrusion_width
+        );
+    }
+
+    #[test]
+    fn bench_flatten_vir_multilayer() {
+        let mut specs = Vec::with_capacity(50);
+        for li in 0..50u64 {
+            let mut pkts = Vec::with_capacity(100);
+            for pi in 0..100usize {
+                let x0 = (pi % 10) as f32 * 10.0;
+                let mut pkt = straight_packet(x0, x0 + 8.0, (1 + (pi % 4)) as u8, 0.084);
+                if pi % 5 == 0 {
+                    pkt.poly_y = [0.0, 0.0, 0.8, -0.8, 0.0, 0.0];
+                    pkt.duration_ticks = 200;
+                    pkt.seal();
+                }
+                pkts.push(pkt);
+            }
+            specs.push(((li + 1) * 200_000, pkts));
+        }
+        let bytes = container_with_layers(&specs);
+        let start = std::time::Instant::now();
+        let layers = flatten_vir(&bytes).expect("flatten bench");
+        let elapsed = start.elapsed();
+        let total_inst: usize = layers.iter().map(|l| l.instances.len()).sum();
+        assert_eq!(layers.len(), 50);
+        assert!(total_inst >= 50 * 100);
+        eprintln!(
+            "bench_flatten_vir_multilayer: {} layers, {} instances in {:?}",
+            layers.len(),
+            total_inst,
+            elapsed
+        );
     }
 }

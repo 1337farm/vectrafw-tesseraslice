@@ -386,3 +386,128 @@ fn with_config_rejects_negative_density_by_math_not_panic() {
     let r = e.estimate_from_totals(0.0, 1000.0, 1);
     assert!(r.filament_mass_g < 0.0); // negative density → negative mass, no panic
 }
+
+#[test]
+fn boundary_diameter_zero_negative_nan_inf() {
+    let e_zero = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_diameter_mm: 0.0,
+        ..Default::default()
+    });
+    assert_eq!(e_zero.filament_cross_section_mm2(), 0.0);
+    let r_zero = e_zero.estimate_from_totals(12.0, 500.0, 3);
+    assert_eq!(r_zero.filament_volume_cm3, 0.0);
+    assert_eq!(r_zero.filament_mass_g, 0.0);
+    assert_eq!(r_zero.filament_cost, 0.0);
+
+    // Negative diameter squares cleanly via r * r
+    let e_neg = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_diameter_mm: -1.75,
+        ..Default::default()
+    });
+    let e_pos = PrintEstimator::new();
+    assert_eq!(e_neg.filament_cross_section_mm2(), e_pos.filament_cross_section_mm2());
+
+    let e_nan = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_diameter_mm: f64::NAN,
+        ..Default::default()
+    });
+    assert!(e_nan.filament_cross_section_mm2().is_nan());
+    let r_nan = e_nan.estimate_from_totals(10.0, 100.0, 1);
+    assert!(r_nan.filament_volume_cm3.is_nan());
+    assert!(r_nan.filament_mass_g.is_nan());
+    assert!(r_nan.filament_cost.is_nan());
+
+    let e_inf = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_diameter_mm: f64::INFINITY,
+        ..Default::default()
+    });
+    assert!(e_inf.filament_cross_section_mm2().is_infinite());
+}
+
+#[test]
+fn boundary_density_zero_nan_inf() {
+    let e_zero = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_density_g_cm3: 0.0,
+        ..Default::default()
+    });
+    let r_zero = e_zero.estimate_from_totals(5.0, 1000.0, 2);
+    assert!(r_zero.filament_volume_cm3 > 0.0);
+    assert_eq!(r_zero.filament_mass_g, 0.0);
+    assert_eq!(r_zero.filament_cost, 0.0);
+
+    let e_nan = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_density_g_cm3: f64::NAN,
+        ..Default::default()
+    });
+    let r_nan = e_nan.estimate_from_totals(5.0, 1000.0, 2);
+    assert!(r_nan.filament_volume_cm3.is_finite());
+    assert!(r_nan.filament_mass_g.is_nan());
+    assert!(r_nan.filament_cost.is_nan());
+
+    let e_inf = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_density_g_cm3: f64::INFINITY,
+        ..Default::default()
+    });
+    let r_inf = e_inf.estimate_from_totals(5.0, 1000.0, 2);
+    assert!(r_inf.filament_mass_g.is_infinite());
+    assert!(r_inf.filament_cost.is_infinite());
+}
+
+#[test]
+fn boundary_cost_per_kg_zero_negative_nan_inf() {
+    let e_zero = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_cost_per_kg: 0.0,
+        ..Default::default()
+    });
+    let r_zero = e_zero.estimate_from_totals(5.0, 1000.0, 2);
+    assert!(r_zero.filament_mass_g > 0.0);
+    assert_eq!(r_zero.filament_cost, 0.0);
+
+    let e_neg = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_cost_per_kg: -15.0,
+        ..Default::default()
+    });
+    let r_neg = e_neg.estimate_from_totals(5.0, 1000.0, 2);
+    assert!(r_neg.filament_mass_g > 0.0);
+    assert!(r_neg.filament_cost < 0.0);
+
+    let e_nan = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_cost_per_kg: f64::NAN,
+        ..Default::default()
+    });
+    let r_nan = e_nan.estimate_from_totals(5.0, 1000.0, 2);
+    assert!(r_nan.filament_mass_g.is_finite());
+    assert!(r_nan.filament_cost.is_nan());
+
+    let e_inf = PrintEstimator::with_config(PrintEstimatorConfig {
+        filament_cost_per_kg: f64::INFINITY,
+        ..Default::default()
+    });
+    let r_inf = e_inf.estimate_from_totals(5.0, 1000.0, 2);
+    assert!(r_inf.filament_cost.is_infinite());
+}
+
+#[test]
+fn boundary_estimate_from_totals_negative_and_nonfinite_inputs() {
+    let e = PrintEstimator::new();
+
+    let r_nan = e.estimate_from_totals(f64::NAN, f64::NAN, 0);
+    assert!(r_nan.total_time_s.is_nan());
+    assert!(r_nan.filament_length_mm.is_nan());
+    assert!(r_nan.filament_volume_cm3.is_nan());
+    assert!(r_nan.filament_mass_g.is_nan());
+    assert!(r_nan.filament_cost.is_nan());
+
+    let r_neg_time = e.estimate_from_totals(-42.5, -10.0, 7);
+    assert_eq!(r_neg_time.total_time_s, -42.5);
+    assert!(r_neg_time.filament_volume_cm3 < 0.0);
+    assert!(r_neg_time.filament_mass_g < 0.0);
+    assert!(r_neg_time.filament_cost < 0.0);
+    assert_eq!(r_neg_time.layer_count, 7);
+
+    let r_inf = e.estimate_from_totals(f64::INFINITY, f64::INFINITY, 1);
+    assert!(r_inf.total_time_s.is_infinite());
+    assert!(r_inf.filament_volume_cm3.is_infinite());
+    assert!(r_inf.filament_mass_g.is_infinite());
+    assert!(r_inf.filament_cost.is_infinite());
+}

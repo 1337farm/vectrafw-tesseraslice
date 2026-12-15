@@ -21,7 +21,7 @@ pub struct Seg {
     pub extrude: bool,
     pub dur: f32,
     #[allow(dead_code)]
-    pub _line_reserved: usize, // was `line: usize` into Layer::lines; kept for layout stability
+    pub _line_reserved: usize, // was `line: usize` into removed `Layer::lines`; kept for struct layout stability
     pub role: u32,
     /// Bead temperature °C (mid-span, decay-simulated from nozzle + fan + Z).
     pub temp_c: f32,
@@ -138,7 +138,7 @@ pub fn vir_prefix_layer_record(
 fn flat_layers_to_records(flat: &[FlatLayer]) -> Vec<Layer> {
     let mut layers = Vec::with_capacity(flat.len());
     for fl in flat {
-        let mut segs = Vec::new();
+        let mut segs = Vec::with_capacity(fl.playback.len());
         for playback in &fl.playback {
             let s = playback.start_pos;
             let e = playback.end_pos;
@@ -246,8 +246,25 @@ pub fn append_vir_layers(model: &mut Model, mut new_layers: Vec<Layer>) -> bool 
     }
 }
 
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
-    let text = String::from_utf8_lossy(bytes).to_string();
+    let lossy;
+    let text = match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            lossy = String::from_utf8_lossy(bytes);
+            lossy.as_ref()
+        }
+    };
     let (mut x, mut y, mut z, mut e, mut f) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 1500.0f32);
     // XYZ and E positioning modes are independent: G90/G91 select XYZ
     // absolute/relative, M82/M83 select E absolute/relative (M83 "extruder
@@ -272,16 +289,18 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
     let (mut bmin, mut bmax) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
 
     let role_for = |t: &str| -> u32 {
-        let t = t.to_lowercase();
-        if t.contains("support") {
+        if contains_ascii_ci(t, "support") {
             6
-        } else if t.contains("bridge") {
+        } else if contains_ascii_ci(t, "bridge") {
             5
-        } else if t.contains("skin") || t.contains("top") || t.contains("bottom") {
+        } else if contains_ascii_ci(t, "skin")
+            || contains_ascii_ci(t, "top")
+            || contains_ascii_ci(t, "bottom")
+        {
             3
-        } else if t.contains("infill") {
+        } else if contains_ascii_ci(t, "infill") {
             4
-        } else if t.contains("skirt") || t.contains("brim") {
+        } else if contains_ascii_ci(t, "skirt") || contains_ascii_ci(t, "brim") {
             9
         }
         // perimeter/wall and anything unrecognized both map to outer wall (1)
@@ -866,5 +885,107 @@ mod tests {
         assert!(append_vir_layers(&mut ooo, tail));
         assert!(!append_vir_layers(&mut ooo, head));
         assert_models_equal(&atomic, &ooo);
+    }
+
+    #[test]
+    fn gcode_utf8_borrowed_vs_lossy_fallback_and_mixed_case_roles() {
+        let g_valid = concat!(
+            "G90\nM83\n",
+            ";TYPE:WALL-OUTER\nG1 X5 Y0 E0.1 F1500\n",
+            ";TYPE:Skin\nG1 X10 Y0 E0.1\n",
+            ";TYPE:INFILL\nG1 X15 Y0 E0.1\n",
+            ";TYPE:Support\nG1 X20 Y0 E0.1\n",
+            ";TYPE:BRIDGE\nG1 X25 Y0 E0.1\n",
+            ";TYPE:Skirt\nG1 X30 Y0 E0.1\n",
+        );
+        let m_valid = load_gcode("mixed.gcode", g_valid.as_bytes()).unwrap();
+        let roles: Vec<u32> = m_valid.layers[0].segs.iter().map(|s| s.role).collect();
+        assert_eq!(roles, vec![1, 3, 4, 6, 5, 9]);
+
+        // Inject invalid UTF-8 bytes inside a comment before valid G-code lines.
+        let mut g_bad = b"; comment with invalid utf8: \xFF\xFE\x80\n".to_vec();
+        g_bad.extend_from_slice(g_valid.as_bytes());
+        let m_bad = load_gcode("bad_utf8.gcode", &g_bad).unwrap();
+        let bad_roles: Vec<u32> = m_bad.layers[0].segs.iter().map(|s| s.role).collect();
+        assert_eq!(bad_roles, roles);
+        assert!((m_bad.total_dur - m_valid.total_dur).abs() < 1e-6);
+    }
+
+    #[test]
+    fn locate_boundary_cases() {
+        // Empty model
+        let empty = Model::default();
+        assert_eq!(locate(&empty, -1.0), (0, 0, 0.0));
+        assert_eq!(locate(&empty, 0.0), (0, 0, 0.0));
+        assert_eq!(locate(&empty, 100.0), (0, 0, 0.0));
+
+        // Negative t and t > total_dur on multi-layer model
+        let m = load_gcode("cube.gcode", cube_gcode().as_bytes()).unwrap();
+        assert_eq!(locate(&m, -10.0), (0, 0, 0.0));
+        let last_li = m.layers.len() - 1;
+        let last_si = m.layers[last_li].segs.len() - 1;
+        assert_eq!(locate(&m, m.total_dur + 50.0), (last_li, last_si, 1.0));
+
+        // Zero-duration segments
+        let zero_seg = |role: u32, dur: f32| Seg {
+            a: [0.0, 0.0],
+            b: [5.0, 0.0],
+            extrude: true,
+            dur,
+            _line_reserved: 0,
+            role,
+            temp_c: 200.0,
+            fan_01: 0.0,
+            heal_dh: 0.0,
+            pressure_mpa: 0.0,
+            width_mm: 0.42,
+            height_mm: 0.2,
+        };
+        let mz = Model {
+            name: "zero".into(),
+            layers: vec![
+                Layer {
+                    z: 0.2,
+                    segs: vec![zero_seg(1, 0.0), zero_seg(2, 1.0)],
+                    t0: 0.0,
+                },
+                Layer {
+                    z: 0.4,
+                    segs: vec![],
+                    t0: 1.0,
+                },
+            ],
+            total_dur: 1.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [5.0, 0.0],
+        };
+        // t = 0.0 matches zero-duration seg 0 with frac = 1.0
+        assert_eq!(locate(&mz, 0.0), (0, 0, 1.0));
+        // t = 0.5 lands on seg 1 with frac = 0.5
+        let (li, si, f) = locate(&mz, 0.5);
+        assert_eq!((li, si), (0, 1));
+        assert!((f - 0.5).abs() < 1e-6);
+        // t = 1.0 enters empty layer 1
+        assert_eq!(locate(&mz, 1.0), (1, 0, 1.0));
+    }
+
+    #[test]
+    fn append_vir_layers_empty_and_equal_z_fast_path() {
+        let bytes = five_layer_vir();
+        let mut model = Model {
+            name: "inc.vir".into(),
+            ..Default::default()
+        };
+        // Empty append stays on fast path and leaves model empty.
+        assert!(append_vir_layers(&mut model, Vec::new()));
+        assert!(model.layers.is_empty());
+
+        let first = vir_layer_records(&bytes, 0, 1).unwrap();
+        assert!(append_vir_layers(&mut model, first.clone()));
+        assert_eq!(model.layers.len(), 1);
+        // Equal-Z layer is non-decreasing -> fast path returns true.
+        assert!(append_vir_layers(&mut model, first));
+        assert_eq!(model.layers.len(), 2);
+        assert!((model.layers[1].t0 - model.layers[0].dur()).abs() < 1e-6);
     }
 }

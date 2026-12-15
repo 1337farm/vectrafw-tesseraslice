@@ -268,6 +268,32 @@ impl ContourBounds {
     }
 }
 
+/// Axis-aligned bounding box `[min_x, min_y, max_x, max_y]` of a bead's vertices,
+/// bit-identical to `polygon_clipper::contour_bbox_mm` without allocating a temporary `Vec`.
+#[inline]
+fn bead_bbox_mm(vertices: &[BeadVertex]) -> Option<[f64; 4]> {
+    let first = vertices.first()?;
+    let mut min_x = first.x;
+    let mut max_x = first.x;
+    let mut min_y = first.y;
+    let mut max_y = first.y;
+    for v in &vertices[1..] {
+        if v.x < min_x {
+            min_x = v.x;
+        }
+        if v.x > max_x {
+            max_x = v.x;
+        }
+        if v.y < min_y {
+            min_y = v.y;
+        }
+        if v.y > max_y {
+            max_y = v.y;
+        }
+    }
+    Some([min_x, min_y, max_x, max_y])
+}
+
 /// CLAIM-331: appends the hole-perimeter gate entries of `world` for
 /// `layer_index` with id >= `from_id` to `out`, in ascending id order. The
 /// filter is exactly the gate's live filter (`layer_index`, ring < 128, bead
@@ -285,12 +311,7 @@ fn collect_hole_gate_entries(
         if m.layer_index == layer_index && m.concentric_ring_index < 128 {
             if let Some(b) = world.beads.get(id) {
                 if b.role_tag.starts_with("Perimeter::Hole") {
-                    let bb = crate::polygon_clipper::contour_bbox_mm(
-                        &crate::mesh_slicer::PolygonContour2D {
-                            vertices: b.vertices.iter().map(|v| [v.x, v.y]).collect(),
-                            signed_area_mm2: 0.0,
-                        },
-                    );
+                    let bb = bead_bbox_mm(&b.vertices);
                     out.push((*id, m.island_id, bb));
                 }
             }
@@ -978,7 +999,7 @@ pub(crate) struct SolidRegion<'a> {
 }
 
 impl<'a> SolidRegion<'a> {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn new(contours: &'a [PolygonContour2D]) -> Self {
         let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
         Self {
@@ -2530,7 +2551,9 @@ impl TesseraStreamingPipeline {
             // Triage: docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 3.
             let skirt_outer: Vec<PolygonContour2D>;
             let adhesion_contours: &[PolygonContour2D] =
-                if self.profile.adhesion_kind == AdhesionKind::Skirt {
+                if self.profile.adhesion_kind == AdhesionKind::Skirt
+                    && depths.iter().any(|&d| d != 0)
+                {
                     skirt_outer = contours
                         .iter()
                         .enumerate()
@@ -2789,28 +2812,28 @@ impl TesseraStreamingPipeline {
                         self.effective_width_for_role("Perimeter::Inner")
                     }) * flow_mult;
 
-                    let mut vertices_2d: Vec<[f64; 2]> = poly.vertices.clone();
                     // The seam is a policy choice, not a property of the contour:
                     // `seam_policy` decides which vertex the loop starts at.
                     let seam_idx =
-                        select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
-                    if seam_idx > 0 {
-                        vertices_2d.rotate_left(seam_idx);
-                    }
-                    if ring == 0 && !vertices_2d.is_empty() {
-                        self.last_seam_xy = Some(vertices_2d[0]);
+                        select_seam_index(&poly.vertices, self.seam_policy, self.last_seam_xy);
+                    if ring == 0 && !poly.vertices.is_empty() {
+                        self.last_seam_xy = Some(poly.vertices[seam_idx]);
                     }
 
-                    let mut vertices: Vec<BeadVertex> = vertices_2d
+                    let mut vertices: Vec<BeadVertex> =
+                        Vec::with_capacity(poly.vertices.len() + 1);
+                    for p in poly.vertices[seam_idx..]
                         .iter()
-                        .map(|p| BeadVertex {
+                        .chain(&poly.vertices[..seam_idx])
+                    {
+                        vertices.push(BeadVertex {
                             x: p[0],
                             y: p[1],
                             z: z_perim,
                             width_mm: wall_w,
                             height_mm: h_perim,
-                        })
-                        .collect();
+                        });
+                    }
                     if let Some(&first) = vertices.first() {
                         vertices.push(first);
                     }
@@ -2944,54 +2967,45 @@ impl TesseraStreamingPipeline {
                         // LEAN: bead bboxes. Segments cannot properly intersect when their
                         // beads' bboxes are disjoint, so the O(seg x seg) test only runs on
                         // bbox overlap — identical collision decisions (exact prefilter).
-                        let bead_bb = crate::polygon_clipper::contour_bbox_mm(
-                            &crate::mesh_slicer::PolygonContour2D {
-                                vertices: bead.vertices.iter().map(|v| [v.x, v.y]).collect(),
-                                signed_area_mm2: 0.0,
-                            },
-                        );
+                        let bead_bb = bead_bbox_mm(&bead.vertices);
                         // CLAIM-331: scan the per-layer cache (ascending id
                         // order, same predicate) instead of all world perimeters.
                         for &(id, isl, ex_bb) in &hole_gate_cache {
                             if isl == island_idx as u32 {
                                 continue;
                             }
-                            {
-                                if let Some(existing) = self.world.beads.get(&id) {
-                                    {
-                                        if let (
-                                            Some([ax0, ay0, ax1, ay1]),
-                                            Some([bx0, by0, bx1, by1]),
-                                        ) = (bead_bb, ex_bb)
-                                        {
-                                            if ax1 < bx0 || bx1 < ax0 || ay1 < by0 || by1 < ay0 {
-                                                continue;
-                                            }
+                            if let Some(existing) = self.world.beads.get(&id) {
+                                if let (
+                                    Some([ax0, ay0, ax1, ay1]),
+                                    Some([bx0, by0, bx1, by1]),
+                                ) = (bead_bb, ex_bb)
+                                {
+                                    if ax1 < bx0 || bx1 < ax0 || ay1 < by0 || by1 < ay0 {
+                                        continue;
+                                    }
+                                }
+                                for sw in 0..existing.vertices.len().saturating_sub(1) {
+                                    let s0 =
+                                        [existing.vertices[sw].x, existing.vertices[sw].y];
+                                    let s1 = [
+                                        existing.vertices[sw + 1].x,
+                                        existing.vertices[sw + 1].y,
+                                    ];
+                                    for bw in 0..bead.vertices.len().saturating_sub(1) {
+                                        let b0 = [bead.vertices[bw].x, bead.vertices[bw].y];
+                                        let b1 = [
+                                            bead.vertices[bw + 1].x,
+                                            bead.vertices[bw + 1].y,
+                                        ];
+                                        if crate::polygon_clipper::segments_intersect_proper(
+                                            s0, s1, b0, b1,
+                                        ) {
+                                            collides_with_prior_hole = true;
+                                            break;
                                         }
-                                        for sw in 0..existing.vertices.len().saturating_sub(1) {
-                                            let s0 =
-                                                [existing.vertices[sw].x, existing.vertices[sw].y];
-                                            let s1 = [
-                                                existing.vertices[sw + 1].x,
-                                                existing.vertices[sw + 1].y,
-                                            ];
-                                            for bw in 0..bead.vertices.len().saturating_sub(1) {
-                                                let b0 = [bead.vertices[bw].x, bead.vertices[bw].y];
-                                                let b1 = [
-                                                    bead.vertices[bw + 1].x,
-                                                    bead.vertices[bw + 1].y,
-                                                ];
-                                                if crate::polygon_clipper::segments_intersect_proper(
-                                                    s0, s1, b0, b1,
-                                                ) {
-                                                    collides_with_prior_hole = true;
-                                                    break;
-                                                }
-                                            }
-                                            if collides_with_prior_hole {
-                                                break;
-                                            }
-                                        }
+                                    }
+                                    if collides_with_prior_hole {
+                                        break;
                                     }
                                 }
                             }
@@ -3016,55 +3030,59 @@ impl TesseraStreamingPipeline {
                                 .or_else(|| Some(contour.clone()));
 
                             if let Some(fb_poly) = fallback_poly_opt {
-                                let mut fb_verts: Vec<BeadVertex> = fb_poly
-                                    .vertices
-                                    .iter()
-                                    .map(|p| BeadVertex {
+                                let mut fb_verts: Vec<BeadVertex> =
+                                    Vec::with_capacity(fb_poly.vertices.len() + 1);
+                                for p in &fb_poly.vertices {
+                                    fb_verts.push(BeadVertex {
                                         x: p[0],
                                         y: p[1],
                                         z: z_perim,
                                         width_mm: wall_w,
                                         height_mm: h_perim,
-                                    })
-                                    .collect();
+                                    });
+                                }
                                 if let Some(&first) = fb_verts.first() {
                                     fb_verts.push(first);
                                 }
 
+                                let fb_bb = bead_bbox_mm(&fb_verts);
                                 let mut fb_collides = false;
-                                for (id, m) in &self.world.perimeters {
-                                    if m.layer_index == layer_index && m.concentric_ring_index < 128
-                                    {
-                                        if let Some(existing) = self.world.beads.get(id) {
-                                            if existing.role_tag.starts_with("Perimeter::Hole")
-                                                && m.island_id != island_idx as u32
-                                            {
-                                                for sw in
-                                                    0..existing.vertices.len().saturating_sub(1)
-                                                {
-                                                    let s0 = [
-                                                        existing.vertices[sw].x,
-                                                        existing.vertices[sw].y,
-                                                    ];
-                                                    let s1 = [
-                                                        existing.vertices[sw + 1].x,
-                                                        existing.vertices[sw + 1].y,
-                                                    ];
-                                                    for bw in 0..fb_verts.len().saturating_sub(1) {
-                                                        let b0 = [fb_verts[bw].x, fb_verts[bw].y];
-                                                        let b1 = [
-                                                            fb_verts[bw + 1].x,
-                                                            fb_verts[bw + 1].y,
-                                                        ];
-                                                        if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
-                                                            fb_collides = true;
-                                                            break;
-                                                        }
-                                                    }
-                                                    if fb_collides {
-                                                        break;
-                                                    }
+                                for &(id, isl, ex_bb) in &hole_gate_cache {
+                                    if isl == island_idx as u32 {
+                                        continue;
+                                    }
+                                    if let Some(existing) = self.world.beads.get(&id) {
+                                        if let (
+                                            Some([ax0, ay0, ax1, ay1]),
+                                            Some([bx0, by0, bx1, by1]),
+                                        ) = (fb_bb, ex_bb)
+                                        {
+                                            if ax1 < bx0 || bx1 < ax0 || ay1 < by0 || by1 < ay0 {
+                                                continue;
+                                            }
+                                        }
+                                        for sw in 0..existing.vertices.len().saturating_sub(1) {
+                                            let s0 = [
+                                                existing.vertices[sw].x,
+                                                existing.vertices[sw].y,
+                                            ];
+                                            let s1 = [
+                                                existing.vertices[sw + 1].x,
+                                                existing.vertices[sw + 1].y,
+                                            ];
+                                            for bw in 0..fb_verts.len().saturating_sub(1) {
+                                                let b0 = [fb_verts[bw].x, fb_verts[bw].y];
+                                                let b1 = [
+                                                    fb_verts[bw + 1].x,
+                                                    fb_verts[bw + 1].y,
+                                                ];
+                                                if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
+                                                    fb_collides = true;
+                                                    break;
                                                 }
+                                            }
+                                            if fb_collides {
+                                                break;
                                             }
                                         }
                                     }
@@ -3336,82 +3354,81 @@ impl TesseraStreamingPipeline {
                                 .copied()
                                 .unwrap_or(0);
                             let skin_wall_count = self.profile.perimeter_count.min(2) as usize;
-                            let (skin_perimeters, _) = generate_multiwall_perimeters(
-                                eff_contour,
-                                skin_wall_count,
-                                self.profile.outer_wall_width_mm as f64,
-                            );
-                            let mut skin_spawned_any = false;
-                            for (skin_ring, skin_poly) in
-                                skin_perimeters.clone().into_iter().enumerate()
-                            {
-                                if skin_ring < main_count {
-                                    continue;
-                                }
-                                let skin_wall_w = if skin_ring == 0 {
-                                    self.profile.outer_wall_width_mm as f64
-                                } else {
-                                    self.effective_width_for_role("Perimeter::Inner")
-                                };
-
-                                let mut vertices_2d: Vec<[f64; 2]> = skin_poly.vertices.clone();
-                                let seam_idx = select_seam_index(
-                                    &vertices_2d,
-                                    self.seam_policy,
-                                    self.last_seam_xy,
+                            if main_count < skin_wall_count {
+                                let (skin_perimeters, _) = generate_multiwall_perimeters(
+                                    eff_contour,
+                                    skin_wall_count,
+                                    self.profile.outer_wall_width_mm as f64,
                                 );
-                                if seam_idx > 0 {
-                                    vertices_2d.rotate_left(seam_idx);
-                                }
-
-                                let mut vertices: Vec<BeadVertex> = vertices_2d
-                                    .iter()
-                                    .map(|p| BeadVertex {
-                                        x: p[0],
-                                        y: p[1],
-                                        z: z_mm,
-                                        width_mm: skin_wall_w,
-                                        height_mm: h_mm,
-                                    })
-                                    .collect();
-                                if let Some(&first) = vertices.first() {
-                                    vertices.push(first);
-                                }
-
-                                let bead = ExtrusionBeadComponent {
-                                    vertices,
-                                    is_closed_loop: true,
-                                    role_tag: if skin_ring == 0 {
-                                        "Perimeter::Outer"
+                                let mut skin_spawned_any = false;
+                                for (skin_ring, skin_poly) in skin_perimeters.iter().enumerate() {
+                                    if skin_ring < main_count {
+                                        continue;
+                                    }
+                                    let skin_wall_w = if skin_ring == 0 {
+                                        self.profile.outer_wall_width_mm as f64
                                     } else {
-                                        "Perimeter::Inner"
-                                    },
-                                };
+                                        self.effective_width_for_role("Perimeter::Inner")
+                                    };
 
-                                // BROKEN-005: veto stray skin walls before they exist.
-                                // Wall-preserving spawn (Fix B): fallback walls
-                                // crossing voids clip to solid arcs.
-                                if Self::spawn_wall_bead_clipped_to_solid(
-                                    &mut self.world,
-                                    PerimeterLoopComponent {
-                                        island_id,
-                                        layer_index,
-                                        concentric_ring_index: skin_ring as u32,
-                                        has_upper_neighbor: (layer_index + 1) < total_layers,
-                                        has_lower_neighbor: layer_index > 0,
-                                    },
-                                    bead,
-                                    &wall_clip_region,
-                                ) {
-                                    skin_spawned_any = true;
+                                    let seam_idx = select_seam_index(
+                                        &skin_poly.vertices,
+                                        self.seam_policy,
+                                        self.last_seam_xy,
+                                    );
+                                    let mut vertices: Vec<BeadVertex> =
+                                        Vec::with_capacity(skin_poly.vertices.len() + 1);
+                                    for p in skin_poly.vertices[seam_idx..]
+                                        .iter()
+                                        .chain(&skin_poly.vertices[..seam_idx])
+                                    {
+                                        vertices.push(BeadVertex {
+                                            x: p[0],
+                                            y: p[1],
+                                            z: z_mm,
+                                            width_mm: skin_wall_w,
+                                            height_mm: h_mm,
+                                        });
+                                    }
+                                    if let Some(&first) = vertices.first() {
+                                        vertices.push(first);
+                                    }
+
+                                    let bead = ExtrusionBeadComponent {
+                                        vertices,
+                                        is_closed_loop: true,
+                                        role_tag: if skin_ring == 0 {
+                                            "Perimeter::Outer"
+                                        } else {
+                                            "Perimeter::Inner"
+                                        },
+                                    };
+
+                                    // BROKEN-005: veto stray skin walls before they exist.
+                                    // Wall-preserving spawn (Fix B): fallback walls
+                                    // crossing voids clip to solid arcs.
+                                    if Self::spawn_wall_bead_clipped_to_solid(
+                                        &mut self.world,
+                                        PerimeterLoopComponent {
+                                            island_id,
+                                            layer_index,
+                                            concentric_ring_index: skin_ring as u32,
+                                            has_upper_neighbor: (layer_index + 1) < total_layers,
+                                            has_lower_neighbor: layer_index > 0,
+                                        },
+                                        bead,
+                                        &wall_clip_region,
+                                    ) {
+                                        skin_spawned_any = true;
+                                    }
                                 }
-                            }
-                            // Update last_seam_xy for the outer wall of the skin
-                            // (only when a fallback ring actually emitted).
-                            if skin_spawned_any {
-                                if let Some(first_skin_poly) = skin_perimeters.first() {
-                                    if let Some(first_v) = first_skin_poly.vertices.first() {
-                                        self.last_seam_xy = Some([first_v[0], first_v[1]]);
+                                // Update last_seam_xy for the outer wall of the skin
+                                // (only when a fallback ring actually emitted).
+                                if skin_spawned_any {
+                                    if let Some(first_skin_poly) = skin_perimeters.first() {
+                                        if let Some(first_v) = first_skin_poly.vertices.first() {
+                                            self.last_seam_xy = Some([first_v[0], first_v[1]]);
+                                        }
                                     }
                                 }
                             }
@@ -4842,13 +4859,14 @@ impl TesseraStreamingPipeline {
         // which used to fall back to "above == current" and hid every roof.
         let mut all_contours: Vec<Vec<PolygonContour2D>> =
             Vec::with_capacity(total_layers as usize);
+        let mut segments = Vec::new();
         for layer_idx in 0..total_layers {
             let z_layer = if self.profile.enable_adaptive_layers {
                 adaptive_layers[layer_idx as usize].z_mm
             } else {
                 Self::layer_cut_plane_z(z_min_mm, h_mm, layer_idx)
             };
-            let segments = horizon.advance_and_slice(triangles, z_layer);
+            horizon.advance_and_slice_into(triangles, z_layer, &mut segments);
             all_contours.push(stitch_segments_topological_fixed_point(&segments));
         }
 
@@ -7463,5 +7481,362 @@ mod tests {
         // Both must be positive for a non-empty layer
         assert!(pipe.last_layer_print_time_s > 0.0, "print time must be positive");
         assert!(pipe.last_layer_filament_mm > 0.0, "filament must be positive");
+    }
+
+    #[test]
+    fn test_bead_bbox_mm_matches_contour_bbox_mm() {
+        assert_eq!(bead_bbox_mm(&[]), None);
+        let pts = [
+            [-3.5, 12.25],
+            [42.0, -7.5],
+            [18.0, 99.125],
+            [-11.25, 0.0],
+            [-3.5, 12.25],
+        ];
+        let bead_verts: Vec<BeadVertex> = pts
+            .iter()
+            .map(|p| BeadVertex {
+                x: p[0],
+                y: p[1],
+                z: 0.2,
+                width_mm: 0.4,
+                height_mm: 0.2,
+            })
+            .collect();
+        let contour = PolygonContour2D {
+            vertices: pts.to_vec(),
+            signed_area_mm2: 0.0,
+        };
+        assert_eq!(
+            bead_bbox_mm(&bead_verts),
+            crate::polygon_clipper::contour_bbox_mm(&contour)
+        );
+        assert_eq!(
+            bead_bbox_mm(&bead_verts[..1]),
+            crate::polygon_clipper::contour_bbox_mm(&PolygonContour2D {
+                vertices: vec![pts[0]],
+                signed_area_mm2: 0.0,
+            })
+        );
+    }
+
+    #[test]
+    fn test_advance_and_slice_into_matches_advance_and_slice_across_layers() {
+        let raw_tris = [
+            // Lower prism z in [0.0, 1.0]
+            [[10.0, 10.0, 0.0], [20.0, 20.0, 0.0], [20.0, 10.0, 0.0]],
+            [[10.0, 10.0, 0.0], [10.0, 20.0, 0.0], [20.0, 20.0, 0.0]],
+            [[10.0, 10.0, 1.0], [20.0, 10.0, 1.0], [20.0, 20.0, 1.0]],
+            [[10.0, 10.0, 1.0], [20.0, 20.0, 1.0], [10.0, 20.0, 1.0]],
+            [[10.0, 10.0, 0.0], [20.0, 10.0, 0.0], [20.0, 10.0, 1.0]],
+            [[10.0, 10.0, 0.0], [20.0, 10.0, 1.0], [10.0, 10.0, 1.0]],
+            [[20.0, 10.0, 0.0], [20.0, 20.0, 0.0], [20.0, 20.0, 1.0]],
+            [[20.0, 10.0, 0.0], [20.0, 20.0, 1.0], [20.0, 10.0, 1.0]],
+            [[20.0, 20.0, 0.0], [10.0, 20.0, 0.0], [10.0, 20.0, 1.0]],
+            [[20.0, 20.0, 0.0], [10.0, 20.0, 1.0], [20.0, 20.0, 1.0]],
+            [[10.0, 20.0, 0.0], [10.0, 10.0, 0.0], [10.0, 10.0, 1.0]],
+            [[10.0, 20.0, 0.0], [10.0, 10.0, 1.0], [10.0, 20.0, 1.0]],
+            // Disjoint upper prism z in [1.6, 2.4] (leaves an empty air plane at z=1.2..1.4)
+            [[12.0, 12.0, 1.6], [18.0, 18.0, 1.6], [18.0, 12.0, 1.6]],
+            [[12.0, 12.0, 1.6], [12.0, 18.0, 1.6], [18.0, 18.0, 1.6]],
+            [[12.0, 12.0, 2.4], [18.0, 12.0, 2.4], [18.0, 18.0, 2.4]],
+            [[12.0, 12.0, 2.4], [18.0, 18.0, 2.4], [12.0, 18.0, 2.4]],
+            [[12.0, 12.0, 1.6], [18.0, 12.0, 1.6], [18.0, 12.0, 2.4]],
+            [[12.0, 12.0, 1.6], [18.0, 12.0, 2.4], [12.0, 12.0, 2.4]],
+            [[18.0, 12.0, 1.6], [18.0, 18.0, 1.6], [18.0, 18.0, 2.4]],
+            [[18.0, 12.0, 1.6], [18.0, 18.0, 2.4], [18.0, 12.0, 2.4]],
+            [[18.0, 18.0, 1.6], [12.0, 18.0, 1.6], [12.0, 18.0, 2.4]],
+            [[18.0, 18.0, 1.6], [12.0, 18.0, 2.4], [18.0, 18.0, 2.4]],
+            [[12.0, 18.0, 1.6], [12.0, 12.0, 1.6], [12.0, 12.0, 2.4]],
+            [[12.0, 18.0, 1.6], [12.0, 12.0, 2.4], [12.0, 18.0, 2.4]],
+        ];
+        let mut tris: Vec<QuantizedTriangleMicron> = raw_tris
+            .iter()
+            .map(|t| QuantizedTriangleMicron::from_mm(t[0], t[1], t[2], 0))
+            .collect();
+        tris.sort_unstable_by_key(|t| t.z_min_um());
+
+        let mut h_alloc = ActiveSweepPlaneHorizon::new();
+        let mut h_reuse = ActiveSweepPlaneHorizon::new();
+        let mut segs_buf = Vec::new();
+        for layer in 0..13u32 {
+            let z = (layer as f64 + 1.0) * 0.2;
+            let expected_segs = h_alloc.advance_and_slice(&tris, z);
+            h_reuse.advance_and_slice_into(&tris, z, &mut segs_buf);
+            assert_eq!(segs_buf, expected_segs, "layer {layer} z={z}");
+            let expected_contours = stitch_segments_topological_fixed_point(&expected_segs);
+            let got_contours = stitch_segments_topological_fixed_point(&segs_buf);
+            assert_eq!(got_contours, expected_contours, "contours layer {layer}");
+        }
+    }
+
+    #[test]
+    fn test_pipeline_seam_skin_and_holed_plate_regression() {
+        // 1. Multi-layer box regression: deterministic bit-identical packet stream,
+        //    skirt outer-contour fast path, seam alignment across layers, and
+        //    skin-wall skip vs active perimeter_count=1/2 paths.
+        let box_tris = [
+            [[0.0, 0.0, 0.0], [16.0, 16.0, 0.0], [16.0, 0.0, 0.0]],
+            [[0.0, 0.0, 0.0], [0.0, 16.0, 0.0], [16.0, 16.0, 0.0]],
+            [[0.0, 0.0, 1.6], [16.0, 0.0, 1.6], [16.0, 16.0, 1.6]],
+            [[0.0, 0.0, 1.6], [16.0, 16.0, 1.6], [0.0, 16.0, 1.6]],
+            [[0.0, 0.0, 0.0], [16.0, 0.0, 0.0], [16.0, 0.0, 1.6]],
+            [[0.0, 0.0, 0.0], [16.0, 0.0, 1.6], [0.0, 0.0, 1.6]],
+            [[16.0, 0.0, 0.0], [16.0, 16.0, 0.0], [16.0, 16.0, 1.6]],
+            [[16.0, 0.0, 0.0], [16.0, 16.0, 1.6], [16.0, 0.0, 1.6]],
+            [[16.0, 16.0, 0.0], [0.0, 16.0, 0.0], [0.0, 16.0, 1.6]],
+            [[16.0, 16.0, 0.0], [0.0, 16.0, 1.6], [16.0, 16.0, 1.6]],
+            [[0.0, 16.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.6]],
+            [[0.0, 16.0, 0.0], [0.0, 0.0, 1.6], [0.0, 16.0, 1.6]],
+        ];
+        let mk_mesh = || {
+            box_tris
+                .iter()
+                .map(|t| QuantizedTriangleMicron::from_mm(t[0], t[1], t[2], 0))
+                .collect::<Vec<_>>()
+        };
+
+        let mut wall_pkts_by_count = [0usize; 2];
+        for (idx, perim_count) in [1u8, 3u8].into_iter().enumerate() {
+            let mk_pipe = || {
+                let mut p = TesseraStreamingPipeline::new(
+                    IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
+                    215.0,
+                );
+                p.profile.perimeter_count = perim_count;
+                p.profile.adhesion_kind = AdhesionKind::Skirt;
+                p.seam_policy = SeamPolicy::Aligned;
+                p
+            };
+            let mut p1 = mk_pipe();
+            let mut p2 = mk_pipe();
+            let (pkts1, tel1) = p1.run_automated_slice_to_packets(&mut mk_mesh());
+            let (pkts2, tel2) = p2.run_automated_slice_to_packets(&mut mk_mesh());
+            assert_eq!(tel1, tel2);
+            assert_eq!(pkts1, pkts2);
+            assert!(!pkts1.is_empty());
+            assert!(p1.last_seam_xy.is_some());
+            assert!(pkts1.iter().any(|p| p.reserved_pad == 1), "outer wall packets expected");
+            assert!(pkts1.iter().any(|p| p.reserved_pad == 3), "solid skin packets expected");
+            wall_pkts_by_count[idx] = pkts1
+                .iter()
+                .filter(|p| matches!(p.reserved_pad, 1 | 2 | 12))
+                .count();
+        }
+        assert!(
+            wall_pkts_by_count[1] > wall_pkts_by_count[0],
+            "perimeter_count=3 ({}) must emit strictly more wall packets than perimeter_count=1 ({})",
+            wall_pkts_by_count[1],
+            wall_pkts_by_count[0]
+        );
+
+        // Verify skin-wall fallback skip (`main_count >= skin_wall_count`) on a bottom layer:
+        // no duplicate Perimeter::Outer is emitted for either perimeter_count=1 or 3.
+        for perim_count in [1u8, 3u8] {
+            let mut p =
+                TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+            p.profile.perimeter_count = perim_count;
+            p.execute_full_layer_with_infill_and_supports(
+                &[ccw_rect(40.0, 40.0, 60.0, 60.0)],
+                &[],
+                0,
+                6,
+                LayerInfillSpec {
+                    pattern: InfillPatternKind::Grid,
+                    density: 0.20,
+                    feedrate_mm_s: 150.0,
+                },
+            );
+            let outer_cnt = p
+                .world
+                .beads
+                .values()
+                .filter(|b| b.role_tag == "Perimeter::Outer")
+                .count();
+            let inner_cnt = p
+                .world
+                .beads
+                .values()
+                .filter(|b| {
+                    b.role_tag == "Perimeter::Inner" || b.role_tag.starts_with("Perimeter::Brick")
+                })
+                .count();
+            assert_eq!(outer_cnt, 1, "perim_count={perim_count}: no duplicate outer wall");
+            assert_eq!(
+                inner_cnt,
+                (perim_count as usize).saturating_sub(1),
+                "perim_count={perim_count}: inner wall count mismatch"
+            );
+        }
+
+        // 2. Closely-spaced holes on layer 0 (staggered Y so horizontal edges properly cross
+        //    hole_a's right vertical wall): exercises `hole_gate_cache` collision detection
+        //    and the 0.0 mm outset fallback check via `hole_gate_cache`.
+        //    On layer 0 with IntentVector(0.5): wall_w = 0.42 mm, EFC = 0.15 mm, so
+        //    initial hole_a right wall sits at x = 65.0 + 0.21 + 0.15 = 65.36 mm.
+        let outer = ccw_rect(40.0, 40.0, 100.0, 100.0);
+        let hole_a = ccw_rect(55.0, 60.0, 65.0, 75.0);
+        // Gap = 0.60 mm: initial wall (left x = 65.24) crosses 65.36 (collides),
+        // while 0.0 mm outset fallback (left x = 65.39) clears 65.36 cleanly.
+        let hole_b_clear_fb = ccw_rect(65.60, 63.0, 75.60, 72.0);
+        let mut pipe_fb =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe_fb.profile.adhesion_kind = AdhesionKind::Skirt;
+        pipe_fb.execute_full_layer_with_infill_and_supports(
+            &[outer.clone(), hole_a.clone(), hole_b_clear_fb],
+            &[],
+            0,
+            6,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 150.0,
+            },
+        );
+        let hole_beads_fb: Vec<&ExtrusionBeadComponent> = pipe_fb
+            .world
+            .beads
+            .values()
+            .filter(|b| b.role_tag == "Perimeter::HoleOuter")
+            .collect();
+        assert_eq!(
+            hole_beads_fb.len(),
+            2,
+            "0.0 mm outset fallback must preserve both closely-spaced hole perimeters"
+        );
+        assert!(
+            hole_beads_fb.iter().any(|b| {
+                b.vertices
+                    .iter()
+                    .map(|v| v.x)
+                    .fold(f64::INFINITY, f64::min)
+                    > 65.36
+            }),
+            "second hole must use the 0.0 mm outset fallback (min_x > 65.36) after colliding"
+        );
+
+        // Gap = 0.45 mm: initial wall (left x = 65.09) AND 0.0 mm fallback (left x = 65.24)
+        // both properly cross hole_a's wall at x = 65.36, so the second hole wall must be
+        // suppressed by the fallback gate.
+        let hole_b_blocked = ccw_rect(65.45, 63.0, 75.45, 72.0);
+        let mut pipe_blk =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe_blk.execute_full_layer_with_infill_and_supports(
+            &[outer, hole_a, hole_b_blocked],
+            &[],
+            0,
+            6,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 150.0,
+            },
+        );
+        let hole_beads_blk = pipe_blk
+            .world
+            .beads
+            .values()
+            .filter(|b| b.role_tag == "Perimeter::HoleOuter")
+            .count();
+        assert_eq!(
+            hole_beads_blk, 1,
+            "overlapping fallback hole perimeter must be suppressed by hole_gate_cache"
+        );
+    }
+
+    #[test]
+    fn test_pipeline_perim_count_0_2_and_skirt_depth0_vs_nested_hole() {
+        // 1. perimeter_count = 0 and 2 boundaries for `if main_count < skin_wall_count`
+        for perim_count in [0u8, 2u8] {
+            let mut p =
+                TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+            p.profile.perimeter_count = perim_count;
+            p.execute_full_layer_with_infill_and_supports(
+                &[ccw_rect(40.0, 40.0, 60.0, 60.0)],
+                &[],
+                0,
+                6,
+                LayerInfillSpec {
+                    pattern: InfillPatternKind::Grid,
+                    density: 0.20,
+                    feedrate_mm_s: 150.0,
+                },
+            );
+            let outer_cnt = p
+                .world
+                .beads
+                .values()
+                .filter(|b| b.role_tag == "Perimeter::Outer")
+                .count();
+            let inner_cnt = p
+                .world
+                .beads
+                .values()
+                .filter(|b| {
+                    b.role_tag == "Perimeter::Inner" || b.role_tag.starts_with("Perimeter::Brick")
+                })
+                .count();
+            if perim_count == 0 {
+                assert_eq!(outer_cnt, 0);
+                assert_eq!(inner_cnt, 0);
+            } else {
+                assert_eq!(outer_cnt, 1);
+                assert_eq!(inner_cnt, 1);
+            }
+        }
+
+        // 2. AdhesionKind::Skirt: all depth-0 fast path vs nested hole + depth-2 counter
+        let island_a = ccw_rect(20.0, 20.0, 50.0, 50.0);
+        let island_b = ccw_rect(70.0, 20.0, 100.0, 50.0);
+        let mut p_fast =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        p_fast.profile.adhesion_kind = AdhesionKind::Skirt;
+        p_fast.profile.skirt_loops = 1;
+        p_fast.execute_full_layer_with_infill_and_supports(
+            &[island_a, island_b],
+            &[],
+            0,
+            6,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 150.0,
+            },
+        );
+        let skirt_fast = p_fast
+            .world
+            .beads
+            .values()
+            .filter(|b| b.role_tag.starts_with("Adhesion::Skirt"))
+            .count();
+        assert!(skirt_fast >= 1, "depth-0 islands must emit skirt loops");
+
+        let outer = ccw_rect(20.0, 20.0, 100.0, 100.0);
+        let hole = ccw_rect(35.0, 35.0, 85.0, 85.0);
+        let counter = ccw_rect(50.0, 50.0, 70.0, 70.0); // depth-2 inner solid island
+        let mut p_nested =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        p_nested.profile.adhesion_kind = AdhesionKind::Skirt;
+        p_nested.profile.skirt_loops = 1;
+        p_nested.execute_full_layer_with_infill_and_supports(
+            &[outer, hole, counter],
+            &[],
+            0,
+            6,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 150.0,
+            },
+        );
+        let skirts: Vec<&ExtrusionBeadComponent> = p_nested
+            .world
+            .beads
+            .values()
+            .filter(|b| b.role_tag.starts_with("Adhesion::Skirt"))
+            .collect();
+        assert_eq!(skirts.len(), 1, "only outer depth-0 contour must receive a skirt");
+        let min_x = skirts[0].vertices.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        assert!(min_x < 20.0, "skirt must surround outer contour [20..100], got min_x={min_x}");
     }
 }

@@ -173,39 +173,48 @@ impl BinaryStlStreamParser {
         }
 
         // 3. Process 50-byte facet records
-        while self.facets_parsed < self.total_facets {
-            if self.spillover_len > 0 {
-                let needed = 50 - self.spillover_len;
-                let take = chunk.len().min(needed);
-                self.spillover_buf[self.spillover_len..self.spillover_len + take]
-                    .copy_from_slice(&chunk[..take]);
-                self.spillover_len += take;
-                chunk = &chunk[take..];
+        if self.facets_parsed < self.total_facets && self.spillover_len > 0 {
+            let needed = 50 - self.spillover_len;
+            let take = chunk.len().min(needed);
+            self.spillover_buf[self.spillover_len..self.spillover_len + take]
+                .copy_from_slice(&chunk[..take]);
+            self.spillover_len += take;
+            chunk = &chunk[take..];
 
-                if self.spillover_len == 50 {
-                    let mut buf = [0u8; 50];
-                    buf.copy_from_slice(&self.spillover_buf);
-                    let tri = self.parse_facet(&buf)?;
-                    self.spillover_len = 0;
-                    self.facets_parsed += 1;
-                    count += 1;
-                    on_triangle(tri);
-                } else {
-                    break;
-                }
-            } else if chunk.len() >= 50 {
-                let tri = self.parse_facet(&chunk[..50])?;
-                chunk = &chunk[50..];
+            if self.spillover_len == 50 {
+                let mut buf = [0u8; 50];
+                buf.copy_from_slice(&self.spillover_buf);
+                let tri = self.parse_facet(&buf)?;
+                self.spillover_len = 0;
                 self.facets_parsed += 1;
                 count += 1;
                 on_triangle(tri);
-            } else if !chunk.is_empty() {
-                self.spillover_buf[..chunk.len()].copy_from_slice(chunk);
-                self.spillover_len = chunk.len();
-                break;
             } else {
-                break;
+                return Ok(count);
             }
+        }
+
+        let remaining_facets = (self.total_facets - self.facets_parsed) as usize;
+        if remaining_facets > 0 && chunk.len() >= 50 {
+            let batch_facets = remaining_facets.min(chunk.len() / 50);
+            let batch_bytes = batch_facets * 50;
+            for (idx, facet_bytes) in chunk[..batch_bytes].chunks_exact(50).enumerate() {
+                match self.parse_facet(facet_bytes) {
+                    Ok(tri) => on_triangle(tri),
+                    Err(e) => {
+                        self.facets_parsed += idx as u32;
+                        return Err(e);
+                    }
+                }
+            }
+            self.facets_parsed += batch_facets as u32;
+            count += batch_facets;
+            chunk = &chunk[batch_bytes..];
+        }
+
+        if self.facets_parsed < self.total_facets && !chunk.is_empty() {
+            self.spillover_buf[..chunk.len()].copy_from_slice(chunk);
+            self.spillover_len = chunk.len();
         }
 
         if self.facets_parsed == self.total_facets {
@@ -290,6 +299,8 @@ impl Default for BinaryStlStreamParser {
 
 /// Helper to serialize a slice of floating-point triangles into binary STL byte format.
 pub fn write_binary_stl_buffer(triangles_mm: &[([[f32; 3]; 3], u16)], out_buf: &mut Vec<u8>) {
+    out_buf.reserve(84 + triangles_mm.len() * 50);
+
     // 80-byte header
     let header = [0u8; 80];
     out_buf.extend_from_slice(&header);
@@ -459,5 +470,214 @@ mod tests {
                 assert_eq!(result, Err(StlParseError::UnexpectedTrailingData));
             }
         }
+    }
+
+    #[test]
+    fn test_feed_chunk_arbitrary_boundaries_match_whole_stream() {
+        let mut tris: Vec<([[f32; 3]; 3], u16)> = Vec::new();
+        for i in 0..12u16 {
+            let x = (i as f32) * 5.0 + 1.0;
+            tris.push((
+                [[x, 1.0, 0.0], [x + 3.0, 1.0, 0.0], [x + 1.5, 4.0, 2.0]],
+                i,
+            ));
+        }
+
+        let mut stl_bytes = Vec::new();
+        write_binary_stl_buffer(&tris, &mut stl_bytes);
+        assert_eq!(stl_bytes.len(), 84 + tris.len() * 50);
+        assert!(stl_bytes.capacity() >= 84 + tris.len() * 50);
+
+        let mut whole_parser = BinaryStlStreamParser::new();
+        let mut expected_tris = Vec::new();
+        let n = whole_parser
+            .feed_chunk(&stl_bytes, |t| expected_tris.push(t))
+            .unwrap();
+        assert_eq!(n, tris.len());
+        whole_parser.finish().unwrap();
+
+        for chunk_size in [1usize, 7, 13, 50, 83, 84, 85, 137, 512] {
+            let mut parser = BinaryStlStreamParser::new();
+            let mut got_tris = Vec::new();
+            let mut total_count = 0usize;
+            for chunk in stl_bytes.chunks(chunk_size) {
+                total_count += parser.feed_chunk(chunk, |t| got_tris.push(t)).unwrap();
+            }
+            assert!(parser.is_complete(), "chunk_size={chunk_size}");
+            parser.finish().unwrap();
+            assert_eq!(total_count, tris.len(), "chunk_size={chunk_size}");
+            assert_eq!(got_tris, expected_tris, "chunk_size={chunk_size}");
+            assert_eq!(parser.min_coords, whole_parser.min_coords);
+            assert_eq!(parser.max_coords, whole_parser.max_coords);
+        }
+    }
+
+    #[test]
+    fn test_zero_facet_and_truncated_header_and_error_cases() {
+        // Zero-facet STL across chunk boundaries
+        let mut zero_stl = Vec::new();
+        write_binary_stl_buffer(&[], &mut zero_stl);
+        assert_eq!(zero_stl.len(), 84);
+        for chunk_size in [1usize, 7, 50, 84, 512] {
+            let mut parser = BinaryStlStreamParser::new();
+            let mut emitted = 0usize;
+            for chunk in zero_stl.chunks(chunk_size) {
+                emitted += parser.feed_chunk(chunk, |_| {}).unwrap();
+            }
+            assert!(parser.is_complete());
+            assert_eq!(emitted, 0);
+            parser.finish().unwrap();
+            // Feeding additional bytes after Complete is rejected
+            assert_eq!(
+                parser.feed_chunk(&[0x01], |_| {}),
+                Err(StlParseError::UnexpectedTrailingData)
+            );
+            // Feeding empty slice after Complete is ok
+            assert_eq!(parser.feed_chunk(&[], |_| {}), Ok(0));
+        }
+
+        // Truncated header / facet count -> UnexpectedEndOfFile
+        for trunc_len in [0usize, 1, 79, 80, 83] {
+            let mut parser = BinaryStlStreamParser::new();
+            parser.feed_chunk(&zero_stl[..trunc_len], |_| {}).unwrap();
+            assert!(!parser.is_complete());
+            assert_eq!(parser.finish(), Err(StlParseError::UnexpectedEndOfFile));
+        }
+
+        // Infinity and bounds errors in batch loop
+        let inf_tri: ([[f32; 3]; 3], u16) = (
+            [[0.0, 0.0, 0.0], [10.0, f32::INFINITY, 0.0], [5.0, 10.0, 2.0]],
+            0,
+        );
+        let ok_tri: ([[f32; 3]; 3], u16) = ([[1.0, 1.0, 0.0], [5.0, 1.0, 0.0], [3.0, 5.0, 1.0]], 0);
+        let mut batch_bytes = Vec::new();
+        write_binary_stl_buffer(&[ok_tri, inf_tri, ok_tri], &mut batch_bytes);
+        let mut parser = BinaryStlStreamParser::new();
+        let mut emitted = 0usize;
+        let err = parser.feed_chunk(&batch_bytes, |_| emitted += 1);
+        assert_eq!(err, Err(StlParseError::NonFiniteCoordinate));
+        assert_eq!(emitted, 1);
+        assert_eq!(parser.facets_parsed, 1);
+
+        // Out of bounds (> 220.0 and < 0.0 without translation offset)
+        let oob_tri: ([[f32; 3]; 3], u16) = (
+            [[-1.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]],
+            0,
+        );
+        let mut oob_bytes = Vec::new();
+        write_binary_stl_buffer(&[oob_tri], &mut oob_bytes);
+        let mut p_oob = BinaryStlStreamParser::new();
+        assert_eq!(
+            p_oob.feed_chunk(&oob_bytes, |_| {}),
+            Err(StlParseError::CoordinateOutOfBounds)
+        );
+    }
+
+    #[test]
+    fn test_raw_bounds_scan_and_auto_centering_roundtrip() {
+        let tris: [([[f32; 3]; 3], u16); 2] = [
+            ([[-10.0, -20.0, -5.0], [10.0, -20.0, -5.0], [0.0, 20.0, -5.0]], 7),
+            ([[-10.0, -20.0, 15.0], [10.0, -20.0, 15.0], [0.0, 20.0, 15.0]], 9),
+        ];
+        let mut stl_bytes = Vec::new();
+        write_binary_stl_buffer(&tris, &mut stl_bytes);
+
+        // Pass 1: raw bounds scan observes uncentered CAD coordinates
+        let mut pass1 = BinaryStlStreamParser::new();
+        pass1.set_raw_bounds_scan(true);
+        for chunk in stl_bytes.chunks(50) {
+            pass1.feed_chunk(chunk, |_| {}).unwrap();
+        }
+        pass1.finish().unwrap();
+        let offset = pass1.auto_centering_offset();
+        assert_eq!(offset, [110.0, 110.0, 5.0]);
+
+        // Pass 2: normal parsing with centering offset produces valid centered triangles
+        let mut pass2 = BinaryStlStreamParser::new();
+        pass2.set_translation_offset(offset);
+        let mut centered = Vec::new();
+        for chunk in stl_bytes.chunks(64) {
+            pass2.feed_chunk(chunk, |t| centered.push(t)).unwrap();
+        }
+        pass2.finish().unwrap();
+        assert_eq!(centered.len(), 2);
+        let f0 = centered[0].flags;
+        let f1 = centered[1].flags;
+        assert_eq!(f0, 7);
+        assert_eq!(f1, 9);
+        for t in &centered {
+            assert!(t.z_min_um() <= t.z_max_um());
+        }
+    }
+
+    #[test]
+    fn test_feed_chunk_same_chunk_trailing_and_midbatch_spillover() {
+        // 1. Zero-facet STL with trailing bytes delivered in the SAME chunk as byte 84
+        let mut zero_with_trail = Vec::new();
+        write_binary_stl_buffer(&[], &mut zero_with_trail);
+        zero_with_trail.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+        let mut p0 = BinaryStlStreamParser::new();
+        assert_eq!(
+            p0.feed_chunk(&zero_with_trail, |_| {}),
+            Err(StlParseError::UnexpectedTrailingData)
+        );
+        assert!(p0.is_complete());
+
+        // 2. Multi-facet STL: spillover completes final facet AND same chunk has trailing bytes
+        let tris: Vec<([[f32; 3]; 3], u16)> = (0..5u16)
+            .map(|i| {
+                let x = (i as f32) * 5.0 + 1.0;
+                ([[x, 1.0, 0.0], [x + 2.0, 1.0, 0.0], [x + 1.0, 3.0, 1.0]], i)
+            })
+            .collect();
+        let mut stl_bytes = Vec::new();
+        write_binary_stl_buffer(&tris, &mut stl_bytes);
+
+        let mut expected = Vec::new();
+        let mut p_whole = BinaryStlStreamParser::new();
+        p_whole.feed_chunk(&stl_bytes, |t| expected.push(t)).unwrap();
+        p_whole.finish().unwrap();
+
+        let mut with_trail = stl_bytes.clone();
+        with_trail.extend_from_slice(&[0xDE, 0xAD]);
+        let split_before_end = stl_bytes.len() - 17; // leaves spillover_len = 33
+        let mut p_trail = BinaryStlStreamParser::new();
+        let mut got_trail = Vec::new();
+        let c1 = p_trail
+            .feed_chunk(&with_trail[..split_before_end], |t| got_trail.push(t))
+            .unwrap();
+        assert_eq!(c1, 4);
+        assert_eq!(
+            p_trail.feed_chunk(&with_trail[split_before_end..], |t| got_trail.push(t)),
+            Err(StlParseError::UnexpectedTrailingData)
+        );
+        assert!(p_trail.is_complete());
+        assert_eq!(got_trail, expected);
+
+        // 3. Spillover -> chunks_exact(50) batch loop -> spillover in a single feed_chunk
+        let mut p_mid = BinaryStlStreamParser::new();
+        let mut got_mid = Vec::new();
+        // Chunk 1: 84-byte header + 20 bytes of facet 0 -> spillover_len = 20
+        assert_eq!(
+            p_mid.feed_chunk(&stl_bytes[..104], |t| got_mid.push(t)).unwrap(),
+            0
+        );
+        // Chunk 2: 30 bytes finishing facet 0 + 150 bytes (3 batch facets) + 17 bytes of facet 4
+        assert_eq!(
+            p_mid
+                .feed_chunk(&stl_bytes[104..104 + 197], |t| got_mid.push(t))
+                .unwrap(),
+            4
+        );
+        // Chunk 3: final 33 bytes of facet 4
+        assert_eq!(
+            p_mid
+                .feed_chunk(&stl_bytes[104 + 197..], |t| got_mid.push(t))
+                .unwrap(),
+            1
+        );
+        assert!(p_mid.is_complete());
+        p_mid.finish().unwrap();
+        assert_eq!(got_mid, expected);
     }
 }

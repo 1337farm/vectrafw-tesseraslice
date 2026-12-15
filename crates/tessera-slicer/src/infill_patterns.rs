@@ -52,7 +52,7 @@ pub struct ScanlineSpec {
 fn floor_to_isize(x: f64) -> isize {
     let trunc = x as isize;
     if x < 0.0 && x != trunc as f64 {
-        trunc - 1
+        trunc.saturating_sub(1)
     } else {
         trunc
     }
@@ -164,6 +164,16 @@ impl ScanParityIndex {
                 cursor[band] += 1;
             }
         }
+        #[cfg(debug_assertions)]
+        for b in 0..band_count {
+            let slice = &band_idx[band_off[b] as usize..band_off[b + 1] as usize];
+            for w in slice.windows(2) {
+                debug_assert!(
+                    edges[w[0] as usize].4 <= edges[w[1] as usize].4,
+                    "ScanParityIndex band_idx must be non-decreasing in contour index"
+                );
+            }
+        }
         Self {
             edges,
             boxes,
@@ -215,23 +225,28 @@ impl ScanParityIndex {
             return false;
         }
         let band = self.band_of(py);
-        let mut counts: Vec<(u32, usize)> = Vec::new();
+        let mut cur_ci: Option<u32> = None;
+        let mut cur_odd = false;
         for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
             let (xi, yi, xj, yj, ci) = self.edges[idx as usize];
             if (ci as usize) < from {
                 continue;
             }
+            if cur_ci != Some(ci) {
+                if cur_odd {
+                    return true;
+                }
+                cur_ci = Some(ci);
+                cur_odd = false;
+            }
             // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs).
             let intersect =
                 ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
             if intersect {
-                match counts.iter_mut().find(|(c, _)| *c == ci) {
-                    Some(slot) => slot.1 += 1,
-                    None => counts.push((ci, 1)),
-                }
+                cur_odd = !cur_odd;
             }
         }
-        counts.iter().any(|(_, c)| c % 2 == 1)
+        cur_odd
     }
 
     /// `any` over contours `from..` of (bbox-pass && odd parity) — bit-identical
@@ -245,9 +260,8 @@ impl ScanParityIndex {
             return false;
         }
         let band = self.band_of(py);
-        // Per-contour crossing counts; a band holds few edges, so a linear
-        // assoc list beats a hash map here.
-        let mut counts: Vec<(u32, usize)> = Vec::new();
+        let mut cur_ci: Option<u32> = None;
+        let mut cur_odd = false;
         for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
             let (xi, yi, xj, yj, ci) = self.edges[idx as usize];
             let ciu = ci as usize;
@@ -259,17 +273,21 @@ impl ScanParityIndex {
                     continue;
                 }
             }
+            if cur_ci != Some(ci) {
+                if cur_odd {
+                    return true;
+                }
+                cur_ci = Some(ci);
+                cur_odd = false;
+            }
             // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs).
             let intersect =
                 ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
             if intersect {
-                match counts.iter_mut().find(|(c, _)| *c == ci) {
-                    Some(slot) => slot.1 += 1,
-                    None => counts.push((ci, 1)),
-                }
+                cur_odd = !cur_odd;
             }
         }
-        counts.iter().any(|(_, c)| c % 2 == 1)
+        cur_odd
     }
 }
 
@@ -291,7 +309,7 @@ pub(crate) fn scanline_k_range(
     let k_hi = {
         let t = ((chi - start_c) / spacing) as i64;
         let f = if (chi - start_c) / spacing < 0.0 && (t as f64) != (chi - start_c) / spacing {
-            t - 1
+            t.saturating_sub(1)
         } else {
             t
         };
@@ -412,36 +430,14 @@ impl MultiPatternInfillGenerator {
         let mut line_idx = 0usize;
         let mut c = start_c;
 
-        // LEAN: per-scanline edge bands. Scanline k sits at c_k = start_c + k*spacing;
+        // LEAN: per-scanline CSR edge bands. Scanline k sits at c_k = start_c + k*spacing;
         // edge i can be hit only by scanlines with c0 <= c_k <= c1, i.e. a contiguous
-        // k-range computable once per edge. Bucketing edges by that range makes each
-        // scanline O(edges in band) instead of O(V); the hit SET is identical and
+        // k-range computable once per edge. CSR layout uses 2 flat Vec allocations
+        // instead of `n_scan` separate heap Vecs; the hit SET is identical and
         // s_hits is sorted afterwards, so output is byte-identical.
         let n_scan = ceil_f64((max_c - start_c) / spacing_mm).max(0.0) as usize + 1;
-        let mut edge_bands: Vec<Vec<usize>> = alloc::vec![Vec::new(); n_scan];
-        for i in 0..n_verts {
-            let j = if i + 1 == n_verts { 0 } else { i + 1 };
-            // CLAIM-338: hoisted per-vertex projection.
-            let c0 = cvals[i];
-            let c1 = cvals[j];
-            let clo = c0.min(c1);
-            let chi = c0.max(c1);
-            let k_lo = ceil_f64((clo - start_c) / spacing_mm).max(0.0) as usize;
-            let k_hi = {
-                let t = ((chi - start_c) / spacing_mm) as i64;
-                let f = if (chi - start_c) / spacing_mm < 0.0
-                    && (t as f64) != (chi - start_c) / spacing_mm
-                {
-                    t - 1
-                } else {
-                    t
-                };
-                (f.min(n_scan as i64 - 1)).max(0) as usize
-            };
-            for k in k_lo..=k_hi {
-                edge_bands[k].push(i);
-            }
-        }
+        let (edge_off, edge_idx) =
+            build_scanline_bands(&contour.vertices, nx, ny, start_c, spacing_mm, n_scan);
 
         // CLAIM-328: one pad-0 Y-band parity index over contour (ci 0) + holes
         // (ci 1..), replacing the per-interval-midpoint and per-bisection-probe
@@ -498,7 +494,9 @@ impl MultiPatternInfillGenerator {
             intervals.clear();
             line_segs.clear();
 
-            for &i in &edge_bands[line_idx.min(n_scan - 1)] {
+            let k_outer = line_idx.min(n_scan - 1);
+            for &i in &edge_idx[edge_off[k_outer] as usize..edge_off[k_outer + 1] as usize] {
+                let i = i as usize;
                 let j = if i + 1 == n_verts { 0 } else { i + 1 };
                 let p0 = contour.vertices[i];
                 let p1 = contour.vertices[j];
@@ -1543,18 +1541,104 @@ impl MultiPatternInfillGenerator {
         let fl = |x: f64| -> i64 {
             let t = x as i64;
             if x < 0.0 && (t as f64) != x {
-                t - 1
+                t.saturating_sub(1)
             } else {
                 t
             }
         };
         let quant = |p: [f64; 2]| -> (i64, i64) { (fl(p[0] / cell), fl(p[1] / cell)) };
-        // endpoint bucket: (segment idx, true if p0)
-        let mut buckets: alloc::collections::BTreeMap<(i64, i64), Vec<(usize, bool)>> =
-            alloc::collections::BTreeMap::new();
+        // Flat open-addressing chained grid storing `(i64, i64)` keys and
+        // `(segment idx, is_p0)` entries in insertion order (zero BTreeMap /
+        // per-cell Vec allocations).
+        #[derive(Clone, Copy)]
+        struct CellSlot {
+            key: (i64, i64),
+            head: u32,
+            tail: u32,
+        }
+        #[derive(Clone, Copy)]
+        struct CellEntry {
+            seg_idx: u32,
+            is_p0: bool,
+            next: u32,
+        }
+        struct FlatCellGrid {
+            slots: Vec<CellSlot>,
+            entries: Vec<CellEntry>,
+            mask: usize,
+        }
+        impl FlatCellGrid {
+            #[inline]
+            fn hash_key(kx: i64, ky: i64) -> usize {
+                let mut h = (kx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ (ky as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                h ^= h >> 30;
+                h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                h ^= h >> 27;
+                h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+                h ^= h >> 31;
+                h as usize
+            }
+            fn with_entry_capacity(max_entries: usize) -> Self {
+                let cap = (max_entries.max(8) * 2).next_power_of_two();
+                Self {
+                    slots: alloc::vec![
+                        CellSlot {
+                            key: (0, 0),
+                            head: u32::MAX,
+                            tail: u32::MAX,
+                        };
+                        cap
+                    ],
+                    entries: Vec::with_capacity(max_entries),
+                    mask: cap - 1,
+                }
+            }
+            fn push(&mut self, key: (i64, i64), seg_idx: usize, is_p0: bool) {
+                let e_idx = self.entries.len() as u32;
+                self.entries.push(CellEntry {
+                    seg_idx: seg_idx as u32,
+                    is_p0,
+                    next: u32::MAX,
+                });
+                let mut slot_idx = Self::hash_key(key.0, key.1) & self.mask;
+                loop {
+                    let slot = &mut self.slots[slot_idx];
+                    if slot.head == u32::MAX {
+                        slot.key = key;
+                        slot.head = e_idx;
+                        slot.tail = e_idx;
+                        return;
+                    }
+                    if slot.key == key {
+                        let prev_tail = slot.tail as usize;
+                        slot.tail = e_idx;
+                        self.entries[prev_tail].next = e_idx;
+                        return;
+                    }
+                    slot_idx = (slot_idx + 1) & self.mask;
+                }
+            }
+            #[inline]
+            fn head(&self, key: (i64, i64)) -> u32 {
+                let mut slot_idx = Self::hash_key(key.0, key.1) & self.mask;
+                loop {
+                    let slot = &self.slots[slot_idx];
+                    if slot.head == u32::MAX {
+                        return u32::MAX;
+                    }
+                    if slot.key == key {
+                        return slot.head;
+                    }
+                    slot_idx = (slot_idx + 1) & self.mask;
+                }
+            }
+        }
+
+        let mut buckets = FlatCellGrid::with_entry_capacity(segments.len() * 2);
         for (j, seg) in segments.iter().enumerate() {
-            buckets.entry(quant(seg.p0)).or_default().push((j, true));
-            buckets.entry(quant(seg.p1)).or_default().push((j, false));
+            buckets.push(quant(seg.p0), j, true);
+            buckets.push(quant(seg.p1), j, false);
         }
 
         let mut used = vec![false; segments.len()];
@@ -1576,21 +1660,27 @@ impl MultiPatternInfillGenerator {
                 let mut best: Option<(usize, bool)> = None;
                 for dx in -1..=1i64 {
                     for dy in -1..=1i64 {
-                        if let Some(list) = buckets.get(&(cx + dx, cy + dy)) {
-                            for &(j, is_p0) in list {
-                                if used[j] {
-                                    continue;
-                                }
-                                let ep = if is_p0 {
-                                    segments[j].p0
-                                } else {
-                                    segments[j].p1
-                                };
-                                if dist_sq(last, ep) <= tol_sq
-                                    && (best.is_none() || j < best.unwrap().0)
-                                {
-                                    best = Some((j, is_p0));
-                                }
+                        let (Some(kx), Some(ky)) = (cx.checked_add(dx), cy.checked_add(dy)) else {
+                            continue;
+                        };
+                        let mut cur = buckets.head((kx, ky));
+                        while cur != u32::MAX {
+                            let entry = buckets.entries[cur as usize];
+                            let j = entry.seg_idx as usize;
+                            let is_p0 = entry.is_p0;
+                            cur = entry.next;
+                            if used[j] {
+                                continue;
+                            }
+                            let ep = if is_p0 {
+                                segments[j].p0
+                            } else {
+                                segments[j].p1
+                            };
+                            if dist_sq(last, ep) <= tol_sq
+                                && (best.is_none() || j < best.unwrap().0)
+                            {
+                                best = Some((j, is_p0));
                             }
                         }
                     }
@@ -2426,6 +2516,408 @@ mod tests {
                     let want = ref_scanlines_with_holes(&outer, &holes, spec);
                     assert_eq!(got, want, "holes={tag} angle={angle} spacing={spacing}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_scan_parity_index_contains_any_and_boxed_equivalence() {
+        let outer = poly(&[[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]]);
+        // Overlapping bboxes: h1 and h2 share bbox [2..10, 2..10] diagonally
+        let h1 = poly(&[[2.0, 2.0], [6.0, 2.0], [2.0, 6.0]]);
+        let h2 = poly(&[[4.0, 4.0], [10.0, 4.0], [10.0, 10.0], [4.0, 10.0]]);
+        // Nested counter inside h2
+        let counter = poly(&[[5.0, 5.0], [8.0, 5.0], [8.0, 8.0], [5.0, 8.0]]);
+        // Degenerate n < 3 contours interleaved
+        let empty = poly(&[]);
+        let single = poly(&[[1.0, 1.0]]);
+        let pair = poly(&[[1.0, 1.0], [15.0, 15.0]]);
+        let all = [&outer, &empty, &h1, &single, &h2, &pair, &counter];
+        let idx = ScanParityIndex::build(&all);
+        let boxes: Vec<Option<[f64; 4]>> = all
+            .iter()
+            .map(|c| crate::polygon_clipper::contour_bbox_mm(c))
+            .collect();
+
+        let mut rng = 0xDEAD_BEEF_CAFE_1234u64;
+        let mut next = || {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (rng >> 11) as f64 / (1u64 << 53) as f64
+        };
+
+        let mut pts = alloc::vec![
+            [0.0, 0.0],
+            [20.0, 20.0],
+            [3.0, 3.0],
+            [5.0, 5.0],
+            [6.5, 6.5],
+            [9.0, 9.0],
+            [15.0, 15.0],
+            [-5.0, 10.0],
+            [25.0, 25.0],
+        ];
+        for _ in 0..5000 {
+            pts.push([-2.0 + next() * 24.0, -2.0 + next() * 24.0]);
+        }
+
+        for from in [0usize, 1, 2, 4, 6, 10] {
+            for &[px, py] in &pts {
+                let ref_unboxed = all[from.min(all.len())..]
+                    .iter()
+                    .any(|c| point_in_polygon_vertices(px, py, &c.vertices));
+                assert_eq!(
+                    idx.contains_any_from(from, px, py),
+                    ref_unboxed,
+                    "unboxed from={from} p=({px},{py})"
+                );
+
+                let ref_boxed = all[from.min(all.len())..]
+                    .iter()
+                    .zip(boxes[from.min(all.len())..].iter())
+                    .any(|(c, b)| {
+                        b.is_none_or(|[x0, y0, x1, y1]| {
+                            px >= x0 && px <= x1 && py >= y0 && py <= y1
+                        }) && point_in_polygon_vertices(px, py, &c.vertices)
+                    });
+                assert_eq!(
+                    idx.contains_any_boxed_from(from, px, py),
+                    ref_boxed,
+                    "boxed from={from} p=({px},{py})"
+                );
+            }
+        }
+
+        // Empty ScanParityIndex returns false for all queries
+        let empty_idx = ScanParityIndex::build(&[&empty, &pair]);
+        assert!(!empty_idx.contains_any_from(0, 5.0, 5.0));
+        assert!(!empty_idx.contains_any_boxed_from(0, 5.0, 5.0));
+    }
+
+    /// Pre-M4 `BTreeMap`-chained Schwarz diamond reference for bit-exact equivalence.
+    fn ref_schwarz_diamond_btreemap(
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+        spacing_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        use alloc::collections::BTreeMap;
+        if contour.vertices.len() < 3 {
+            return Vec::new();
+        }
+        let (mut min_x, mut max_x) = (f64::MAX, f64::MIN);
+        let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+        for p in &contour.vertices {
+            min_x = min_x.min(p[0]);
+            max_x = max_x.max(p[0]);
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+        if max_x <= min_x || max_y <= min_y {
+            return Vec::new();
+        }
+        let step = (spacing_mm * 0.25).clamp(0.5, 2.0);
+        let nx = (ceil_f64((max_x - min_x) / step) as usize + 1).clamp(2, 250);
+        let ny = (ceil_f64((max_y - min_y) / step) as usize + 1).clamp(2, 250);
+        let k = core::f64::consts::TAU / spacing_mm;
+        let cz = cos_f32((k * z_mm) as f32);
+        let sz = sin_f32((k * z_mm) as f32);
+        let col_c: Vec<f32> = (0..nx)
+            .map(|i| cos_f32((k * (min_x + (i as f64) * step)) as f32))
+            .collect();
+        let col_s: Vec<f32> = (0..nx)
+            .map(|i| sin_f32((k * (min_x + (i as f64) * step)) as f32))
+            .collect();
+        let row_c: Vec<f32> = (0..ny)
+            .map(|j| cos_f32((k * (min_y + (j as f64) * step)) as f32))
+            .collect();
+        let row_s: Vec<f32> = (0..ny)
+            .map(|j| sin_f32((k * (min_y + (j as f64) * step)) as f32))
+            .collect();
+        let mut grid = Vec::with_capacity(nx * ny);
+        for j in 0..ny {
+            for i in 0..nx {
+                grid.push((col_c[i] * row_c[j] * cz - col_s[i] * row_s[j] * sz) as f64);
+            }
+        }
+        let get_val = |gr: &[f64], i: usize, j: usize| gr[j * nx + i];
+        let interp = |pa: [f64; 2], pb: [f64; 2], va: f64, vb: f64| -> [f64; 2] {
+            let diff = vb - va;
+            let t = if diff.abs() < 1e-12 {
+                0.5
+            } else {
+                (-va / diff).clamp(0.0, 1.0)
+            };
+            [pa[0] + t * (pb[0] - pa[0]), pa[1] + t * (pb[1] - pa[1])]
+        };
+        struct LineSeg {
+            p0: [f64; 2],
+            p1: [f64; 2],
+        }
+        let mut segments: Vec<LineSeg> = Vec::new();
+        for j in 0..(ny - 1) {
+            let y0 = min_y + (j as f64) * step;
+            let y1 = y0 + step;
+            for i in 0..(nx - 1) {
+                let x0 = min_x + (i as f64) * step;
+                let x1 = x0 + step;
+                let (c0, c1, c2, c3) = ([x0, y0], [x1, y0], [x1, y1], [x0, y1]);
+                let (v0, v1, v2, v3) = (
+                    get_val(&grid, i, j),
+                    get_val(&grid, i + 1, j),
+                    get_val(&grid, i + 1, j + 1),
+                    get_val(&grid, i, j + 1),
+                );
+                let mut case_idx = 0;
+                if v0 >= 0.0 { case_idx |= 1; }
+                if v1 >= 0.0 { case_idx |= 2; }
+                if v2 >= 0.0 { case_idx |= 4; }
+                if v3 >= 0.0 { case_idx |= 8; }
+                if case_idx == 0 || case_idx == 15 {
+                    continue;
+                }
+                let e0 = interp(c0, c1, v0, v1);
+                let e1 = interp(c1, c2, v1, v2);
+                let e2 = interp(c3, c2, v3, v2);
+                let e3 = interp(c0, c3, v0, v3);
+                match case_idx {
+                    1 | 14 => segments.push(LineSeg { p0: e3, p1: e0 }),
+                    2 | 13 => segments.push(LineSeg { p0: e0, p1: e1 }),
+                    3 | 12 => segments.push(LineSeg { p0: e3, p1: e1 }),
+                    4 | 11 => segments.push(LineSeg { p0: e1, p1: e2 }),
+                    5 => {
+                        if 0.25 * (v0 + v1 + v2 + v3) >= 0.0 {
+                            segments.push(LineSeg { p0: e3, p1: e2 });
+                            segments.push(LineSeg { p0: e0, p1: e1 });
+                        } else {
+                            segments.push(LineSeg { p0: e3, p1: e0 });
+                            segments.push(LineSeg { p0: e1, p1: e2 });
+                        }
+                    }
+                    6 | 9 => segments.push(LineSeg { p0: e0, p1: e2 }),
+                    7 | 8 => segments.push(LineSeg { p0: e3, p1: e2 }),
+                    10 => {
+                        if 0.25 * (v0 + v1 + v2 + v3) >= 0.0 {
+                            segments.push(LineSeg { p0: e3, p1: e0 });
+                            segments.push(LineSeg { p0: e1, p1: e2 });
+                        } else {
+                            segments.push(LineSeg { p0: e0, p1: e1 });
+                            segments.push(LineSeg { p0: e2, p1: e3 });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        segments.retain(|seg| {
+            let mid = [0.5 * (seg.p0[0] + seg.p1[0]), 0.5 * (seg.p0[1] + seg.p1[1])];
+            point_in_polygon_vertices(mid[0], mid[1], &contour.vertices)
+        });
+        if segments.is_empty() {
+            return Vec::new();
+        }
+        let tol_sq = (step * 0.4) * (step * 0.4);
+        let dist_sq = |a: [f64; 2], b: [f64; 2]| -> f64 {
+            let dx = a[0] - b[0];
+            let dy = a[1] - b[1];
+            dx * dx + dy * dy
+        };
+        let fl = |x: f64| -> i64 {
+            let t = x as i64;
+            if x < 0.0 && (t as f64) != x {
+                t.saturating_sub(1)
+            } else {
+                t
+            }
+        };
+        let quant = |p: [f64; 2]| -> (i64, i64) { (fl(p[0] / step), fl(p[1] / step)) };
+        let mut buckets: BTreeMap<(i64, i64), Vec<(usize, bool)>> = BTreeMap::new();
+        for (j, seg) in segments.iter().enumerate() {
+            buckets.entry(quant(seg.p0)).or_default().push((j, true));
+            buckets.entry(quant(seg.p1)).or_default().push((j, false));
+        }
+        let mut used = vec![false; segments.len()];
+        let mut beads = Vec::new();
+        for i in 0..segments.len() {
+            if used[i] {
+                continue;
+            }
+            used[i] = true;
+            let mut poly_pts = vec![segments[i].p0, segments[i].p1];
+            let mut extended = true;
+            while extended {
+                extended = false;
+                let last = *poly_pts.last().unwrap();
+                let (cx, cy) = quant(last);
+                let mut best: Option<(usize, bool)> = None;
+                for dx in -1..=1i64 {
+                    for dy in -1..=1i64 {
+                        if let Some(list) = buckets.get(&(cx + dx, cy + dy)) {
+                            for &(j, is_p0) in list {
+                                if used[j] {
+                                    continue;
+                                }
+                                let ep = if is_p0 { segments[j].p0 } else { segments[j].p1 };
+                                if dist_sq(last, ep) <= tol_sq
+                                    && (best.is_none() || j < best.unwrap().0)
+                                {
+                                    best = Some((j, is_p0));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((j, _)) = best {
+                    used[j] = true;
+                    if dist_sq(last, segments[j].p0) <= tol_sq {
+                        poly_pts.push(segments[j].p1);
+                    } else {
+                        poly_pts.push(segments[j].p0);
+                    }
+                    extended = true;
+                }
+            }
+            if poly_pts.len() >= 2 {
+                beads.push(ExtrusionBeadComponent {
+                    vertices: poly_pts
+                        .into_iter()
+                        .map(|p| BeadVertex {
+                            x: p[0],
+                            y: p[1],
+                            z: z_mm,
+                            width_mm,
+                            height_mm: layer_height_mm,
+                        })
+                        .collect(),
+                    is_closed_loop: false,
+                    role_tag: "Infill::SchwarzDiamond",
+                });
+            }
+        }
+        beads
+    }
+
+    #[test]
+    fn test_schwarz_diamond_infill_deterministic_and_timed() {
+        extern crate std;
+        let square = poly(&[[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]]);
+        let l_shape = poly(&[
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [30.0, 15.0],
+            [15.0, 15.0],
+            [15.0, 30.0],
+            [0.0, 30.0],
+        ]);
+        let t0 = std::time::Instant::now();
+        let beads = MultiPatternInfillGenerator::generate_schwarz_diamond_infill(
+            &square, 1.2, 0.2, 0.42, 4.0,
+        );
+        let elapsed_us = t0.elapsed().as_micros();
+        assert!(!beads.is_empty());
+        let ref_beads = ref_schwarz_diamond_btreemap(&square, 1.2, 0.2, 0.42, 4.0);
+        assert_eq!(
+            beads, ref_beads,
+            "FlatCellGrid Schwarz diamond must match BTreeMap reference bit-for-bit"
+        );
+        let l_beads = MultiPatternInfillGenerator::generate_schwarz_diamond_infill(
+            &l_shape, 2.1, 0.2, 0.42, 3.2,
+        );
+        let l_ref = ref_schwarz_diamond_btreemap(&l_shape, 2.1, 0.2, 0.42, 3.2);
+        assert_eq!(l_beads, l_ref, "L-shape Schwarz diamond must match BTreeMap reference");
+        assert!(beads.iter().all(|b| b.role_tag == "Infill::SchwarzDiamond"));
+
+        // Boundary check: extreme negative and NaN coordinates must not underflow/panic in debug mode
+        assert_eq!(floor_to_isize(-1e20), isize::MIN);
+        assert_eq!(floor_to_isize(isize::MIN as f64), isize::MIN);
+        let _ = floor_to_isize(f64::NAN);
+
+        // Timing check for ScanParityIndex zero-alloc queries
+        let hole = poly(&[[10.0, 10.0], [30.0, 10.0], [30.0, 30.0], [10.0, 30.0]]);
+        let parity = ScanParityIndex::build(&[&square, &hole]);
+        assert!(!parity.contains_any_from(0, -1e20, -1e20));
+        assert!(!parity.contains_any_from(0, f64::NAN, f64::NAN));
+        assert!(!parity.contains_any_boxed_from(0, -1e20, f64::NAN));
+
+        let t1 = std::time::Instant::now();
+        let mut hits = 0usize;
+        for i in 0..10_000 {
+            let x = (i % 100) as f64 * 0.4;
+            let y = (i / 100) as f64 * 0.4;
+            if parity.contains_any_from(1, x, y) {
+                hits += 1;
+            }
+        }
+        let parity_us = t1.elapsed().as_micros();
+        assert!(hits > 0);
+        std::println!(
+            "[m4-bench] schwarz_diamond={}us ({} beads), scan_parity_10k={}us (hits={})",
+            elapsed_us,
+            beads.len(),
+            parity_us,
+            hits
+        );
+    }
+
+    #[test]
+    fn test_schwarz_diamond_negative_quadrants_and_scan_parity_nan_bbox_ordering() {
+        // Negative + (0, 0) + positive quadrant contours (exercises small cap=16 and larger grids)
+        for &half in &[1.5f64, 10.0f64] {
+            let centered = poly(&[[-half, -half], [half, -half], [half, half], [-half, half]]);
+            for &z in &[0.2f64, 1.2] {
+                let got = MultiPatternInfillGenerator::generate_schwarz_diamond_infill(
+                    &centered, z, 0.2, 0.42, 4.0,
+                );
+                let want = ref_schwarz_diamond_btreemap(&centered, z, 0.2, 0.42, 4.0);
+                assert_eq!(got, want, "centered half={half} z={z}");
+            }
+        }
+
+        // ScanParityIndex: NaN/Inf queries and bbox-rejected contour ordering around odd-parity contours
+        let outer = poly(&[[0.0, 0.0], [30.0, 0.0], [30.0, 30.0], [0.0, 30.0]]);
+        let odd_c1 = poly(&[[2.0, 2.0], [12.0, 2.0], [12.0, 12.0], [2.0, 12.0]]);
+        // Disjoint contour whose Y-span overlaps odd_c1, but X-bbox [20..28] rejects (5, 5)
+        let bbox_reject_c2 = poly(&[[20.0, 2.0], [28.0, 2.0], [28.0, 12.0], [20.0, 12.0]]);
+        // Final contour whose X-bbox also rejects (5, 5)
+        let bbox_reject_c3 = poly(&[[22.0, 4.0], [26.0, 4.0], [26.0, 10.0], [22.0, 10.0]]);
+        let contours = [&outer, &odd_c1, &bbox_reject_c2, &bbox_reject_c3];
+        let boxes: Vec<Option<[f64; 4]>> = contours
+            .iter()
+            .map(|c| crate::polygon_clipper::contour_bbox_mm(c))
+            .collect();
+        let idx = ScanParityIndex::build(&contours);
+
+        for &[px, py] in &[
+            [f64::NAN, 5.0],
+            [5.0, f64::NAN],
+            [f64::NAN, f64::NAN],
+            [f64::INFINITY, 5.0],
+            [5.0, f64::NEG_INFINITY],
+        ] {
+            assert!(!idx.parity_odd(0, px, py));
+            assert!(!idx.contains_any_from(0, px, py));
+            assert!(!idx.contains_any_boxed_from(0, px, py));
+        }
+
+        let probes = [[5.0, 5.0], [15.0, 5.0], [24.0, 7.0], [21.0, 3.0], [-1.0, 5.0]];
+        for from in 0..=4 {
+            for &[px, py] in &probes {
+                let want_unboxed = contours[from.min(contours.len())..]
+                    .iter()
+                    .any(|c| point_in_polygon_vertices(px, py, &c.vertices));
+                assert_eq!(idx.contains_any_from(from, px, py), want_unboxed);
+
+                let want_boxed = contours[from.min(contours.len())..]
+                    .iter()
+                    .zip(boxes[from.min(contours.len())..].iter())
+                    .any(|(c, b)| {
+                        b.is_none_or(|[x0, y0, x1, y1]| {
+                            px >= x0 && px <= x1 && py >= y0 && py <= y1
+                        }) && point_in_polygon_vertices(px, py, &c.vertices)
+                    });
+                assert_eq!(idx.contains_any_boxed_from(from, px, py), want_boxed);
             }
         }
     }

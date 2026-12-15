@@ -176,41 +176,62 @@ pub struct BeadInput<'a> {
 pub fn build_layer_instances(
     beads: &[BeadInput],
 ) -> (Vec<ToolpathSegmentInstance>, [std::ops::Range<usize>; 4]) {
-    let mut out = Vec::new();
     let mut ranges = [0..0, 0..0, 0..0, 0..0];
+    if beads.is_empty() {
+        return (Vec::new(), ranges);
+    }
+
+    // Classify each bead once (stack-allocated for typical layers <= 512 beads).
+    const STACK_BEAD_CAP: usize = 512;
+    let mut stack_buckets = [0u8; STACK_BEAD_CAP];
+    let mut heap_buckets: Vec<u8> = Vec::new();
+    let bucket_slice: &mut [u8] = if beads.len() <= STACK_BEAD_CAP {
+        &mut stack_buckets[..beads.len()]
+    } else {
+        heap_buckets.resize(beads.len(), 0);
+        &mut heap_buckets
+    };
+
+    let mut upper_total = 0usize;
+    let mut bucket_has_any = [false; 4];
+    for (i, bead) in beads.iter().enumerate() {
+        let bucket = line_type_for_role_tag(bead.role_tag) as u8;
+        bucket_slice[i] = bucket;
+        if bead.points.len() >= 2 {
+            bucket_has_any[bucket as usize] = true;
+            upper_total +=
+                bead.points.len() - 1 + usize::from(bead.closed && bead.points.len() >= 3);
+        }
+    }
+
+    if upper_total == 0 {
+        return (Vec::new(), ranges);
+    }
+
+    let mut out = Vec::with_capacity(upper_total);
     for bucket in 0..4u32 {
         let start = out.len();
-        for bead in beads {
-            if line_type_for_role_tag(bead.role_tag) != bucket {
-                continue;
+        if bucket_has_any[bucket as usize] {
+            for (bead, &b) in beads.iter().zip(bucket_slice.iter()) {
+                if b as u32 == bucket {
+                    push_instances_with_line_type(bead.points, bucket, bead.closed, &mut out);
+                }
             }
-            out.extend(build_instances_from_vertices(
-                bead.points,
-                bead.role_tag,
-                bead.closed,
-            ));
         }
         ranges[bucket as usize] = start..out.len();
     }
     (out, ranges)
 }
 
-/// Build instances from one bead's control-point polyline.
-///
-/// - Consecutive pairs become instances (width/height averaged per pair).
-/// - Zero-length pairs (duplicate points) are dropped.
-/// - `closed`: when the polyline is a loop whose last point does not repeat
-///   the first, the closing segment is appended.
-/// - Empty/single-point input yields no instances. Never panics.
-pub fn build_instances_from_vertices(
+#[inline]
+fn push_instances_with_line_type(
     points: &[ControlPoint],
-    role_tag: &str,
+    line_type: u32,
     closed: bool,
-) -> Vec<ToolpathSegmentInstance> {
-    let line_type = line_type_for_role_tag(role_tag);
-    let mut out = Vec::new();
+    out: &mut Vec<ToolpathSegmentInstance>,
+) {
     if points.len() < 2 {
-        return out;
+        return;
     }
     let mut push_pair = |a: &ControlPoint, b: &ControlPoint| {
         let inst = ToolpathSegmentInstance::new(
@@ -239,6 +260,42 @@ pub fn build_instances_from_vertices(
             push_pair(last, first);
         }
     }
+}
+
+/// Append instances from one bead's control-point polyline directly into `out`.
+///
+/// - Consecutive pairs become instances (width/height averaged per pair).
+/// - Zero-length pairs (duplicate points) are dropped.
+/// - `closed`: when the polyline is a loop whose last point does not repeat
+///   the first, the closing segment is appended.
+/// - Empty/single-point input yields no instances. Never panics.
+pub fn push_instances_from_vertices(
+    points: &[ControlPoint],
+    role_tag: &str,
+    closed: bool,
+    out: &mut Vec<ToolpathSegmentInstance>,
+) {
+    push_instances_with_line_type(points, line_type_for_role_tag(role_tag), closed, out);
+}
+
+/// Build instances from one bead's control-point polyline.
+///
+/// - Consecutive pairs become instances (width/height averaged per pair).
+/// - Zero-length pairs (duplicate points) are dropped.
+/// - `closed`: when the polyline is a loop whose last point does not repeat
+///   the first, the closing segment is appended.
+/// - Empty/single-point input yields no instances. Never panics.
+pub fn build_instances_from_vertices(
+    points: &[ControlPoint],
+    role_tag: &str,
+    closed: bool,
+) -> Vec<ToolpathSegmentInstance> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let cap = points.len() - 1 + usize::from(closed && points.len() >= 3);
+    let mut out = Vec::with_capacity(cap);
+    push_instances_from_vertices(points, role_tag, closed, &mut out);
     out
 }
 
@@ -479,5 +536,252 @@ mod tests {
         let (empty, eranges) = build_layer_instances(&[]);
         assert!(empty.is_empty());
         assert!(eranges.iter().all(|r| r.is_empty()));
+    }
+
+    #[test]
+    fn push_instances_from_vertices_covers_append_closed_and_degenerate_cases() {
+        let sentinel = ToolpathSegmentInstance::new(
+            [99.0, 99.0, 99.0],
+            [100.0, 99.0, 99.0],
+            7,
+            0.4,
+            0.4,
+            0.2,
+            0.2,
+        );
+        let mut out = vec![sentinel];
+
+        // Empty and single-point inputs leave `out` untouched.
+        push_instances_from_vertices(&[], "Perimeter::Outer", false, &mut out);
+        push_instances_from_vertices(&[cp(0.0, 0.0, 0.2, 0.4, 0.2)], "Perimeter::Outer", true, &mut out);
+        assert_eq!(out.len(), 1);
+
+        // Zero-length segments are filtered out even in a closed triangle with duplicate closing vertex.
+        let loop_with_dup = vec![
+            cp(0.0, 0.0, 0.2, 0.40, 0.20),
+            cp(0.0, 0.0, 0.2, 0.40, 0.20), // duplicate point -> filtered
+            cp(4.0, 0.0, 0.2, 0.44, 0.22),
+            cp(4.0, 4.0, 0.2, 0.44, 0.22),
+            cp(0.0, 0.0, 0.2, 0.40, 0.20), // explicit closing vertex -> no extra closing seg
+        ];
+        push_instances_from_vertices(&loop_with_dup, "Perimeter::Inner", true, &mut out);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0].line_type, 7);
+        assert!(out[1..].iter().all(|i| i.line_type == LineType::InnerWall as u32));
+        assert_eq!(out[3].end_pos, [0.0, 0.0, 0.2]);
+
+        // Closed loop without duplicate closing vertex appends closing segment.
+        let open_tri = vec![
+            cp(0.0, 0.0, 0.4, 0.42, 0.20),
+            cp(2.0, 0.0, 0.4, 0.42, 0.20),
+            cp(1.0, 2.0, 0.4, 0.42, 0.20),
+        ];
+        let before = out.len();
+        push_instances_from_vertices(&open_tri, "Bridge::Line", true, &mut out);
+        assert_eq!(out.len() - before, 3);
+        assert_eq!(out.last().unwrap().line_type, LineType::BridgeOrOverhang as u32);
+        assert_eq!(out.last().unwrap().end_pos, [0.0, 0.0, 0.4]);
+    }
+
+    #[test]
+    fn build_layer_instances_matches_reference_across_buckets_and_heap_threshold() {
+        fn ref_build_layer_instances(
+            beads: &[BeadInput],
+        ) -> (Vec<ToolpathSegmentInstance>, [std::ops::Range<usize>; 4]) {
+            let mut out = Vec::new();
+            let mut ranges = [0..0, 0..0, 0..0, 0..0];
+            for bucket in 0..4u32 {
+                let start = out.len();
+                for bead in beads {
+                    if line_type_for_role_tag(bead.role_tag) != bucket {
+                        continue;
+                    }
+                    out.extend(build_instances_from_vertices(
+                        bead.points,
+                        bead.role_tag,
+                        bead.closed,
+                    ));
+                }
+                ranges[bucket as usize] = start..out.len();
+            }
+            (out, ranges)
+        }
+
+        // All-degenerate layer (non-empty beads slice, 0 valid segments).
+        let single = [cp(1.0, 2.0, 0.2, 0.4, 0.2)];
+        let dup = [cp(1.0, 2.0, 0.2, 0.4, 0.2), cp(1.0, 2.0, 0.2, 0.4, 0.2)];
+        let degen_beads = [
+            BeadInput { role_tag: "Perimeter::Outer", points: &[], closed: false },
+            BeadInput { role_tag: "Infill::Gyroid", points: &single, closed: true },
+            BeadInput { role_tag: "Bridge::Line", points: &dup, closed: false },
+        ];
+        let (d_insts, d_ranges) = build_layer_instances(&degen_beads);
+        assert!(d_insts.is_empty());
+        assert_eq!(d_ranges, [0..0, 0..0, 0..0, 0..0]);
+
+        // Exercise >512 beads (heap fallback for bucket tags) across all 4 buckets + empty/dup beads.
+        let roles = [
+            "Perimeter::Outer",
+            "Perimeter::Inner",
+            "Infill::Gyroid",
+            "Bridge::Line",
+            "Skin::TopSurface",
+            "Perimeter::HoleInner",
+            "Support::Tree",
+            "Perimeter::Overhang::Severe",
+        ];
+        let poly_open = [
+            cp(0.0, 0.0, 0.2, 0.42, 0.20),
+            cp(5.0, 0.0, 0.2, 0.44, 0.22),
+            cp(5.0, 0.0, 0.2, 0.44, 0.22), // duplicate vertex inside bead
+            cp(5.0, 5.0, 0.2, 0.40, 0.20),
+        ];
+        let poly_closed = [
+            cp(0.0, 0.0, 0.4, 0.40, 0.20),
+            cp(3.0, 0.0, 0.4, 0.40, 0.20),
+            cp(3.0, 3.0, 0.4, 0.40, 0.20),
+        ];
+        let poly_closed_dup = [
+            cp(0.0, 0.0, 0.6, 0.40, 0.20),
+            cp(2.0, 0.0, 0.6, 0.40, 0.20),
+            cp(2.0, 2.0, 0.6, 0.40, 0.20),
+            cp(0.0, 0.0, 0.6, 0.40, 0.20),
+        ];
+
+        let mut beads = Vec::with_capacity(640);
+        for i in 0..640 {
+            let role_tag = roles[i % roles.len()];
+            match i % 5 {
+                0 => beads.push(BeadInput { role_tag, points: &poly_open, closed: false }),
+                1 => beads.push(BeadInput { role_tag, points: &poly_closed, closed: true }),
+                2 => beads.push(BeadInput { role_tag, points: &poly_closed_dup, closed: true }),
+                3 => beads.push(BeadInput { role_tag, points: &single, closed: false }),
+                _ => beads.push(BeadInput { role_tag, points: &dup, closed: false }),
+            }
+        }
+
+        let (got_insts, got_ranges) = build_layer_instances(&beads);
+        let (ref_insts, ref_ranges) = ref_build_layer_instances(&beads);
+        assert_eq!(got_ranges, ref_ranges);
+        assert_eq!(got_insts.len(), ref_insts.len());
+        for (a, b) in got_insts.iter().zip(ref_insts.iter()) {
+            assert_eq!(bytemuck::bytes_of(a), bytemuck::bytes_of(b));
+        }
+    }
+
+    #[test]
+    fn bench_build_layer_instances_2k_beads() {
+        fn ref_build_layer_instances(
+            beads: &[BeadInput],
+        ) -> (Vec<ToolpathSegmentInstance>, [std::ops::Range<usize>; 4]) {
+            let mut out = Vec::new();
+            let mut ranges = [0..0, 0..0, 0..0, 0..0];
+            for bucket in 0..4u32 {
+                let start = out.len();
+                for bead in beads {
+                    if line_type_for_role_tag(bead.role_tag) != bucket {
+                        continue;
+                    }
+                    out.extend(build_instances_from_vertices(
+                        bead.points,
+                        bead.role_tag,
+                        bead.closed,
+                    ));
+                }
+                ranges[bucket as usize] = start..out.len();
+            }
+            (out, ranges)
+        }
+
+        let roles = [
+            "Perimeter::Outer",
+            "Perimeter::Inner",
+            "Infill::Gyroid",
+            "Bridge::Line",
+            "Skin::TopSurface",
+            "Support::Tree",
+        ];
+        let pts: Vec<ControlPoint> = (0..12)
+            .map(|k| cp(k as f32 * 0.5, (k % 3) as f32 * 0.4, 0.2, 0.42, 0.20))
+            .collect();
+        let beads: Vec<BeadInput> = (0..2_000)
+            .map(|i| BeadInput {
+                role_tag: roles[i % roles.len()],
+                points: &pts,
+                closed: i % 2 == 0,
+            })
+            .collect();
+
+        let t0 = std::time::Instant::now();
+        let (got_insts, got_ranges) = build_layer_instances(&beads);
+        let new_dt = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        let (ref_insts, ref_ranges) = ref_build_layer_instances(&beads);
+        let ref_dt = t1.elapsed();
+
+        assert_eq!(got_ranges, ref_ranges);
+        assert_eq!(got_insts.len(), ref_insts.len());
+        eprintln!(
+            "[bench] build_layer_instances 2k beads ({} instances): new={:.3}ms vs ref={:.3}ms",
+            got_insts.len(),
+            new_dt.as_secs_f64() * 1000.0,
+            ref_dt.as_secs_f64() * 1000.0,
+        );
+    }
+
+    #[test]
+    fn build_layer_instances_exact_stack_cap_and_closed_2pt_bead() {
+        let two_pts = [
+            cp(0.0, 0.0, 0.2, 0.42, 0.20),
+            cp(4.0, 0.0, 0.2, 0.42, 0.20),
+        ];
+        let three_pts = [
+            cp(0.0, 0.0, 0.2, 0.42, 0.20),
+            cp(2.0, 0.0, 0.2, 0.42, 0.20),
+            cp(1.0, 2.0, 0.2, 0.42, 0.20),
+        ];
+        // A 2-point bead with closed=true must emit only 1 segment (no duplicate reverse closing seg)
+        let mut out_2pt = Vec::new();
+        push_instances_from_vertices(&two_pts, "Perimeter::Outer", true, &mut out_2pt);
+        assert_eq!(out_2pt.len(), 1);
+
+        let roles = [
+            "Perimeter::Outer",
+            "Perimeter::Inner",
+            "Infill::Gyroid",
+            "Bridge::Line",
+        ];
+        for count in [512usize, 513usize] {
+            let beads: Vec<BeadInput> = (0..count)
+                .map(|i| BeadInput {
+                    role_tag: roles[i % roles.len()],
+                    points: if i % 2 == 0 { &two_pts } else { &three_pts },
+                    closed: true,
+                })
+                .collect();
+            let (got_insts, got_ranges) = build_layer_instances(&beads);
+
+            let mut ref_insts = Vec::new();
+            let mut ref_ranges = [0..0, 0..0, 0..0, 0..0];
+            for bucket in 0..4u32 {
+                let start = ref_insts.len();
+                for bead in &beads {
+                    if line_type_for_role_tag(bead.role_tag) == bucket {
+                        ref_insts.extend(build_instances_from_vertices(
+                            bead.points,
+                            bead.role_tag,
+                            bead.closed,
+                        ));
+                    }
+                }
+                ref_ranges[bucket as usize] = start..ref_insts.len();
+            }
+            assert_eq!(got_ranges, ref_ranges, "count={count}");
+            assert_eq!(got_insts.len(), ref_insts.len(), "count={count}");
+            for (a, b) in got_insts.iter().zip(ref_insts.iter()) {
+                assert_eq!(bytemuck::bytes_of(a), bytemuck::bytes_of(b));
+            }
+        }
     }
 }

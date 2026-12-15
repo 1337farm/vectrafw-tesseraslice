@@ -1,13 +1,12 @@
 //! Q7/Q4 certificate I/O: per-layer proof records as deterministic JSON.
 //!
 //! Pure, deterministic `no_std`-compatible helpers. Encoding is done
-//! manually with [`alloc::string::String`] and [`core::fmt`] (no serde)
+//! manually with [`alloc::string::String`] and stack UTF-8 buffers (no serde)
 //! so the output is byte-stable across platforms: fixed field order and
 //! exactly six decimal places for every float, rounded via integers,
 //! never scientific notation.
 
 use alloc::string::String;
-use core::fmt::Write as _;
 
 /// Per-layer proof record (Q7/Q4 certificate entry).
 ///
@@ -136,6 +135,22 @@ pub fn solid_invariant_violates(n_skin: usize, n_sparse: usize) -> bool {
 /// (`(v * 1e6 +/- 0.5) as i64`), so the output never uses scientific
 /// notation. Non-finite inputs encode as `0.000000` to keep the
 /// certificate deterministic.
+#[inline]
+fn push_u64(out: &mut String, mut n: u64) {
+    let mut buf = [0u8; 24];
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let s = core::str::from_utf8(&buf[pos..]).expect("ASCII digits");
+    out.push_str(s);
+}
+
 fn push_f6(out: &mut String, v: f64) {
     if !v.is_finite() {
         out.push_str("0.000000");
@@ -151,9 +166,6 @@ fn push_f6(out: &mut String, v: f64) {
     } else {
         (scaled - 0.5) as i64
     };
-    if rounded < 0 {
-        out.push('-');
-    }
     // Use wrapping arithmetic defensively; `rounded` magnitude fits
     // comfortably for certificate ranges, and `as u64` of the negation
     // is exact except for `i64::MIN` (saturating-cast territory).
@@ -164,10 +176,32 @@ fn push_f6(out: &mut String, v: f64) {
     } else {
         rounded as u64
     };
-    let int_part = mag / 1_000_000;
-    let frac_part = mag % 1_000_000;
-    // `write!` on `alloc::string::String` is `core::fmt`-only.
-    let _ = write!(out, "{int_part}.{frac_part:06}");
+    let mut int_part = mag / 1_000_000;
+    let mut frac_part = mag % 1_000_000;
+
+    let mut buf = [0u8; 24];
+    let mut pos = buf.len();
+    for _ in 0..6 {
+        pos -= 1;
+        buf[pos] = b'0' + (frac_part % 10) as u8;
+        frac_part /= 10;
+    }
+    pos -= 1;
+    buf[pos] = b'.';
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (int_part % 10) as u8;
+        int_part /= 10;
+        if int_part == 0 {
+            break;
+        }
+    }
+    if rounded < 0 {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    let s = core::str::from_utf8(&buf[pos..]).expect("ASCII float");
+    out.push_str(s);
 }
 
 /// Encode layer proofs as a deterministic JSON array.
@@ -176,14 +210,14 @@ fn push_f6(out: &mut String, v: f64) {
 /// `layer`, `z_top`, `h`, `miss`, `phantom`, `double`, `repairs`, `mode`.
 /// Floats use exactly six decimal places (see [`push_f6`]).
 pub fn encode_proof_json(proofs: &[LayerProof]) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(2 + proofs.len() * 112);
     out.push('[');
     for (i, p) in proofs.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push_str("{\"layer\":");
-        let _ = write!(out, "{}", p.layer_index);
+        push_u64(&mut out, p.layer_index as u64);
         out.push_str(",\"z_top\":");
         push_f6(&mut out, p.z_top_mm);
         out.push_str(",\"h\":");
@@ -195,9 +229,9 @@ pub fn encode_proof_json(proofs: &[LayerProof]) -> String {
         out.push_str(",\"double\":");
         push_f6(&mut out, p.double_frac);
         out.push_str(",\"repairs\":");
-        let _ = write!(out, "{}", p.repairs);
+        push_u64(&mut out, p.repairs as u64);
         out.push_str(",\"mode\":");
-        let _ = write!(out, "{}", p.census_mode);
+        push_u64(&mut out, p.census_mode as u64);
         out.push('}');
     }
     out.push(']');
@@ -477,5 +511,169 @@ mod tests {
             zero_len = zero_len.wrapping_mul(1_099_511_628_211);
         }
         assert_eq!(zero_len, 14_695_981_039_346_656_037);
+    }
+
+    fn fnv1a_64(bytes: &[u8]) -> u64 {
+        let mut h: u64 = 14_695_981_039_346_656_037;
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(1_099_511_628_211);
+        }
+        h
+    }
+
+    fn ref_push_f6(out: &mut String, v: f64) {
+        use core::fmt::Write as _;
+        if !v.is_finite() {
+            out.push_str("0.000000");
+            return;
+        }
+        let scaled = v * 1_000_000.0;
+        let rounded: i64 = if scaled >= 0.0 {
+            (scaled + 0.5) as i64
+        } else {
+            (scaled - 0.5) as i64
+        };
+        if rounded < 0 {
+            out.push('-');
+        }
+        let mag: u64 = if rounded == i64::MIN {
+            i64::MAX as u64 + 1
+        } else if rounded < 0 {
+            (-rounded) as u64
+        } else {
+            rounded as u64
+        };
+        let int_part = mag / 1_000_000;
+        let frac_part = mag % 1_000_000;
+        let _ = write!(out, "{int_part}.{frac_part:06}");
+    }
+
+    fn ref_encode_proof_json(proofs: &[LayerProof]) -> String {
+        use core::fmt::Write as _;
+        let mut out = String::new();
+        out.push('[');
+        for (i, p) in proofs.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"layer\":");
+            let _ = write!(out, "{}", p.layer_index);
+            out.push_str(",\"z_top\":");
+            ref_push_f6(&mut out, p.z_top_mm);
+            out.push_str(",\"h\":");
+            ref_push_f6(&mut out, p.h_mm);
+            out.push_str(",\"miss\":");
+            ref_push_f6(&mut out, p.miss_frac);
+            out.push_str(",\"phantom\":");
+            ref_push_f6(&mut out, p.phantom_frac);
+            out.push_str(",\"double\":");
+            ref_push_f6(&mut out, p.double_frac);
+            out.push_str(",\"repairs\":");
+            let _ = write!(out, "{}", p.repairs);
+            out.push_str(",\"mode\":");
+            let _ = write!(out, "{}", p.census_mode);
+            out.push('}');
+        }
+        out.push(']');
+        out
+    }
+
+    #[test]
+    fn encode_proof_json_and_hash_pin_negative_ties_nonfinite_and_large() {
+        let proofs = [
+            LayerProof {
+                layer_index: 0,
+                z_top_mm: -0.0000005,
+                h_mm: 0.0000005,
+                miss_frac: -0.0000004,
+                phantom_frac: -0.0,
+                double_frac: -1.2345678,
+                repairs: 0,
+                census_mode: 0,
+            },
+            LayerProof {
+                layer_index: 42,
+                z_top_mm: f64::NAN,
+                h_mm: f64::INFINITY,
+                miss_frac: f64::NEG_INFINITY,
+                phantom_frac: 1e20,
+                double_frac: -1e20,
+                repairs: 999,
+                census_mode: 2,
+            },
+        ];
+        let expected = "[{\"layer\":0,\"z_top\":-0.000001,\"h\":0.000001,\
+                         \"miss\":0.000000,\"phantom\":0.000000,\"double\":-1.234568,\
+                         \"repairs\":0,\"mode\":0},\
+                         {\"layer\":42,\"z_top\":0.000000,\"h\":0.000000,\
+                         \"miss\":0.000000,\"phantom\":9223372036854.775807,\
+                         \"double\":-9223372036854.775808,\"repairs\":999,\"mode\":2}]";
+        let actual = encode_proof_json(&proofs);
+        assert_eq!(actual, expected);
+        assert_eq!(proof_content_hash(&proofs), fnv1a_64(expected.as_bytes()));
+    }
+
+    #[test]
+    fn encode_proof_json_matches_core_fmt_reference_byte_for_byte() {
+        let cases = [
+            LayerProof {
+                layer_index: 0,
+                z_top_mm: 0.0,
+                h_mm: -0.0,
+                miss_frac: 0.00000049,
+                phantom_frac: -0.00000049,
+                double_frac: 1.0,
+                repairs: 0,
+                census_mode: 0,
+            },
+            LayerProof {
+                layer_index: 123_456,
+                z_top_mm: -0.0000005,
+                h_mm: 0.0000005,
+                miss_frac: -99.9999999,
+                phantom_frac: 1_234_567.8901234,
+                double_frac: f64::NAN,
+                repairs: 42_000,
+                census_mode: 2,
+            },
+            LayerProof {
+                layer_index: u32::MAX,
+                z_top_mm: f64::INFINITY,
+                h_mm: f64::NEG_INFINITY,
+                miss_frac: 1e20,
+                phantom_frac: -1e20,
+                double_frac: -0.5,
+                repairs: usize::MAX,
+                census_mode: u8::MAX,
+            },
+        ];
+        for i in 0..=cases.len() {
+            let slice = &cases[..i];
+            let actual = encode_proof_json(slice);
+            let expected = ref_encode_proof_json(slice);
+            assert_eq!(actual, expected, "mismatch for slice len {i}");
+            assert_eq!(proof_content_hash(slice), fnv1a_64(expected.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn solid_role3_frac_and_violation_boundary_cases() {
+        // 0/0 vacuous pass boundaries
+        assert_eq!(solid_role3_frac(0, 0), 1.0);
+        assert!(!solid_invariant_violates(0, 0));
+        assert_eq!(bead_mismatch_frac(0, 0), 0.0);
+        assert!(!bead_mismatch_violates(0, 0));
+
+        // Exact 0.02 threshold boundaries (strict `< 0.02` passes, `>= 0.02` violates)
+        assert!(!solid_invariant_violates(99, 2)); // 2/101 = 0.01980198... < 0.02
+        assert!(solid_invariant_violates(98, 2));  // 2/100 = 0.02
+        assert!(!solid_invariant_violates(50, 1)); // 1/51 = 0.0196078... < 0.02
+        assert!(solid_invariant_violates(49, 1));  // 1/50 = 0.02
+
+        assert!(!bead_mismatch_violates(2, 101));
+        assert!(bead_mismatch_violates(2, 100));
+        assert!(!bead_mismatch_violates(1, 51));
+        assert!(bead_mismatch_violates(1, 50));
     }
 }

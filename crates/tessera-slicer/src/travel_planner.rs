@@ -240,58 +240,155 @@ impl TravelPlanner {
         let fl = |x: f64| -> i64 {
             let t = x as i64;
             if x < 0.0 && (t as f64) != x {
-                t - 1
+                t.saturating_sub(1)
             } else {
                 t
             }
         };
-        let mut buckets: alloc::collections::BTreeMap<(i64, i64), Vec<(usize, bool)>> =
-            alloc::collections::BTreeMap::new();
+        // Flat open-addressing chained grid sized to 2 * n entries (zero BTreeMap
+        // or per-cell Vec allocations, exact (i64, i64) key equality, and
+        // insertion-order chaining for deterministic (d, idx, flip) min selection).
+        #[derive(Clone, Copy)]
+        struct EndpointCellSlot {
+            key: (i64, i64),
+            head: u32,
+            tail: u32,
+        }
+        #[derive(Clone, Copy)]
+        struct EndpointCellEntry {
+            idx: u32,
+            flip: bool,
+            next: u32,
+        }
+        struct EndpointCellGrid {
+            slots: Vec<EndpointCellSlot>,
+            entries: Vec<EndpointCellEntry>,
+            mask: usize,
+        }
+        impl EndpointCellGrid {
+            #[inline]
+            fn hash_key(kx: i64, ky: i64) -> usize {
+                let mut h = (kx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ (ky as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                h ^= h >> 30;
+                h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                h ^= h >> 27;
+                h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+                h ^= h >> 31;
+                h as usize
+            }
+            fn with_entry_capacity(max_entries: usize) -> Self {
+                let cap = (max_entries.max(8) * 2).next_power_of_two();
+                Self {
+                    slots: alloc::vec![
+                        EndpointCellSlot {
+                            key: (0, 0),
+                            head: u32::MAX,
+                            tail: u32::MAX,
+                        };
+                        cap
+                    ],
+                    entries: Vec::with_capacity(max_entries),
+                    mask: cap - 1,
+                }
+            }
+            fn push(&mut self, key: (i64, i64), idx: usize, flip: bool) {
+                let e_idx = self.entries.len() as u32;
+                self.entries.push(EndpointCellEntry {
+                    idx: idx as u32,
+                    flip,
+                    next: u32::MAX,
+                });
+                let mut slot_idx = Self::hash_key(key.0, key.1) & self.mask;
+                loop {
+                    let slot = &mut self.slots[slot_idx];
+                    if slot.head == u32::MAX {
+                        slot.key = key;
+                        slot.head = e_idx;
+                        slot.tail = e_idx;
+                        return;
+                    }
+                    if slot.key == key {
+                        let prev_tail = slot.tail as usize;
+                        slot.tail = e_idx;
+                        self.entries[prev_tail].next = e_idx;
+                        return;
+                    }
+                    slot_idx = (slot_idx + 1) & self.mask;
+                }
+            }
+            #[inline]
+            fn head(&self, key: (i64, i64)) -> u32 {
+                let mut slot_idx = Self::hash_key(key.0, key.1) & self.mask;
+                loop {
+                    let slot = &self.slots[slot_idx];
+                    if slot.head == u32::MAX {
+                        return u32::MAX;
+                    }
+                    if slot.key == key {
+                        return slot.head;
+                    }
+                    slot_idx = (slot_idx + 1) & self.mask;
+                }
+            }
+        }
+
+        let mut buckets = EndpointCellGrid::with_entry_capacity(2 * n);
         for (idx, slot) in pool.iter().enumerate() {
             if let Some(u) = slot {
                 let e0 = u.entry_if(false);
-                buckets
-                    .entry((fl(e0[0] / CELL), fl(e0[1] / CELL)))
-                    .or_default()
-                    .push((idx, false));
+                buckets.push((fl(e0[0] / CELL), fl(e0[1] / CELL)), idx, false);
                 if u.reversible {
                     let e1 = u.entry_if(true);
-                    buckets
-                        .entry((fl(e1[0] / CELL), fl(e1[1] / CELL)))
-                        .or_default()
-                        .push((idx, true));
+                    buckets.push((fl(e1[0] / CELL), fl(e1[1] / CELL)), idx, true);
                 }
             }
         }
 
         while out.len() < n {
-            let (cx, cy) = (fl(cursor[0] / CELL), fl(cursor[1] / CELL));
             let mut best: Option<(f64, usize, bool)> = None;
-            let mut r = 0i64;
-            loop {
-                // lower bound of distance to any point in ring r+1 (conservative)
-                let lb = (r as f64 - 1.0).max(0.0) * CELL;
-                if r > 0 && lb > best.map(|b| b.0).unwrap_or(f64::MAX) {
-                    break;
-                }
-                for dx in -r..=r {
-                    for dy in -r..=r {
-                        if dx.abs() != r && dy.abs() != r {
-                            continue;
-                        }
-                        if let Some(list) = buckets.get(&(cx + dx, cy + dy)) {
-                            for &(idx, flip) in list {
+            if cursor[0].is_finite() && cursor[1].is_finite() {
+                let (cx, cy) = (fl(cursor[0] / CELL), fl(cursor[1] / CELL));
+                let mut r = 0i64;
+                loop {
+                    // lower bound of distance to any point in ring r+1 (conservative)
+                    let lb = (r as f64 - 1.0).max(0.0) * CELL;
+                    if r > 0 && lb > best.map(|b| b.0).unwrap_or(f64::MAX) {
+                        break;
+                    }
+                    if best.is_none() && r > 64 {
+                        break;
+                    }
+                    for dx in -r..=r {
+                        for dy in -r..=r {
+                            if dx.abs() != r && dy.abs() != r {
+                                continue;
+                            }
+                            let (Some(kx), Some(ky)) = (cx.checked_add(dx), cy.checked_add(dy))
+                            else {
+                                continue;
+                            };
+                            let mut cur = buckets.head((kx, ky));
+                            while cur != u32::MAX {
+                                let entry = buckets.entries[cur as usize];
+                                let idx = entry.idx as usize;
+                                let flip = entry.flip;
+                                cur = entry.next;
                                 if pool[idx].is_none() {
                                     continue;
                                 }
                                 let u = pool[idx].as_ref().unwrap();
                                 let e = u.entry_if(flip);
                                 let d = Self::dist_2d(cursor, e);
+                                if d.is_nan() {
+                                    continue;
+                                }
                                 let better = match best {
                                     None => true,
                                     Some((bd, bi, bf)) => {
                                         d < bd
-                                            || (d == bd && (idx < bi || (idx == bi && !flip && bf)))
+                                            || (d == bd
+                                                && (idx < bi || (idx == bi && !flip && bf)))
                                     }
                                 };
                                 if better {
@@ -300,10 +397,44 @@ impl TravelPlanner {
                             }
                         }
                     }
+                    r += 1;
+                    if r > 1 << 20 {
+                        break; // safety bound; unreachable for real layers
+                    }
                 }
-                r += 1;
-                if r > 1 << 20 {
-                    break; // safety bound; unreachable for real layers
+            }
+            if best.is_none() {
+                let mut first_remaining: Option<usize> = None;
+                for (idx, slot) in pool.iter().enumerate() {
+                    let Some(u) = slot else { continue };
+                    if first_remaining.is_none() {
+                        first_remaining = Some(idx);
+                    }
+                    let flips = if u.reversible {
+                        [false, true].as_slice()
+                    } else {
+                        [false].as_slice()
+                    };
+                    for &flip in flips {
+                        let d = Self::dist_2d(cursor, u.entry_if(flip));
+                        if d.is_nan() {
+                            continue;
+                        }
+                        let better = match best {
+                            None => true,
+                            Some((bd, bi, bf)) => {
+                                d < bd || (d == bd && (idx < bi || (idx == bi && !flip && bf)))
+                            }
+                        };
+                        if better {
+                            best = Some((d, idx, flip));
+                        }
+                    }
+                }
+                if best.is_none() {
+                    if let Some(idx) = first_remaining {
+                        best = Some((0.0, idx, false));
+                    }
                 }
             }
             let (_, idx, flip) = best.unwrap();
@@ -328,13 +459,11 @@ impl TravelPlanner {
         for _ in 0..self.config.max_2opt_iterations.max(1) {
             let mut improved = false;
             for i in 0..(n - 2) {
-                let mut run_ok = true;
+                if !units[i + 1].reversible {
+                    continue;
+                }
                 for j in (i + 1)..(n - 1) {
-                    run_ok &= units[j].reversible;
-                    if !units[i + 1].reversible {
-                        break;
-                    }
-                    if !run_ok {
+                    if !units[j].reversible {
                         break;
                     }
                     let cur = Self::dist_2d(units[i].exit(), units[i + 1].entry())
@@ -771,5 +900,218 @@ mod tests {
         // Serpentine preserved: each line starts where the previous one ended's side.
         assert_eq!(o[1].vertices[0].x, o[0].vertices[1].x);
         assert_eq!(o[2].vertices[0].x, o[1].vertices[1].x);
+    }
+
+    #[test]
+    fn test_nearest_neighbour_dense_ties_locked_empty_singleton_and_timing() {
+        extern crate std;
+
+        // Empty and singleton edge cases
+        assert!(TravelPlanner::nearest_neighbour_units(Vec::new(), None).is_empty());
+        assert!(TravelPlanner::nearest_neighbour_units(Vec::new(), Some([0.0, 0.0])).is_empty());
+
+        let rev_unit = Unit {
+            beads: vec![make_bead(0.0, 0.0, 5.0, 0.0)],
+            reversible: true,
+            flipped: false,
+        };
+        let s_none = TravelPlanner::nearest_neighbour_units(vec![rev_unit.clone()], None);
+        assert_eq!(s_none.len(), 1);
+        assert!(!s_none[0].flipped);
+        let s_far = TravelPlanner::nearest_neighbour_units(vec![rev_unit], Some([10.0, 0.0]));
+        assert!(s_far[0].flipped);
+        assert_eq!(s_far[0].beads[0].vertices[0].x, 5.0);
+
+        // Exact distance ties on dense grid: multiple endpoints equidistant from cursor
+        let tie_units = vec![
+            Unit {
+                beads: vec![make_bead(0.0, 0.0, 1.0, 0.0)], // idx 0 (start anchor)
+                reversible: true,
+                flipped: false,
+            },
+            Unit {
+                beads: vec![make_bead(4.0, 0.0, 4.0, 5.0)], // idx 1: dist 3 from (1,0)
+                reversible: true,
+                flipped: false,
+            },
+            Unit {
+                beads: vec![make_bead(1.0, 3.0, 1.0, -3.0)], // idx 2: both ends dist 3 from (1,0)
+                reversible: true,
+                flipped: false,
+            },
+            Unit {
+                beads: vec![make_bead(-2.0, 0.0, -5.0, 0.0)], // idx 3: dist 3 from (1,0), non-reversible
+                reversible: false,
+                flipped: false,
+            },
+        ];
+        let got = TravelPlanner::nearest_neighbour_units(tie_units.clone(), Some([1.0, 0.0]));
+        let want = nn_scan_reference(tie_units, Some([1.0, 0.0]));
+        assert_eq!(got.len(), want.len());
+        for (a, b) in got.iter().zip(want.iter()) {
+            assert_eq!(a.beads, b.beads);
+            assert_eq!(a.flipped, b.flipped);
+        }
+
+        // Extreme negative (-1e20) boundary: must not panic with integer underflow in debug mode
+        let extreme_units = vec![
+            Unit {
+                beads: vec![make_bead(-1e20, -1e20, -1e20 + 1.0, -1e20)],
+                reversible: true,
+                flipped: false,
+            },
+            Unit {
+                beads: vec![make_bead(-1e20 + 2.0, -1e20, -1e20 + 3.0, -1e20)],
+                reversible: true,
+                flipped: false,
+            },
+        ];
+        let extreme_res =
+            TravelPlanner::nearest_neighbour_units(extreme_units, Some([-1e20, -1e20]));
+        assert_eq!(extreme_res.len(), 2);
+
+        // Far-distant cursor (-1e20 -> origin) and NaN cursor must fall back cleanly
+        let far_units = vec![
+            Unit {
+                beads: vec![make_bead(0.0, 0.0, 1.0, 0.0)],
+                reversible: true,
+                flipped: false,
+            },
+            Unit {
+                beads: vec![make_bead(5.0, 0.0, 6.0, 0.0)],
+                reversible: true,
+                flipped: false,
+            },
+        ];
+        assert_eq!(
+            TravelPlanner::nearest_neighbour_units(far_units.clone(), Some([-1e20, -1e20])).len(),
+            2
+        );
+        assert_eq!(
+            TravelPlanner::nearest_neighbour_units(far_units, Some([f64::NAN, 0.0])).len(),
+            2
+        );
+
+        // Mixed locked Perimeter/Bridge + reversible Infill through full plan_layer_travel
+        let mut perim = make_bead(0.0, 0.0, 10.0, 0.0);
+        perim.role_tag = "Perimeter::Outer";
+        perim.is_closed_loop = true;
+        let mut bridge = make_bead(20.0, 0.0, 30.0, 0.0);
+        bridge.role_tag = "Bridge::Flat";
+        let mut dense_beads = vec![perim, bridge];
+        for i in 0..400 {
+            let x = (i % 20) as f64 * 1.2;
+            let y = (i / 20) as f64 * 1.2;
+            dense_beads.push(make_bead(x, y, x + 0.8, y));
+        }
+        let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
+        let t0 = std::time::Instant::now();
+        let report = planner.plan_layer_travel(&dense_beads, &[]);
+        let elapsed_us = t0.elapsed().as_micros();
+        assert_eq!(report.ordered_beads.len(), dense_beads.len());
+        // Locked Perimeter::Outer at index 0 must stay first and unflipped
+        assert_eq!(report.ordered_beads[0].role_tag, "Perimeter::Outer");
+        assert_eq!(report.ordered_beads[0].vertices[0].x, 0.0);
+        std::println!(
+            "[m4-bench] travel_planner_402beads={}us (travel {:.2} -> {:.2} mm)",
+            elapsed_us,
+            report.initial_travel_length_mm,
+            report.optimized_travel_length_mm
+        );
+    }
+
+    #[test]
+    fn test_endpoint_cell_grid_hash_collisions_zero_key_and_wraparound() {
+        // Mirror EndpointCellGrid::hash_key to deterministically find distinct cell keys
+        // that collide onto slot 15 (forcing linear-probe wrap-around to slot 0 on cap=16)
+        // and collide with (0, 0).
+        fn splitmix_hash(kx: i64, ky: i64) -> usize {
+            let mut h = (kx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (ky as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            h ^= h >> 30;
+            h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            h ^= h >> 27;
+            h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+            h ^= h >> 31;
+            h as usize
+        }
+
+        let mut slot15_keys: Vec<(i64, i64)> = Vec::new();
+        let zero_bucket = splitmix_hash(0, 0) & 15;
+        let mut zero_collisions: Vec<(i64, i64)> = Vec::new();
+        for kx in -12i64..=12 {
+            for ky in -12i64..=12 {
+                if (kx, ky) == (0, 0) {
+                    continue;
+                }
+                let slot = splitmix_hash(kx, ky) & 15;
+                if slot == 15 && slot15_keys.len() < 4 {
+                    slot15_keys.push((kx, ky));
+                }
+                if slot == zero_bucket && zero_collisions.len() < 3 {
+                    zero_collisions.push((kx, ky));
+                }
+            }
+        }
+        assert!(slot15_keys.len() >= 3, "expected >=3 keys hashing to slot 15");
+        assert!(zero_collisions.len() >= 2, "expected >=2 keys colliding with (0,0)");
+
+        // 4 reversible units -> 8 entries -> EndpointCellGrid cap = 16, mixing (0,0),
+        // zero-bucket collisions, and slot-15 wrap-around collisions across quadrants.
+        let c0 = (0i64, 0i64);
+        let c1 = zero_collisions[0];
+        let c2 = slot15_keys[0];
+        let c3 = slot15_keys[1];
+        let c4 = slot15_keys[2];
+        let c5 = zero_collisions[1];
+        let cell_pt = |c: (i64, i64)| (c.0 as f64 * 4.0 + 1.5, c.1 as f64 * 4.0 + 1.5);
+
+        let p0 = cell_pt(c0);
+        let p1 = cell_pt(c1);
+        let p2 = cell_pt(c2);
+        let p3 = cell_pt(c3);
+        let p4 = cell_pt(c4);
+        let p5 = cell_pt(c5);
+        let units4 = vec![
+            Unit { beads: vec![make_bead(p0.0, p0.1, p1.0, p1.1)], reversible: true, flipped: false },
+            Unit { beads: vec![make_bead(p2.0, p2.1, p3.0, p3.1)], reversible: true, flipped: false },
+            Unit { beads: vec![make_bead(p4.0, p4.1, p5.0, p5.1)], reversible: true, flipped: false },
+            Unit { beads: vec![make_bead(0.5, 0.5, -1.5, -1.5)], reversible: true, flipped: false },
+        ];
+
+        for start in [
+            None,
+            Some([0.0, 0.0]),
+            Some([p3.0, p3.1]),
+            Some([-100.0, 100.0]),
+        ] {
+            let got = TravelPlanner::nearest_neighbour_units(units4.clone(), start);
+            let want = nn_scan_reference(units4.clone(), start);
+            assert_eq!(got.len(), want.len());
+            for (a, b) in got.iter().zip(want.iter()) {
+                assert_eq!(a.beads, b.beads, "start={start:?}");
+                assert_eq!(a.flipped, b.flipped, "start={start:?}");
+            }
+        }
+
+        // Larger dense multi-quadrant set (>16 distinct cells at cap=64)
+        let mut multi_quad: Vec<Unit> = Vec::new();
+        for i in 0..12i64 {
+            let ax = (i - 6) as f64 * 4.1 + 0.25;
+            let ay = ((i % 5) - 2) as f64 * 4.1 + 0.25;
+            let bx = -ax + 0.5;
+            let by = -ay + 0.5;
+            multi_quad.push(Unit {
+                beads: vec![make_bead(ax, ay, bx, by)],
+                reversible: i % 3 != 0,
+                flipped: false,
+            });
+        }
+        let got_mq = TravelPlanner::nearest_neighbour_units(multi_quad.clone(), Some([0.1, 0.1]));
+        let want_mq = nn_scan_reference(multi_quad, Some([0.1, 0.1]));
+        for (a, b) in got_mq.iter().zip(want_mq.iter()) {
+            assert_eq!(a.beads, b.beads);
+            assert_eq!(a.flipped, b.flipped);
+        }
     }
 }

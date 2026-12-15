@@ -387,12 +387,13 @@ pub fn remove_miter_hairpin_spikes(vertices: &[[f64; 2]], max_spike_len_mm: f64)
     }
     let max_len_sq = max_spike_len_mm * max_spike_len_mm;
     let mut cur: Vec<[f64; 2]> = vertices.to_vec();
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(cur.len());
     for _ in 0..4 {
         if cur.len() < 4 {
             break;
         }
         let n = cur.len();
-        let mut out: Vec<[f64; 2]> = Vec::with_capacity(n);
+        out.clear();
         let mut removed = 0usize;
         for i in 0..n {
             let a = cur[if i == 0 { n - 1 } else { i - 1 }];
@@ -413,72 +414,12 @@ pub fn remove_miter_hairpin_spikes(vertices: &[[f64; 2]], max_spike_len_mm: f64)
             }
             out.push(b);
         }
-        cur = out;
         if removed == 0 {
             break;
         }
+        core::mem::swap(&mut cur, &mut out);
     }
     cur
-}
-
-/// Tests if two line segments (a1-a2) and (b1-b2) intersect.
-/// Excludes endpoints touching (considered non-intersecting for our purposes).
-#[allow(dead_code)]
-fn segments_intersect(a1: [f64; 2], a2: [f64; 2], b1: [f64; 2], b2: [f64; 2]) -> bool {
-    // Bounding box quick reject
-    let a_min_x = a1[0].min(a2[0]);
-    let a_max_x = a1[0].max(a2[0]);
-    let a_min_y = a1[1].min(a2[1]);
-    let a_max_y = a1[1].max(a2[1]);
-    let b_min_x = b1[0].min(b2[0]);
-    let b_max_x = b1[0].max(b2[0]);
-    let b_min_y = b1[1].min(b2[1]);
-    let b_max_y = b1[1].max(b2[1]);
-
-    if a_max_x < b_min_x || b_max_x < a_min_x || a_max_y < b_min_y || b_max_y < a_min_y {
-        return false;
-    }
-
-    // Cross product orientation test
-    let cross = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
-        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-    };
-
-    let o1 = cross(a1, a2, b1);
-    let o2 = cross(a1, a2, b2);
-    let o3 = cross(b1, b2, a1);
-    let o4 = cross(b1, b2, a2);
-
-    // General case: segments straddle each other
-    if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
-        return true;
-    }
-
-    // Collinear cases: check if endpoints lie on the other segment
-    const EPS: f64 = 1e-9;
-    if o1.abs() < EPS && on_segment(a1, b1, a2) {
-        return true;
-    }
-    if o2.abs() < EPS && on_segment(a1, b2, a2) {
-        return true;
-    }
-    if o3.abs() < EPS && on_segment(b1, a1, b2) {
-        return true;
-    }
-    if o4.abs() < EPS && on_segment(b1, a2, b2) {
-        return true;
-    }
-
-    false
-}
-
-/// Checks if point `q` lies on segment `p-r` (inclusive of endpoints).
-#[allow(dead_code)]
-fn on_segment(p: [f64; 2], q: [f64; 2], r: [f64; 2]) -> bool {
-    q[0] >= p[0].min(r[0]) - 1e-9
-        && q[0] <= p[0].max(r[0]) + 1e-9
-        && q[1] >= p[1].min(r[1]) - 1e-9
-        && q[1] <= p[1].max(r[1]) + 1e-9
 }
 
 /// Validates a contour after offsetting: checks area, self-intersection, and minimum size.
@@ -676,10 +617,7 @@ fn contain_ring_vertices(
     if kept.len() < 3 {
         return None;
     }
-    let area = polygon_signed_area_mm2(&PolygonContour2D {
-        vertices: kept.clone(),
-        signed_area_mm2: 0.0,
-    });
+    let area = PolygonContour2D::compute_signed_area(&kept);
     Some(PolygonContour2D {
         vertices: kept,
         signed_area_mm2: area,
@@ -700,12 +638,13 @@ fn remove_hairpin_reversals(vertices: &[[f64; 2]]) -> Vec<[f64; 2]> {
     }
     const HAIRPIN_MAX_MM: f64 = 0.1;
     let mut cur: Vec<[f64; 2]> = vertices.to_vec();
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(cur.len());
     for _ in 0..3 {
         if cur.len() < 4 {
             break;
         }
         let n = cur.len();
-        let mut out: Vec<[f64; 2]> = Vec::with_capacity(n);
+        out.clear();
         let mut removed = 0usize;
         for i in 0..n {
             let a = cur[if i == 0 { n - 1 } else { i - 1 }];
@@ -724,10 +663,10 @@ fn remove_hairpin_reversals(vertices: &[[f64; 2]]) -> Vec<[f64; 2]> {
             }
             out.push(b);
         }
-        cur = out;
         if removed == 0 {
             break;
         }
+        core::mem::swap(&mut cur, &mut out);
     }
     cur
 }
@@ -996,29 +935,26 @@ pub fn decimate_contour_douglas_peucker(
         farthest_idx = n / 2;
     }
 
-    // Chain 1: 0 ..= farthest_idx
-    let chain1: Vec<[f64; 2]> = contour.vertices[0..=farthest_idx].to_vec();
+    // Chain 1: 0 ..= farthest_idx (zero-copy slice)
+    let chain1 = &contour.vertices[0..=farthest_idx];
 
     // Chain 2: farthest_idx .. n + 0 (wrapping back to 0)
-    let mut chain2: Vec<[f64; 2]> = contour.vertices[farthest_idx..].to_vec();
+    let mut chain2: Vec<[f64; 2]> = Vec::with_capacity(n - farthest_idx + 1);
+    chain2.extend_from_slice(&contour.vertices[farthest_idx..]);
     chain2.push(p0);
 
-    let mut out_vertices = Vec::new();
-    rdp_open_segment(&chain1, epsilon_mm, &mut out_vertices);
+    let mut out_vertices = Vec::with_capacity(n);
+    rdp_open_segment(chain1, epsilon_mm, &mut out_vertices);
     rdp_open_segment(&chain2, epsilon_mm, &mut out_vertices);
 
     if out_vertices.len() < 3 {
         return contour.clone();
     }
 
-    let candidate = PolygonContour2D {
-        vertices: out_vertices,
-        signed_area_mm2: 0.0,
-    };
-    let area = polygon_signed_area_mm2(&candidate);
+    let area = PolygonContour2D::compute_signed_area(&out_vertices);
 
     PolygonContour2D {
-        vertices: candidate.vertices,
+        vertices: out_vertices,
         signed_area_mm2: area,
     }
 }
@@ -2187,5 +2123,127 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_contain_ring_vertices_area_and_degenerate_collapse() {
+        let base = rect(0.0, 0.0, 10.0, 10.0, true);
+        let inside_ring = rect(2.0, 2.0, 8.0, 8.0, true);
+        let kept = contain_ring_vertices(&inside_ring, &base, true).unwrap();
+        assert_eq!(kept.vertices, inside_ring.vertices);
+        assert!(
+            (kept.signed_area_mm2 - 36.0).abs() < 1e-9,
+            "area must be recomputed via compute_signed_area"
+        );
+
+        // Fewer than 3 surviving vertices -> None
+        let mostly_outside = PolygonContour2D {
+            vertices: vec![[5.0, 5.0], [50.0, 50.0], [60.0, 60.0], [6.0, 6.0]],
+            signed_area_mm2: 1.0,
+        };
+        assert!(contain_ring_vertices(&mostly_outside, &base, true).is_none());
+    }
+
+    #[test]
+    fn test_hairpin_and_miter_spike_edge_cases_and_multipass() {
+        // 0/1/3-vertex degenerate inputs pass through unchanged
+        assert!(remove_hairpin_reversals(&[]).is_empty());
+        assert_eq!(remove_hairpin_reversals(&[[1.0, 2.0]]).len(), 1);
+        assert_eq!(
+            remove_hairpin_reversals(&[[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]).len(),
+            3
+        );
+        assert!(remove_miter_hairpin_spikes(&[], 1.0).is_empty());
+        assert_eq!(remove_miter_hairpin_spikes(&[[1.0, 2.0]], 1.0).len(), 1);
+        assert_eq!(
+            remove_miter_hairpin_spikes(&[[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]], 1.0).len(),
+            3
+        );
+
+        // 4-vertex square: zero removals (all 90 deg corners)
+        let sq = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        assert_eq!(remove_hairpin_reversals(&sq), sq);
+        assert_eq!(remove_miter_hairpin_spikes(&sq, 1.0), sq);
+
+        // Multi-pass fixpoint: nested micro-backtracks requiring > 1 ping-pong pass
+        let nested_hairpin = vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+            [0.0, 5.0],
+            [0.02, 5.02], // fold 1
+            [0.01, 5.00], // fold 2
+            [0.03, 5.03], // fold 3
+            [0.0, 2.0],
+        ];
+        let cleaned = remove_hairpin_reversals(&nested_hairpin);
+        assert!(cleaned.len() < nested_hairpin.len());
+        assert!(cleaned.len() >= 4);
+
+        // Acute miter spike with short leg < max_spike_len_mm is pruned across passes
+        let spiked = vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [5.0, 10.0],
+            [5.01, 9.6], // acute spike protruding down-right then back
+            [5.0, 10.01],
+            [0.0, 10.0],
+        ];
+        let unspiked = remove_miter_hairpin_spikes(&spiked, 1.0);
+        assert!(unspiked.len() < spiked.len());
+        assert!(unspiked.len() >= 4);
+    }
+
+    #[test]
+    fn test_decimate_contour_douglas_peucker_edges_and_timing() {
+        extern crate std;
+        let tri = rect(0.0, 0.0, 5.0, 5.0, true);
+        // Negative epsilon -> clone
+        assert_eq!(
+            decimate_contour_douglas_peucker(&tri, -0.1).vertices,
+            tri.vertices
+        );
+        // n <= 3 -> clone
+        let three = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [5.0, 0.0], [2.5, 4.0]],
+            signed_area_mm2: 10.0,
+        };
+        assert_eq!(
+            decimate_contour_douglas_peucker(&three, 0.5).vertices,
+            three.vertices
+        );
+        // Collinear ring -> falls back to clone when < 3 survive
+        let collinear = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
+        assert_eq!(
+            decimate_contour_douglas_peucker(&collinear, 0.1).vertices,
+            collinear.vertices
+        );
+
+        // Timing on a 512-vertex circle
+        let mut circle_pts = Vec::with_capacity(512);
+        for i in 0..512 {
+            let a = core::f64::consts::TAU * (i as f64) / 512.0;
+            circle_pts.push([20.0 * a.cos(), 20.0 * a.sin()]);
+        }
+        let circle = PolygonContour2D {
+            signed_area_mm2: PolygonContour2D::compute_signed_area(&circle_pts),
+            vertices: circle_pts,
+        };
+        let t0 = std::time::Instant::now();
+        let dec = decimate_contour_douglas_peucker(&circle, 0.05);
+        let elapsed_us = t0.elapsed().as_micros();
+        assert!(dec.vertices.len() >= 16 && dec.vertices.len() < 512);
+        assert!(dec.signed_area_mm2 > 0.0);
+        std::println!(
+            "[m4-bench] rdp_512verts={}us ({} -> {} verts)",
+            elapsed_us,
+            circle.vertices.len(),
+            dec.vertices.len()
+        );
     }
 }

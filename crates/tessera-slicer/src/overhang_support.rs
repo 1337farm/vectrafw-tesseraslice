@@ -16,7 +16,6 @@ use crate::ingest_vault::{
 use crate::intent_solver::IntentVector;
 use crate::mesh_slicer::ClosedContour;
 use crate::zwave_safety::{is_zwave_overhang, HORIZON_CELLS};
-use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
@@ -45,7 +44,8 @@ pub struct ZWaveOverhang {
 /// satisfy [`is_zwave_overhang`]. Empty or skipped layers break continuity.
 pub struct ZWaveOverhangDetector {
     previous_layer_index: Option<u32>,
-    previous_normals: BTreeMap<[usize; 2], f32>,
+    previous_normals: Vec<([usize; 2], f32)>,
+    scratch_normals: Vec<([usize; 2], f32)>,
     /// CLAIM-1138 sweep-line cursor state (exact, see `observe_layer`):
     /// every caller hands the FULL mesh for observation (the vault window
     /// subslice stays on the `triangles` param for planning and the legacy
@@ -72,7 +72,8 @@ impl ZWaveOverhangDetector {
     pub fn new() -> Self {
         Self {
             previous_layer_index: None,
-            previous_normals: BTreeMap::new(),
+            previous_normals: Vec::new(),
+            scratch_normals: Vec::new(),
             sweep_job: None,
             sweep_cursor: 0,
             sweep_armed: false,
@@ -107,7 +108,7 @@ impl ZWaveOverhangDetector {
         z_mm: f64,
         triangles: &[QuantizedTriangleMicron],
     ) -> Vec<ZWaveOverhang> {
-        let mut current_normals = BTreeMap::<[usize; 2], f32>::new();
+        self.scratch_normals.clear();
         if z_mm.is_finite() && z_mm >= 0.0 {
             let z_um = (z_mm * 1000.0) as u32;
             // CLAIM-1138 Stage A (exact): sweep-line candidate maintenance at
@@ -122,8 +123,8 @@ impl ZWaveOverhangDetector {
             // `prefix retain (zmax >= z) accumulate (zmin <= z)`:
             // the prefix covers `{zmin <= z}` and the per-triangle zmin
             // filter restores exact membership — identical to the full scan
-            // below, hence bit-identical `current_normals` and `waves`
-            // (BTreeMap min-reduction and sorted iteration are both
+            // below, hence bit-identical `scratch_normals` and `waves`
+            // (sorted min-reduction and two-pointer merge are both
             // order-independent). Admitted-but-not-yet-started triangles
             // (same bin, zmin > z) ride in `active` while `zmax >= z` and
             // are accumulated once the plane reaches them — never missed,
@@ -172,7 +173,7 @@ impl ZWaveOverhangDetector {
                     // not-yet-started triangles are admitted early and ride
                     // here until the plane reaches them.
                     if triangles[i].z_min_um() <= z_um {
-                        Self::accumulate_triangle_normal(&triangles[i], &mut current_normals);
+                        Self::accumulate_triangle_normal(&triangles[i], &mut self.scratch_normals);
                     }
                 }
                 self.sweep_active = active;
@@ -181,40 +182,66 @@ impl ZWaveOverhangDetector {
                     if tri.z_min_um() > z_um || tri.z_max_um() < z_um {
                         continue;
                     }
-                    Self::accumulate_triangle_normal(tri, &mut current_normals);
+                    Self::accumulate_triangle_normal(tri, &mut self.scratch_normals);
                 }
             }
         }
+
+        // Sort by cell_xy and fold minimum nz per unique cell in-place.
+        self.scratch_normals.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut w = 0usize;
+        for r in 0..self.scratch_normals.len() {
+            let (cell, nz) = self.scratch_normals[r];
+            if w > 0 && self.scratch_normals[w - 1].0 == cell {
+                self.scratch_normals[w - 1].1 = self.scratch_normals[w - 1].1.min(nz);
+            } else {
+                self.scratch_normals[w] = (cell, nz);
+                w += 1;
+            }
+        }
+        self.scratch_normals.truncate(w);
 
         let consecutive =
             self.previous_layer_index.and_then(|p| p.checked_add(1)) == Some(layer_index);
         let mut waves = Vec::new();
         if consecutive {
-            for (&cell_xy, &current_nz) in &current_normals {
-                if let Some(&previous_nz) = self.previous_normals.get(&cell_xy) {
-                    if is_zwave_overhang(previous_nz, current_nz) {
-                        waves.push(ZWaveOverhang {
-                            layer_index,
-                            cell_xy,
-                            previous_nz,
-                            current_nz,
-                        });
+            // O(K) two-pointer merge over sorted cell_xy slices.
+            let mut pi = 0usize;
+            let mut ci = 0usize;
+            while pi < self.previous_normals.len() && ci < self.scratch_normals.len() {
+                let (p_cell, previous_nz) = self.previous_normals[pi];
+                let (c_cell, current_nz) = self.scratch_normals[ci];
+                match p_cell.cmp(&c_cell) {
+                    core::cmp::Ordering::Less => pi += 1,
+                    core::cmp::Ordering::Greater => ci += 1,
+                    core::cmp::Ordering::Equal => {
+                        if is_zwave_overhang(previous_nz, current_nz) {
+                            waves.push(ZWaveOverhang {
+                                layer_index,
+                                cell_xy: c_cell,
+                                previous_nz,
+                                current_nz,
+                            });
+                        }
+                        pi += 1;
+                        ci += 1;
                     }
                 }
             }
         }
         self.previous_layer_index = Some(layer_index);
-        self.previous_normals = current_normals;
+        core::mem::swap(&mut self.previous_normals, &mut self.scratch_normals);
         waves
     }
 
-    /// Reduces one intersecting triangle into the per-cell minimum-normal map.
+    /// Appends one intersecting triangle's `(cell, nz)` sample into the
+    /// per-layer scratch vector (sorted and min-folded in `observe_layer`).
     /// Extracted verbatim from `observe_layer` (CLAIM-1138: shared by the
     /// sweep-line fast path and the full-scan fallback so both compute
     /// bit-identical maps).
     fn accumulate_triangle_normal(
         tri: &QuantizedTriangleMicron,
-        current_normals: &mut BTreeMap<[usize; 2], f32>,
+        current_normals: &mut Vec<([usize; 2], f32)>,
     ) {
         let point = |v: [u16; 3]| {
             [
@@ -233,16 +260,247 @@ impl ZWaveOverhangDetector {
             (cx as usize).min(HORIZON_CELLS - 1),
             (cy as usize).min(HORIZON_CELLS - 1),
         ];
-        current_normals
-            .entry(cell)
-            .and_modify(|seen| *seen = seen.min(nz))
-            .or_insert(nz);
+        current_normals.push((cell, nz));
     }
 }
 
 impl Default for ZWaveOverhangDetector {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Floor without `std`/`libm`: truncation rounds toward zero, so subtract one
+/// for negative non-integers.
+#[inline]
+fn floor_to_isize(x: f64) -> isize {
+    let trunc = x as isize;
+    if x < 0.0 && x != trunc as f64 {
+        trunc.saturating_sub(1)
+    } else {
+        trunc
+    }
+}
+
+/// Evaluates a single triangle's vertical line crossing at `(x_mm, y_mm)` and
+/// pushes `z` into `zs` when it intersects (shared verbatim by both
+/// `vertical_surface_crossings_z` and `TriangleXyGrid::query_crossings_into`).
+#[inline(always)]
+fn push_triangle_crossing_z(
+    tri: &QuantizedTriangleMicron,
+    x_mm: f64,
+    y_mm: f64,
+    zs: &mut Vec<f64>,
+) {
+    if !x_mm.is_finite() || !y_mm.is_finite() {
+        return;
+    }
+    let p0 = [
+        tri.v0[0] as f64 * 0.004,
+        tri.v0[1] as f64 * 0.004,
+        tri.v0[2] as f64 * 0.004,
+    ];
+    let p1 = [
+        tri.v1[0] as f64 * 0.004,
+        tri.v1[1] as f64 * 0.004,
+        tri.v1[2] as f64 * 0.004,
+    ];
+    let p2 = [
+        tri.v2[0] as f64 * 0.004,
+        tri.v2[1] as f64 * 0.004,
+        tri.v2[2] as f64 * 0.004,
+    ];
+    let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+    let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+    let nx = e1[1] * e2[2] - e1[2] * e2[1];
+    let ny = e1[2] * e2[0] - e1[0] * e2[2];
+    let nz = e1[0] * e2[1] - e1[1] * e2[0];
+    if nz.abs() < 1e-9 {
+        return;
+    }
+    let d0 = (p1[0] - p0[0]) * (y_mm - p0[1]) - (p1[1] - p0[1]) * (x_mm - p0[0]);
+    let d1 = (p2[0] - p1[0]) * (y_mm - p1[1]) - (p2[1] - p1[1]) * (x_mm - p1[0]);
+    let d2 = (p0[0] - p2[0]) * (y_mm - p2[1]) - (p0[1] - p2[1]) * (x_mm - p2[0]);
+    let has_neg = d0 < 0.0 || d1 < 0.0 || d2 < 0.0;
+    let has_pos = d0 > 0.0 || d1 > 0.0 || d2 > 0.0;
+    if has_neg && has_pos {
+        return;
+    }
+    let z = p0[2] - (nx * (x_mm - p0[0]) + ny * (y_mm - p0[1])) / nz;
+    zs.push(z);
+}
+
+/// CSR XY-AABB spatial grid for vertical ray queries (`OverhangSupportPass::run_pass`).
+///
+/// Every non-vertical triangle (`|n_z| >= 1e-9`) is registered across its full
+/// `[min_x..=max_x, min_y..=max_y]` XY AABB (never centroid-only), padded by
+/// `1e-6` mm for FP boundary safety, with adaptive cell sizing and an
+/// `oversized` fallback slice for triangles spanning more than
+/// `MAX_CELLS_PER_TRI` cells. Produces `crossings` bit-identical to
+/// [`OverhangSupportPass::vertical_surface_crossings_z`].
+struct TriangleXyGrid {
+    min_x: f64,
+    min_y: f64,
+    cell_w: f64,
+    cell_h: f64,
+    nx: usize,
+    ny: usize,
+    cell_off: Vec<u32>,
+    cell_idx: Vec<u32>,
+    oversized: Vec<u32>,
+}
+
+impl TriangleXyGrid {
+    fn build(triangles: &[QuantizedTriangleMicron]) -> Self {
+        const MAX_DIM: usize = 128;
+        const MAX_CELLS_PER_TRI: usize = 64;
+        const EPS: f64 = 1e-6;
+
+        let mut aabbs: Vec<(u32, f64, f64, f64, f64)> = Vec::new();
+        let (mut min_x, mut max_x) = (f64::MAX, f64::MIN);
+        let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+        let (mut sum_dx, mut sum_dy) = (0.0f64, 0.0f64);
+
+        for (idx, tri) in triangles.iter().enumerate() {
+            let p0 = [
+                tri.v0[0] as f64 * 0.004,
+                tri.v0[1] as f64 * 0.004,
+                tri.v0[2] as f64 * 0.004,
+            ];
+            let p1 = [
+                tri.v1[0] as f64 * 0.004,
+                tri.v1[1] as f64 * 0.004,
+                tri.v1[2] as f64 * 0.004,
+            ];
+            let p2 = [
+                tri.v2[0] as f64 * 0.004,
+                tri.v2[1] as f64 * 0.004,
+                tri.v2[2] as f64 * 0.004,
+            ];
+            let e1 = [p1[0] - p0[0], p1[1] - p0[1]];
+            let e2 = [p2[0] - p0[0], p2[1] - p0[1]];
+            let nz = e1[0] * e2[1] - e1[1] * e2[0];
+            if nz.abs() < 1e-9 {
+                continue;
+            }
+            let tx0 = p0[0].min(p1[0]).min(p2[0]);
+            let tx1 = p0[0].max(p1[0]).max(p2[0]);
+            let ty0 = p0[1].min(p1[1]).min(p2[1]);
+            let ty1 = p0[1].max(p1[1]).max(p2[1]);
+            min_x = min_x.min(tx0);
+            max_x = max_x.max(tx1);
+            min_y = min_y.min(ty0);
+            max_y = max_y.max(ty1);
+            sum_dx += tx1 - tx0;
+            sum_dy += ty1 - ty0;
+            aabbs.push((idx as u32, tx0, tx1, ty0, ty1));
+        }
+
+        if aabbs.is_empty() {
+            return Self {
+                min_x: 0.0,
+                min_y: 0.0,
+                cell_w: 1.0,
+                cell_h: 1.0,
+                nx: 0,
+                ny: 0,
+                cell_off: Vec::new(),
+                cell_idx: Vec::new(),
+                oversized: Vec::new(),
+            };
+        }
+
+        let span_x = (max_x - min_x).max(1e-6);
+        let span_y = (max_y - min_y).max(1e-6);
+        let k = aabbs.len() as f64;
+        let avg_dx = (sum_dx / k).max(1e-3);
+        let avg_dy = (sum_dy / k).max(1e-3);
+        let cell_w = (span_x / (MAX_DIM as f64)).max(avg_dx * 2.0).max(1e-3);
+        let cell_h = (span_y / (MAX_DIM as f64)).max(avg_dy * 2.0).max(1e-3);
+        let nx = ((span_x / cell_w) as usize + 1).clamp(1, MAX_DIM);
+        let ny = ((span_y / cell_h) as usize + 1).clamp(1, MAX_DIM);
+
+        let mut counts = alloc::vec![0u32; nx * ny];
+        let mut spans: Vec<(u32, usize, usize, usize, usize)> = Vec::with_capacity(aabbs.len());
+        let mut oversized: Vec<u32> = Vec::new();
+
+        for &(tri_idx, tx0, tx1, ty0, ty1) in &aabbs {
+            let ix0 = floor_to_isize((tx0 - EPS - min_x) / cell_w).clamp(0, nx as isize - 1) as usize;
+            let ix1 = floor_to_isize((tx1 + EPS - min_x) / cell_w).clamp(0, nx as isize - 1) as usize;
+            let iy0 = floor_to_isize((ty0 - EPS - min_y) / cell_h).clamp(0, ny as isize - 1) as usize;
+            let iy1 = floor_to_isize((ty1 + EPS - min_y) / cell_h).clamp(0, ny as isize - 1) as usize;
+            let n_cells = (ix1 - ix0 + 1) * (iy1 - iy0 + 1);
+            if n_cells > MAX_CELLS_PER_TRI {
+                oversized.push(tri_idx);
+            } else {
+                spans.push((tri_idx, ix0, ix1, iy0, iy1));
+                for iy in iy0..=iy1 {
+                    let row = iy * nx;
+                    for ix in ix0..=ix1 {
+                        counts[row + ix] += 1;
+                    }
+                }
+            }
+        }
+
+        let mut cell_off = Vec::with_capacity(nx * ny + 1);
+        let mut acc = 0u32;
+        cell_off.push(0);
+        for &c in &counts {
+            acc += c;
+            cell_off.push(acc);
+        }
+        let mut cell_idx = alloc::vec![0u32; acc as usize];
+        let mut cursor = cell_off.clone();
+        for &(tri_idx, ix0, ix1, iy0, iy1) in &spans {
+            for iy in iy0..=iy1 {
+                let row = iy * nx;
+                for ix in ix0..=ix1 {
+                    let cell = row + ix;
+                    let at = cursor[cell] as usize;
+                    cell_idx[at] = tri_idx;
+                    cursor[cell] += 1;
+                }
+            }
+        }
+
+        Self {
+            min_x,
+            min_y,
+            cell_w,
+            cell_h,
+            nx,
+            ny,
+            cell_off,
+            cell_idx,
+            oversized,
+        }
+    }
+
+    fn query_crossings_into(
+        &self,
+        triangles: &[QuantizedTriangleMicron],
+        x_mm: f64,
+        y_mm: f64,
+        zs: &mut Vec<f64>,
+    ) {
+        zs.clear();
+        if self.nx == 0 || self.ny == 0 || !x_mm.is_finite() || !y_mm.is_finite() {
+            return;
+        }
+        let ix = floor_to_isize((x_mm - self.min_x) / self.cell_w)
+            .clamp(0, self.nx as isize - 1) as usize;
+        let iy = floor_to_isize((y_mm - self.min_y) / self.cell_h)
+            .clamp(0, self.ny as isize - 1) as usize;
+        let cell = iy * self.nx + ix;
+        for &tri_idx in &self.cell_idx[self.cell_off[cell] as usize..self.cell_off[cell + 1] as usize]
+        {
+            push_triangle_crossing_z(&triangles[tri_idx as usize], x_mm, y_mm, zs);
+        }
+        for &tri_idx in &self.oversized {
+            push_triangle_crossing_z(&triangles[tri_idx as usize], x_mm, y_mm, zs);
+        }
+        zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
     }
 }
 
@@ -295,39 +553,7 @@ impl OverhangSupportPass {
     ) -> alloc::vec::Vec<f64> {
         let mut zs = alloc::vec::Vec::new();
         for tri in triangles {
-            let p0 = [
-                tri.v0[0] as f64 * 0.004,
-                tri.v0[1] as f64 * 0.004,
-                tri.v0[2] as f64 * 0.004,
-            ];
-            let p1 = [
-                tri.v1[0] as f64 * 0.004,
-                tri.v1[1] as f64 * 0.004,
-                tri.v1[2] as f64 * 0.004,
-            ];
-            let p2 = [
-                tri.v2[0] as f64 * 0.004,
-                tri.v2[1] as f64 * 0.004,
-                tri.v2[2] as f64 * 0.004,
-            ];
-            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
-            let nx = e1[1] * e2[2] - e1[2] * e2[1];
-            let ny = e1[2] * e2[0] - e1[0] * e2[2];
-            let nz = e1[0] * e2[1] - e1[1] * e2[0];
-            if nz.abs() < 1e-9 {
-                continue;
-            }
-            let d0 = (p1[0] - p0[0]) * (y_mm - p0[1]) - (p1[1] - p0[1]) * (x_mm - p0[0]);
-            let d1 = (p2[0] - p1[0]) * (y_mm - p1[1]) - (p2[1] - p1[1]) * (x_mm - p1[0]);
-            let d2 = (p0[0] - p2[0]) * (y_mm - p2[1]) - (p0[1] - p2[1]) * (x_mm - p2[0]);
-            let has_neg = d0 < 0.0 || d1 < 0.0 || d2 < 0.0;
-            let has_pos = d0 > 0.0 || d1 > 0.0 || d2 > 0.0;
-            if has_neg && has_pos {
-                continue;
-            }
-            let z = p0[2] - (nx * (x_mm - p0[0]) + ny * (y_mm - p0[1])) / nz;
-            zs.push(z);
+            push_triangle_crossing_z(tri, x_mm, y_mm, &mut zs);
         }
         zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
         zs
@@ -402,7 +628,22 @@ impl OverhangSupportPass {
         if intent.support_free >= 0.80 {
             return 0;
         }
+        // SECURITY (SLC-04): layer_height_mm <= 0 makes z_min/layer_height
+        // inf, `as u32` saturates to u32::MAX and the loop below would spawn
+        // ~4e9 beads (hang/OOM). Hoist before grid construction.
+        if !layer_height_mm.is_finite() || layer_height_mm <= 0.0 || triangles.is_empty() {
+            return 0;
+        }
+        let has_active_overhang = triangles.iter().any(|tri| {
+            self.is_quantized_triangle_overhang(tri)
+                && Self::support_max_layer((tri.z_min_um() as f64) * 0.001, layer_height_mm) > 0
+        });
+        if !has_active_overhang {
+            return 0;
+        }
 
+        let grid = TriangleXyGrid::build(triangles);
+        let mut crossings: Vec<f64> = Vec::new();
         let mut spawned = 0usize;
         let r = self.pillar_radius_mm;
 
@@ -431,12 +672,6 @@ impl OverhangSupportPass {
             let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
             let z_min_mm = (tri.z_min_um() as f64) * 0.001;
 
-            // SECURITY (SLC-04): layer_height_mm <= 0 makes z_min/layer_height
-            // inf, `as u32` saturates to u32::MAX and the loop below would spawn
-            // ~4e9 beads (hang/OOM). Bail out (spawn nothing) instead.
-            if !layer_height_mm.is_finite() || layer_height_mm <= 0.0 {
-                continue;
-            }
             let max_layer = Self::support_max_layer(z_min_mm, layer_height_mm);
             if max_layer == 0 {
                 continue;
@@ -445,9 +680,9 @@ impl OverhangSupportPass {
             // LEAN (SlicerSupports.pillarPlacementOK, CLAIM-294): a pillar may
             // occupy a layer only if its z-span start is not inside solid
             // material. Column solidity at the pillar's own (cx, cy) via the
-            // even-odd vertical ray cast; crossings are computed once per
-            // overhang triangle and queried per layer in O(log T).
-            let crossings = Self::vertical_surface_crossings_z(triangles, cx, cy);
+            // XY-indexed even-odd vertical ray cast (bit-identical to
+            // `vertical_surface_crossings_z`), reusing `crossings`.
+            grid.query_crossings_into(triangles, cx, cy, &mut crossings);
 
             for l in 0..max_layer {
                 let z_layer = (l as f64 + 1.0) * layer_height_mm;
@@ -1039,5 +1274,390 @@ mod tests {
         // t4 spans all six layers with nz ~= -0.848 < -0.669, so layers 1..=5
         // each emit at least the (40,40) wave; t2/t3 add (20,20) waves.
         assert!(total_waves >= 5, "expected continuity waves, got {total_waves}");
+    }
+
+    /// Reference brute-force `OverhangSupportPass::run_pass` using
+    /// `vertical_surface_crossings_z` directly.
+    fn ref_run_pass(
+        pass: &OverhangSupportPass,
+        world: &mut SliceWorld,
+        triangles: &[QuantizedTriangleMicron],
+        intent: IntentVector,
+        layer_height_mm: f64,
+    ) -> usize {
+        if intent.support_free >= 0.80 || !layer_height_mm.is_finite() || layer_height_mm <= 0.0 {
+            return 0;
+        }
+        let mut spawned = 0usize;
+        let r = pass.pillar_radius_mm;
+        for tri in triangles {
+            if !pass.is_quantized_triangle_overhang(tri) {
+                continue;
+            }
+            let p0 = [
+                tri.v0[0] as f64 * 0.004,
+                tri.v0[1] as f64 * 0.004,
+                tri.v0[2] as f64 * 0.004,
+            ];
+            let p1 = [
+                tri.v1[0] as f64 * 0.004,
+                tri.v1[1] as f64 * 0.004,
+                tri.v1[2] as f64 * 0.004,
+            ];
+            let p2 = [
+                tri.v2[0] as f64 * 0.004,
+                tri.v2[1] as f64 * 0.004,
+                tri.v2[2] as f64 * 0.004,
+            ];
+            let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
+            let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
+            let z_min_mm = (tri.z_min_um() as f64) * 0.001;
+            let max_layer = OverhangSupportPass::support_max_layer(z_min_mm, layer_height_mm);
+            if max_layer == 0 {
+                continue;
+            }
+            let crossings = OverhangSupportPass::vertical_surface_crossings_z(triangles, cx, cy);
+            for l in 0..max_layer {
+                let z_layer = (l as f64 + 1.0) * layer_height_mm;
+                if OverhangSupportPass::model_solid_at_z(&crossings, z_layer) {
+                    continue;
+                }
+                let vertices = vec![
+                    BeadVertex {
+                        x: cx - r,
+                        y: cy - r,
+                        z: z_layer,
+                        width_mm: pass.pillar_bead_width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                    BeadVertex {
+                        x: cx + r,
+                        y: cy - r,
+                        z: z_layer,
+                        width_mm: pass.pillar_bead_width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                    BeadVertex {
+                        x: cx + r,
+                        y: cy + r,
+                        z: z_layer,
+                        width_mm: pass.pillar_bead_width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                    BeadVertex {
+                        x: cx - r,
+                        y: cy + r,
+                        z: z_layer,
+                        width_mm: pass.pillar_bead_width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                    BeadVertex {
+                        x: cx - r,
+                        y: cy - r,
+                        z: z_layer,
+                        width_mm: pass.pillar_bead_width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                ];
+                let meta = PerimeterLoopComponent {
+                    island_id: 80_000 + (spawned as u32),
+                    layer_index: l,
+                    concentric_ring_index: 0,
+                    has_upper_neighbor: l + 1 < max_layer,
+                    has_lower_neighbor: l > 0,
+                };
+                let bead = ExtrusionBeadComponent {
+                    vertices,
+                    is_closed_loop: true,
+                    role_tag: "Support::OverhangPillar",
+                };
+                world.spawn_perimeter(meta, bead);
+                spawned += 1;
+            }
+        }
+        spawned
+    }
+
+    #[test]
+    fn overhang_run_pass_and_grid_match_brute_force_with_oversized_and_edges() {
+        extern crate std;
+        let pass = OverhangSupportPass::new_default();
+        let intent_allow = IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.30);
+        let intent_block = IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.80);
+
+        // Edge cases: empty, invalid layer_height_mm, support_free >= 0.80
+        let sample_tri = QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 5.0],
+            [15.0, 20.0, 5.0],
+            [20.0, 10.0, 5.0],
+            0,
+        );
+        for &(tris, intent, lh) in &[
+            (&[][..], intent_allow, 0.2),
+            (&[sample_tri][..], intent_allow, 0.0),
+            (&[sample_tri][..], intent_allow, -0.2),
+            (&[sample_tri][..], intent_allow, f64::NAN),
+            (&[sample_tri][..], intent_allow, f64::INFINITY),
+            (&[sample_tri][..], intent_block, 0.2),
+        ] {
+            let mut w = SliceWorld::new();
+            assert_eq!(pass.run_pass(&mut w, tris, intent, lh), 0);
+            assert!(w.beads.is_empty());
+        }
+
+        // Dense grid of small detail triangles PLUS oversized full-span roof & floor
+        // triangles (> MAX_CELLS_PER_TRI) so both CSR cells and `oversized` run.
+        let mut mesh = Vec::new();
+        // Oversized roof (upward, z=12) and oversized overhang (downward, z=8) spanning [0, 100] x [0, 100]
+        mesh.push(QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 12.0],
+            [100.0, 0.0, 12.0],
+            [100.0, 100.0, 12.0],
+            0,
+        ));
+        mesh.push(QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 8.0],
+            [50.0, 100.0, 8.0],
+            [100.0, 0.0, 8.0],
+            0,
+        ));
+        // Small detail overhang + blocking triangles across a 20x20 lattice
+        for ix in 0..20 {
+            for iy in 0..20 {
+                let x = 2.0f32 + ix as f32 * 4.5;
+                let y = 2.0f32 + iy as f32 * 4.5;
+                // Downward overhang at z=6.0
+                mesh.push(QuantizedTriangleMicron::from_mm(
+                    [x, y, 6.0],
+                    [x + 0.5, y + 1.0, 6.0],
+                    [x + 1.0, y, 6.0],
+                    0,
+                ));
+                // Solid pedestal block below half of them (z=2.0..4.0)
+                if (ix + iy) % 2 == 0 {
+                    mesh.push(QuantizedTriangleMicron::from_mm(
+                        [x - 0.2, y - 0.2, 4.0],
+                        [x + 1.2, y - 0.2, 4.0],
+                        [x + 0.5, y + 1.2, 4.0],
+                        0,
+                    ));
+                    mesh.push(QuantizedTriangleMicron::from_mm(
+                        [x - 0.2, y - 0.2, 2.0],
+                        [x + 0.5, y + 1.2, 2.0],
+                        [x + 1.2, y - 0.2, 2.0],
+                        0,
+                    ));
+                }
+            }
+        }
+
+        let grid = TriangleXyGrid::build(&mesh);
+        assert!(
+            !grid.oversized.is_empty(),
+            "test mesh must exercise oversized fallback slice"
+        );
+        let mut buf = Vec::new();
+        for probe in &[[50.0, 30.0], [10.0, 10.0], [2.5, 2.3], [99.0, 99.0], [0.0, 0.0]] {
+            grid.query_crossings_into(&mesh, probe[0], probe[1], &mut buf);
+            let want = OverhangSupportPass::vertical_surface_crossings_z(&mesh, probe[0], probe[1]);
+            assert_eq!(buf, want, "crossings mismatch at {probe:?}");
+        }
+        // Extreme negative / NaN boundary: must not panic with integer underflow in debug mode
+        assert_eq!(floor_to_isize(-1e20), isize::MIN);
+        assert_eq!(floor_to_isize(isize::MIN as f64), isize::MIN);
+        let _ = floor_to_isize(f64::NAN);
+        grid.query_crossings_into(&mesh, -1e20, f64::NAN, &mut buf);
+        assert!(buf.is_empty());
+
+        let mut world_fast = SliceWorld::new();
+        let t0 = std::time::Instant::now();
+        let n_fast = pass.run_pass(&mut world_fast, &mesh, intent_allow, 1.0);
+        let fast_us = t0.elapsed().as_micros();
+
+        let mut world_ref = SliceWorld::new();
+        let t1 = std::time::Instant::now();
+        let n_ref = ref_run_pass(&pass, &mut world_ref, &mesh, intent_allow, 1.0);
+        let ref_us = t1.elapsed().as_micros();
+
+        assert_eq!(n_fast, n_ref);
+        assert_eq!(world_fast.beads.len(), world_ref.beads.len());
+        for (id, bead_fast) in &world_fast.beads {
+            assert_eq!(Some(bead_fast), world_ref.beads.get(id));
+        }
+
+        // Also benchmark ZWaveOverhangDetector across 20 layers
+        let mut det = ZWaveOverhangDetector::new();
+        let t2 = std::time::Instant::now();
+        let mut wave_count = 0usize;
+        for l in 0..20u32 {
+            wave_count += det.observe_layer(l, l as f64 * 0.5, &mesh).len();
+        }
+        let zwave_us = t2.elapsed().as_micros();
+        assert_eq!(core::hint::black_box(wave_count), 0);
+
+        std::println!(
+            "[m4-bench] overhang_run_pass: fast={}us vs brute={}us ({} pillars), zwave_20layers={}us",
+            fast_us,
+            ref_us,
+            n_fast,
+            zwave_us
+        );
+    }
+
+    #[test]
+    fn zwave_flat_vec_matches_btreemap_reference() {
+        use alloc::collections::BTreeMap;
+
+        let tris = [
+            QuantizedTriangleMicron::from_mm([10.0, 10.0, 0.0], [10.0, 11.0, 1.0], [11.0, 10.0, 0.0], 0),
+            QuantizedTriangleMicron::from_mm([10.1, 10.1, 0.0], [10.9, 10.1, 0.0], [10.5, 10.9, 0.5], 0),
+            QuantizedTriangleMicron::from_mm([20.0, 20.0, 0.2], [20.5, 21.0, 1.2], [21.0, 20.0, 0.2], 0),
+            QuantizedTriangleMicron::from_mm([30.0, 30.0, 0.5], [31.0, 30.0, 1.5], [30.0, 31.0, 0.5], 0),
+        ];
+
+        // Reference BTreeMap implementation
+        let mut ref_prev_layer: Option<u32> = None;
+        let mut ref_prev: BTreeMap<[usize; 2], f32> = BTreeMap::new();
+        let mut det = ZWaveOverhangDetector::new();
+
+        for &(li, z) in &[
+            (0u32, 0.2f64),
+            (1, 0.4),
+            (2, 0.6),
+            (4, 0.8), // non-consecutive gap
+            (5, 0.9),
+            (6, f64::NAN),
+            (7, 0.9),
+        ] {
+            let got = det.observe_layer(li, z, &tris);
+            let mut cur: BTreeMap<[usize; 2], f32> = BTreeMap::new();
+            if z.is_finite() && z >= 0.0 {
+                let z_um = (z * 1000.0) as u32;
+                for tri in &tris {
+                    if tri.z_min_um() > z_um || tri.z_max_um() < z_um {
+                        continue;
+                    }
+                    let p0 = [tri.v0[0] as f32 * 0.004, tri.v0[1] as f32 * 0.004, tri.v0[2] as f32 * 0.004];
+                    let p1 = [tri.v1[0] as f32 * 0.004, tri.v1[1] as f32 * 0.004, tri.v1[2] as f32 * 0.004];
+                    let p2 = [tri.v2[0] as f32 * 0.004, tri.v2[1] as f32 * 0.004, tri.v2[2] as f32 * 0.004];
+                    let nz = OverhangSupportPass::compute_triangle_normal_nz(p0, p1, p2);
+                    let cell = [
+                        (((p0[0] + p1[0] + p2[0]) / 3.0) as usize).min(HORIZON_CELLS - 1),
+                        (((p0[1] + p1[1] + p2[1]) / 3.0) as usize).min(HORIZON_CELLS - 1),
+                    ];
+                    cur.entry(cell).and_modify(|s| *s = s.min(nz)).or_insert(nz);
+                }
+            }
+            let mut want = Vec::new();
+            if ref_prev_layer.and_then(|p| p.checked_add(1)) == Some(li) {
+                for (&cell_xy, &current_nz) in &cur {
+                    if let Some(&previous_nz) = ref_prev.get(&cell_xy) {
+                        if is_zwave_overhang(previous_nz, current_nz) {
+                            want.push(ZWaveOverhang {
+                                layer_index: li,
+                                cell_xy,
+                                previous_nz,
+                                current_nz,
+                            });
+                        }
+                    }
+                }
+            }
+            ref_prev_layer = Some(li);
+            ref_prev = cur;
+            assert_eq!(got, want, "layer {li} z={z}");
+        }
+    }
+
+    #[test]
+    fn test_triangle_xy_grid_outside_aabb_and_zwave_degenerate_triangles() {
+        // 1. Vertical-only triangles (|nz| < 1e-9) produce an empty grid (nx == 0) without panic
+        let vert_only = [QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 0.0],
+            [20.0, 10.0, 0.0],
+            [15.0, 10.0, 5.0],
+            0,
+        )];
+        let vgrid = TriangleXyGrid::build(&vert_only);
+        assert_eq!(vgrid.nx, 0);
+        let mut buf = Vec::new();
+        vgrid.query_crossings_into(&vert_only, 15.0, 10.0, &mut buf);
+        assert!(buf.is_empty());
+
+        // 2. Non-vertical triangle: queries strictly outside AABB and on exact min/max bounds
+        let roof = QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 5.0],
+            [20.0, 10.0, 5.0],
+            [20.0, 20.0, 5.0],
+            0,
+        );
+        let sloped = QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 2.0],
+            [20.0, 20.0, 3.0],
+            [10.0, 20.0, 2.5],
+            0,
+        );
+        let tris = [roof, sloped];
+        let grid = TriangleXyGrid::build(&tris);
+        for &(x, y) in &[
+            (-5.0, -5.0),
+            (0.0, 15.0),
+            (50.0, 50.0),
+            (10.0, 10.0),
+            (20.0, 20.0),
+            (20.0, 10.0),
+            (15.0, 15.0),
+        ] {
+            grid.query_crossings_into(&tris, x, y, &mut buf);
+            let want = OverhangSupportPass::vertical_surface_crossings_z(&tris, x, y);
+            assert_eq!(buf, want, "crossing mismatch at ({x}, {y})");
+        }
+
+        // 3. ZWaveOverhangDetector with degenerate zero-area & collinear triangles across layers
+        use alloc::collections::BTreeMap;
+        let degen_tris = [
+            QuantizedTriangleMicron::from_mm([10.0, 10.0, 0.0], [10.0, 10.0, 0.0], [10.0, 10.0, 0.0], 0),
+            QuantizedTriangleMicron::from_mm([10.0, 10.0, 0.0], [12.0, 10.0, 0.5], [14.0, 10.0, 1.0], 0),
+            QuantizedTriangleMicron::from_mm([10.1, 10.1, 0.0], [10.1, 10.9, 1.0], [10.9, 10.1, 0.0], 0),
+        ];
+        let mut det = ZWaveOverhangDetector::new();
+        let mut ref_prev: BTreeMap<[usize; 2], f32> = BTreeMap::new();
+        for li in 0..3u32 {
+            let z = (li as f64 + 1.0) * 0.2;
+            let got = det.observe_layer(li, z, &degen_tris);
+            let z_um = (z * 1000.0) as u32;
+            let mut cur: BTreeMap<[usize; 2], f32> = BTreeMap::new();
+            for tri in &degen_tris {
+                if tri.z_min_um() > z_um || tri.z_max_um() < z_um {
+                    continue;
+                }
+                let p0 = [tri.v0[0] as f32 * 0.004, tri.v0[1] as f32 * 0.004, tri.v0[2] as f32 * 0.004];
+                let p1 = [tri.v1[0] as f32 * 0.004, tri.v1[1] as f32 * 0.004, tri.v1[2] as f32 * 0.004];
+                let p2 = [tri.v2[0] as f32 * 0.004, tri.v2[1] as f32 * 0.004, tri.v2[2] as f32 * 0.004];
+                let nz = OverhangSupportPass::compute_triangle_normal_nz(p0, p1, p2);
+                let cell = [
+                    (((p0[0] + p1[0] + p2[0]) / 3.0) as usize).min(HORIZON_CELLS - 1),
+                    (((p0[1] + p1[1] + p2[1]) / 3.0) as usize).min(HORIZON_CELLS - 1),
+                ];
+                cur.entry(cell).and_modify(|s| *s = s.min(nz)).or_insert(nz);
+            }
+            let mut want = Vec::new();
+            if li > 0 {
+                for (&cell_xy, &current_nz) in &cur {
+                    if let Some(&previous_nz) = ref_prev.get(&cell_xy) {
+                        if is_zwave_overhang(previous_nz, current_nz) {
+                            want.push(ZWaveOverhang {
+                                layer_index: li,
+                                cell_xy,
+                                previous_nz,
+                                current_nz,
+                            });
+                        }
+                    }
+                }
+            }
+            ref_prev = cur;
+            assert_eq!(got, want, "degenerate layer {li}");
+        }
     }
 }

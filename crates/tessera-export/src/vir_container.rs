@@ -325,22 +325,76 @@ pub fn encode_packet_block_header(
 /// byte column `b`, all packet bytes `packet[b]` are contiguous. Every float and
 /// integer bit survives, including non-canonical NaN payloads.
 pub fn encode_packet_block(packets: &[VectraIrQuinticSplinePacket]) -> Vec<u8> {
-    let (_, encoded_len) = packet_block_dimensions(packets.len())
+    let count = packets.len();
+    let (_, encoded_len) = packet_block_dimensions(count)
         .expect("VPB1 packet count and 108-byte payload length must fit u32");
     let encoded_len = encoded_len as usize;
     let mut out = Vec::with_capacity(VIR_PACKET_BLOCK_HEADER_SIZE + encoded_len);
-    out.extend_from_slice(&encode_packet_block_header(packets.len(), 0));
+    out.extend_from_slice(&encode_packet_block_header(count, 0));
     let payload_offset = out.len();
     out.resize(payload_offset + encoded_len, 0);
-    for (packet_index, pkt) in packets.iter().enumerate() {
-        let raw = encode_packet_payload(pkt);
-        for (byte_index, &byte) in raw.iter().enumerate() {
-            out[payload_offset + byte_index * packets.len() + packet_index] = byte;
+    if count > 0 {
+        let payload = &mut out[payload_offset..];
+        const BATCH: usize = 16;
+        let mut raws = [[0u8; VIR_PACKET_PAYLOAD_SIZE]; BATCH];
+        for (chunk_idx, pkt_chunk) in packets.chunks(BATCH).enumerate() {
+            let base = chunk_idx * BATCH;
+            let n = pkt_chunk.len();
+            for (k, pkt) in pkt_chunk.iter().enumerate() {
+                raws[k] = encode_packet_payload(pkt);
+            }
+            for (byte_index, plane) in payload
+                .chunks_exact_mut(count)
+                .take(VIR_PACKET_PAYLOAD_SIZE)
+                .enumerate()
+            {
+                let dst = &mut plane[base..base + n];
+                for (dst_byte, raw) in dst.iter_mut().zip(&raws[..n]) {
+                    *dst_byte = raw[byte_index];
+                }
+            }
         }
     }
     let crc = crc32c(&out[payload_offset..]);
     out[12..16].copy_from_slice(&crc.to_le_bytes());
     out
+}
+
+fn decode_vpb1_payload(
+    payload: &[u8],
+    count: usize,
+    base_packet_idx: usize,
+) -> Result<Vec<VectraIrQuinticSplinePacket>, VirError> {
+    let mut packets = Vec::with_capacity(count);
+    if count == 0 {
+        return Ok(packets);
+    }
+    debug_assert_eq!(payload.len(), count * VIR_PACKET_PAYLOAD_SIZE);
+    const BATCH: usize = 16;
+    let mut raws = [[0u8; VIR_PACKET_PAYLOAD_SIZE]; BATCH];
+    let mut base = 0;
+    while base < count {
+        let n = (count - base).min(BATCH);
+        for (byte_index, plane) in payload
+            .chunks_exact(count)
+            .take(VIR_PACKET_PAYLOAD_SIZE)
+            .enumerate()
+        {
+            let src = &plane[base..base + n];
+            for (raw, &b) in raws[..n].iter_mut().zip(src) {
+                raw[byte_index] = b;
+            }
+        }
+        for (k, raw) in raws[..n].iter().enumerate() {
+            let pkt = VirReader::decode_packet_payload(raw)?;
+            if !pkt.verify() {
+                return Err(VirError::PacketCorrupted(base_packet_idx + base + k));
+            }
+            packets.push(pkt);
+        }
+        base += n;
+    }
+    Ok(packets)
 }
 
 /// Decodes and verifies one complete VPB1 block. Incorrect count/length pairs,
@@ -376,19 +430,7 @@ pub fn decode_packet_block(bytes: &[u8]) -> Result<Vec<VectraIrQuinticSplinePack
         return Err(VirError::InvalidPacketBlockCrc);
     }
 
-    let mut packets = Vec::with_capacity(count);
-    for packet_index in 0..count {
-        let mut raw = [0u8; VIR_PACKET_PAYLOAD_SIZE];
-        for (byte_index, out) in raw.iter_mut().enumerate() {
-            *out = payload[byte_index * count + packet_index];
-        }
-        let pkt = VirReader::decode_packet_payload(&raw)?;
-        if !pkt.verify() {
-            return Err(VirError::PacketCorrupted(packet_index));
-        }
-        packets.push(pkt);
-    }
-    Ok(packets)
+    decode_vpb1_payload(payload, count, 0)
 }
 
 #[derive(Debug, PartialEq)]
@@ -411,7 +453,7 @@ pub struct VirPrefix<'a> {
     data: &'a [u8],
     layer_count: u32,
     entries: Vec<VirLayerEntry>,
-    data_start: usize,
+    block_ranges: Vec<(usize, usize)>,
     avail: u32,
 }
 
@@ -449,11 +491,11 @@ pub fn open_prefix(bytes: &[u8]) -> Result<VirPrefix<'_>, VirError> {
         entries.push(VirReader::parse_layer_entry(&bytes[off..off + VIR_LAYER_ENTRY_SIZE]));
         off += VIR_LAYER_ENTRY_SIZE;
     }
-    let data_start = off;
     // Walk the leading run of fully-present blocks (same contiguity +
     // geometry invariants as `VirReader::open`, minus the footer).
+    let mut block_ranges = Vec::with_capacity(layer_count as usize);
     let mut avail = 0u32;
-    let mut cursor = data_start;
+    let mut cursor = off;
     let mut next_packet = 0u64;
     for entry in &entries {
         let layer_end = (entry.first_packet_idx as u64) + (entry.packet_count as u64);
@@ -462,6 +504,7 @@ pub fn open_prefix(bytes: &[u8]) -> Result<VirPrefix<'_>, VirError> {
         }
         next_packet = layer_end;
         if entry.packet_count == 0 {
+            block_ranges.push((0, 0));
             avail += 1;
             continue;
         }
@@ -487,10 +530,17 @@ pub fn open_prefix(bytes: &[u8]) -> Result<VirPrefix<'_>, VirError> {
         if bytes.len() < block_end {
             break;
         }
+        block_ranges.push((cursor, block_end));
         cursor = block_end;
         avail += 1;
     }
-    Ok(VirPrefix { data: bytes, layer_count, entries, data_start, avail })
+    Ok(VirPrefix {
+        data: bytes,
+        layer_count,
+        entries,
+        block_ranges,
+        avail,
+    })
 }
 
 impl<'a> VirPrefix<'a> {
@@ -516,21 +566,11 @@ impl<'a> VirPrefix<'a> {
         if layer >= self.avail {
             return None;
         }
-        let entry = self.entries.get(layer as usize)?;
-        if entry.packet_count == 0 {
+        let &(start, end) = self.block_ranges.get(layer as usize)?;
+        if start == end {
             return None;
         }
-        let mut cursor = self.data_start;
-        for e in self.entries.iter().take(layer as usize) {
-            if e.packet_count == 0 {
-                continue;
-            }
-            let encoded = (e.packet_count as usize) * VIR_PACKET_PAYLOAD_SIZE;
-            cursor += VIR_PACKET_BLOCK_HEADER_SIZE + encoded;
-        }
-        let encoded = (entry.packet_count as usize) * VIR_PACKET_PAYLOAD_SIZE;
-        let end = cursor + VIR_PACKET_BLOCK_HEADER_SIZE + encoded;
-        self.data.get(cursor..end)
+        self.data.get(start..end)
     }
 
     /// Decoded packets for an available layer (`Ok(vec![])` for empty
@@ -561,6 +601,7 @@ pub struct VirReader<'a> {
     packet_count: u32,
     layers: Vec<VirLayerEntry>,
     packet_blocks: Vec<VirPacketBlock>,
+    layer_to_block: Vec<u32>,
 }
 
 impl<'a> VirReader<'a> {
@@ -630,7 +671,8 @@ impl<'a> VirReader<'a> {
             table_offset += VIR_LAYER_ENTRY_SIZE;
         }
 
-        let mut packet_blocks = Vec::new();
+        let mut packet_blocks = Vec::with_capacity(layer_count as usize);
+        let mut layer_to_block = Vec::with_capacity(layer_count as usize);
         let mut cursor = table_offset;
         let mut next_packet = 0u64;
         for entry in &layers {
@@ -640,6 +682,7 @@ impl<'a> VirReader<'a> {
             }
             next_packet = layer_end;
             if entry.packet_count == 0 {
+                layer_to_block.push(u32::MAX);
                 continue;
             }
             let header_end = cursor
@@ -672,6 +715,7 @@ impl<'a> VirReader<'a> {
             if crc32c(&bytes[header_end..payload_end]) != stored_crc {
                 return Err(VirError::InvalidPacketBlockCrc);
             }
+            layer_to_block.push(packet_blocks.len() as u32);
             packet_blocks.push(VirPacketBlock {
                 first_packet_idx: entry.first_packet_idx,
                 packet_count: block_count,
@@ -689,6 +733,7 @@ impl<'a> VirReader<'a> {
             packet_count,
             layers,
             packet_blocks,
+            layer_to_block,
         })
     }
 
@@ -750,20 +795,18 @@ impl<'a> VirReader<'a> {
     /// Returns all `VectraIrQuinticSplinePacket`s associated with `layer`.
     pub fn packets_from(&self, layer: u32) -> Result<Vec<VectraIrQuinticSplinePacket>, VirError> {
         let entry = self.layer_entry(layer).ok_or(VirError::InvalidLayerIndex)?;
-        let packet_count = self.packet_count as usize;
-        let start = entry.first_packet_idx as usize;
-        let end = start
-            .checked_add(entry.packet_count as usize)
+        let block_idx = *self
+            .layer_to_block
+            .get(layer as usize)
             .ok_or(VirError::InvalidLayerIndex)?;
-        if start > packet_count || end > packet_count {
-            return Err(VirError::InvalidLayerIndex);
+        if block_idx == u32::MAX {
+            return Ok(Vec::new());
         }
-
-        let mut packets = Vec::with_capacity(entry.packet_count as usize);
-        for idx in start..end {
-            packets.push(self.packet_at(idx)?);
-        }
-        Ok(packets)
+        let block = &self.packet_blocks[block_idx as usize];
+        let count = block.packet_count as usize;
+        let payload_end = block.payload_offset + count * VIR_PACKET_PAYLOAD_SIZE;
+        let payload = &self.data[block.payload_offset..payload_end];
+        decode_vpb1_payload(payload, count, entry.first_packet_idx as usize)
     }
 
     /// Verifies complete container integrity: checks footer CRC, per-layer table invariants,
@@ -794,83 +837,33 @@ impl<'a> VirReader<'a> {
             return Err(VirError::Truncated);
         }
 
-        let mut offset = 0;
+        let mut cur = PayloadCursor::new(&buf[..VIR_PACKET_PAYLOAD_SIZE]);
         let mut poly_x = [0.0f32; 6];
         for v in &mut poly_x {
-            *v = f32::from_le_bytes([
-                buf[offset],
-                buf[offset + 1],
-                buf[offset + 2],
-                buf[offset + 3],
-            ]);
-            offset += 4;
+            *v = cur.read_f32();
         }
         let mut poly_y = [0.0f32; 6];
         for v in &mut poly_y {
-            *v = f32::from_le_bytes([
-                buf[offset],
-                buf[offset + 1],
-                buf[offset + 2],
-                buf[offset + 3],
-            ]);
-            offset += 4;
+            *v = cur.read_f32();
         }
         let mut poly_z = [0.0f32; 6];
         for v in &mut poly_z {
-            *v = f32::from_le_bytes([
-                buf[offset],
-                buf[offset + 1],
-                buf[offset + 2],
-                buf[offset + 3],
-            ]);
-            offset += 4;
+            *v = cur.read_f32();
         }
         let mut area_poly = [0.0f32; 4];
         for v in &mut area_poly {
-            *v = f32::from_le_bytes([
-                buf[offset],
-                buf[offset + 1],
-                buf[offset + 2],
-                buf[offset + 3],
-            ]);
-            offset += 4;
+            *v = cur.read_f32();
         }
 
-        let duration_ticks = u32::from_le_bytes([
-            buf[offset],
-            buf[offset + 1],
-            buf[offset + 2],
-            buf[offset + 3],
-        ]);
-        offset += 4;
-        let target_extruder_mm = f32::from_le_bytes([
-            buf[offset],
-            buf[offset + 1],
-            buf[offset + 2],
-            buf[offset + 3],
-        ]);
-        offset += 4;
-        let target_hotend_temp_c = f32::from_le_bytes([
-            buf[offset],
-            buf[offset + 1],
-            buf[offset + 2],
-            buf[offset + 3],
-        ]);
-        offset += 4;
-        let part_fan_pwm = buf[offset];
-        let reserved_pad = buf[offset + 1];
-        offset += 2;
-        let feedforward_raw = u16::from_le_bytes([buf[offset], buf[offset + 1]]);
-        offset += 2;
-        let crc32c_val = u32::from_le_bytes([
-            buf[offset],
-            buf[offset + 1],
-            buf[offset + 2],
-            buf[offset + 3],
-        ]);
-        offset += 4;
+        let duration_ticks = cur.read_u32();
+        let target_extruder_mm = cur.read_f32();
+        let target_hotend_temp_c = cur.read_f32();
+        let part_fan_pwm = cur.read_u8();
+        let reserved_pad = cur.read_u8();
+        let feedforward_raw = cur.read_u16();
+        let crc32c_val = cur.read_u32();
 
-        assert_eq!(offset, VIR_PACKET_PAYLOAD_SIZE);
+        assert_eq!(cur.offset, VIR_PACKET_PAYLOAD_SIZE);
 
         Ok(VectraIrQuinticSplinePacket {
             poly_x,
@@ -885,6 +878,54 @@ impl<'a> VirReader<'a> {
             feedforward_flags: FeedforwardEventFlags(feedforward_raw),
             crc32c: crc32c_val,
         })
+    }
+}
+
+struct PayloadCursor<'a> {
+    buf: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> PayloadCursor<'a> {
+    #[inline(always)]
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, offset: 0 }
+    }
+
+    #[inline(always)]
+    fn read_u8(&mut self) -> u8 {
+        let v = self.buf[self.offset];
+        self.offset += 1;
+        v
+    }
+
+    #[inline(always)]
+    fn read_u16(&mut self) -> u16 {
+        let i = self.offset;
+        self.offset += 2;
+        u16::from_le_bytes([self.buf[i], self.buf[i + 1]])
+    }
+
+    #[inline(always)]
+    fn read_4(&mut self) -> [u8; 4] {
+        let i = self.offset;
+        self.offset += 4;
+        [
+            self.buf[i],
+            self.buf[i + 1],
+            self.buf[i + 2],
+            self.buf[i + 3],
+        ]
+    }
+
+    #[inline(always)]
+    fn read_u32(&mut self) -> u32 {
+        u32::from_le_bytes(self.read_4())
+    }
+
+    #[inline(always)]
+    fn read_f32(&mut self) -> f32 {
+        f32::from_le_bytes(self.read_4())
     }
 }
 
@@ -1434,6 +1475,335 @@ mod tests {
         b.extend_from_slice(&entry);
         footer(&mut b);
         assert_eq!(VirReader::open(&b), Err(VirError::InvalidLayerIndex));
+    }
+
+    #[test]
+    fn vir_prefix_block_bytes_and_packets_for_empty_nonempty_and_truncated() {
+        let p0 = sample_packet(1);
+        let p1 = sample_packet(2);
+        let p2 = sample_packet(3);
+        let p3 = sample_packet(4);
+        let p4 = sample_packet(5);
+        let p5 = sample_packet(6);
+
+        let mut writer = VirWriter::new();
+        writer.push_layer(200_000, 10_000, &[p0, p1]);
+        writer.push_layer(400_000, 10_000, &[]);
+        writer.push_layer(600_000, 20_000, &[p2, p3, p4]);
+        writer.push_layer(800_000, 20_000, &[]);
+        writer.push_layer(1_000_000, 30_000, &[p5]);
+        let full = writer.finish();
+
+        // Truncated header / offset table
+        assert_eq!(open_prefix(&full[..VIR_HEADER_SIZE - 1]).unwrap_err(), VirError::Truncated);
+        let table_end = VIR_HEADER_SIZE + 5 * VIR_LAYER_ENTRY_SIZE;
+        assert_eq!(open_prefix(&full[..table_end - 1]).unwrap_err(), VirError::Truncated);
+
+        // Full prefix (with or without footer) makes all 5 layers available
+        let p_full = open_prefix(&full[..full.len() - VIR_FOOTER_SIZE]).expect("prefix without footer");
+        assert_eq!(p_full.layer_count(), 5);
+        assert_eq!(p_full.available_layers(), 5);
+        assert!(p_full.block_bytes(0).is_some());
+        assert!(p_full.block_bytes(1).is_none());
+        assert!(p_full.block_bytes(2).is_some());
+        assert!(p_full.block_bytes(3).is_none());
+        assert!(p_full.block_bytes(4).is_some());
+        assert!(p_full.block_bytes(5).is_none());
+
+        let d0 = p_full.packets_for(0).expect("layer 0");
+        assert_eq!(d0.len(), 2);
+        assert_eq!(encode_packet_payload(&d0[0]), encode_packet_payload(&p0));
+        assert_eq!(encode_packet_payload(&d0[1]), encode_packet_payload(&p1));
+        assert_eq!(p_full.packets_for(1), Ok(Vec::new()));
+        let d2 = p_full.packets_for(2).expect("layer 2");
+        assert_eq!(d2.len(), 3);
+        assert_eq!(encode_packet_payload(&d2[2]), encode_packet_payload(&p4));
+        assert_eq!(p_full.packets_for(3), Ok(Vec::new()));
+        let d4 = p_full.packets_for(4).expect("layer 4");
+        assert_eq!(d4.len(), 1);
+        assert_eq!(encode_packet_payload(&d4[0]), encode_packet_payload(&p5));
+        assert_eq!(p_full.packets_for(5), Err(VirError::Truncated));
+
+        // Truncated mid-way through layer 2's VPB1 block: layers 0 and 1 (empty) remain available
+        let l0_block_len = VIR_PACKET_BLOCK_HEADER_SIZE + 2 * VIR_PACKET_PAYLOAD_SIZE;
+        let mid_l2 = table_end + l0_block_len + VIR_PACKET_BLOCK_HEADER_SIZE + 10;
+        let p_mid = open_prefix(&full[..mid_l2]).expect("partial prefix");
+        assert_eq!(p_mid.available_layers(), 2);
+        assert!(p_mid.block_bytes(0).is_some());
+        assert!(p_mid.block_bytes(1).is_none());
+        assert!(p_mid.block_bytes(2).is_none());
+        assert_eq!(p_mid.packets_for(0).unwrap().len(), 2);
+        assert_eq!(p_mid.packets_for(1), Ok(Vec::new()));
+        assert_eq!(p_mid.packets_for(2), Err(VirError::Truncated));
+        assert!(p_mid.layer_entry(2).is_some());
+        assert!(p_mid.layer_entry(4).is_some());
+        assert!(p_mid.layer_entry(5).is_none());
+    }
+
+    #[test]
+    fn vir_prefix_corrupted_block_crc_and_packet_crc() {
+        let p0 = sample_packet(10);
+        let p1 = sample_packet(11);
+        let mut writer = VirWriter::new();
+        writer.push_layer(200_000, 10_000, &[p0, p1]);
+        let full = writer.finish();
+        let block_off = VIR_HEADER_SIZE + VIR_LAYER_ENTRY_SIZE;
+
+        // Corrupt VPB1 payload without updating block CRC
+        let mut bad_block_crc = full.clone();
+        bad_block_crc[block_off + VIR_PACKET_BLOCK_HEADER_SIZE] ^= 0x01;
+        let prefix = open_prefix(&bad_block_crc).expect("open_prefix only validates headers");
+        assert_eq!(prefix.packets_for(0), Err(VirError::InvalidPacketBlockCrc));
+
+        // Corrupt packet 1 payload byte (column 0, index 1) and recompute block CRC
+        let mut bad_pkt_crc = full.clone();
+        let payload_start = block_off + VIR_PACKET_BLOCK_HEADER_SIZE;
+        let payload_end = payload_start + 2 * VIR_PACKET_PAYLOAD_SIZE;
+        bad_pkt_crc[payload_start + 1] ^= 0x40;
+        let new_crc = crc32c(&bad_pkt_crc[payload_start..payload_end]);
+        bad_pkt_crc[block_off + 12..block_off + 16].copy_from_slice(&new_crc.to_le_bytes());
+        let prefix_pkt = open_prefix(&bad_pkt_crc).expect("prefix opens");
+        assert_eq!(prefix_pkt.packets_for(0), Err(VirError::PacketCorrupted(1)));
+
+        // Corrupt VPB1 magic -> open_prefix fails immediately
+        let mut bad_magic = full;
+        bad_magic[block_off] = b'Z';
+        assert_eq!(open_prefix(&bad_magic).unwrap_err(), VirError::InvalidPacketBlock);
+    }
+
+    #[test]
+    fn vir_prefix_1500_layer_streaming_linear_scaling() {
+        let build_container = |layers: u32| -> Vec<u8> {
+            let p_a = sample_packet(1);
+            let p_b = sample_packet(2);
+            let mut writer = VirWriter::new();
+            for l in 0..layers {
+                if l % 5 == 0 {
+                    writer.push_layer((l as u64 + 1) * 200_000, l as u64 * 1000, &[]);
+                } else {
+                    writer.push_layer((l as u64 + 1) * 200_000, l as u64 * 1000, &[p_a, p_b]);
+                }
+            }
+            writer.finish()
+        };
+
+        let bytes_300 = build_container(300);
+        let bytes_1500 = build_container(1500);
+
+        let t0 = std::time::Instant::now();
+        let p300 = open_prefix(&bytes_300).expect("300-layer prefix");
+        let mut count_300 = 0usize;
+        for l in 0..p300.available_layers() {
+            let pkts = p300.packets_for(l).expect("300-layer decode");
+            count_300 += pkts.len();
+        }
+        let dt_300 = t0.elapsed();
+        assert_eq!(count_300, 240 * 2);
+
+        let t1 = std::time::Instant::now();
+        let p1500 = open_prefix(&bytes_1500).expect("1500-layer prefix");
+        let mut count_1500 = 0usize;
+        for l in 0..p1500.available_layers() {
+            let pkts = p1500.packets_for(l).expect("1500-layer decode");
+            count_1500 += pkts.len();
+        }
+        let dt_1500 = t1.elapsed();
+        assert_eq!(count_1500, 1200 * 2);
+
+        // O(L) linear scaling: 1500 layers must finish quickly (< 2s even in unoptimized dev builds).
+        assert!(
+            dt_1500.as_secs_f64() < 2.0,
+            "1500-layer streaming took too long: {:?} (300-layer: {:?})",
+            dt_1500,
+            dt_300
+        );
+    }
+
+    #[test]
+    fn vir_reader_packets_from_parity_with_packet_at_interleaved_empty_layers() {
+        let packets: Vec<VectraIrQuinticSplinePacket> = (0..6u8).map(sample_packet).collect();
+        let mut writer = VirWriter::new();
+        writer.push_layer(200_000, 1_000, &packets[0..2]); // layer 0: global 0, 1
+        writer.push_layer(400_000, 1_000, &[]);            // layer 1: empty
+        writer.push_layer(600_000, 2_000, &packets[2..3]); // layer 2: global 2
+        writer.push_layer(800_000, 2_000, &[]);            // layer 3: empty
+        writer.push_layer(1_000_000, 2_000, &[]);          // layer 4: empty
+        writer.push_layer(1_200_000, 5_000, &packets[3..6]); // layer 5: global 3, 4, 5
+        writer.push_layer(1_400_000, 5_000, &[]);          // layer 6: empty
+        let bytes = writer.finish();
+
+        let reader = VirReader::open(&bytes).expect("open container");
+        assert_eq!(reader.layer_count(), 7);
+        assert_eq!(reader.packet_count(), 6);
+
+        for layer in 0..reader.layer_count() {
+            let entry = reader.layer_entry(layer).unwrap();
+            let from_layer = reader.packets_from(layer).expect("packets_from ok");
+            assert_eq!(from_layer.len(), entry.packet_count as usize);
+            for (local_idx, pkt) in from_layer.iter().enumerate() {
+                let global_idx = entry.first_packet_idx as usize + local_idx;
+                let single = reader.packet_at(global_idx).expect("packet_at ok");
+                assert_eq!(encode_packet_payload(pkt), encode_packet_payload(&single));
+            }
+        }
+    }
+
+    #[test]
+    fn vir_reader_packets_from_out_of_range_and_corrupted_packet_global_index() {
+        let packets: Vec<VectraIrQuinticSplinePacket> = (0..6u8).map(sample_packet).collect();
+        let mut writer = VirWriter::new();
+        writer.push_layer(200_000, 1_000, &packets[0..2]);   // layer 0: global 0, 1
+        writer.push_layer(400_000, 1_000, &[]);              // layer 1: empty
+        writer.push_layer(600_000, 2_000, &packets[2..3]);   // layer 2: global 2
+        writer.push_layer(800_000, 5_000, &packets[3..6]);   // layer 3: global 3, 4, 5
+        let mut bytes = writer.finish();
+
+        // Find layer 3's VPB1 block offset: table + block0 (2 pkts) + block2 (1 pkt)
+        let table_end = VIR_HEADER_SIZE + 4 * VIR_LAYER_ENTRY_SIZE;
+        let b0_len = VIR_PACKET_BLOCK_HEADER_SIZE + 2 * VIR_PACKET_PAYLOAD_SIZE;
+        let b2_len = VIR_PACKET_BLOCK_HEADER_SIZE + 1 * VIR_PACKET_PAYLOAD_SIZE;
+        let b3_off = table_end + b0_len + b2_len;
+        let b3_payload_start = b3_off + VIR_PACKET_BLOCK_HEADER_SIZE;
+        let b3_payload_end = b3_payload_start + 3 * VIR_PACKET_PAYLOAD_SIZE;
+
+        // Corrupt local_idx = 1 of layer 3 (global packet index 3 + 1 = 4)
+        bytes[b3_payload_start + 1] ^= 0x80;
+        let block_crc = crc32c(&bytes[b3_payload_start..b3_payload_end]);
+        bytes[b3_off + 12..b3_off + 16].copy_from_slice(&block_crc.to_le_bytes());
+
+        // Re-seal container footer CRC
+        let footer_off = bytes.len() - VIR_FOOTER_SIZE;
+        bytes.truncate(footer_off);
+        footer(&mut bytes);
+
+        let reader = VirReader::open(&bytes).expect("open with resealed CRCs");
+        assert_eq!(reader.packets_from(4), Err(VirError::InvalidLayerIndex));
+        assert_eq!(reader.packets_from(u32::MAX), Err(VirError::InvalidLayerIndex));
+        assert_eq!(reader.packets_from(0).unwrap().len(), 2);
+        assert_eq!(reader.packets_from(1), Ok(Vec::new()));
+        assert_eq!(reader.packets_from(2).unwrap().len(), 1);
+        assert_eq!(reader.packet_at(4), Err(VirError::PacketCorrupted(4)));
+        assert_eq!(reader.packets_from(3), Err(VirError::PacketCorrupted(4)));
+    }
+
+    #[test]
+    fn stream_container_open_error_edges_overflow_crc_version_magic_truncated() {
+        let mut w = VirStreamContainerWriter::new();
+        let mut pkt = VirSegmentPacket128::default();
+        pkt.seal();
+        w.push_layer(0.0, 0.2, 1.0, 0.5, [0.0; 4], &[pkt]);
+        let valid = w.finish();
+
+        // Truncated (< 64 bytes)
+        assert_eq!(VirStreamContainerReader::open(&valid[..63]).unwrap_err(), VirError::Truncated);
+
+        // InvalidMagic
+        let mut bad_magic = valid.clone();
+        bad_magic[0] = b'X';
+        assert_eq!(VirStreamContainerReader::open(&bad_magic).unwrap_err(), VirError::InvalidMagic);
+
+        // InvalidHeaderCrc
+        let mut bad_hcrc = valid.clone();
+        bad_hcrc[60] ^= 0xFF;
+        assert_eq!(VirStreamContainerReader::open(&bad_hcrc).unwrap_err(), VirError::InvalidHeaderCrc);
+
+        // UnsupportedVersion (0 and VIR_VERSION + 1) with valid CRC
+        for bad_ver in [0u16, VIR_VERSION + 1] {
+            let mut bv = valid.clone();
+            bv[4..6].copy_from_slice(&bad_ver.to_le_bytes());
+            let crc = crc32c(&bv[0..60]);
+            bv[60..64].copy_from_slice(&crc.to_le_bytes());
+            assert_eq!(
+                VirStreamContainerReader::open(&bv).unwrap_err(),
+                VirError::UnsupportedVersion(bad_ver)
+            );
+        }
+
+        // Overflow / wrap-around in layer_index_offset + layer_count * 64
+        let mut overflow = valid.clone();
+        overflow[8..12].copy_from_slice(&2u32.to_le_bytes());
+        overflow[16..24].copy_from_slice(&(u64::MAX - 64).to_le_bytes());
+        let crc = crc32c(&overflow[0..60]);
+        overflow[60..64].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(VirStreamContainerReader::open(&overflow).unwrap_err(), VirError::Truncated);
+
+        // InvalidFooterCrc (corrupted VirLayerIndexEntry64 CRC)
+        let mut bad_entry_crc = valid;
+        let last = bad_entry_crc.len() - 1;
+        bad_entry_crc[last] ^= 0x55;
+        assert_eq!(
+            VirStreamContainerReader::open(&bad_entry_crc).unwrap_err(),
+            VirError::InvalidFooterCrc
+        );
+    }
+
+    #[test]
+    fn vpb1_batch_transpose_roundtrip_and_corruption_above_batch_size() {
+        // 37 packets exercises multiple 16-packet batches plus a 5-packet remainder.
+        let packets: Vec<VectraIrQuinticSplinePacket> =
+            (0..37u8).map(sample_packet).collect();
+        let block = encode_packet_block(&packets);
+        let decoded = decode_packet_block(&block).expect("37-packet block decodes");
+        assert_eq!(decoded.len(), 37);
+        for (idx, (actual, expected)) in decoded.iter().zip(&packets).enumerate() {
+            assert_eq!(
+                encode_packet_payload(actual),
+                encode_packet_payload(expected),
+                "packet {idx} mismatch"
+            );
+        }
+
+        // Verify VirReader::packets_from matches packet_at for >16 packets and reports
+        // corruption in the second batch (local_idx = 25, global_idx = 27).
+        let prefix_pkts = [sample_packet(100), sample_packet(101)];
+        let mut writer = VirWriter::new();
+        writer.push_layer(200_000, 1_000, &prefix_pkts);
+        writer.push_layer(400_000, 2_000, &packets);
+        let mut bytes = writer.finish();
+
+        let reader = VirReader::open(&bytes).expect("open 39-packet container");
+        let l1 = reader.packets_from(1).expect("layer 1 decodes");
+        assert_eq!(l1.len(), 37);
+        for (i, pkt) in l1.iter().enumerate() {
+            let single = reader.packet_at(2 + i).unwrap();
+            assert_eq!(encode_packet_payload(pkt), encode_packet_payload(&single));
+        }
+
+        // Corrupt packet 25 in layer 1 (global index 27) across byte plane 5, reseal CRCs.
+        let b1_off = VIR_HEADER_SIZE
+            + 2 * VIR_LAYER_ENTRY_SIZE
+            + VIR_PACKET_BLOCK_HEADER_SIZE
+            + 2 * VIR_PACKET_PAYLOAD_SIZE;
+        let b1_payload_start = b1_off + VIR_PACKET_BLOCK_HEADER_SIZE;
+        let b1_payload_end = b1_payload_start + 37 * VIR_PACKET_PAYLOAD_SIZE;
+        bytes[b1_payload_start + 5 * 37 + 25] ^= 0x20;
+        let b1_crc = crc32c(&bytes[b1_payload_start..b1_payload_end]);
+        bytes[b1_off + 12..b1_off + 16].copy_from_slice(&b1_crc.to_le_bytes());
+        let footer_off = bytes.len() - VIR_FOOTER_SIZE;
+        bytes.truncate(footer_off);
+        footer(&mut bytes);
+
+        let corrupt_reader = VirReader::open(&bytes).expect("resealed container opens");
+        assert_eq!(corrupt_reader.packet_at(27), Err(VirError::PacketCorrupted(27)));
+        assert_eq!(corrupt_reader.packets_from(1), Err(VirError::PacketCorrupted(27)));
+    }
+
+    #[test]
+    fn open_prefix_zero_layers_and_u32_max_table_overflow() {
+        // 1. Valid 0-layer container
+        let empty_bytes = VirWriter::new().finish();
+        let prefix = open_prefix(&empty_bytes).expect("0-layer prefix opens");
+        assert_eq!(prefix.layer_count(), 0);
+        assert_eq!(prefix.available_layers(), 0);
+        assert!(prefix.block_bytes(0).is_none());
+        assert_eq!(prefix.packets_for(0), Err(VirError::Truncated));
+
+        // 2. Forged header with layer_count = u32::MAX and valid CRC must reject with Truncated
+        let mut forged = empty_bytes[..VIR_HEADER_SIZE].to_vec();
+        forged[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let hcrc = crc32c(&forged[0..16]);
+        forged[16..20].copy_from_slice(&hcrc.to_le_bytes());
+        assert_eq!(open_prefix(&forged).unwrap_err(), VirError::Truncated);
     }
 }
 

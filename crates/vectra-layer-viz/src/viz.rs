@@ -1044,9 +1044,25 @@ pub fn prefix_instances(
     heat: &HeatSpec,
 ) -> Prefix {
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
-    let mut prefix = Prefix { lod: Vec::new(), hero: plate_instances(m) };
+    let prior = &m.layers[..li];
+    let total_segs: usize = prior.iter().map(|l| l.segs.len()).sum();
+    let mut lod_cap = 0usize;
+    for prev in prior {
+        for s in &prev.segs {
+            if s.extrude && is_lod_role(s.role) {
+                lod_cap += 1;
+            }
+        }
+    }
+    let hero_cap = total_segs - lod_cap;
+    let mut hero = plate_instances(m);
+    hero.reserve(hero_cap);
+    let mut prefix = Prefix {
+        lod: Vec::with_capacity(lod_cap),
+        hero,
+    };
     // All prior layers fully drawn: beads solid, travels as hairlines.
-    append_layer_instances(&mut prefix, &m.layers[..li], heat);
+    append_layer_instances(&mut prefix, prior, heat);
     prefix
 }
 
@@ -1063,17 +1079,55 @@ pub fn suffix_instances(
     t_frac: f32,
     heat: &HeatSpec,
 ) -> Vec<tessera_render::ToolpathSegmentInstance> {
-    use crate::model::locate;
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
     let empty_layer = crate::model::Layer::default();
     let layer = m.layers.get(li).unwrap_or(&empty_layer);
-    let lt = t_frac * layer.dur();
-    let (_, si, frac) = locate(m, layer.t0 + lt);
-    let z = layer.z;
-    let mut instances = Vec::new();
     if layer.segs.is_empty() {
-        return instances;
+        return Vec::new();
     }
+    let lt = if t_frac.is_finite() {
+        (t_frac * layer.dur()).max(0.0)
+    } else {
+        0.0
+    };
+    let t = (layer.t0 + lt).clamp(0.0, m.total_dur);
+    let (si, frac) = if li + 1 < m.layers.len() && m.layers[li + 1].t0 <= t {
+        // Mirror `model::locate(m, t)` stepping into the last layer with
+        // `t0 <= t` (skipping any zero-duration layers) and taking its
+        // first segment's frac (0.0 for >1e-9 seg, 1.0 for empty or
+        // zero-duration seg).
+        let mut next_li = li + 1;
+        while next_li + 1 < m.layers.len() && m.layers[next_li + 1].t0 <= t {
+            next_li += 1;
+        }
+        let next = &m.layers[next_li];
+        let f = if next.segs.first().map_or(true, |s| s.dur <= 1e-9) {
+            1.0
+        } else {
+            0.0
+        };
+        (0, f)
+    } else {
+        let lt = (t - layer.t0).max(0.0);
+        let mut acc = 0.0f32;
+        let len = layer.segs.len();
+        let mut res = (len.saturating_sub(1), 1.0f32);
+        for (i, s) in layer.segs.iter().enumerate() {
+            if acc + s.dur >= lt || i + 1 == len {
+                let f = if s.dur > 1e-9 {
+                    ((lt - acc) / s.dur).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                res = (i, f);
+                break;
+            }
+            acc += s.dur;
+        }
+        res
+    };
+    let z = layer.z;
+    let mut instances = Vec::with_capacity(layer.segs.len().min(si + 1) + 64);
     // Render all finished segments fully: beads solid, travels as
     // hairlines (the nozzle animates through both).
     for s in &layer.segs[..si] {
@@ -3367,5 +3421,204 @@ mod tests {
             prefix_bytes,
             suffix_bytes
         );
+    }
+
+    #[test]
+    fn suffix_instances_boundary_cases() {
+        let m = multi_layer_model();
+        let heat = HeatSpec::role();
+
+        // 1. t_frac = 0.0 on li = 0: no finished segments, nozzle at seg[0].a, home reticle present (2 sets of reticles)
+        let s0 = suffix_instances(&m, 0, 0.0, &heat);
+        assert!(s0.iter().all(|i| i.line_type > 12), "t_frac=0 must draw no beads/travels");
+        let ret0 = s0.iter().filter(|i| i.line_type == crate::nozzle::RETICLE_LINE_TYPE).count();
+        assert_eq!(ret0, 2 * (crate::nozzle::RETICLE_SEGS + 2) as usize);
+
+        // 2. t_frac = 0.0 on li = 1: no home reticle (1 set of reticles)
+        let s1 = suffix_instances(&m, 1, 0.0, &heat);
+        let ret1 = s1.iter().filter(|i| i.line_type == crate::nozzle::RETICLE_LINE_TYPE).count();
+        assert_eq!(ret1, (crate::nozzle::RETICLE_SEGS + 2) as usize);
+
+        // 3. t_frac = 1.0 on non-final layer li = 0: steps into layers[1].t0 <= t -> (0, 0.0)
+        let s0_end = suffix_instances(&m, 0, 1.0, &heat);
+        assert_same_instances(&s0, &s0_end);
+
+        // 4. t_frac = 1.0 on final non-empty layer (single-layer model): draws entire layer
+        let single = Model {
+            name: "single".into(),
+            layers: vec![m.layers[0].clone()],
+            total_dur: m.layers[0].dur(),
+            bbox_min: m.bbox_min,
+            bbox_max: m.bbox_max,
+        };
+        let s_final = suffix_instances(&single, 0, 1.0, &heat);
+        let tip_final = s_final
+            .iter()
+            .find(|i| i.line_type == crate::nozzle::NOZZLE_LINE_TYPE)
+            .expect("nozzle")
+            .start_pos;
+        // Last seg in layer 0 is zero-length [5,5]->[5,5]
+        assert!((tip_final[0] - 5.0).abs() < 1e-5 && (tip_final[1] - 5.0).abs() < 1e-5);
+        // Should include bead 0 ([0,0]->[10,0]) and travel 1 ([10,0]->[10,10])
+        assert!(s_final.iter().any(|i| i.line_type == 1));
+        assert!(s_final.iter().any(|i| i.line_type == 0));
+
+        // 5. Empty layer (li = 2 in multi_layer_model): returns empty Vec (even on empty li=0 model)
+        assert!(suffix_instances(&m, 2, 0.5, &heat).is_empty());
+        let empty_m = Model {
+            name: "empty0".into(),
+            layers: vec![Layer { z: 0.2, segs: vec![], t0: 0.0 }],
+            total_dur: 0.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [0.0, 0.0],
+        };
+        assert!(suffix_instances(&empty_m, 0, 0.5, &heat).is_empty());
+
+        // 6. t_frac = 1.0 on li = 1 where layers[2] is empty: matches locate() returning frac = 1.0
+        let s1_end = suffix_instances(&m, 1, 1.0, &heat);
+        assert!(s1_end.iter().any(|i| i.line_type == 1));
+        assert!(s1_end.iter().all(|i| i.start_pos.iter().chain(i.end_pos.iter()).all(|v| v.is_finite())));
+
+        // 7. t_frac < 0.0, t_frac > 1.0, and t_frac = NaN stay finite and clamped
+        assert_same_instances(&s0, &suffix_instances(&m, 0, -0.5, &heat));
+        assert_same_instances(&s1, &suffix_instances(&m, 1, -0.5, &heat));
+        assert_same_instances(&s0, &suffix_instances(&m, 0, f32::NAN, &heat));
+        assert_same_instances(&s1, &suffix_instances(&m, 1, f32::NAN, &heat));
+        assert_same_instances(&s_final, &suffix_instances(&single, 0, 2.5, &heat));
+
+        // 8. Zero-duration layer followed by another layer: matches locate() stepping into layer 1
+        let zero_seg = Seg {
+            a: [0.0, 0.0],
+            b: [10.0, 0.0],
+            extrude: true,
+            dur: 0.0,
+            _line_reserved: 0,
+            role: 1,
+            temp_c: 200.0,
+            fan_01: 0.0,
+            heal_dh: 0.0,
+            pressure_mpa: 0.0,
+            width_mm: 0.42,
+            height_mm: 0.2,
+        };
+        let mut normal_seg = zero_seg.clone();
+        normal_seg.dur = 1.0;
+        let zm = Model {
+            name: "zlayer".into(),
+            layers: vec![
+                Layer { z: 0.2, segs: vec![zero_seg], t0: 0.0 },
+                Layer { z: 0.4, segs: vec![normal_seg], t0: 0.0 },
+            ],
+            total_dur: 1.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [10.0, 0.0],
+        };
+        let sz = suffix_instances(&zm, 0, 0.5, &heat);
+        assert!(sz.iter().all(|i| i.line_type > 12), "zero-dur layer steps to layer 1 seg0 at frac 0.0");
+    }
+
+    #[test]
+    fn prefix_instances_mixed_lod_hero_and_empty_model() {
+        let heat = HeatSpec::role();
+        let empty = Model::default();
+        let p_empty = prefix_instances(&empty, 0, &heat);
+        let plate_len = plate_instances(&empty).len();
+        assert!(p_empty.lod.is_empty());
+        assert_eq!(p_empty.hero.len(), plate_len);
+
+        let mk = |extrude: bool, role: u32, a: [f32; 2], b: [f32; 2]| Seg {
+            a,
+            b,
+            extrude,
+            dur: 0.5,
+            _line_reserved: 0,
+            role,
+            temp_c: 200.0,
+            fan_01: 0.0,
+            heal_dh: 0.0,
+            pressure_mpa: 0.0,
+            width_mm: 0.42,
+            height_mm: 0.2,
+        };
+        let m = Model {
+            name: "mix".into(),
+            layers: vec![
+                Layer {
+                    z: 0.2,
+                    segs: vec![
+                        mk(true, 1, [0., 0.], [5., 0.]),   // outer -> hero
+                        mk(true, 2, [5., 0.], [10., 0.]),  // inner -> lod
+                        mk(true, 4, [10., 0.], [10., 5.]), // infill -> lod
+                        mk(true, 6, [10., 5.], [5., 5.]),  // support -> lod
+                        mk(true, 12, [5., 5.], [0., 5.]),  // brick -> lod
+                        mk(true, 5, [0., 5.], [0., 0.]),   // bridge -> hero
+                        mk(false, 0, [0., 0.], [2., 2.]),  // travel -> hero
+                    ],
+                    t0: 0.0,
+                },
+                Layer {
+                    z: 0.4,
+                    segs: vec![mk(true, 1, [0., 0.], [1., 0.])],
+                    t0: 3.5,
+                },
+            ],
+            total_dur: 4.0,
+            bbox_min: [0., 0.],
+            bbox_max: [10., 5.],
+        };
+        let p = prefix_instances(&m, 1, &heat);
+        assert_eq!(p.lod.len(), 4);
+        assert_eq!(p.hero.len(), plate_len + 3);
+    }
+
+    #[test]
+    fn pick_edge_cases_nan_masked_and_zero_length() {
+        let m = make_model();
+        let mut panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam(), &HeatSpec::role());
+        let mid = [5.0, 0.0, 0.2];
+        let clip = crate::camera::mat4_transform_point(&panel.view_proj, mid);
+        let (nx, ny) = (clip[0] / clip[3], clip[1] / clip[3]);
+
+        // NaN / Inf NDC must miss cleanly
+        assert!(pick(&panel, f32::NAN, ny).is_none());
+        assert!(pick(&panel, nx, f32::NAN).is_none());
+        assert!(pick(&panel, f32::INFINITY, 0.0).is_none());
+        assert!(pick(&panel, 0.0, f32::NEG_INFINITY).is_none());
+
+        // Masked-out role via feature_mask must not be pickable
+        assert!(pick(&panel, nx, ny).is_some());
+        panel.feature_mask &= !Panel::feature_bit(1);
+        assert!(pick(&panel, nx, ny).is_none(), "masked role 1 must not be picked");
+
+        // Degenerate zero-length instance: must not NaN/panic, and hits only near point
+        let cam = def_cam();
+        let vp = (0., 0., 800., 600.);
+        let zero_inst = tessera_render::ToolpathSegmentInstance::new(
+            [5.0, 5.0, 0.2],
+            [5.0, 5.0, 0.2],
+            1,
+            0.42,
+            0.42,
+            0.2,
+            0.2,
+        );
+        let z_panel = Panel {
+            instances: vec![zero_inst],
+            lod_count: 0,
+            view_proj: cam.view_proj(800.0 / 600.0),
+            camera_pos: cam.eye(),
+            role_color: tint_palette([1.0, 1.0, 1.0]),
+            color_mode: 0,
+            feature_mask: Panel::FEATURE_MASK_ALL,
+            render_flags: Panel::RENDER_FLAGS_DEFAULT,
+            bg: [0.5, 0.5, 0.5, 1.0],
+            viewport: vp,
+        };
+        let z_clip = crate::camera::mat4_transform_point(&z_panel.view_proj, [5.0, 5.0, 0.2]);
+        let hit = pick(&z_panel, z_clip[0] / z_clip[3], z_clip[1] / z_clip[3]);
+        assert!(hit.is_some(), "direct tap on zero-length bead should hit");
+        let pt = hit.unwrap();
+        assert!(pt.iter().all(|v| v.is_finite()));
+        assert!((pt[0] - 5.0).abs() < 1e-4 && (pt[1] - 5.0).abs() < 1e-4);
     }
 }
