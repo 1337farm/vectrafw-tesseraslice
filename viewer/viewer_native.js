@@ -2168,6 +2168,7 @@
           var cside = clone.querySelector('#sidebar');
           var cvc = clone.querySelector('#viewport-container');
           if (cside) {
+            cside.style.clipPath = 'inset(' + bodySy + 'px 0 0 0)';
             cside.style.transform = 'translateY(' + (-bodySy) + 'px)';
           }
           if (cvc) {
@@ -2224,8 +2225,8 @@
           // keeps drawImage(canvas) from reading back a black surface.
           try { renderNow(); } catch (_) {}
           var r = canvas.getBoundingClientRect();
-          var sx = window.scrollX || window.pageXOffset || 0;
-          var sy = window.scrollY || window.pageYOffset || 0;
+          var sx = bodySy > 0 ? 0 : (window.scrollX || window.pageXOffset || 0);
+          var sy = bodySy > 0 ? 0 : (window.scrollY || window.pageYOffset || 0);
           try { g.drawImage(canvas, r.left + sx, r.top + sy, r.width, r.height); } catch (_) {}
           g.drawImage(img, 0, 0, W, H);
           restore();
