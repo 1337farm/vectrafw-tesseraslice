@@ -8,7 +8,7 @@ struct Globals {
     light_dir: vec4<f32>,
     layer_range: vec4<f32>,
     color_mode: vec4<u32>,
-    role_color: array<vec4<f32>, 15>,
+    role_color: array<vec4<f32>, 14>,
 };
 
 @group(0) @binding(0)
