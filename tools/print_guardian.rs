@@ -16,10 +16,17 @@
 //!    a sudden >85% drop in extruded volume relative to adjacent layers, guaranteed by
 //!    Lean 4 `brick_column_exact_adjoining_and_partition` (GAP-L1).
 //!
+//! 6. Unsupported Angled Overhang Invariant (opt-in via `--check-overhangs` or
+//!    `PRINT_GUARDIAN_CHECK_OVERHANGS=1`): Every sampled point along an extrusion bead on
+//!    layer `L > 0` (for the selected `--overhang-roles`, default `all` = OuterWall, InnerWall,
+//!    SolidSkin, Infill, HoleWall, BrickWall) must lie within `--max-overhang-mm` (default
+//!    0.55 mm) in XY of at least one supporting extrusion bead on layer `L - 1`.
+//!
 //! Formal specification & proofs: docs/audit/LEAN4_FORMAL_VERIFICATION.md (CLAIM-236).
 //!
 //! Usage:
-//!   print_guardian [path_to_file.vir] [--layer <index|all>]
+//!   print_guardian [path_to_file.vir] [--layer <index|all>] [--check-overhangs]
+//!                  [--max-overhang-mm <mm>] [--overhang-roles <all|infill|walls|skin|1,2,...>]
 
 use std::convert::TryInto;
 use std::env;
@@ -53,6 +60,62 @@ pub struct LayerExtrusionStat {
     pub extruded_volume: f64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Seg2D {
+    pub ax: f64,
+    pub ay: f64,
+    pub bx: f64,
+    pub by: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OverhangPacket {
+    pub cx: [f32; 6],
+    pub cy: [f32; 6],
+    pub role_code: u8,
+    pub is_extrude: bool,
+    pub packet_index: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct OverhangConfig {
+    pub enabled: bool,
+    pub max_overhang_mm: f64,
+    pub role_mask: u16,
+    pub roles_label: String,
+}
+
+impl OverhangConfig {
+    pub const DEFAULT_MAX_OVERHANG_MM: f64 = 0.55;
+    /// Default `all` mask: OuterWall (1), InnerWall (2), SolidSkin (3), Infill (4),
+    /// HoleWall (11), BrickWall (12). Excludes intentional Bridge (5), Support (6),
+    /// Overhang (7), Brim (8), Skirt (9), Fin/Aero (10).
+    pub const ALL_NON_BRIDGE_ROLES_MASK: u16 =
+        (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 11) | (1 << 12);
+
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            max_overhang_mm: Self::DEFAULT_MAX_OVERHANG_MM,
+            role_mask: Self::ALL_NON_BRIDGE_ROLES_MASK,
+            roles_label: "all".to_string(),
+        }
+    }
+
+    pub fn matches_role(&self, role: u8) -> bool {
+        role < 16 && (self.role_mask & (1u16 << role)) != 0
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OverhangViolation {
+    pub layer_index: u32,
+    pub role_code: u8,
+    pub packet_index: usize,
+    pub worst_xy: [f64; 2],
+    pub overhang_mm: f64,
+}
+
 #[derive(Debug, Default)]
 pub struct GuardianReport {
     pub total_layers: usize,
@@ -60,6 +123,7 @@ pub struct GuardianReport {
     pub layer_collision_counts: Vec<(u32, usize)>,
     pub total_collisions: usize,
     pub oob_violations: usize,
+    pub overhang_violations: usize,
     pub empty_or_underextruded_layers: Vec<u32>,
     pub rogue_lines: Vec<String>,
 }
@@ -235,7 +299,166 @@ pub fn role_name(role: u8) -> &'static str {
     }
 }
 
+pub fn parse_overhang_roles(spec: &str) -> Result<u16, String> {
+    let trimmed = spec.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "all" => Ok(OverhangConfig::ALL_NON_BRIDGE_ROLES_MASK),
+        "infill" => Ok(1u16 << 4),
+        "walls" => Ok((1u16 << 1) | (1u16 << 2) | (1u16 << 11) | (1u16 << 12)),
+        "skin" => Ok(1u16 << 3),
+        _ => {
+            let mut mask = 0u16;
+            for part in trimmed.split(',') {
+                let p = part.trim();
+                if p.is_empty() {
+                    continue;
+                }
+                let code: u8 = p.parse().map_err(|_| {
+                    format!(
+                        "invalid --overhang-roles value '{}': expected all|infill|walls|skin or comma-separated role codes 1..12",
+                        spec
+                    )
+                })?;
+                if !(1..=12).contains(&code) {
+                    return Err(format!(
+                        "role code {} out of range 1..=12 in --overhang-roles '{}'",
+                        code, spec
+                    ));
+                }
+                mask |= 1u16 << code;
+            }
+            if mask == 0 {
+                return Err(format!("empty --overhang-roles spec '{}'", spec));
+            }
+            Ok(mask)
+        }
+    }
+}
+
+pub fn eval_poly(c: &[f32; 6], u: f64) -> f64 {
+    let mut acc = c[5] as f64;
+    for k in (0..5).rev() {
+        acc = acc * u + c[k] as f64;
+    }
+    acc
+}
+
+pub fn point_to_seg_dist2(px: f64, py: f64, s: Seg2D) -> f64 {
+    let dx = s.bx - s.ax;
+    let dy = s.by - s.ay;
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-12 {
+        let ex = px - s.ax;
+        let ey = py - s.ay;
+        return ex * ex + ey * ey;
+    }
+    let t = (((px - s.ax) * dx + (py - s.ay) * dy) / len2).clamp(0.0, 1.0);
+    let cx = s.ax + t * dx;
+    let cy = s.ay + t * dy;
+    let ex = px - cx;
+    let ey = py - cy;
+    ex * ex + ey * ey
+}
+
+pub fn packet_support_segs(cx: &[f32; 6], cy: &[f32; 6]) -> [Seg2D; 2] {
+    let x0 = eval_poly(cx, 0.0);
+    let y0 = eval_poly(cy, 0.0);
+    let xm = eval_poly(cx, 0.5);
+    let ym = eval_poly(cy, 0.5);
+    let x1 = eval_poly(cx, 1.0);
+    let y1 = eval_poly(cy, 1.0);
+    [
+        Seg2D {
+            ax: x0,
+            ay: y0,
+            bx: xm,
+            by: ym,
+        },
+        Seg2D {
+            ax: xm,
+            ay: ym,
+            bx: x1,
+            by: y1,
+        },
+    ]
+}
+
+/// Checks every selected extrusion packet on `layer_index` against all supporting
+/// extrusion segments on layer `layer_index - 1`. Samples 5 points along each quintic
+/// spline (`u = 0, 0.25, 0.5, 0.75, 1.0`) so both straight and curved angled overhangs
+/// are caught regardless of geometry or role.
+pub fn check_layer_overhangs(
+    layer_index: u32,
+    cur_packets: &[OverhangPacket],
+    prev_support: &[Seg2D],
+    cfg: &OverhangConfig,
+) -> Vec<OverhangViolation> {
+    if !cfg.enabled || layer_index == 0 {
+        return Vec::new();
+    }
+    let mut violations = Vec::new();
+    let samples = [0.0f64, 0.25, 0.5, 0.75, 1.0];
+
+    for pkt in cur_packets {
+        if !pkt.is_extrude || !cfg.matches_role(pkt.role_code) {
+            continue;
+        }
+        if prev_support.is_empty() {
+            let mx = eval_poly(&pkt.cx, 0.5);
+            let my = eval_poly(&pkt.cy, 0.5);
+            violations.push(OverhangViolation {
+                layer_index,
+                role_code: pkt.role_code,
+                packet_index: pkt.packet_index,
+                worst_xy: [mx, my],
+                overhang_mm: f64::INFINITY,
+            });
+            continue;
+        }
+
+        let mut worst_d = 0.0f64;
+        let mut worst_xy = [0.0f64; 2];
+        for &u in &samples {
+            let px = eval_poly(&pkt.cx, u);
+            let py = eval_poly(&pkt.cy, u);
+            let mut best_d2 = f64::INFINITY;
+            for &s in prev_support {
+                let d2 = point_to_seg_dist2(px, py, s);
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    if best_d2 <= 1e-6 {
+                        break;
+                    }
+                }
+            }
+            let d = best_d2.sqrt();
+            if d > worst_d {
+                worst_d = d;
+                worst_xy = [px, py];
+            }
+        }
+        if worst_d > cfg.max_overhang_mm {
+            violations.push(OverhangViolation {
+                layer_index,
+                role_code: pkt.role_code,
+                packet_index: pkt.packet_index,
+                worst_xy,
+                overhang_mm: worst_d,
+            });
+        }
+    }
+    violations
+}
+
 pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<GuardianReport> {
+    audit_vir_file_with_config(path, filter_layer, &OverhangConfig::disabled())
+}
+
+pub fn audit_vir_file_with_config(
+    path: &Path,
+    filter_layer: Option<u32>,
+    overhang_cfg: &OverhangConfig,
+) -> io::Result<GuardianReport> {
     let mut f = File::open(path)?;
     let mut data = Vec::new();
     f.read_to_end(&mut data)?;
@@ -252,6 +475,7 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
         layer_collision_counts: Vec::new(),
         total_collisions: 0,
         oob_violations: 0,
+        overhang_violations: 0,
         empty_or_underextruded_layers: Vec::new(),
         rogue_lines: Vec::new(),
     };
@@ -260,6 +484,7 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
 
     // Collect per-layer stats across all layers to evaluate layer completeness
     let mut all_layer_stats: Vec<LayerExtrusionStat> = Vec::with_capacity(layer_count);
+    let mut all_layer_specs: Vec<(u32, usize, usize)> = Vec::with_capacity(layer_count);
     let mut layer_specs = Vec::with_capacity(layer_count);
 
     for l in 0..layer_count {
@@ -314,6 +539,8 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
             extruded_volume,
         });
 
+        all_layer_specs.push((l_idx, first_pkt, pkt_cnt));
+
         if let Some(target) = filter_layer {
             if l_idx != target {
                 continue;
@@ -334,8 +561,21 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
         report.rogue_lines.push(msg);
     }
 
+    let mut prev_layer_idx: Option<u32> = None;
+    let mut prev_support_segs: Vec<Seg2D> = Vec::new();
+
     for (l_idx, first_pkt, pkt_cnt) in layer_specs {
         let mut segments: Vec<VirSegment> = Vec::with_capacity(pkt_cnt);
+        let mut overhang_pkts: Vec<OverhangPacket> = if overhang_cfg.enabled {
+            Vec::with_capacity(pkt_cnt)
+        } else {
+            Vec::new()
+        };
+        let mut cur_support_segs: Vec<Seg2D> = if overhang_cfg.enabled {
+            Vec::with_capacity(pkt_cnt * 2)
+        } else {
+            Vec::new()
+        };
         for p in 0..pkt_cnt {
             let p_abs = first_pkt + p;
             let packet = &packets[p_abs];
@@ -365,6 +605,19 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
             let z1 = cz.iter().map(|&c| c as f64).sum::<f64>();
 
             let is_extrude = area0 > 1e-6 && role_code != 0;
+
+            if overhang_cfg.enabled && is_extrude {
+                let s = packet_support_segs(&cx, &cy);
+                cur_support_segs.push(s[0]);
+                cur_support_segs.push(s[1]);
+                overhang_pkts.push(OverhangPacket {
+                    cx,
+                    cy,
+                    role_code,
+                    is_extrude,
+                    packet_index: p_abs,
+                });
+            }
 
             // Check build volume bounds [0, 220] x [0, 220]
             if is_extrude {
@@ -509,6 +762,74 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
                 .push((l_idx, layer_collisions));
             report.total_collisions += layer_collisions;
         }
+
+        // Unsupported angled overhang check against layer L - 1
+        if overhang_cfg.enabled && l_idx > 0 {
+            let support_below: Vec<Seg2D>;
+            let prev_ref: &[Seg2D] = if prev_layer_idx == Some(l_idx - 1) {
+                &prev_support_segs
+            } else {
+                // Single-layer --layer N filter: decode L - 1 support segments on demand.
+                let mut tmp = Vec::new();
+                if let Some(&(_, pf, pc)) =
+                    all_layer_specs.iter().find(|&&(idx, _, _)| idx == l_idx - 1)
+                {
+                    tmp.reserve(pc * 2);
+                    for p in 0..pc {
+                        let packet = &packets[pf + p];
+                        let area0 = f32::from_le_bytes(packet[72..76].try_into().unwrap());
+                        let role_code = packet[101];
+                        if area0 > 1e-6 && role_code != 0 {
+                            let mut cx = [0.0f32; 6];
+                            let mut cy = [0.0f32; 6];
+                            for k in 0..6 {
+                                cx[k] = f32::from_le_bytes(
+                                    packet[k * 4..(k + 1) * 4].try_into().unwrap(),
+                                );
+                                cy[k] = f32::from_le_bytes(
+                                    packet[24 + k * 4..24 + (k + 1) * 4].try_into().unwrap(),
+                                );
+                            }
+                            let s = packet_support_segs(&cx, &cy);
+                            tmp.push(s[0]);
+                            tmp.push(s[1]);
+                        }
+                    }
+                }
+                support_below = tmp;
+                &support_below
+            };
+
+            let violations = check_layer_overhangs(l_idx, &overhang_pkts, prev_ref, overhang_cfg);
+            if !violations.is_empty() {
+                report.overhang_violations += violations.len();
+                // Summarize worst violation on this layer so rogue_lines stays informative
+                if let Some(worst) = violations.iter().max_by(|a, b| {
+                    a.overhang_mm
+                        .partial_cmp(&b.overhang_mm)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                }) {
+                    if report.rogue_lines.len() < 50 {
+                        report.rogue_lines.push(format!(
+                            "L{}: {} unsupported overhang bead(s) (worst: Pkt {} ({}) at ({:.2},{:.2}), overhang={:.2}mm > {:.2}mm)",
+                            l_idx,
+                            violations.len(),
+                            worst.packet_index,
+                            role_name(worst.role_code),
+                            worst.worst_xy[0],
+                            worst.worst_xy[1],
+                            worst.overhang_mm,
+                            overhang_cfg.max_overhang_mm,
+                        ));
+                    }
+                }
+            }
+        }
+
+        if overhang_cfg.enabled {
+            prev_layer_idx = Some(l_idx);
+            prev_support_segs = cur_support_segs;
+        }
     }
 
     Ok(report)
@@ -518,12 +839,61 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     let mut vir_path = Path::new("target/benchy.vir");
     let mut filter_layer: Option<u32> = None;
+    let mut overhang_cfg = OverhangConfig::disabled();
+
+    if env::var("PRINT_GUARDIAN_CHECK_OVERHANGS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        overhang_cfg.enabled = true;
+    }
+    if let Ok(v) = env::var("PRINT_GUARDIAN_MAX_OVERHANG_MM") {
+        if let Ok(mm) = v.parse::<f64>() {
+            overhang_cfg.max_overhang_mm = mm;
+        }
+    }
+    if let Ok(spec) = env::var("PRINT_GUARDIAN_OVERHANG_ROLES") {
+        match parse_overhang_roles(&spec) {
+            Ok(mask) => {
+                overhang_cfg.role_mask = mask;
+                overhang_cfg.roles_label = spec;
+            }
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                std::process::exit(2);
+            }
+        }
+    }
 
     let mut idx = 1;
     while idx < args.len() {
         if args[idx] == "--layer" && idx + 1 < args.len() {
             if args[idx + 1] != "all" {
                 filter_layer = args[idx + 1].parse::<u32>().ok();
+            }
+            idx += 2;
+        } else if args[idx] == "--check-overhangs" {
+            overhang_cfg.enabled = true;
+            idx += 1;
+        } else if args[idx] == "--max-overhang-mm" && idx + 1 < args.len() {
+            match args[idx + 1].parse::<f64>() {
+                Ok(mm) if mm >= 0.0 => overhang_cfg.max_overhang_mm = mm,
+                _ => {
+                    eprintln!("Error: invalid --max-overhang-mm '{}'", args[idx + 1]);
+                    std::process::exit(2);
+                }
+            }
+            idx += 2;
+        } else if args[idx] == "--overhang-roles" && idx + 1 < args.len() {
+            match parse_overhang_roles(&args[idx + 1]) {
+                Ok(mask) => {
+                    overhang_cfg.role_mask = mask;
+                    overhang_cfg.roles_label = args[idx + 1].clone();
+                }
+                Err(e) => {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(2);
+                }
             }
             idx += 2;
         } else if !args[idx].starts_with("--") {
@@ -541,8 +911,14 @@ fn main() {
     } else {
         println!("Filter target: ALL layers");
     }
+    if overhang_cfg.enabled {
+        println!(
+            "Overhang Audit: ENABLED (max={:.2}mm, roles={})",
+            overhang_cfg.max_overhang_mm, overhang_cfg.roles_label
+        );
+    }
 
-    match audit_vir_file(vir_path, filter_layer) {
+    match audit_vir_file_with_config(vir_path, filter_layer, &overhang_cfg) {
         Ok(rep) => {
             println!(
                 "Total Layers Audited:  {}",
@@ -559,15 +935,22 @@ fn main() {
                 "Underextruded Layers:  {}",
                 rep.empty_or_underextruded_layers.len()
             );
+            if overhang_cfg.enabled {
+                println!("Unsupported Overhangs: {}", rep.overhang_violations);
+            }
             if rep.total_collisions == 0
                 && rep.oob_violations == 0
+                && rep.overhang_violations == 0
                 && rep.empty_or_underextruded_layers.is_empty()
             {
                 println!("\x1b[32;1m✓ PRINT GUARDIAN PASSED: 0 critical rogue lines detected. Toolpaths are verified safe to print.\x1b[0m");
             } else {
                 println!(
-                    "\x1b[31;1m✗ PRINT GUARDIAN FAILED: {} critical collisions, {} OOB moves, {} underextruded layers detected!\x1b[0m",
-                    rep.total_collisions, rep.oob_violations, rep.empty_or_underextruded_layers.len()
+                    "\x1b[31;1m✗ PRINT GUARDIAN FAILED: {} critical collisions, {} OOB moves, {} underextruded layers, {} unsupported overhangs detected!\x1b[0m",
+                    rep.total_collisions,
+                    rep.oob_violations,
+                    rep.empty_or_underextruded_layers.len(),
+                    rep.overhang_violations
                 );
                 for rogue in rep.rogue_lines {
                     println!("  - {}", rogue);
@@ -695,5 +1078,99 @@ mod tests {
         assert_eq!(violations.len(), 2);
         assert_eq!(violations[0].0, 2);
         assert_eq!(violations[1].0, 4);
+    }
+
+    fn linear_pkt(x0: f32, y0: f32, x1: f32, y1: f32, role_code: u8, idx: usize) -> OverhangPacket {
+        OverhangPacket {
+            cx: [x0, x1 - x0, 0.0, 0.0, 0.0, 0.0],
+            cy: [y0, y1 - y0, 0.0, 0.0, 0.0, 0.0],
+            role_code,
+            is_extrude: true,
+            packet_index: idx,
+        }
+    }
+
+    #[test]
+    fn test_parse_overhang_roles() {
+        assert_eq!(
+            parse_overhang_roles("all").unwrap(),
+            OverhangConfig::ALL_NON_BRIDGE_ROLES_MASK
+        );
+        assert_eq!(parse_overhang_roles("infill").unwrap(), 1u16 << 4);
+        assert_eq!(
+            parse_overhang_roles("1,4,12").unwrap(),
+            (1u16 << 1) | (1u16 << 4) | (1u16 << 12)
+        );
+        assert!(parse_overhang_roles("99").is_err());
+        assert!(parse_overhang_roles("bogus").is_err());
+    }
+
+    #[test]
+    fn test_overhang_detector_catches_unsupported_angled_overhangs_across_roles() {
+        // Layer 0 support: horizontal bead from (10, 10) -> (20, 10)
+        let prev_support = vec![Seg2D {
+            ax: 10.0,
+            ay: 10.0,
+            bx: 20.0,
+            by: 10.0,
+        }];
+
+        let mut cfg = OverhangConfig::disabled();
+        cfg.enabled = true;
+
+        // Supported bead: shifted by 0.25mm (within 0.55mm) — should PASS
+        let supported = vec![linear_pkt(10.0, 10.25, 20.0, 10.25, 4, 0)];
+        assert!(check_layer_overhangs(1, &supported, &prev_support, &cfg).is_empty());
+
+        // Unsupported angled overhang: starts on support (10, 10) and angles out to (20, 14)
+        // (midpoint and end are 2..4mm away from support) across OuterWall(1), InnerWall(2),
+        // SolidSkin(3), Infill(4), HoleWall(11), BrickWall(12).
+        let angled: Vec<OverhangPacket> = [1u8, 2, 3, 4, 11, 12]
+            .iter()
+            .enumerate()
+            .map(|(i, &role)| linear_pkt(10.0, 10.0, 20.0, 14.0, role, i))
+            .collect();
+        let violations = check_layer_overhangs(1, &angled, &prev_support, &cfg);
+        assert_eq!(violations.len(), 6);
+        for v in &violations {
+            assert!(
+                v.overhang_mm > 3.9 && v.overhang_mm < 4.1,
+                "expected ~4.0mm overhang, got {}",
+                v.overhang_mm
+            );
+        }
+
+        // Intentional Bridge (5) and OverhangWall (7) are excluded by default `all` mask
+        let intentional = vec![
+            linear_pkt(10.0, 10.0, 20.0, 14.0, 5, 10),
+            linear_pkt(10.0, 10.0, 20.0, 14.0, 7, 11),
+        ];
+        assert!(check_layer_overhangs(1, &intentional, &prev_support, &cfg).is_empty());
+    }
+
+    #[test]
+    fn test_overhang_detector_catches_curved_midspan_bulge() {
+        // Layer 0 support: straight line (0, 0) -> (10, 0)
+        let prev_support = vec![Seg2D {
+            ax: 0.0,
+            ay: 0.0,
+            bx: 10.0,
+            by: 0.0,
+        }];
+        // Layer 1 curved bead whose endpoints ARE on support (0,0) and (10,0),
+        // but bows out in Y via y(u) = 8*u*(1-u) = 8u - 8u^2 -> midspan y(0.5) = 2.0mm!
+        let curved = vec![OverhangPacket {
+            cx: [0.0, 10.0, 0.0, 0.0, 0.0, 0.0],
+            cy: [0.0, 8.0, -8.0, 0.0, 0.0, 0.0],
+            role_code: 4,
+            is_extrude: true,
+            packet_index: 42,
+        }];
+        let mut cfg = OverhangConfig::disabled();
+        cfg.enabled = true;
+
+        let violations = check_layer_overhangs(1, &curved, &prev_support, &cfg);
+        assert_eq!(violations.len(), 1);
+        assert!((violations[0].overhang_mm - 2.0).abs() < 1e-6);
     }
 }
