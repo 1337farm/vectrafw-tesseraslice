@@ -1133,15 +1133,18 @@ def shots_list():
     out = []
     if not os.path.isdir(SHOTS_IMG_DIR):
         return out
-    # Newest screenshot first (capture timestamps sort lexicographically, so
-    # reverse name order is reverse chronological); the gallery and the JSON
-    # API share this order.
-    for fn in sorted(os.listdir(SHOTS_IMG_DIR), reverse=True):
+    # Newest upload/capture first (by file mtime, tie-breaking by filename
+    # descending); the gallery and the JSON API share this order.
+    entries = []
+    for fn in os.listdir(SHOTS_IMG_DIR):
         if not sanitize_shot(fn):
             continue
         p = os.path.join(SHOTS_IMG_DIR, fn)
         if not os.path.isfile(p):
             continue
+        entries.append((os.path.getmtime(p), fn, p))
+    entries.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    for _, fn, p in entries:
         w, h = image_dims(p)
         out.append({"img": fn, "bytes": os.path.getsize(p),
                     "w": w, "h": h, "notes": len(read_shot_notes(fn))})
@@ -1810,7 +1813,7 @@ class Handler(SimpleHTTPRequestHandler):
                   " body.shots-view .review-grid{flex:1 1 auto;min-height:0;min-width:0;overflow:hidden}"
                   " body.shots-view .review-frame{min-height:0;min-width:0;overflow:auto;display:flex;background:#0b0f14;border:1px solid #2a3542;border-radius:10px;padding:8px}"
                   " body.shots-view .review-frame .frame{margin:auto}"
-                  " body.shots-view .review-side{overflow-y:auto;min-height:0;min-width:0;max-height:100%;background:#161d26;border:1px solid #2a3542;border-radius:10px;padding:.8em 1em}"
+                  " body.shots-view .review-side{overflow:hidden;min-height:0;min-width:0;height:0;background:none;border:0;padding:0;margin:0}"
                   " .review-frame .rect{z-index:8}"
                   " .review-frame form.mark-x{z-index:9}"
                   " .handle::before{content:"";position:absolute;top:-14px;right:-14px;bottom:-14px;left:-14px}"
@@ -1942,7 +1945,7 @@ class Handler(SimpleHTTPRequestHandler):
                    "font-size:13px}"
                    " .shot-meta{font-size:12px;padding:.3em 0 .15em}"
                    " .shot-date,.shot-dims{font-size:11px}"
-                   " body.shots-view .review-side{padding:.5em .7em}"
+                   " body.shots-view .review-side{padding:0}"
                    " .review-side input[type=text],.review-side input[type=number]{"
                    "min-height:34px;font-size:14px}"
                    " .review-side button,.review-side input[type=submit]{min-height:34px;"
@@ -1985,7 +1988,7 @@ class Handler(SimpleHTTPRequestHandler):
                    " body.shots-view .review-grid{gap:10px;margin-top:.2em}"
                    " body.shots-view .review-frame{padding:6px}"
                    " body.shots-view .review-frame .frame{margin:0 auto}"
-                   " body.shots-view .review-side{padding:.5em .6em}"
+                   " body.shots-view .review-side{padding:0}"
                    " .review-side h2{margin:.4em 0 .25em;font-size:1em}"
                    " .review-side form{margin:.2em 0}"
                    " .review-side input[type=text],.review-side input[type=number]{"
