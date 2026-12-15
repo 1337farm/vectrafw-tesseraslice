@@ -2441,7 +2441,11 @@ class Handler(SimpleHTTPRequestHandler):
     # peek holds on phones.
     SHOTS_CSS42 = (" #marks-sheet-head{overflow:hidden}"
                    " #marks-sheet-head .shot-date{flex:0 0 auto;font-size:10px;color:#9aa7b4;white-space:nowrap}"
-                   " #marks-sheet-head button{font-size:11px;white-space:nowrap;padding:.15em .45em}")
+                   " #marks-sheet-head button{font-size:11px;white-space:nowrap;padding:.15em .45em}"
+                   " body.shots-view .review-grid{padding-bottom:84px;margin-top:0;gap:0}"
+                   " body.shots-view .view-toolbar{margin:0}"
+                   " body.shots-view .review-frame{padding:2px}"
+                   " body.shots-view .review-side{position:absolute;width:0;height:0;overflow:hidden;padding:0;margin:0;border:0}")
 
     # CLAIM-1130: the updated stamp moves into the slide-up sheet panel
     # as its first line (10px muted, nowrap) -- the review top keeps
@@ -3144,13 +3148,19 @@ class Handler(SimpleHTTPRequestHandler):
                   'var dw=parseInt(fr.getAttribute("data-w"),10)||0;'
                   'var dh=parseInt(fr.getAttribute("data-h"),10)||0;'
                   'if(dw<=0||dh<=0)return 0;'
-                  'var pw=(fr.parentNode&&fr.parentNode.clientWidth)||0;'
-                  'var r=(fr.getBoundingClientRect&&fr.getBoundingClientRect())||null;'
-                  'var top=r?r.top:0;'
-                  'var w=window.__shotsFitSize(dw,dh,pw||dw,window.innerHeight-top-12);'
+                  'var vw=(window.visualViewport&&window.visualViewport.width)||window.innerWidth||0;'
+                  'var vh=(window.visualViewport&&window.visualViewport.height)||window.innerHeight||0;'
+                  'var par=fr.parentNode;'
+                  'var pw=(par&&par.clientWidth)||vw||0;'
+                  'if(vw>0&&pw>vw-8)pw=vw-8;'
+                  'if(pw>12)pw-=8;'
+                  'var r=((par&&par.getBoundingClientRect)?par.getBoundingClientRect():(fr.getBoundingClientRect?fr.getBoundingClientRect():null));'
+                  'var top=r?Math.max(0,r.top):0;'
+                  'var foot=document.getElementById("marks-sheet")?82:0;'
+                  'var ah=vh-top-foot-12;'
+                  'var w=window.__shotsFitSize(dw,dh,pw||dw,ah);'
                   'fr.style.width=w+"px";'
                   'fr.style.height=Math.max(1,Math.round(w*dh/dw))+"px";'
-                  'if(0){}'
                   'if(window.__shotsRepaintAll)window.__shotsRepaintAll();'
                   'return w;};'
                   'window.__shotsRepaintAll=function(){'
@@ -3296,7 +3306,7 @@ class Handler(SimpleHTTPRequestHandler):
                  'document.addEventListener("pointercancel",function(){'
                  'if(!drag)return;var d=drag;drag=null;'
                  'if(d.kind==="new"){if(d.ghost&&d.ghost.parentNode)d.ghost.parentNode.removeChild(d.ghost);return;}'
-                 'if(d.moved&&d.f&&window.__shotsLiveSave)window.__shotsLiveSave(d.f);});' 'if(!window.__shotsFitResize&&window.addEventListener){window.__shotsFitResize=1;window.__shotsFitT=null;window.addEventListener("resize",function(){if(window.__shotsFitT)clearTimeout(window.__shotsFitT);window.__shotsFitT=setTimeout(function(){window.__shotsFitT=null;if(window.__shotsFit)window.__shotsFit();if(window.__shotsRepaintAll)window.__shotsRepaintAll();},120);});}'
+                 'if(d.moved&&d.f&&window.__shotsLiveSave)window.__shotsLiveSave(d.f);});' 'if(!window.__shotsFitResize&&window.addEventListener){window.__shotsFitResize=1;window.__shotsFitT=null;var refit=function(){if(window.__shotsFitT)clearTimeout(window.__shotsFitT);window.__shotsFitT=setTimeout(function(){window.__shotsFitT=null;if(window.__shotsFit)window.__shotsFit();if(window.__shotsRepaintAll)window.__shotsRepaintAll();},120);};window.addEventListener("resize",refit);window.addEventListener("orientationchange",function(){refit();setTimeout(refit,260);});if(window.visualViewport&&window.visualViewport.addEventListener){window.visualViewport.addEventListener("resize",refit);}}'
                  'window.__shotsReconcile=function(){var fr=frm();if(!fr)return;'
                  'var nom=parseFloat(fr.getAttribute("data-s"))||1;'
                  'if(Math.abs(liveSc(fr)-nom)<1e-6)return;'
