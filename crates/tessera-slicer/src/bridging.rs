@@ -932,6 +932,7 @@ impl BridgingPass {
                 // overestimate. Halves the ~8.9M parity queries per benchy
                 // slice. Output change is documented (CLAIMS_LEDGER CLAIM-304);
                 // the canonical md5 has since moved on (CLAIM-924, 5b1323c7…) —
+                // md5-note: benchy
                 // see the benchy slice identity note in docs/README.md.
                 let sample_step = sample_step * 2.0;
                 let num_samples = (chord_len / sample_step).max(2.0) as usize;

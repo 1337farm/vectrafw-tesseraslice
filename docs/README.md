@@ -75,7 +75,8 @@ the probe rejects a `.vir` hashed any other way. The pin has moved twice, both t
 
 | fixture | md5 | era |
 | --- | --- | --- |
-| benchy | `5b1323c73a7d5075a162acc46e737f7d` | current — since CLAIM-924 (`0682718`, 2026-11-26) |
+| benchy | `fe57c9bbfca573e60f66ddc15b90fdcf` | current — since 2026-12-15 (sparse infill hole-clipping fix) |
+| benchy | `5b1323c7…` | CLAIM-924 (`0682718`, 2026-11-26) → 2026-12-15 |
 | benchy | `ea0a39af…` | CLAIM-304 (2026-11-13) → CLAIM-924 |
 | benchy | `24ca14d8…` | before CLAIM-304 |
 | benchy | `0572c7dd…` | VPB1-only delivery (`b9580a9`, 2026-11-22) → CLAIM-924 |
@@ -145,17 +146,17 @@ Superseded history stays in the chain table above, so there is one place per fac
 <!-- fixtures-table:start -->
 | fixture | pin | status | tier |
 | --- | --- | --- | --- |
-| benchy | `5b1323c73a7d5075a162acc46e737f7d` | current | full |
+| benchy | `fe57c9bbfca573e60f66ddc15b90fdcf` | current | full |
 | cube | `a2aaffb9952087abe4d648a9cf0e99dd` | current | fast |
-| dragon | `8cf06eb3e8567a7540101332e1670ca6` | recorded | full |
-| overhang | `2a4ceb7cab6787bd3fe08f04669f3d7a` | recorded | full |
+| dragon | `8e9b7463f986efe3e6ba8d9a668de388` | recorded | full |
+| overhang | `2605d63cb5b21443aa440e02c605913a` | recorded | full |
 | calibration_cube | `29536135b4048d913bc04792768dd666` | recorded | full |
-| tolerance_gauge | `15c0a26b31ad1036aca46543a6c10a3d` | recorded | full |
+| tolerance_gauge | `466340f1f0b4810f7f9a4adb0d00c39c` | recorded | full |
 | bridge_torture | `a833a060b4d345818b6ff02c4b06e6f5` | recorded | full |
 | thin_feature_stress | `7f1efa92b157438322706a6f34f7f0ad` | recorded | full |
-| autodesk_kickstarter_fdm | `aac1d04c1e7f1726fda7cd2193c3c627` | recorded | full |
-| all_in_one_torture | `0f8fb37abe6f23bcf3cd97b13585f20d` | recorded | full |
-| print_in_place_flexi_rex | `55111792116a41532608da457a12a940` | recorded | full |
+| autodesk_kickstarter_fdm | `d3bb078f6c34af9707b6c2f6f247844c` | recorded | full |
+| all_in_one_torture | `dc3382b13d390a64c1298db2213126e0` | recorded | full |
+| print_in_place_flexi_rex | `f31297d65b496192a4be4f5304d7f19d` | recorded | full |
 | stanford_bunny | `9535ed8689010eb9b1c3a455e87a7dfb` | recorded | full |
 <!-- fixtures-table:end -->
 

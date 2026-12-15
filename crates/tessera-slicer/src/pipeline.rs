@@ -3537,22 +3537,53 @@ impl TesseraStreamingPipeline {
                             },
                         );
 
-                        for (b_idx, bead) in infill_beads.into_iter().enumerate() {
-                            let meta = PerimeterLoopComponent {
-                                island_id: 50_000 + (island_idx as u32 * 1_000) + (b_idx as u32),
-                                layer_index,
-                                concentric_ring_index: 254,
-                                has_upper_neighbor: (layer_index + 1) < total_layers,
-                                has_lower_neighbor: layer_index > 0,
-                            };
-                            // BROKEN-005: veto anchored-overshoot strays; the bead is
-                            // kept whole or dropped (never trimmed here).
-                            Self::spawn_bead_if_inside_solid_in_region(
-                                &mut self.world,
-                                meta,
-                                bead,
-                                &wall_clip_region,
-                            );
+                        let mut next_b_idx = 0u32;
+                        for bead in infill_beads {
+                            if !wall_clip_region
+                                .bead_inside_solid(&bead, GENERATING_PASS_CLEARANCE_MM)
+                                && bead.role_tag.starts_with("Infill::")
+                            {
+                                // Sparse infill generators do not receive island holes, so a
+                                // gyroid/grid polyline crossing a hole or concave corner would
+                                // otherwise be dropped whole by the BROKEN-005 veto, leaving
+                                // unsupported voids on the layer above. Clip to solid instead.
+                                for frag in clip_bead_with_region(&bead, &wall_clip_region) {
+                                    let meta = PerimeterLoopComponent {
+                                        island_id: 50_000
+                                            + (island_idx as u32 * 1_000)
+                                            + next_b_idx,
+                                        layer_index,
+                                        concentric_ring_index: 254,
+                                        has_upper_neighbor: (layer_index + 1) < total_layers,
+                                        has_lower_neighbor: layer_index > 0,
+                                    };
+                                    if Self::spawn_bead_if_inside_solid_in_region(
+                                        &mut self.world,
+                                        meta,
+                                        frag,
+                                        &wall_clip_region,
+                                    ) {
+                                        next_b_idx = next_b_idx.saturating_add(1);
+                                    }
+                                }
+                            } else {
+                                let meta = PerimeterLoopComponent {
+                                    island_id: 50_000 + (island_idx as u32 * 1_000) + next_b_idx,
+                                    layer_index,
+                                    concentric_ring_index: 254,
+                                    has_upper_neighbor: (layer_index + 1) < total_layers,
+                                    has_lower_neighbor: layer_index > 0,
+                                };
+                                // BROKEN-005: veto anchored-overshoot strays; the bead is
+                                // kept whole or dropped (never trimmed here).
+                                Self::spawn_bead_if_inside_solid_in_region(
+                                    &mut self.world,
+                                    meta,
+                                    bead,
+                                    &wall_clip_region,
+                                );
+                                next_b_idx = next_b_idx.saturating_add(1);
+                            }
                         }
                     }
                 }

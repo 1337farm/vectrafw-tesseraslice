@@ -1,4 +1,5 @@
 # VectraFW / TesseraSlice Feature and Work Ledger
+<!-- md5-note: benchy -->
 
 **Snapshot**: 2026-11-24, consolidated under CLAIM-914; unfinished-count audit under CLAIM-920.
 **Authority**: This is the sole active human planning and work-status ledger for firmware and slicer work.
