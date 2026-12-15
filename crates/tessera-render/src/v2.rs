@@ -48,6 +48,7 @@ pub const BEAD_V2_WGSL: &str = include_str!("bead_v2.wgsl");
 /// V2 line-preview shader source (CLAIM-1154): same instance buffers as
 /// the bead pass drawn as a LineList (volumetric off = 1px centerlines).
 pub const LINE_V2_WGSL: &str = include_str!("line_v2.wgsl");
+pub const SWEPT_V2_WGSL: &str = include_str!("swept_v2.wgsl");
 
 /// One position-only vertex; world position == bed position (z = 0,
 /// Z-up world like v1 plate tubes).
@@ -316,6 +317,83 @@ pub fn create_bead_pipeline(
 /// instance buffer on slot 0 and each instance draws 2 vertices
 /// non-indexed. Culling is meaningless for lines (kept None); depth
 /// test stays Less so hidden lines hide like hidden beads.
+/// Vertex buffer layout for [`crate::sweep::SweptVertex`] (40 bytes).
+pub fn swept_vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        0 => Float32x3, // pos
+        1 => Float32x3, // normal
+        2 => Float32x3, // heat
+        3 => Uint32     // line_type
+    ];
+    wgpu::VertexBufferLayout {
+        array_stride: core::mem::size_of::<crate::sweep::SweptVertex>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRS,
+    }
+}
+
+/// Swept-tube v2 render pipeline: continuous parallel-transport swept hulls
+/// (`sweep::SweptVertex`) with back-face culling and depth test.
+pub fn create_swept_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    samples: u32,
+    globals_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("swept-v2-layout"),
+        bind_group_layouts: &[Some(globals_bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("swept-v2"),
+        source: wgpu::ShaderSource::Wgsl(SWEPT_V2_WGSL.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("swept-v2-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(swept_vertex_buffer_layout())],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            cull_mode: Some(wgpu::Face::Back),
+            front_face: wgpu::FrontFace::Ccw,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 pub fn create_line_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,

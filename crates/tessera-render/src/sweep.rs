@@ -16,7 +16,9 @@
 //! Ring convention mirrors `tube::unit_tube_ngon`: vertex 0 exactly at the
 //! layer bottom (profile -1), top (+1) exact on even counts.
 
+use bytemuck::{Pod, Zeroable};
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
+use crate::instance::ToolpathSegmentInstance;
 
 #[cfg(test)]
 use vectra_core::vectra_ir::FeedforwardEventFlags;
@@ -315,10 +317,148 @@ pub fn audit_hull(hull: &SweptHull) -> (bool, i64, usize, usize, usize, usize, u
     )
 }
 
+/// Vertex for continuous swept-tube rendering (`swept_v2.wgsl`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct SweptVertex {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    pub heat: [f32; 3],
+    pub line_type: u32,
+}
+
+#[inline]
+fn norm3(v: [f32; 3]) -> [f32; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if l > 1e-12 {
+        [v[0] / l, v[1] / l, v[2] / l]
+    } else {
+        [1.0, 0.0, 0.0]
+    }
+}
+
+#[inline]
+fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Group contiguous extrusion segments (`line_type != 14`) into continuous
+/// polylines and sweep each with parallel-transport frames (`sweep_tube`).
+pub fn sweep_segments_to_mesh(
+    segments: &[ToolpathSegmentInstance],
+    sides: usize,
+) -> (Vec<SweptVertex>, Vec<u32>) {
+    const VERTICAL_OVERLAP: f32 = 1.18;
+    const CONTIGUOUS_EPS2: f32 = 1e-6; // (0.001 mm)^2
+
+    let mut verts = Vec::new();
+    let mut indices = Vec::new();
+    let mut i = 0;
+    while i < segments.len() {
+        let first = &segments[i];
+        // Skip travel moves (14) and zero-length degenerates.
+        if first.line_type == 14 || dist2(first.start_pos, first.end_pos) < 1e-12 {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < segments.len() {
+            let prev = &segments[end - 1];
+            let next = &segments[end];
+            if next.line_type == first.line_type
+                && dist2(prev.end_pos, next.start_pos) <= CONTIGUOUS_EPS2
+                && dist2(next.start_pos, next.end_pos) >= 1e-12
+            {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+
+        let run = &segments[i..end];
+        let mut pts: Vec<[f32; 3]> = Vec::with_capacity(run.len() + 1);
+        let mut widths: Vec<f32> = Vec::with_capacity(run.len() + 1);
+        let mut heights: Vec<f32> = Vec::with_capacity(run.len() + 1);
+        let mut heats: Vec<[f32; 3]> = Vec::with_capacity(run.len() + 1);
+
+        pts.push(run[0].start_pos);
+        widths.push(run[0].extrusion_width.max(0.05));
+        heights.push((run[0].layer_height * VERTICAL_OVERLAP).max(0.02));
+        heats.push(run[0].heat_rgb);
+        for seg in run {
+            pts.push(seg.end_pos);
+            widths.push(seg.extrusion_width.max(0.05));
+            heights.push((seg.layer_height * VERTICAL_OVERLAP).max(0.02));
+            heats.push(seg.heat_rgb);
+        }
+
+        let n = pts.len();
+        let mut stations = Vec::with_capacity(n);
+        for k in 0..n {
+            let t = if k == 0 {
+                norm3([pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]])
+            } else if k + 1 == n {
+                norm3([
+                    pts[n - 1][0] - pts[n - 2][0],
+                    pts[n - 1][1] - pts[n - 2][1],
+                    pts[n - 1][2] - pts[n - 2][2],
+                ])
+            } else {
+                let d0 = norm3([
+                    pts[k][0] - pts[k - 1][0],
+                    pts[k][1] - pts[k - 1][1],
+                    pts[k][2] - pts[k - 1][2],
+                ]);
+                let d1 = norm3([
+                    pts[k + 1][0] - pts[k][0],
+                    pts[k + 1][1] - pts[k][1],
+                    pts[k + 1][2] - pts[k][2],
+                ]);
+                let sum = [d0[0] + d1[0], d0[1] + d1[1], d0[2] + d1[2]];
+                if sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] > 1e-6 {
+                    norm3(sum)
+                } else {
+                    d1
+                }
+            };
+            stations.push(SweepStation {
+                pos: pts[k],
+                tangent: t,
+                width_mm: widths[k],
+                height_mm: heights[k],
+            });
+        }
+
+        let hull = sweep_tube(&stations, sides, true, true);
+        let base_v = verts.len() as u32;
+        for (vi, (&pos, &normal)) in hull.positions.iter().zip(hull.normals.iter()).enumerate() {
+            let station_idx = (vi / sides).min(n - 1);
+            verts.push(SweptVertex {
+                pos,
+                normal,
+                heat: heats[station_idx],
+                line_type: first.line_type,
+            });
+        }
+        for idx in hull.indices {
+            indices.push(base_v + idx);
+        }
+
+        i = end;
+    }
+
+    (verts, indices)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
+    use bytemuck::{Pod, Zeroable};
+use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
+use crate::instance::ToolpathSegmentInstance;
 
 #[cfg(test)]
 use vectra_core::vectra_ir::FeedforwardEventFlags;
@@ -405,5 +545,28 @@ use vectra_core::vectra_ir::FeedforwardEventFlags;
             let d = (n[0] * t[0] + n[1] * t[1] + n[2] * t[2]).abs();
             assert!(d < 1e-5, "normal perpendicular to tangent");
         }
+    }
+
+    #[test]
+    fn sweep_segments_joins_contiguous_curve_into_single_mesh() {
+        let mk = |s: [f32; 3], e: [f32; 3], lt: u32| ToolpathSegmentInstance {
+            start_pos: s,
+            extrusion_width: 0.42,
+            end_pos: e,
+            layer_height: 0.2,
+            heat_rgb: [0.5, 0.5, 0.5],
+            line_type: lt,
+        };
+        let segs = vec![
+            mk([0.0, 0.0, 0.2], [1.0, 0.0, 0.25], 1),
+            mk([1.0, 0.0, 0.25], [1.8, 0.6, 0.35], 1),
+            mk([1.8, 0.6, 0.35], [2.0, 1.5, 0.5], 1),
+            mk([2.0, 1.5, 0.5], [10.0, 10.0, 0.5], 14), // travel skipped
+        ];
+        let (verts, indices) = sweep_segments_to_mesh(&segs, 8);
+        // 4 stations * 8 sides + 2 cap centers = 34 vertices
+        assert_eq!(verts.len(), 34);
+        assert!(!indices.is_empty());
+        assert!(verts.iter().all(|v| v.line_type == 1));
     }
 }

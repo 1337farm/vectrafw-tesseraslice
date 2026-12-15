@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
+use wgpu::util::DeviceExt;
 use web_sys::HtmlCanvasElement;
 
 use crate::model::{
@@ -427,8 +428,44 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
     let aa = app.aa.as_ref().map(|t| (&t.color, &t.depth));
     if app.gpu.v2 {
+        let swept_bufs: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>> = app
+            .panels
+            .iter()
+            .take(panels.len())
+            .map(|p| {
+                let Some(p) = p.as_ref() else {
+                    return None;
+                };
+                if (p.render_flags & Panel::RENDER_LINES) != 0 {
+                    return None;
+                }
+                let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(&p.instances, 8);
+                if si.is_empty() {
+                    return None;
+                }
+                let vb = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("swept-v2-vb"),
+                    contents: bytemuck::cast_slice(&sv),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let ib = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("swept-v2-ib"),
+                    contents: bytemuck::cast_slice(&si),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                Some((vb, ib, si.len() as u32))
+            })
+            .collect();
         viz::encode_v2_frame(
-            &app.gpu, &mut enc, &view, app.depth.as_ref(), aa, &panels, &bufs, &gbs,
+            &app.gpu,
+            &mut enc,
+            &view,
+            app.depth.as_ref(),
+            aa,
+            &panels,
+            &bufs,
+            &swept_bufs,
+            &gbs,
             app.clear_override,
         );
     } else {

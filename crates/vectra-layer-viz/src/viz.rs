@@ -105,6 +105,7 @@ pub struct VizGpu {
     /// albedo fragment. Shares the tube `Globals` bind-group layout (reads
     /// `view_proj` + the role palette prefix).
     pub bead_pipeline: wgpu::RenderPipeline,
+    pub swept_pipeline: wgpu::RenderPipeline,
     /// V2 line-preview pipeline (CLAIM-1154 Volumetric card, off state):
     /// same instance buffers as the bead pass, LineList centerlines.
     pub line_pipeline: wgpu::RenderPipeline,
@@ -792,6 +793,12 @@ pub fn init(
         cfg.msaa_count(),
         &tube_bgl,
     );
+    let swept_pipeline = tessera_render::v2::create_swept_pipeline(
+        &device,
+        format,
+        cfg.msaa_count(),
+        &tube_bgl,
+    );
     let plate_pipeline = tessera_render::v2::create_plate_pipeline(
         &device,
         format,
@@ -835,6 +842,7 @@ pub fn init(
         impostor_ib,
         impostor_tube_count: impostor.indices.len() as u32,
         bead_pipeline,
+        swept_pipeline,
         line_pipeline,
         plate_pipeline,
         plate_axes_pipeline,
@@ -1464,6 +1472,7 @@ pub fn encode_v2_frame(
     aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     panels: &[PanelDraw],
     panel_bufs: &[wgpu::Buffer],
+    swept_bufs: &[Option<(wgpu::Buffer, wgpu::Buffer, u32)>],
     globals_bgs: &[wgpu::BindGroup],
     clear: Option<[f32; 3]>,
 ) {
@@ -1530,6 +1539,14 @@ pub fn encode_v2_frame(
                 pass.set_bind_group(0, &globals_bgs[i], &[]);
                 pass.set_vertex_buffer(0, panel_bufs[i].slice(..));
                 pass.draw(0..2, 0..p.instance_count);
+            } else if let Some(Some((svb, sib, scount))) = swept_bufs.get(i) {
+                if *scount > 0 {
+                    pass.set_pipeline(&g.swept_pipeline);
+                    pass.set_bind_group(0, &globals_bgs[i], &[]);
+                    pass.set_vertex_buffer(0, svb.slice(..));
+                    pass.set_index_buffer(sib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*scount, 0, 0..1);
+                }
             } else {
                 pass.set_pipeline(&g.bead_pipeline);
                 pass.set_bind_group(0, &globals_bgs[i], &[]);
