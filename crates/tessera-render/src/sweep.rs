@@ -195,10 +195,12 @@ fn parallel_transport_frames_from_iter<I>(
     } else {
         [0.0, 0.0, 1.0]
     };
-    let mut nv = sub(
-        &reference,
-        &scale(&first_tangent, dot(&reference, &first_tangent)),
-    );
+    // `nv` is the horizontal cross-section width axis (perpendicular to both
+    // `reference` (world +Z for horizontal beads) and `first_tangent`).
+    // `bin = cross(tangent, nv)` then points along world +Z (layer height axis),
+    // matching `UnitRing` (vertex 0 at sn = -1 => layer bottom, top at sn = +1)
+    // and keeping outward CCW triangle winding (cross(bin, t) == +nv).
+    let mut nv = cross(&reference, &first_tangent);
     let mut nl = norm(&nv);
     if nl < 1e-9 {
         nv = [1.0, 0.0, 0.0];
@@ -215,7 +217,7 @@ fn parallel_transport_frames_from_iter<I>(
                 } else {
                     [0.0, 0.0, 1.0]
                 };
-                nv = sub(&fb, &scale(&t, dot(&fb, &t)));
+                nv = cross(&fb, &t);
                 let l2 = norm(&nv).max(1e-9);
                 nv = scale(&nv, 1.0 / l2);
             } else {
@@ -1053,5 +1055,75 @@ mod tests {
             got.0.len(),
             got.1.len(),
         );
+    }
+
+    #[test]
+    fn horizontal_bead_width_is_in_xy_and_height_is_in_z() {
+        // Horizontal bead along +X with width=0.50mm, height=0.20mm at z=1.0mm.
+        // Cross-section width MUST lie horizontally in Y (0.50mm), height MUST lie
+        // vertically in Z (0.20mm), vertex 0 at exact layer bottom (z = 0.90mm),
+        // and normals must point outward.
+        let stations = vec![
+            SweepStation {
+                pos: [0.0, 0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0],
+                width_mm: 0.50,
+                height_mm: 0.20,
+            },
+            SweepStation {
+                pos: [10.0, 0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0],
+                width_mm: 0.50,
+                height_mm: 0.20,
+            },
+        ];
+        let hull = sweep_tube(&stations, 8, false, false);
+        let (mut min_y, mut max_y) = (f32::MAX, f32::MIN);
+        let (mut min_z, mut max_z) = (f32::MAX, f32::MIN);
+        for (p, n) in hull.positions.iter().zip(hull.normals.iter()) {
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+            min_z = min_z.min(p[2]);
+            max_z = max_z.max(p[2]);
+            // Outward normal dot (p - centerline) must be positive
+            let dy = p[1];
+            let dz = p[2] - 1.0;
+            assert!(
+                dy * n[1] + dz * n[2] > 0.0,
+                "normal {:?} not outward at {:?}",
+                n,
+                p
+            );
+        }
+        assert!(
+            ((max_y - min_y) - 0.50).abs() < 1e-4,
+            "expected horizontal width 0.50mm, got {:.4}mm",
+            max_y - min_y
+        );
+        assert!(
+            ((max_z - min_z) - 0.20).abs() < 1e-4,
+            "expected vertical height 0.20mm, got {:.4}mm",
+            max_z - min_z
+        );
+        // Vertex 0 of ring 0 must be at exact layer bottom (z = 1.0 - 0.10 = 0.90)
+        assert!((hull.positions[0][2] - 0.90).abs() < 1e-5);
+
+        // Also verify sweep_segments_to_mesh agrees
+        let seg = ToolpathSegmentInstance {
+            start_pos: [0.0, 0.0, 1.0],
+            extrusion_width: 0.50,
+            end_pos: [10.0, 0.0, 1.0],
+            layer_height: 0.20,
+            heat_rgb: [1.0, 0.5, 0.0],
+            line_type: 4,
+        };
+        let (verts, _idx) = sweep_segments_to_mesh(&[seg], 8);
+        let vy_span = verts.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max)
+            - verts.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
+        let vz_span = verts.iter().map(|v| v.pos[2]).fold(f32::MIN, f32::max)
+            - verts.iter().map(|v| v.pos[2]).fold(f32::MAX, f32::min);
+        assert!((vy_span - 0.50).abs() < 1e-4, "vy_span={vy_span}");
+        // `sweep_segments_to_mesh` applies `VERTICAL_OVERLAP = 1.18` to Z height.
+        assert!((vz_span - 0.20 * 1.18).abs() < 1e-4, "vz_span={vz_span}");
     }
 }
