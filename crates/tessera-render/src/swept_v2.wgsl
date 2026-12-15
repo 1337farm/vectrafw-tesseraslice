@@ -105,8 +105,6 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     }
     let albedo = role_albedo_for(in.line_type, in.heat);
     let n = normalize(in.normal);
-    let l = normalize(u_globals.light_dir.xyz);
-    let ndotl = max(dot(n, l), 0.0);
-    let lit = albedo * (0.38 + 0.62 * ndotl);
-    return vec4<f32>(lit, 1.0);
+    let dif = max(dot(n, normalize(vec3<f32>(0.4, -0.5, 0.75))), 0.0) * 0.45 + 0.55;
+    return vec4<f32>(albedo * dif, 1.0);
 }

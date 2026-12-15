@@ -47,6 +47,7 @@ struct App {
     /// (0 = full upload, `usize::MAX` = resident prefix is already up to date).
     prefix_dirty_from: [usize; 2],
     content_keys: [Option<(usize, usize, u32)>; 2],
+    swept_cache: [Option<(usize, usize, u32, wgpu::Buffer, wgpu::Buffer, u32)>; 2],
     panels: [Option<Panel>; 2],
     inst_bufs: [Option<wgpu::Buffer>; 2],
     inst_caps: [usize; 2],
@@ -430,14 +431,28 @@ fn render(app: &mut App) -> Result<(), JsValue> {
     let swept_bufs: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>> = app
         .panels
         .iter()
-        .flatten()
+        .enumerate()
+        .filter_map(|(slot, opt_p)| opt_p.as_ref().map(|p| (slot, p)))
         .take(panels.len())
-        .map(|p| {
+        .map(|(slot, p)| {
             if (p.render_flags & Panel::RENDER_LINES) != 0 {
                 return None;
             }
+            let ptr = p.instances.as_ptr() as usize;
+            let len = p.instances.len();
+            let flags = p.render_flags;
+            if let Some((c_ptr, c_len, c_flags, vb, ib, cnt)) = &app.swept_cache[slot] {
+                if *c_ptr == ptr && *c_len == len && *c_flags == flags {
+                    return if *cnt > 0 {
+                        Some((vb.clone(), ib.clone(), *cnt))
+                    } else {
+                        None
+                    };
+                }
+            }
             let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(&p.instances, 8);
             if si.is_empty() {
+                app.swept_cache[slot] = None;
                 return None;
             }
             let vb = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -450,7 +465,9 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                 contents: bytemuck::cast_slice(&si),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            Some((vb, ib, si.len() as u32))
+            let cnt = si.len() as u32;
+            app.swept_cache[slot] = Some((ptr, len, flags, vb.clone(), ib.clone(), cnt));
+            Some((vb, ib, cnt))
         })
         .collect();
     viz::encode_v2_frame(
@@ -609,6 +626,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             prefixes: [viz::Prefix::default(), viz::Prefix::default()],
             prefix_dirty_from: [usize::MAX, usize::MAX],
             content_keys: [None, None],
+            swept_cache: [None, None],
             panels: [None, None],
             inst_bufs: [None, None],
             inst_caps: [0, 0],
