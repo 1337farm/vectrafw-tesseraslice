@@ -621,24 +621,41 @@ class SliceLruCache:
             return val
 
     def put(self, key, payload):
-        if not isinstance(payload, (bytes, bytearray)):
+        if isinstance(payload, dict) and isinstance(payload.get("raw"), (bytes, bytearray)):
+            entry = payload
+            size = len(entry["raw"]) + (len(entry["gz"]) if entry.get("gz") else 0)
+        elif isinstance(payload, (bytes, bytearray)):
+            data = bytes(payload)
+            entry = {"raw": data, "gz": None}
+            size = len(data)
+        else:
             return
-        data = bytes(payload)
-        size = len(data)
         if size == 0 or size > self._max_bytes:
             return
         with self._lock:
             old = self._entries.pop(key, None)
             if old is not None:
-                self._total_bytes -= len(old)
-            self._entries[key] = data
+                self._total_bytes -= self._entry_size(old)
+            self._entries[key] = entry
             self._total_bytes += size
             while (
                 len(self._entries) > self._max_entries
                 or self._total_bytes > self._max_bytes
             ):
                 _, evicted = self._entries.popitem(last=False)
-                self._total_bytes -= len(evicted)
+                self._total_bytes -= self._entry_size(evicted)
+
+    @staticmethod
+    def _entry_size(entry):
+        if isinstance(entry, dict):
+            return len(entry.get("raw") or b"") + len(entry.get("gz") or b"")
+        return len(entry)
+
+    def get_bytes(self, key):
+        entry = self.get(key)
+        if entry is None:
+            return None
+        return entry["raw"] if isinstance(entry, dict) else entry
 
     def clear(self):
         with self._lock:
@@ -682,7 +699,28 @@ def cli_build_fingerprint(cli_path=None):
     return "%s:%s:%s:%s" % (bv, dirty, bin_sig, stamp_sig)
 
 
+_STL_MD5_CACHE = OrderedDict()
+_STL_MESH_CACHE = OrderedDict()
+_STL_META_LOCK = threading.Lock()
+_STL_META_MAX = 32
+
+
+def _stat_sig(path):
+    st = os.stat(path)
+    return (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+
+
 def file_md5(path):
+    sig = None
+    try:
+        sig = _stat_sig(path)
+        with _STL_META_LOCK:
+            hit = _STL_MD5_CACHE.get(sig)
+            if hit is not None:
+                _STL_MD5_CACHE.move_to_end(sig)
+                return hit
+    except OSError:
+        pass
     h = hashlib.md5()
     with open(path, "rb") as fh:
         while True:
@@ -690,7 +728,39 @@ def file_md5(path):
             if not chunk:
                 break
             h.update(chunk)
-    return h.hexdigest()
+    digest = h.hexdigest()
+    if sig is not None:
+        with _STL_META_LOCK:
+            _STL_MD5_CACHE[sig] = digest
+            while len(_STL_MD5_CACHE) > _STL_META_MAX:
+                _STL_MD5_CACHE.popitem(last=False)
+    return digest
+
+
+def cached_stl_mesh_stats(path):
+    """Cached stl_mesh_stats keyed by (abspath, size, mtime_ns) so repeat
+    slices of fixture STLs skip the ~2.1s pure-Python 225k-tri mesh scan."""
+    sig = None
+    try:
+        sig = _stat_sig(path)
+        with _STL_META_LOCK:
+            hit = _STL_MESH_CACHE.get(sig)
+            if hit is not None:
+                _STL_MESH_CACHE.move_to_end(sig)
+                return hit
+    except OSError:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            stats = stl_mesh_stats(fh.read())
+    except OSError:
+        return None
+    if sig is not None and stats is not None:
+        with _STL_META_LOCK:
+            _STL_MESH_CACHE[sig] = stats
+            while len(_STL_MESH_CACHE) > _STL_META_MAX:
+                _STL_MESH_CACHE.popitem(last=False)
+    return stats
 
 
 def slice_cache_key(stl_path, slicer, intent, cli_path=None):
@@ -710,7 +780,7 @@ def run_slice(stl_path, vir_path, stream=False, gyroid_mode="standard"):
     if not stream:
         try:
             cache_key = slice_cache_key(stl_path, "tessera", intent)
-            cached = SLICE_LRU.get(cache_key)
+            cached = SLICE_LRU.get_bytes(cache_key)
             if cached is not None:
                 with open(vir_path, "wb") as out_fh:
                     out_fh.write(cached)
@@ -848,21 +918,21 @@ def _run_job(job):
             cache_key = None
             try:
                 cache_key = slice_cache_key(job["stl_path"], slicer, intent)
-                cached = SLICE_LRU.get(cache_key)
-                if cached is not None:
-                    with open(job["vir_path"], "wb") as out_fh:
-                        out_fh.write(cached)
+                cached_entry = SLICE_LRU.get(cache_key)
+                if cached_entry is not None:
+                    raw_bytes = cached_entry["raw"] if isinstance(cached_entry, dict) else cached_entry
                     with _jobs_lock:
+                        job["cached_entry"] = cached_entry if isinstance(cached_entry, dict) else {"raw": raw_bytes, "gz": None}
                         job["status"] = "done"
                         job["events"].append({
                             "event": "complete",
                             "name": job["out_name"],
                             "format": "vir",
                             "mesh": job.get("mesh"),
-                            "vir_bytes": len(cached),
+                            "vir_bytes": len(raw_bytes),
                             "cached": True,
                         })
-                    log("job %s cache HIT (%d bytes, %s)" % (job["id"], len(cached), intent))
+                    log("job %s cache HIT (%d bytes, %s)" % (job["id"], len(raw_bytes), intent))
                     return
             except OSError:
                 cache_key = None
@@ -896,13 +966,18 @@ def _run_job(job):
             err_tail = (err_fh.read() or "")[-1500:]
             err_fh.close()
             if rc == 0 and os.path.isfile(job["vir_path"]):
+                cached_entry = None
                 if cache_key is not None:
                     try:
                         with open(job["vir_path"], "rb") as fh:
-                            SLICE_LRU.put(cache_key, fh.read())
+                            raw = fh.read()
+                        cached_entry = {"raw": raw, "gz": None}
+                        SLICE_LRU.put(cache_key, cached_entry)
                     except OSError:
                         pass
                 with _jobs_lock:
+                    if cached_entry is not None:
+                        job["cached_entry"] = cached_entry
                     job["status"] = "done"
                     job["events"].append({"event": "complete", "name": job["out_name"],
                                           "format": "vir", "mesh": job.get("mesh"),
@@ -1023,7 +1098,7 @@ def _run_job(job):
             job["events"].append({"event": "error", "error": str(e)})
 
 
-def start_job(stl_path, name, slicer="tessera", gyroid_mode="standard"):
+def start_job(stl_path, name, slicer="tessera", gyroid_mode="standard", copy_stl=True):
     tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")
                               if os.path.isdir(os.path.join(REPO, "target")) else None)
     base_name = name[:-4] if name.lower().endswith(".stl") else name
@@ -1031,11 +1106,15 @@ def start_job(stl_path, name, slicer="tessera", gyroid_mode="standard"):
     ext = "." + format_type
     out_name = (base_name + "_" + slicer + ext) if slicer != "tessera" else (base_name + ext)
     out_path = os.path.join(tmpdir, out_name)
-    # Copy the input STL into the job's own tmpdir so the caller may free its
-    # temp dir immediately; the job cleans everything up on terminal result fetch.
-    job_stl = os.path.join(tmpdir, os.path.basename(name))
-    if os.path.abspath(stl_path) != os.path.abspath(job_stl):
-        shutil.copyfile(stl_path, job_stl)
+    # Read-only fixture STLs (copy_stl=False) are passed directly without copying
+    # 11+ MB to tmpdir on every slice; uploaded STLs are copied into the job tmpdir
+    # so the upload temp dir can be freed immediately.
+    if copy_stl:
+        job_stl = os.path.join(tmpdir, os.path.basename(name))
+        if os.path.abspath(stl_path) != os.path.abspath(job_stl):
+            shutil.copyfile(stl_path, job_stl)
+    else:
+        job_stl = stl_path
     job = {
         "id": uuid.uuid4().hex[:12],
         "name": name,
@@ -1053,11 +1132,11 @@ def start_job(stl_path, name, slicer="tessera", gyroid_mode="standard"):
         "error": None,
         "created": time.time(),
     }
-    try:
-        with open(job_stl, "rb") as fh:
-            job["mesh"] = stl_mesh_stats(fh.read())
-    except OSError:
-        job["mesh"] = None
+    if not copy_stl and os.path.abspath(job_stl) == os.path.abspath(DEFAULT_STL):
+        dinfo = get_default_stl_info()
+        job["mesh"] = dinfo.get("mesh") if dinfo else cached_stl_mesh_stats(job_stl)
+    else:
+        job["mesh"] = cached_stl_mesh_stats(job_stl)
     with _jobs_lock:
         _jobs[job["id"]] = job
     threading.Thread(target=_run_job, args=(job,), daemon=True).start()
@@ -1588,7 +1667,7 @@ class Handler(SimpleHTTPRequestHandler):
                     sent += 1
                 if terminal:
                     break
-                time.sleep(0.2)
+                time.sleep(0.05)
             if not terminal:
                 write_event({"event": "error", "error": "progress timeout"})
             if compressor:
@@ -1609,10 +1688,20 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             if job["status"] == "error":
                 return self._json(500, {"error": job["error"]})
-            out_file = job["out_path"]
-            data = open(out_file, "rb").read()
+            cached_entry = job.get("cached_entry")
             gzip_result = _accepts_gzip(self.headers)
-            payload = _gzip_result_payload(data) if gzip_result else data
+            if cached_entry is not None:
+                data = cached_entry["raw"]
+                if gzip_result:
+                    if cached_entry.get("gz") is None:
+                        cached_entry["gz"] = _gzip_result_payload(data)
+                    payload = cached_entry["gz"]
+                else:
+                    payload = data
+            else:
+                out_file = job["out_path"]
+                data = open(out_file, "rb").read()
+                payload = _gzip_result_payload(data) if gzip_result else data
             self.send_response(200)
             if job.get("format") == "gcode":
                 self.send_header("Content-Type", "text/x-gcode; charset=utf-8")
@@ -1754,7 +1843,10 @@ class Handler(SimpleHTTPRequestHandler):
                 if not JOB_SEMAPHORE.acquire(blocking=False):
                     return self._json(429, {"error": "too many concurrent slice jobs (max 2)"})
                 try:
-                    job = start_job(stl_path, name, slicer=slicer, gyroid_mode=gyroid_mode)  # copies the STL into the job's own tmpdir
+                    job = start_job(
+                        stl_path, name, slicer=slicer, gyroid_mode=gyroid_mode,
+                        copy_stl=(tmpdir is not None),
+                    )
                 except Exception:
                     JOB_SEMAPHORE.release()
                     raise
