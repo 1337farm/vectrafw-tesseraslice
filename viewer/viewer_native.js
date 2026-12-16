@@ -1803,14 +1803,34 @@
   }
 
   function wireSlice() {
+    var lastSliceSource = { kind: 'benchy', file: null, modelId: '3d_benchy' };
     var fs = $('file-stl');
     if (fs) fs.addEventListener('change', function (e) {
       var f = e.target.files && e.target.files[0];
       e.target.value = '';
-      if (f) sliceAndLoad(f);
+      if (f) {
+        lastSliceSource = { kind: 'file', file: f, modelId: null };
+        sliceAndLoad(f);
+      }
     });
     var bb = $('btn-slice-benchy');
-    if (bb) bb.addEventListener('click', function () { sliceAndLoad(null); });
+    if (bb) bb.addEventListener('click', function () {
+      lastSliceSource = { kind: 'benchy', file: null, modelId: '3d_benchy' };
+      sliceAndLoad(null);
+    });
+    var gms = $('sel-gyroid-saddle');
+    if (gms && !gms.__nativeWired) {
+      gms.__nativeWired = true;
+      gms.addEventListener('change', function () {
+        if (lastSliceSource.kind === 'file' && lastSliceSource.file) {
+          sliceAndLoad(lastSliceSource.file);
+        } else if (lastSliceSource.kind === 'benchmark' && lastSliceSource.modelId) {
+          sliceBenchmark(lastSliceSource.modelId, 'tessera');
+        } else {
+          sliceAndLoad(null);
+        }
+      });
+    }
     var sv = $('btn-save-vir');
     if (sv) sv.addEventListener('click', function () {
       try {
@@ -1828,7 +1848,9 @@
       bbm.addEventListener('click', function () {
         var modelSel = $('sel-benchmark-model');
         var slicerSel = $('sel-slicer-engine');
-        sliceBenchmark(modelSel ? modelSel.value : '3d_benchy', slicerSel ? slicerSel.value : 'tessera');
+        var mid = modelSel ? modelSel.value : '3d_benchy';
+        lastSliceSource = { kind: 'benchmark', file: null, modelId: mid };
+        sliceBenchmark(mid, slicerSel ? slicerSel.value : 'tessera');
       });
     }
     var bba = $('btn-benchmark-all-slicers');
