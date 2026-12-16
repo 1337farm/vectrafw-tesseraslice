@@ -848,7 +848,11 @@
   function loadBytesAsModel(fileName, arrayBuffer) {
     if (!W || !ready) return 'wasm not ready';
     var isVir = /\.vir$/i.test(fileName || '') || (arrayBuffer && arrayBuffer.byteLength >= 4 && String.fromCharCode.apply(null, new Uint8Array(arrayBuffer, 0, 4)) === 'VIRC');
-    if (isVir && W.viz_load_slot_begin && W.viz_load_slot_poll) {
+    // For in-place preserveView updates (e.g. switching gyroid saddle mode),
+    // use atomic single-shot viz_load_slot so the new geometry replaces the old
+    // in one frame with no empty-plate flash or 0 -> top streaming animation.
+    var atomicSwap = !!(pendingPreserveView && pendingPreserveView.preserveView);
+    if (!atomicSwap && isVir && W.viz_load_slot_begin && W.viz_load_slot_poll) {
       // Async chunked path: return a promise; callers that need sync
       // (file picker) chain on it. autoload below handles the promise.
       return new Promise(function (resolve, reject) {
@@ -1594,7 +1598,10 @@
 
   function sliceAndLoad(file) {
     var label = file ? file.name : 'benchy.stl (server default)';
-    showLoading('Slicing ' + label + '...');
+    var isInPlace = !!(pendingPreserveView && pendingPreserveView.preserveView);
+    var gmEl0 = $('sel-gyroid-saddle');
+    var gm0 = (gmEl0 && gmEl0.value) ? gmEl0.value : 'standard';
+    showLoading(isInPlace ? ('Updating ' + label + ' (' + gm0 + ')...') : ('Slicing ' + label + '...'));
     var t0 = performance.now();
     fetch('/api/slice/status').then(function (r) { return r.json(); }).catch(function () { return {}; }).then(function (status) {
       var h = status.layer_height_mm || 0.228;
@@ -1629,6 +1636,9 @@
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.arrayBuffer();
       }).then(function (ab) {
+        if (pendingPreserveView && pendingPreserveView.preserveView) {
+          showLoading('Applying updated slice (' + gm0 + ')...');
+        }
         loadBytesAsModel((sj.out_name || 'slice.vir'), ab);
         try { window.lastSliceVir = { name: (sj.out_name || 'slice.vir'), blob: new Blob([ab]) }; } catch (_) {}
         var sb = $('btn-save-vir');
