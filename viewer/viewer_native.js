@@ -910,6 +910,10 @@
       // from scene-content faults. Set before first present.
       // v2 swept-tube renderer is now the sole render path.
       fetch('/api/slice/status').then(function (r) { return r.ok ? r.json() : null; }).then(function (st) {
+        if (st && st.cli_fingerprint) {
+          lastCliFp = st.cli_fingerprint;
+          try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, lastCliFp + '|default:benchy|standard'); } catch (_) {}
+        }
         if (st && st.default_stl_info && st.default_stl_info.mesh) setMeshStats(st.default_stl_info.mesh);
       }).catch(function () {});
       // Phone-probe clear override: ?clear=magenta|red|lime|blue|white|r,g,b
@@ -1601,6 +1605,7 @@
   // already-sliced mode skips the multi-MB network download completely.
   var CLIENT_SLICE_LRU_MAX = 6;
   var clientSliceLru = new Map();
+  var lastCliFp = null;
   function clientLruGet(key) {
     if (!clientSliceLru.has(key)) return null;
     var val = clientSliceLru.get(key);
@@ -1641,18 +1646,47 @@
     var isInPlace = !!(pendingPreserveView && pendingPreserveView.preserveView);
     var gmEl0 = $('sel-gyroid-saddle');
     var gm0 = (gmEl0 && gmEl0.value) ? gmEl0.value : 'standard';
-    showLoading(isInPlace ? ('Updating ' + label + ' (' + gm0 + ')...') : ('Slicing ' + label + '...'));
+    var modelKey0 = file ? ('file:' + file.name + ':' + file.size + ':' + file.lastModified) : 'default:benchy';
     var t0 = performance.now();
+    // Instant (<5ms) GPU+Model LRU hit inside WASM: zero network wait, zero
+    // .vir re-parse, zero tube re-sweep, zero GPU buffer upload.
+    if (lastCliFp && W && W.viz_cache_activate) {
+      var fastKey = lastCliFp + '|' + modelKey0 + '|' + gm0;
+      try {
+        var fastRes = JSON.parse(W.viz_cache_activate(0, fastKey));
+        if (fastRes && fastRes.hit) {
+          syncHudFromLoad(fastRes.hud || '');
+          var dtFast = ((performance.now() - t0) / 1000).toFixed(3);
+          recordSliceDuration(dtFast, 'Tessera (GPU cache)');
+          TelemetryLog('info', 'native GPU-LRU hit ' + label + ' (' + gm0 + ') in ' + dtFast + 's');
+          return;
+        }
+      } catch (_) {}
+    }
+    showLoading(isInPlace ? ('Updating ' + label + ' (' + gm0 + ')...') : ('Slicing ' + label + '...'));
     var cacheKey = null;
     fetch('/api/slice/status').then(function (r) { return r.json(); }).catch(function () { return {}; }).then(function (status) {
       var h = status.layer_height_mm || 0.228;
-      var cliFp = status.cli_fingerprint || 'unknown';
-      var modelKey = file ? ('file:' + file.name + ':' + file.size + ':' + file.lastModified) : 'default:benchy';
+      var cliFp = status.cli_fingerprint || lastCliFp || 'unknown';
+      if (status.cli_fingerprint) lastCliFp = status.cli_fingerprint;
+      var modelKey = modelKey0;
       cacheKey = cliFp + '|' + modelKey + '|' + gm0;
+      if (W && W.viz_cache_activate) {
+        try {
+          var gpuRes = JSON.parse(W.viz_cache_activate(0, cacheKey));
+          if (gpuRes && gpuRes.hit) {
+            syncHudFromLoad(gpuRes.hud || '');
+            var dtGpu = ((performance.now() - t0) / 1000).toFixed(3);
+            recordSliceDuration(dtGpu, 'Tessera (GPU cache)');
+            return { __clientCacheHit: true };
+          }
+        } catch (_) {}
+      }
       var hit = clientLruGet(cacheKey);
       if (hit) {
         if (isInPlace) showLoading('Switching to cached ' + gm0 + '...');
         loadBytesAsModel(hit.outName, hit.ab);
+        try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, cacheKey); } catch (_) {}
         try { window.lastSliceVir = { name: hit.outName, blob: new Blob([hit.ab]) }; } catch (_) {}
         var sbHit = $('btn-save-vir');
         if (sbHit) sbHit.disabled = false;
@@ -1704,6 +1738,7 @@
           showLoading('Applying updated slice (' + gm0 + ')...');
         }
         loadBytesAsModel((sj.out_name || 'slice.vir'), ab);
+        try { if (cacheKey && W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, cacheKey); } catch (_) {}
         try { window.lastSliceVir = { name: (sj.out_name || 'slice.vir'), blob: new Blob([ab]) }; } catch (_) {}
         var sb = $('btn-save-vir');
         if (sb) sb.disabled = false;

@@ -25,6 +25,15 @@ struct ModelSweptCache {
     layer_idx_end: Vec<u32>,
 }
 
+const SLOT_LRU_MAX: usize = 4;
+
+struct CachedSlot {
+    key: String,
+    model: Model,
+    model_swept: Option<ModelSweptCache>,
+    model_gen: usize,
+}
+
 struct App {
     gpu: VizGpu,
     surface: wgpu::Surface<'static>,
@@ -70,6 +79,32 @@ struct App {
     /// color in `render` so present vs content faults discriminate by eye.
     /// `None` (default) keeps each pipeline's own clear.
     clear_override: Option<[f32; 3]>,
+    /// Bounded LRU of already-parsed models + pre-swept GPU buffers for <5ms mode switches.
+    slot_lru: Vec<CachedSlot>,
+    active_slot_key: [Option<String>; 2],
+}
+
+fn park_active_slot(app: &mut App, slot: usize) {
+    let Some(key) = app.active_slot_key[slot].take() else {
+        return;
+    };
+    let Some(model) = app.models[slot].take() else {
+        return;
+    };
+    let model_swept = app.model_swept[slot].take();
+    let model_gen = app.model_gen;
+    if let Some(pos) = app.slot_lru.iter().position(|e| e.key == key) {
+        app.slot_lru.remove(pos);
+    }
+    app.slot_lru.push(CachedSlot {
+        key,
+        model,
+        model_swept,
+        model_gen,
+    });
+    while app.slot_lru.len() > SLOT_LRU_MAX {
+        app.slot_lru.remove(0);
+    }
 }
 
 thread_local! {
@@ -747,6 +782,8 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             bgc_bufs: [None, None],
             bg_bgs: [None, None],
             clear_override: None,
+            slot_lru: Vec::with_capacity(SLOT_LRU_MAX),
+            active_slot_key: [None, None],
         })
     });
     Ok(format!("{format:?}"))
@@ -1099,14 +1136,76 @@ pub fn viz_load_slot(slot: u32, name: String, bytes: &[u8]) -> Result<String, Js
         let dur = m.total_dur;
         // SECURITY (RND-04): slot comes from JS — clamp instead of OOB panic.
         let slot = (slot as usize).min(app.models.len() - 1);
+        park_active_slot(app, slot);
         app.models[slot] = Some(m);
+        app.model_swept[slot] = None;
         // New bytes in the slot: never reuse the other file's instances.
         app.model_gen = app.model_gen.wrapping_add(1);
+        app.prefix_keys[slot] = None;
+        app.content_keys[slot] = None;
         app.layer_idx = 0;
         app.t_frac = 0.0;
         render(app)?;
         Ok(format!(
             "{{\"layers\":{n},\"total_dur\":{dur:.1},\"hud\":\"{}\"}}",
+            hud(app)
+        ))
+    })
+}
+
+/// Tag the currently loaded model in `slot` with a build-versioned cache key
+/// so switching away from it parks its parsed `Model` + pre-swept GPU buffers
+/// in the WASM LRU for instant (<5 ms) return without re-parsing or re-sweeping.
+#[wasm_bindgen]
+pub fn viz_cache_tag_slot(slot: u32, key: String) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let slot = (slot as usize).min(app.models.len() - 1);
+        if app.models[slot].is_some() && !key.is_empty() {
+            app.active_slot_key[slot] = Some(key);
+        }
+        Ok(())
+    })
+}
+
+/// Activate a previously parked model + pre-swept GPU buffer cache by key.
+/// Preserves current layer index (clamped), intra-layer t_frac, and camera pose.
+/// Returns `{"hit":true,"layers":N,"hud":"..."}` on hit or `{"hit":false}` on miss.
+#[wasm_bindgen]
+pub fn viz_cache_activate(slot: u32, key: String) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let slot = (slot as usize).min(app.models.len() - 1);
+        if app.active_slot_key[slot].as_deref() == Some(key.as_str()) {
+            if let Some(m) = app.models[slot].as_ref() {
+                let n = m.layers.len();
+                render(app)?;
+                return Ok(format!(
+                    "{{\"hit\":true,\"layers\":{n},\"hud\":\"{}\"}}",
+                    hud(app)
+                ));
+            }
+        }
+        let Some(pos) = app.slot_lru.iter().position(|e| e.key == key) else {
+            return Ok("{\"hit\":false}".to_string());
+        };
+        let cached = app.slot_lru.remove(pos);
+        park_active_slot(app, slot);
+        let n = cached.model.layers.len();
+        app.models[slot] = Some(cached.model);
+        app.model_swept[slot] = cached.model_swept;
+        app.model_gen = cached.model_gen;
+        app.active_slot_key[slot] = Some(cached.key);
+        app.prefix_keys[slot] = None;
+        app.content_keys[slot] = None;
+        if n > 0 && app.layer_idx >= n {
+            app.layer_idx = n - 1;
+        }
+        render(app)?;
+        Ok(format!(
+            "{{\"hit\":true,\"layers\":{n},\"hud\":\"{}\"}}",
             hud(app)
         ))
     })
