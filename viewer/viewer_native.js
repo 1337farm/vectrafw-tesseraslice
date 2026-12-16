@@ -806,20 +806,38 @@
     });
   }
 
+  var pendingPreserveView = null;
+
   function syncHudFromLoad(hudText) {
     booted = true;
     clearError();
+    var keep = pendingPreserveView;
+    pendingPreserveView = null;
+    var preserveView = !!(keep && keep.preserveView);
     var n = 0;
     try { n = W.viz_layer_count(); } catch (lcErr) { throw new Error('Layer count failed: ' + fmtErr3d(lcErr)); }
-    maxLayer = Math.max(0, n - 1); curLayer = maxLayer; curIntra1000 = 1000;
-    setSliderMax(maxLayer);
     var s = $('layer-slider'), vs = $('v-layer-slider'), intra = $('intralayer-slider');
-    if (s) s.value = String(maxLayer);
-    if (vs) vs.value = String(maxLayer);
-    if (intra) intra.value = '1000';
-    setText('play-progress-display', '100%');
-    setLayer(maxLayer, 1.0);
-    try { if (W.viz_camera_fit) { W.viz_camera_fit(); renderNow(); } } catch (e) {}
+    if (preserveView) {
+      maxLayer = Math.max(0, n - 1);
+      curLayer = typeof keep.layer === 'number' ? Math.min(maxLayer, Math.max(0, keep.layer)) : maxLayer;
+      curIntra1000 = typeof keep.intra1000 === 'number' ? Math.min(1000, Math.max(0, keep.intra1000)) : 1000;
+      setSliderMax(maxLayer);
+      if (s) s.value = String(curLayer);
+      if (vs) vs.value = String(curLayer);
+      if (intra) intra.value = String(curIntra1000);
+      setText('play-progress-display', Math.round(curIntra1000 / 10) + '%');
+      setLayer(curLayer, curIntra1000 / 1000);
+      try { renderNow(); } catch (e) {}
+    } else {
+      maxLayer = Math.max(0, n - 1); curLayer = maxLayer; curIntra1000 = 1000;
+      setSliderMax(maxLayer);
+      if (s) s.value = String(maxLayer);
+      if (vs) vs.value = String(maxLayer);
+      if (intra) intra.value = '1000';
+      setText('play-progress-display', '100%');
+      setLayer(maxLayer, 1.0);
+      try { if (W.viz_camera_fit) { W.viz_camera_fit(); renderNow(); } } catch (e) {}
+    }
     window.__viewerReady = { file: lastFileName, layers: n, native: NATIVE_BUILD };
     showLoading('Native ready \u2014 ' + lastFileName + ' (' + n + ' layers)');
     dbg3dPing('model:' + lastFileName + ':' + n);
@@ -1822,6 +1840,7 @@
     if (gms && !gms.__nativeWired) {
       gms.__nativeWired = true;
       gms.addEventListener('change', function () {
+        pendingPreserveView = { preserveView: true, layer: curLayer, intra1000: curIntra1000 };
         if (lastSliceSource.kind === 'file' && lastSliceSource.file) {
           sliceAndLoad(lastSliceSource.file);
         } else if (lastSliceSource.kind === 'benchmark' && lastSliceSource.modelId) {

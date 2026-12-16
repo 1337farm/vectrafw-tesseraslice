@@ -42,6 +42,7 @@ import math
 import os
 import re
 import shutil
+import hashlib
 import struct
 import subprocess
 import sys
@@ -50,6 +51,7 @@ import threading
 import time
 import uuid
 import zlib
+from collections import OrderedDict
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -560,6 +562,108 @@ def _vpb1_layer_event(ev):
 
 
 GYROID_MODES = ("standard", "bulge", "staggered", "zweave")
+SLICE_LRU_MAX_ENTRIES = 16
+SLICE_LRU_MAX_BYTES = 128 * 1024 * 1024  # 128 MiB RAM cap
+
+
+class SliceLruCache:
+    """Thread-safe bounded LRU cache for sliced .vir payloads, keyed by
+    (build_version_fingerprint, stl_md5, slicer, intent)."""
+
+    def __init__(self, max_entries=SLICE_LRU_MAX_ENTRIES, max_bytes=SLICE_LRU_MAX_BYTES):
+        self._max_entries = max(1, int(max_entries))
+        self._max_bytes = max(1, int(max_bytes))
+        self._entries = OrderedDict()
+        self._total_bytes = 0
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, key):
+        with self._lock:
+            val = self._entries.get(key)
+            if val is None:
+                self.misses += 1
+                return None
+            self._entries.move_to_end(key)
+            self.hits += 1
+            return val
+
+    def put(self, key, payload):
+        if not isinstance(payload, (bytes, bytearray)):
+            return
+        data = bytes(payload)
+        size = len(data)
+        if size == 0 or size > self._max_bytes:
+            return
+        with self._lock:
+            old = self._entries.pop(key, None)
+            if old is not None:
+                self._total_bytes -= len(old)
+            self._entries[key] = data
+            self._total_bytes += size
+            while (
+                len(self._entries) > self._max_entries
+                or self._total_bytes > self._max_bytes
+            ):
+                _, evicted = self._entries.popitem(last=False)
+                self._total_bytes -= len(evicted)
+
+    def clear(self):
+        with self._lock:
+            self._entries.clear()
+            self._total_bytes = 0
+
+    def stats(self):
+        with self._lock:
+            return {
+                "entries": len(self._entries),
+                "bytes": self._total_bytes,
+                "max_entries": self._max_entries,
+                "max_bytes": self._max_bytes,
+                "hits": self.hits,
+                "misses": self.misses,
+            }
+
+
+SLICE_LRU = SliceLruCache()
+
+
+def cli_build_fingerprint(cli_path=None):
+    """Build-version key combining server git BUILD_VERSION + live CLI binary
+    size/mtime_ns + optional .stamp file, so any rebuild or checkout automatically
+    invalidates cached .vir entries without needing a server restart."""
+    path = cli_path or CLI
+    bv = BUILD_VERSION.get("hash", "unknown") if isinstance(BUILD_VERSION, dict) else "unknown"
+    dirty = "dirty" if (isinstance(BUILD_VERSION, dict) and BUILD_VERSION.get("dirty")) else "clean"
+    try:
+        st = os.stat(path)
+        bin_sig = "%d:%d" % (st.st_size, st.st_mtime_ns)
+    except OSError:
+        bin_sig = "missing"
+    stamp_path = path + ".stamp"
+    stamp_sig = ""
+    try:
+        with open(stamp_path, "r", encoding="utf-8") as sf:
+            stamp_sig = sf.readline().strip()
+    except OSError:
+        pass
+    return "%s:%s:%s:%s" % (bv, dirty, bin_sig, stamp_sig)
+
+
+def file_md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def slice_cache_key(stl_path, slicer, intent, cli_path=None):
+    return (cli_build_fingerprint(cli_path), file_md5(stl_path), slicer, intent)
 
 
 def intent_for_gyroid_mode(gyroid_mode):
@@ -570,9 +674,30 @@ def intent_for_gyroid_mode(gyroid_mode):
 
 
 def run_slice(stl_path, vir_path, stream=False, gyroid_mode="standard"):
-    cmd = [CLI, "slice", stl_path, vir_path, intent_for_gyroid_mode(gyroid_mode)] + (["--stream"] if stream else [])
-    return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True,
-                          timeout=SLICE_TIMEOUT_S)
+    intent = intent_for_gyroid_mode(gyroid_mode)
+    cache_key = None
+    if not stream:
+        try:
+            cache_key = slice_cache_key(stl_path, "tessera", intent)
+            cached = SLICE_LRU.get(cache_key)
+            if cached is not None:
+                with open(vir_path, "wb") as out_fh:
+                    out_fh.write(cached)
+                return subprocess.CompletedProcess(
+                    [CLI, "slice", stl_path, vir_path, intent], 0, "", ""
+                )
+        except OSError:
+            cache_key = None
+    cmd = [CLI, "slice", stl_path, vir_path, intent] + (["--stream"] if stream else [])
+    res = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True,
+                         timeout=SLICE_TIMEOUT_S)
+    if res.returncode == 0 and cache_key is not None and os.path.isfile(vir_path):
+        try:
+            with open(vir_path, "rb") as fh:
+                SLICE_LRU.put(cache_key, fh.read())
+        except OSError:
+            pass
+    return res
 
 
 def cli_unavailable_error():
@@ -688,11 +813,34 @@ def _run_job(job):
     slicer = job.get("slicer", "tessera")
     try:
         if slicer == "tessera":
+            intent = job.get("intent", INTENT)
+            cache_key = None
+            try:
+                cache_key = slice_cache_key(job["stl_path"], slicer, intent)
+                cached = SLICE_LRU.get(cache_key)
+                if cached is not None:
+                    with open(job["vir_path"], "wb") as out_fh:
+                        out_fh.write(cached)
+                    with _jobs_lock:
+                        job["status"] = "done"
+                        job["events"].append({
+                            "event": "complete",
+                            "name": job["out_name"],
+                            "format": "vir",
+                            "mesh": job.get("mesh"),
+                            "vir_bytes": len(cached),
+                            "cached": True,
+                        })
+                    log("job %s cache HIT (%d bytes, %s)" % (job["id"], len(cached), intent))
+                    return
+            except OSError:
+                cache_key = None
+
             # SECURITY (WEB-02): stderr goes to a temp file, not a pipe — a full
             # 64 KiB stderr pipe would deadlock `for line in proc.stdout` forever.
             err_fh = tempfile.TemporaryFile(mode="w+")
             proc = subprocess.Popen(
-                [CLI, "slice", job["stl_path"], job["vir_path"], job.get("intent", INTENT), "--stream"],
+                [CLI, "slice", job["stl_path"], job["vir_path"], intent, "--stream"],
                 cwd=REPO, stdout=subprocess.PIPE, stderr=err_fh, text=True,
             )
             job["proc"] = proc
@@ -716,13 +864,21 @@ def _run_job(job):
             err_fh.seek(0)
             err_tail = (err_fh.read() or "")[-1500:]
             err_fh.close()
-            with _jobs_lock:
-                if rc == 0 and os.path.isfile(job["vir_path"]):
+            if rc == 0 and os.path.isfile(job["vir_path"]):
+                if cache_key is not None:
+                    try:
+                        with open(job["vir_path"], "rb") as fh:
+                            SLICE_LRU.put(cache_key, fh.read())
+                    except OSError:
+                        pass
+                with _jobs_lock:
                     job["status"] = "done"
                     job["events"].append({"event": "complete", "name": job["out_name"],
                                           "format": "vir", "mesh": job.get("mesh"),
-                                          "vir_bytes": os.path.getsize(job["vir_path"])})
-                else:
+                                          "vir_bytes": os.path.getsize(job["vir_path"]),
+                                          "cached": False})
+            else:
+                with _jobs_lock:
                     job["status"] = "error"
                     job["error"] = "vectra-cli exited %d: %s" % (rc, err_tail)
                     job["events"].append({"event": "error", "error": job["error"]})
