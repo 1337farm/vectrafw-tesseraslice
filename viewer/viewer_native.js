@@ -1618,7 +1618,25 @@
     }
   }
 
+  var activeSliceSeq = 0;
+  var activeSliceJobId = null;
+  var activeSliceEs = null;
+
+  function cancelActiveSlice() {
+    if (activeSliceEs) {
+      try { activeSliceEs.close(); } catch (_) {}
+      activeSliceEs = null;
+    }
+    if (activeSliceJobId) {
+      var oldId = activeSliceJobId;
+      activeSliceJobId = null;
+      try { fetch('/api/slice/cancel?job=' + encodeURIComponent(oldId), { method: 'POST' }).catch(function () {}); } catch (_) {}
+    }
+  }
+
   function sliceAndLoad(file) {
+    cancelActiveSlice();
+    var mySeq = ++activeSliceSeq;
     var label = file ? file.name : 'benchy.stl (server default)';
     var isInPlace = !!(pendingPreserveView && pendingPreserveView.preserveView);
     var gmEl0 = $('sel-gyroid-saddle');
@@ -1665,12 +1683,18 @@
           if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.json();
         }).then(function (sj) {
+          if (mySeq !== activeSliceSeq) {
+            try { fetch('/api/slice/cancel?job=' + encodeURIComponent(sj.job), { method: 'POST' }).catch(function () {}); } catch (_) {}
+            return { __superseded: true };
+          }
+          activeSliceJobId = sj.job;
           try { if (sj.mesh) setMeshStats(sj.mesh); } catch (_) {}
           return streamSliceProgress(sj.job, label).then(function (ev) { if (ev && ev.mesh) { try { setMeshStats(ev.mesh); } catch (_) {} } return sj; });
         });
       });
     }).then(function (sj) {
-      if (sj && sj.__clientCacheHit) return;
+      if (!sj || sj.__clientCacheHit || sj.__superseded || mySeq !== activeSliceSeq) return;
+      activeSliceJobId = null;
       return fetch('/api/slice/result?job=' + encodeURIComponent(sj.job)).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.arrayBuffer();

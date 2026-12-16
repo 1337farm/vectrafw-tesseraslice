@@ -329,14 +329,45 @@ JOB_TTL_S = 2 * 900 + 120  # created + 2x slice timeout + slack
 def _reap_stale_jobs():
     now = time.time()
     with _jobs_lock:
-        stale = [jid for jid, j in _jobs.items()
-                 if j["status"] != "running" and now - j["created"] > JOB_TTL_S]
+        stale = [
+            jid for jid, j in _jobs.items()
+            if (j["status"] != "running" and now - j["created"] > 60)
+            or (now - j["created"] > JOB_TTL_S)
+        ]
     for jid in stale:
         with _jobs_lock:
             job = _jobs.pop(jid, None)
         if job:
+            proc = job.get("proc")
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
             shutil.rmtree(job["tmpdir"], ignore_errors=True)
             JOB_SEMAPHORE.release()  # free the slot of the reaped job
+
+
+def cancel_job(job_id):
+    """Cancel and reap an in-flight or unfetched slice job, freeing its slot."""
+    if not job_id:
+        return False
+    with _jobs_lock:
+        job = _jobs.pop(job_id, None)
+    if not job:
+        return False
+    proc = job.get("proc")
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.kill()
+            proc.wait(timeout=2)
+        except Exception:
+            pass
+    shutil.rmtree(job["tmpdir"], ignore_errors=True)
+    JOB_SEMAPHORE.release()
+    log("job %s cancelled by client" % job_id)
+    return True
 
 
 _DEFAULT_STL_INFO_CACHE = None
@@ -1654,6 +1685,9 @@ class Handler(SimpleHTTPRequestHandler):
         q = parse_qs(u.query)
         if u.path == "/api/slice/benchmark":
             return self._handle_benchmark(q)
+        if u.path == "/api/slice/cancel":
+            jid = q.get("job", [None])[0]
+            return self._json(200, {"cancelled": cancel_job(jid)})
         streaming = u.path == "/api/slice/start"
 
         slicer = q.get("slicer", ["tessera"])[0]
