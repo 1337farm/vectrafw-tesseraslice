@@ -948,20 +948,87 @@
     renderNow();
   }
 
+  // Persistent IndexedDB LRU cache of sliced .vir ArrayBuffers (max 8 entries)
+  // keyed by (cli_fingerprint | model_key | gyroid_mode). Survives reloads and
+  // tab closes so repeat loads on slow cellular/Tailscale links transfer 0 bytes.
+  var IDB_NAME = 'vectra-vir-cache-v1';
+  var IDB_STORE = 'virs';
+  var IDB_MAX_ENTRIES = 8;
+  var _idbPromise = null;
+  function openVirIdb() {
+    if (_idbPromise) return _idbPromise;
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    _idbPromise = new Promise(function (resolve) {
+      try {
+        var req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = function () {
+          var db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE, { keyPath: 'key' });
+          }
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { resolve(null); };
+      } catch (_) { resolve(null); }
+    });
+    return _idbPromise;
+  }
+  function idbLruGet(key) {
+    if (!key) return Promise.resolve(null);
+    return openVirIdb().then(function (db) {
+      if (!db) return null;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(IDB_STORE, 'readwrite');
+          var st = tx.objectStore(IDB_STORE);
+          var g = st.get(key);
+          g.onsuccess = function () {
+            var rec = g.result;
+            if (rec && rec.ab) {
+              try { rec.ts = Date.now(); st.put(rec); } catch (_) {}
+              resolve({ outName: rec.outName || 'slice.vir', ab: rec.ab });
+            } else {
+              resolve(null);
+            }
+          };
+          g.onerror = function () { resolve(null); };
+        } catch (_) { resolve(null); }
+      });
+    });
+  }
+  function idbLruPut(key, outName, ab) {
+    if (!key || !ab) return;
+    openVirIdb().then(function (db) {
+      if (!db) return;
+      try {
+        var tx = db.transaction(IDB_STORE, 'readwrite');
+        var st = tx.objectStore(IDB_STORE);
+        st.put({ key: key, outName: outName || 'slice.vir', ab: ab, ts: Date.now() });
+        var allReq = st.getAll();
+        allReq.onsuccess = function () {
+          var rows = allReq.result || [];
+          if (rows.length > IDB_MAX_ENTRIES) {
+            rows.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+            for (var i = 0; i < rows.length - IDB_MAX_ENTRIES; i++) {
+              try { st.delete(rows[i].key); } catch (_) {}
+            }
+          }
+        };
+      } catch (_) {}
+    });
+  }
+
   function autoload() {
     var virParam = null;
     try { virParam = new URLSearchParams(window.location.search).get('vir'); } catch (_) {}
     var paths = virParam ? [virParam] : ['/target/benchy.vir', 'benchy.vir', '/benchy.vir', '/viewer/benchy.vir', 'viewer/benchy.vir'];
     var name = virParam ? String(virParam).split('/').pop() : 'benchy.vir';
-    showLoading('Downloading ' + name + '...');
+    showLoading('Checking local cache for ' + name + '...');
     stage3d('autoload-start', name + ' via [' + paths.join(', ') + ']');
-    fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
-      stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
+    var finishAtomicLoad = function (ab, sourceLabel) {
       showLoading('Loading ' + name + ' into GPU...');
       stage3d('slot-begin', name);
-      // Single-shot load (no parallel chunk streaming) and keep hot in the
-      // WASM GPU LRU so the first mode switch back to Standard is <10ms.
-      var bytes = new Uint8Array(r.buffer);
+      var bytes = new Uint8Array(ab);
       var res = W.viz_load_slot(0, name || 'stream.vir', bytes);
       lastFileName = name || lastFileName;
       setText('hud-file-name', lastFileName);
@@ -973,11 +1040,35 @@
         if (lastCliFp) {
           var stdKey = lastCliFp + '|default:benchy|standard';
           try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, stdKey); } catch (_) {}
-          clientLruPut(stdKey, { outName: name, ab: r.buffer });
+          clientLruPut(stdKey, { outName: name, ab: ab });
+          if (sourceLabel !== 'idb') idbLruPut(stdKey, name, ab);
         }
       }
-      stage3d('slot-ok', name + ' -> atomic maxLayer=' + maxLayer);
-      TelemetryLog('info', 'native: loaded ' + name + ' (atomic)');
+      stage3d('slot-ok', name + ' -> ' + sourceLabel + ' maxLayer=' + maxLayer);
+      TelemetryLog('info', 'native: loaded ' + name + ' (' + sourceLabel + ')');
+    };
+    var fpReady = virParam
+      ? Promise.resolve(null)
+      : (lastCliFp ? Promise.resolve(lastCliFp) : fetch('/api/slice/status').then(function (r) { return r.ok ? r.json() : null; }).then(function (st) {
+          if (st && st.cli_fingerprint) lastCliFp = st.cli_fingerprint;
+          if (st && st.default_stl_info && st.default_stl_info.mesh) setMeshStats(st.default_stl_info.mesh);
+          return lastCliFp;
+        }).catch(function () { return null; }));
+    fpReady.then(function (fp) {
+      if (!virParam && fp) {
+        return idbLruGet(fp + '|default:benchy|standard');
+      }
+      return null;
+    }).then(function (idbHit) {
+      if (idbHit && idbHit.ab) {
+        finishAtomicLoad(idbHit.ab, 'idb');
+        return;
+      }
+      showLoading('Downloading ' + name + '...');
+      return fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
+        stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
+        finishAtomicLoad(r.buffer, 'atomic');
+      });
     }).catch(function (err) {
       showError('Model fetch failed \u2014 tap for details', 'Model fetch failed: ' + fmtErr3d(err));
       TelemetryLog('error', 'native autoload failed: ' + fmtErr3d(err));
@@ -1685,35 +1776,51 @@
         TelemetryLog('info', 'native client-LRU hit ' + label + ' (' + gm0 + ') in ' + dtHit + 's');
         return { __clientCacheHit: true };
       }
-      var name = 'benchy.stl', buf = undefined;
-      var chain = Promise.resolve();
-      if (file) {
-        name = file.name;
-        chain = file.arrayBuffer().then(function (ab) {
-          buf = ab;
-          try { setMeshStats(parseStlMeshStats(ab)); } catch (_) {}
-          return { zb: parseStlZBounds(ab), name: name };
-        });
-      } else {
-        chain = Promise.resolve({ zb: null, name: name });
-        try { if (status.default_stl_info && status.default_stl_info.mesh) setMeshStats(status.default_stl_info.mesh); } catch (_) {}
-      }
-      return chain.then(function (info) {
-        var gmEl = $('sel-gyroid-saddle');
-        var gm = (gmEl && gmEl.value) ? gmEl.value : 'standard';
-        var q = '/api/slice/start?' + (file ? 'name=' + encodeURIComponent(info.name) : 'default=benchy')
-          + (gm !== 'standard' ? '&gyroid_mode=' + encodeURIComponent(gm) : '');
-        return fetch(q, { method: 'POST', body: buf || undefined }).then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.json();
-        }).then(function (sj) {
-          if (mySeq !== activeSliceSeq) {
-            try { fetch('/api/slice/cancel?job=' + encodeURIComponent(sj.job), { method: 'POST' }).catch(function () {}); } catch (_) {}
-            return { __superseded: true };
-          }
-          activeSliceJobId = sj.job;
-          try { if (sj.mesh) setMeshStats(sj.mesh); } catch (_) {}
-          return streamSliceProgress(sj.job, label).then(function (ev) { if (ev && ev.mesh) { try { setMeshStats(ev.mesh); } catch (_) {} } return sj; });
+      return idbLruGet(cacheKey).then(function (idbHit) {
+        if (idbHit && idbHit.ab) {
+          if (mySeq !== activeSliceSeq) return { __superseded: true };
+          if (isInPlace) showLoading('Loading local cached ' + gm0 + '...');
+          clientLruPut(cacheKey, idbHit);
+          loadBytesAsModel(idbHit.outName, idbHit.ab);
+          try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, cacheKey); } catch (_) {}
+          try { window.lastSliceVir = { name: idbHit.outName, blob: new Blob([idbHit.ab]) }; } catch (_) {}
+          var sbIdb = $('btn-save-vir');
+          if (sbIdb) sbIdb.disabled = false;
+          var dtIdb = ((performance.now() - t0) / 1000).toFixed(2);
+          recordSliceDuration(dtIdb, 'Tessera (local cache)');
+          TelemetryLog('info', 'native IDB-LRU hit ' + label + ' (' + gm0 + ') in ' + dtIdb + 's');
+          return { __clientCacheHit: true };
+        }
+        var name = 'benchy.stl', buf = undefined;
+        var chain = Promise.resolve();
+        if (file) {
+          name = file.name;
+          chain = file.arrayBuffer().then(function (ab) {
+            buf = ab;
+            try { setMeshStats(parseStlMeshStats(ab)); } catch (_) {}
+            return { zb: parseStlZBounds(ab), name: name };
+          });
+        } else {
+          chain = Promise.resolve({ zb: null, name: name });
+          try { if (status.default_stl_info && status.default_stl_info.mesh) setMeshStats(status.default_stl_info.mesh); } catch (_) {}
+        }
+        return chain.then(function (info) {
+          var gmEl = $('sel-gyroid-saddle');
+          var gm = (gmEl && gmEl.value) ? gmEl.value : 'standard';
+          var q = '/api/slice/start?' + (file ? 'name=' + encodeURIComponent(info.name) : 'default=benchy')
+            + (gm !== 'standard' ? '&gyroid_mode=' + encodeURIComponent(gm) : '');
+          return fetch(q, { method: 'POST', body: buf || undefined }).then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          }).then(function (sj) {
+            if (mySeq !== activeSliceSeq) {
+              try { fetch('/api/slice/cancel?job=' + encodeURIComponent(sj.job), { method: 'POST' }).catch(function () {}); } catch (_) {}
+              return { __superseded: true };
+            }
+            activeSliceJobId = sj.job;
+            try { if (sj.mesh) setMeshStats(sj.mesh); } catch (_) {}
+            return streamSliceProgress(sj.job, label).then(function (ev) { if (ev && ev.mesh) { try { setMeshStats(ev.mesh); } catch (_) {} } return sj; });
+          });
         });
       });
     }).then(function (sj) {
@@ -1723,7 +1830,10 @@
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.arrayBuffer();
       }).then(function (ab) {
-        if (cacheKey) clientLruPut(cacheKey, { outName: (sj.out_name || 'slice.vir'), ab: ab });
+        if (cacheKey) {
+          clientLruPut(cacheKey, { outName: (sj.out_name || 'slice.vir'), ab: ab });
+          idbLruPut(cacheKey, (sj.out_name || 'slice.vir'), ab);
+        }
         if (pendingPreserveView && pendingPreserveView.preserveView) {
           showLoading('Applying updated slice (' + gm0 + ')...');
         }

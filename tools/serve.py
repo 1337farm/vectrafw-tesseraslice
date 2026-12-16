@@ -1496,6 +1496,8 @@ SHOTS_TRASH_SVG = ('<svg viewBox="0 0 16 16" width="9" height="9" aria-hidden="t
 
 
 class Handler(SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=REPO, **kw)
 
@@ -1507,13 +1509,18 @@ class Handler(SimpleHTTPRequestHandler):
         # reads to answer JSON instead of 303); both ride a CORS preflight
         # that this allowlist must grant, or every navigation falls back to
         # a hard full-page load.
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept-Encoding, Range, X-SPA, X-Requested-With")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept-Encoding, Range, X-SPA, X-Requested-With, If-None-Match")
         # CLAIM-1045: frame PNGs are re-fetched per screen without this — over
         # tailscale that is ~1.4MB per gallery<->review hop. Cache them privately
-        # for 60s (same-name overwrites surface within a minute). Everything
-        # dynamic (HTML/JSON/API) stays no-store so marks never go stale.
-        if self.path.split("?", 1)[0].startswith("/tools/shots/img/"):
+        # for 60s (same-name overwrites surface within a minute). Static binary
+        # & script assets (.vir/.wasm/.js/.css) use ETag + Cache-Control: no-cache
+        # so reloads validate with 304 Not Modified (0 bytes) while never going
+        # stale on rebuild. Everything dynamic (HTML/JSON/API) stays no-store.
+        clean_path = self.path.split("?", 1)[0]
+        if clean_path.startswith("/tools/shots/img/"):
             self.send_header("Cache-Control", "private, max-age=60")
+        elif clean_path.endswith(_GZIP_STATIC_EXTS + _GZIP_TEXT_EXTS):
+            self.send_header("Cache-Control", "no-cache")
         else:
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
         self.send_header("Accept-Ranges", "bytes")
@@ -1521,6 +1528,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_OPTIONS(self):
         self.send_response(204)
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def log_message(self, fmt, *args):
@@ -1544,6 +1552,19 @@ class Handler(SimpleHTTPRequestHandler):
         fs_path = self.translate_path(upath)
         if not fs_path.startswith(REPO + os.sep) and fs_path != REPO:
             return False
+        try:
+            st = os.stat(fs_path)
+        except OSError:
+            return False
+        etag = '"%x-%x"' % (st.st_size, st.st_mtime_ns)
+        inm = self.headers.get("If-None-Match", "")
+        if etag in inm:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
         payload = _gzipped_static_payload(fs_path)
         if payload is None:
             return False
@@ -1551,8 +1572,9 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", self.guess_type(fs_path))
         self.send_header("Content-Encoding", "gzip")
         self.send_header("Vary", "Accept-Encoding")
+        self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Last-Modified", self.date_time_string(os.stat(fs_path).st_mtime))
+        self.send_header("Last-Modified", self.date_time_string(st.st_mtime))
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(payload)
@@ -1564,6 +1586,7 @@ class Handler(SimpleHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             self.send_response(302)
             self.send_header("Location", "/viewer/")
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         if u.path == "/api/version":
@@ -1640,6 +1663,7 @@ class Handler(SimpleHTTPRequestHandler):
         gzip_stream = gzip_requested and _accepts_gzip(self.headers)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
         if gzip_stream:
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
