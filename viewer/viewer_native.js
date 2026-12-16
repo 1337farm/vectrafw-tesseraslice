@@ -807,6 +807,8 @@
   }
 
   var pendingPreserveView = null;
+  var userMovedCamera = false;
+  var autoloadedDefaultBenchy = false;
 
   function syncHudFromLoad(hudText) {
     booted = true;
@@ -836,7 +838,11 @@
       if (intra) intra.value = '1000';
       setText('play-progress-display', '100%');
       setLayer(maxLayer, 1.0);
-      try { if (W.viz_camera_fit) { W.viz_camera_fit(); renderNow(); } } catch (e) {}
+      if (!userMovedCamera) {
+        try { if (W.viz_camera_fit) { W.viz_camera_fit(); renderNow(); } } catch (e) {}
+      } else {
+        try { renderNow(); } catch (e) {}
+      }
     }
     window.__viewerReady = { file: lastFileName, layers: n, native: NATIVE_BUILD };
     showLoading('Native ready \u2014 ' + lastFileName + ' (' + n + ' layers)');
@@ -912,7 +918,9 @@
       fetch('/api/slice/status').then(function (r) { return r.ok ? r.json() : null; }).then(function (st) {
         if (st && st.cli_fingerprint) {
           lastCliFp = st.cli_fingerprint;
-          try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, lastCliFp + '|default:benchy|standard'); } catch (_) {}
+          if (autoloadedDefaultBenchy) {
+            try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, lastCliFp + '|default:benchy|standard'); } catch (_) {}
+          }
         }
         if (st && st.default_stl_info && st.default_stl_info.mesh) setMeshStats(st.default_stl_info.mesh);
       }).catch(function () {});
@@ -945,53 +953,31 @@
     try { virParam = new URLSearchParams(window.location.search).get('vir'); } catch (_) {}
     var paths = virParam ? [virParam] : ['/target/benchy.vir', 'benchy.vir', '/benchy.vir', '/viewer/benchy.vir', 'viewer/benchy.vir'];
     var name = virParam ? String(virParam).split('/').pop() : 'benchy.vir';
-    showLoading('Streaming native spline stream ' + name + '...');
+    showLoading('Downloading ' + name + '...');
     stage3d('autoload-start', name + ' via [' + paths.join(', ') + ']');
-    var canStream = /\.vir$/i.test(name) && W && W.viz_load_stream_begin && W.viz_load_stream_push && W.viz_load_stream_finish;
-    if (canStream) {
-      fetchAndStreamVir(paths, name, !virParam).then(function (out) {
-        if (!out || out.superseded) return; // newer load owns the UI
-        if (out.buffered) {
-          // Non-VIRC bytes (or readerless response): buffered chunked path.
-          var slotRes = loadBytesAsModel(name, out.buffered);
-          if (slotRes && typeof slotRes.then === 'function') {
-            return slotRes.then(function (hudText) {
-              stage3d('slot-ok', name + ' -> buffered maxLayer=' + maxLayer);
-              TelemetryLog('info', 'native: loaded ' + name + ' (buffered fallback)');
-            });
-          }
-          stage3d('slot-ok', name + ' -> ' + slotRes + ' maxLayer=' + maxLayer);
-          TelemetryLog('info', 'native: loaded ' + name);
-          return;
-        }
-        // Streamed seal already synced HUD + fit + ready inside; record here.
-        stage3d('slot-ok', name + ' -> stream maxLayer=' + maxLayer);
-      }).catch(function (err) {
-        showError('Model fetch failed — tap for details', 'Model fetch failed: ' + fmtErr3d(err));
-        TelemetryLog('error', 'native autoload failed: ' + fmtErr3d(err));
-        try {
-          var full3d = 'Model fetch failed: ' + fmtErr3d(err);
-          full3d += ' || stages: ' + stages3d.join(' | ');
-          lastErrorFull = full3d;
-          TelemetryLog('error', 'native autoload stages: ' + stages3d.join(' | '));
-        } catch (fullErr) {}
-      });
-      return;
-    }
     fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
       stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
+      showLoading('Loading ' + name + ' into GPU...');
       stage3d('slot-begin', name);
-      // CLAIM-1128: chunked path returns a promise (yields between polls);
-      // the atomic path returns a string. Handle both.
-      var slotRes = loadBytesAsModel(name, r.buffer);
-      if (slotRes && typeof slotRes.then === 'function') {
-        return slotRes.then(function (hudText) {
-          stage3d('slot-ok', name + ' -> chunked maxLayer=' + maxLayer);
-          TelemetryLog('info', 'native: loaded ' + name + ' (chunked)');
-        });
+      // Single-shot load (no parallel chunk streaming) and keep hot in the
+      // WASM GPU LRU so the first mode switch back to Standard is <10ms.
+      var bytes = new Uint8Array(r.buffer);
+      var res = W.viz_load_slot(0, name || 'stream.vir', bytes);
+      lastFileName = name || lastFileName;
+      setText('hud-file-name', lastFileName);
+      var pill = $('hud-file-name-pill');
+      if (pill) pill.textContent = lastFileName;
+      syncHudFromLoad(res);
+      if (!virParam) {
+        autoloadedDefaultBenchy = true;
+        if (lastCliFp) {
+          var stdKey = lastCliFp + '|default:benchy|standard';
+          try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, stdKey); } catch (_) {}
+          clientLruPut(stdKey, { outName: name, ab: r.buffer });
+        }
       }
-      stage3d('slot-ok', name + ' -> ' + slotRes + ' maxLayer=' + maxLayer);
-      TelemetryLog('info', 'native: loaded ' + name);
+      stage3d('slot-ok', name + ' -> atomic maxLayer=' + maxLayer);
+      TelemetryLog('info', 'native: loaded ' + name + ' (atomic)');
     }).catch(function (err) {
       showError('Model fetch failed \u2014 tap for details', 'Model fetch failed: ' + fmtErr3d(err));
       TelemetryLog('error', 'native autoload failed: ' + fmtErr3d(err));
@@ -1341,6 +1327,7 @@
           var sc = spreadCentroid();
           if (lastSpread > 0 && sc.d > 0 && sc.d !== lastSpread) {
             var ratio = Math.pow(lastSpread / sc.d, ZOOM_SPEED);
+            userMovedCamera = true;
             if (W.viz_camera_zoom_by_ratio) W.viz_camera_zoom_by_ratio(ratio);
             else W.viz_camera_zoom((sc.d - lastSpread) / 120);
           }
@@ -1352,6 +1339,7 @@
           lastSpread = sc.d; lastCx = sc.cx; lastCy = sc.cy;
           renderNow();
         } else if (e.shiftKey || e.button === 2) {
+          userMovedCamera = true;
           W.viz_camera_pan(adx, ady, canvas.height || 400);
           renderNow();
         } else {
@@ -1359,6 +1347,7 @@
           var now = performance.now();
           var dt = Math.max(1, now - lastMoveT);
           lastMoveT = now;
+          userMovedCamera = true;
           W.viz_camera_drag(adx, ady);
           velX = adx * 16.7 / dt; velY = ady * 16.7 / dt;
           renderNow();
@@ -1412,6 +1401,7 @@
     canvas.addEventListener('wheel', function (e) {
       e.preventDefault();
       if (!W || !ready) return;
+      userMovedCamera = true;
       try { W.viz_camera_zoom(-e.deltaY / 120); renderNow(); } catch (_) {}
     }, { passive: false });
     canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
