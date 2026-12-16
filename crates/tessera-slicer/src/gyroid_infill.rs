@@ -557,7 +557,7 @@ impl GyroidLatticeInfillPass {
 
         // Convert clipped continuous wave polylines into ExtrusionBeadComponent
         let bulge_radius = 0.22 * lambda;
-        let arch_radius = 0.22 * lambda;
+        let arch_radius = 0.30 * lambda;
         polylines
             .into_iter()
             .map(|(branch, pts)| {
@@ -577,8 +577,12 @@ impl GyroidLatticeInfillPass {
                         if zweave_branch1_arch && branch == 1 {
                             let d = Self::dist_to_nearest_saddle_xy(p[0], p[1], lambda, saddle_n);
                             if d < arch_radius {
-                                let w_xy = 1.0 - d / arch_radius;
-                                v_z = z_mm + 0.5 * layer_height_mm * w_xy * w_xy;
+                                // Smooth raised-cosine overpass arch: full +1.0*layer_height_mm
+                                // clearance across the crossing crown so Branch 1's bottom sits
+                                // cleanly atop Branch 0's top surface (gentle ~9 deg ramp).
+                                let phase = (core::f64::consts::PI * d / arch_radius) as f32;
+                                let arch = 0.5 * (1.0 + cos_f32(phase) as f64);
+                                v_z = z_mm + layer_height_mm * arch;
                             }
                         }
                         BeadVertex {
@@ -805,8 +809,8 @@ mod tests {
             .map(|v| v.z)
             .fold(f64::MIN, f64::max);
         assert!(
-            max_z > z_saddle_mm + 0.25 * h,
-            "NonPlanarZWeave should arch Branch 1 in Z over crossings, got max_z={max_z:.4} vs z={z_saddle_mm:.4}"
+            max_z > z_saddle_mm + 0.85 * h,
+            "NonPlanarZWeave should arch Branch 1 by ~1.0*h over crossings, got max_z={max_z:.4} vs z={z_saddle_mm:.4}"
         );
 
         // 4. Intent token parsing
