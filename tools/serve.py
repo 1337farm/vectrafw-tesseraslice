@@ -1483,6 +1483,7 @@ class Handler(SimpleHTTPRequestHandler):
             })
         if u.path == "/api/slice/status":
             info = {"ok": os.path.isfile(CLI), "cli": os.path.relpath(CLI, REPO),
+                    "cli_fingerprint": cli_build_fingerprint(),
                     "default_stl": os.path.relpath(DEFAULT_STL, REPO), "intent": INTENT,
                     "layer_height_mm": LAYER_HEIGHT_MM}
             stl_info = get_default_stl_info()

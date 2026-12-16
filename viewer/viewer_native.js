@@ -1596,6 +1596,28 @@
     });
   }
 
+  // Client-side LRU cache of sliced .vir ArrayBuffers keyed by
+  // (cli_fingerprint, model_key, gyroid_mode) so switching back to an
+  // already-sliced mode skips the multi-MB network download completely.
+  var CLIENT_SLICE_LRU_MAX = 6;
+  var clientSliceLru = new Map();
+  function clientLruGet(key) {
+    if (!clientSliceLru.has(key)) return null;
+    var val = clientSliceLru.get(key);
+    clientSliceLru.delete(key);
+    clientSliceLru.set(key, val);
+    return val;
+  }
+  function clientLruPut(key, val) {
+    if (!key || !val || !val.ab) return;
+    if (clientSliceLru.has(key)) clientSliceLru.delete(key);
+    clientSliceLru.set(key, val);
+    while (clientSliceLru.size > CLIENT_SLICE_LRU_MAX) {
+      var oldest = clientSliceLru.keys().next().value;
+      clientSliceLru.delete(oldest);
+    }
+  }
+
   function sliceAndLoad(file) {
     var label = file ? file.name : 'benchy.stl (server default)';
     var isInPlace = !!(pendingPreserveView && pendingPreserveView.preserveView);
@@ -1603,8 +1625,24 @@
     var gm0 = (gmEl0 && gmEl0.value) ? gmEl0.value : 'standard';
     showLoading(isInPlace ? ('Updating ' + label + ' (' + gm0 + ')...') : ('Slicing ' + label + '...'));
     var t0 = performance.now();
+    var cacheKey = null;
     fetch('/api/slice/status').then(function (r) { return r.json(); }).catch(function () { return {}; }).then(function (status) {
       var h = status.layer_height_mm || 0.228;
+      var cliFp = status.cli_fingerprint || 'unknown';
+      var modelKey = file ? ('file:' + file.name + ':' + file.size + ':' + file.lastModified) : 'default:benchy';
+      cacheKey = cliFp + '|' + modelKey + '|' + gm0;
+      var hit = clientLruGet(cacheKey);
+      if (hit) {
+        if (isInPlace) showLoading('Switching to cached ' + gm0 + '...');
+        loadBytesAsModel(hit.outName, hit.ab);
+        try { window.lastSliceVir = { name: hit.outName, blob: new Blob([hit.ab]) }; } catch (_) {}
+        var sbHit = $('btn-save-vir');
+        if (sbHit) sbHit.disabled = false;
+        var dtHit = ((performance.now() - t0) / 1000).toFixed(2);
+        recordSliceDuration(dtHit, 'Tessera (cached)');
+        TelemetryLog('info', 'native client-LRU hit ' + label + ' (' + gm0 + ') in ' + dtHit + 's');
+        return { __clientCacheHit: true };
+      }
       var name = 'benchy.stl', buf = undefined;
       var chain = Promise.resolve();
       if (file) {
@@ -1632,10 +1670,12 @@
         });
       });
     }).then(function (sj) {
+      if (sj && sj.__clientCacheHit) return;
       return fetch('/api/slice/result?job=' + encodeURIComponent(sj.job)).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.arrayBuffer();
       }).then(function (ab) {
+        if (cacheKey) clientLruPut(cacheKey, { outName: (sj.out_name || 'slice.vir'), ab: ab });
         if (pendingPreserveView && pendingPreserveView.preserveView) {
           showLoading('Applying updated slice (' + gm0 + ')...');
         }
