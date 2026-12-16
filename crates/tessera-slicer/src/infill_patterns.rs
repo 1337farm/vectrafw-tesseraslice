@@ -11,7 +11,7 @@
 
 extern crate alloc;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
-use crate::gyroid_infill::GyroidLatticeInfillPass;
+use crate::gyroid_infill::{GyroidLatticeInfillPass, GyroidSaddleMode};
 use crate::mesh_slicer::PolygonContour2D;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -1026,7 +1026,7 @@ impl MultiPatternInfillGenerator {
         )
     }
 
-    /// Generates sparse internal infill toolpaths according to `kind`.
+    /// Generates sparse internal infill toolpaths according to `kind` (default Gyroid saddle mode).
     pub fn generate_sparse_infill(
         kind: InfillPatternKind,
         contour: &PolygonContour2D,
@@ -1036,13 +1036,38 @@ impl MultiPatternInfillGenerator {
         width_mm: f64,
         density_fraction: f64,
     ) -> Vec<ExtrusionBeadComponent> {
+        Self::generate_sparse_infill_with_mode(
+            kind,
+            contour,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            density_fraction,
+            GyroidSaddleMode::Standard,
+        )
+    }
+
+    /// Generates sparse internal infill toolpaths with an explicit `GyroidSaddleMode`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_sparse_infill_with_mode(
+        kind: InfillPatternKind,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        density_fraction: f64,
+        gyroid_saddle_mode: GyroidSaddleMode,
+    ) -> Vec<ExtrusionBeadComponent> {
         let density = density_fraction.clamp(0.01, 1.0);
         let spacing_mm = width_mm / density;
 
         match kind {
             InfillPatternKind::Gyroid => {
                 let cell_size = (width_mm / density.clamp(0.05, 0.8)).clamp(5.0, 25.0);
-                let gyroid = GyroidLatticeInfillPass::new(cell_size, 0.0);
+                let mut gyroid = GyroidLatticeInfillPass::new(cell_size, 0.0);
+                gyroid.saddle_mode = gyroid_saddle_mode;
                 gyroid.generate_infill_beads_for_contour(
                     contour,
                     z_mm,

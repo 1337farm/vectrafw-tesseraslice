@@ -3298,7 +3298,7 @@ impl TesseraStreamingPipeline {
                                     let pattern_beads = crate::lean_profile::stage(
                                         crate::lean_profile::Stage::Infill,
                                         || {
-                                            MultiPatternInfillGenerator::generate_sparse_infill(
+                                            MultiPatternInfillGenerator::generate_sparse_infill_with_mode(
                                                 infill_pattern,
                                                 &infill_poly,
                                                 z_mm,
@@ -3306,6 +3306,7 @@ impl TesseraStreamingPipeline {
                                                 h_mm,
                                                 self.effective_width_for_role("Infill::Sparse"),
                                                 infill_density,
+                                                self.profile.gyroid_saddle_mode,
                                             )
                                         },
                                     );
@@ -3323,7 +3324,7 @@ impl TesseraStreamingPipeline {
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::Infill,
                                         || {
-                                            MultiPatternInfillGenerator::generate_sparse_infill(
+                                            MultiPatternInfillGenerator::generate_sparse_infill_with_mode(
                                                 infill_pattern,
                                                 &infill_poly,
                                                 z_mm,
@@ -3331,6 +3332,7 @@ impl TesseraStreamingPipeline {
                                                 h_mm,
                                                 self.effective_width_for_role("Infill::Sparse"),
                                                 infill_density,
+                                                self.profile.gyroid_saddle_mode,
                                             )
                                         },
                                     )

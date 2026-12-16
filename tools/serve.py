@@ -559,8 +559,18 @@ def _vpb1_layer_event(ev):
     return ev
 
 
-def run_slice(stl_path, vir_path, stream=False):
-    cmd = [CLI, "slice", stl_path, vir_path, INTENT] + (["--stream"] if stream else [])
+GYROID_MODES = ("standard", "bulge", "staggered", "zweave")
+
+
+def intent_for_gyroid_mode(gyroid_mode):
+    m = (gyroid_mode or "standard").strip().lower()
+    if m not in GYROID_MODES or m == "standard":
+        return INTENT
+    return "%s, gyroid:%s" % (INTENT, m)
+
+
+def run_slice(stl_path, vir_path, stream=False, gyroid_mode="standard"):
+    cmd = [CLI, "slice", stl_path, vir_path, intent_for_gyroid_mode(gyroid_mode)] + (["--stream"] if stream else [])
     return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True,
                           timeout=SLICE_TIMEOUT_S)
 
@@ -682,7 +692,7 @@ def _run_job(job):
             # 64 KiB stderr pipe would deadlock `for line in proc.stdout` forever.
             err_fh = tempfile.TemporaryFile(mode="w+")
             proc = subprocess.Popen(
-                [CLI, "slice", job["stl_path"], job["vir_path"], INTENT, "--stream"],
+                [CLI, "slice", job["stl_path"], job["vir_path"], job.get("intent", INTENT), "--stream"],
                 cwd=REPO, stdout=subprocess.PIPE, stderr=err_fh, text=True,
             )
             job["proc"] = proc
@@ -826,7 +836,7 @@ def _run_job(job):
             job["events"].append({"event": "error", "error": str(e)})
 
 
-def start_job(stl_path, name, slicer="tessera"):
+def start_job(stl_path, name, slicer="tessera", gyroid_mode="standard"):
     tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")
                               if os.path.isdir(os.path.join(REPO, "target")) else None)
     base_name = name[:-4] if name.lower().endswith(".stl") else name
@@ -843,6 +853,7 @@ def start_job(stl_path, name, slicer="tessera"):
         "id": uuid.uuid4().hex[:12],
         "name": name,
         "slicer": slicer,
+        "intent": intent_for_gyroid_mode(gyroid_mode),
         "format": format_type,
         "out_name": out_name,
         "out_path": out_path,
@@ -1491,6 +1502,9 @@ class Handler(SimpleHTTPRequestHandler):
         slicer = q.get("slicer", ["tessera"])[0]
         if slicer not in SLICER_ENGINES:
             slicer = "tessera"
+        gyroid_mode = q.get("gyroid_mode", ["standard"])[0].strip().lower()
+        if gyroid_mode not in GYROID_MODES:
+            gyroid_mode = "standard"
         if slicer == "tessera" and not os.path.isfile(CLI):
             return self._json(503, {"error": cli_unavailable_error()})
 
@@ -1549,7 +1563,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not JOB_SEMAPHORE.acquire(blocking=False):
                     return self._json(429, {"error": "too many concurrent slice jobs (max 2)"})
                 try:
-                    job = start_job(stl_path, name, slicer=slicer)  # copies the STL into the job's own tmpdir
+                    job = start_job(stl_path, name, slicer=slicer, gyroid_mode=gyroid_mode)  # copies the STL into the job's own tmpdir
                 except Exception:
                     JOB_SEMAPHORE.release()
                     raise
@@ -1566,7 +1580,7 @@ class Handler(SimpleHTTPRequestHandler):
             log("slicing %s (%d bytes) with %s -> %s" % (name, os.path.getsize(stl_path), slicer, out_name))
             if slicer == "tessera":
                 try:
-                    res = run_slice(stl_path, out_path)
+                    res = run_slice(stl_path, out_path, gyroid_mode=gyroid_mode)
                 except FileNotFoundError:
                     return self._json(503, {"error": cli_unavailable_error()})
                 except subprocess.TimeoutExpired:

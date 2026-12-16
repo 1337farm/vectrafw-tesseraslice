@@ -1178,6 +1178,15 @@
             <label for="file-stl" class="file-input-btn" style="flex:1; text-align:center; cursor:pointer;" title="Pick an .stl, slice it with vectra-cli via the local server (tools/serve.py), and load the .vir">⚙️ Slice STL → .vir…</label>
             <button class="btn btn-secondary" id="btn-slice-benchy" style="flex:1;" title="Slice the server-side tests/fixtures/3d_benchy.stl and render it live">⚙️ Slice benchy.stl</button>
           </div>
+          <div style="margin-top:8px;">
+            <label for="sel-gyroid-saddle" style="display:block; font-size:0.72rem; text-transform:uppercase; letter-spacing:0.06em; color:var(--text-muted); margin-bottom:4px; font-weight:600;">Gyroid Saddle Lock Mode</label>
+            <select id="sel-gyroid-saddle" style="background:#1e1e2e; color:#cdd6f4; border:1px solid #313244; border-radius:4px; padding:6px 8px; font-size:12px; cursor:pointer; width:100%;">
+              <option value="standard">Standard 1:1 TPMS Gyroid</option>
+              <option value="bulge">Variant A: 1.4× + Pinch Flow Bulge</option>
+              <option value="staggered">Variant B1: Staggered 2-Layer Straight Weave</option>
+              <option value="zweave">Variant B2: Non-Planar 3D Z-Weave</option>
+            </select>
+          </div>
           <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--panel-border);">
             <div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.06em; color:var(--text-muted); margin-bottom:6px; font-weight:600;">Benchmark Suite Model</div>
             <select id="sel-benchmark-model" style="background:#1e1e2e; color:#cdd6f4; border:1px solid #313244; border-radius:4px; padding:6px 8px; font-size:12px; cursor:pointer; width:100%; margin-bottom:8px;">

@@ -162,6 +162,39 @@ fn clip_polyline_to_contour(
     out
 }
 
+/// Saddle-transition strategy for Gyroid infill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GyroidSaddleMode {
+    /// Default 1:1 isotropic analytic continuous-wave TPMS gyroid.
+    #[default]
+    Standard,
+    /// Variant A: 1.4x Z-aspect with smooth per-vertex flow/width bulge (1.0x -> 1.6x)
+    /// right at each saddle pinch so opposing lobes weld shut with zero crossings.
+    PinchFlowBulge,
+    /// Variant B1: Planar staggered 2-layer straight-through weave (Branch 0 on L,
+    /// Branch 1 on L+1 across each saddle) with zero same-layer crossings.
+    StaggeredWeave,
+    /// Variant B2: Non-planar 3D Z-weave on transition layer L (Branch 1 arches
+    /// +0.5*layer_height in Z over Branch 0 at each saddle crossing via poly_z).
+    NonPlanarZWeave,
+}
+
+impl GyroidSaddleMode {
+    /// Parses an optional `gyroid:<mode>` token from a user intent string.
+    pub fn from_intent_str(intent: &str) -> Self {
+        let lower = intent.to_ascii_lowercase();
+        if lower.contains("gyroid:bulge") || lower.contains("saddle:bulge") {
+            Self::PinchFlowBulge
+        } else if lower.contains("gyroid:staggered") || lower.contains("saddle:staggered") {
+            Self::StaggeredWeave
+        } else if lower.contains("gyroid:zweave") || lower.contains("saddle:zweave") {
+            Self::NonPlanarZWeave
+        } else {
+            Self::Standard
+        }
+    }
+}
+
 /// 3D Isotropic Triply Periodic Minimal Surface (TPMS) Gyroid Lattice Infill Pass.
 #[derive(Clone, Copy, Debug)]
 pub struct GyroidLatticeInfillPass {
@@ -171,6 +204,8 @@ pub struct GyroidLatticeInfillPass {
     pub target_thickness_t: f64,
     /// Spatial discretization step size in millimeters along each analytic wave curve.
     pub sample_step_mm: f64,
+    /// Saddle-transition strategy (default: `Standard`).
+    pub saddle_mode: GyroidSaddleMode,
 }
 
 impl GyroidLatticeInfillPass {
@@ -180,7 +215,37 @@ impl GyroidLatticeInfillPass {
             cell_size_mm,
             target_thickness_t,
             sample_step_mm: 0.4,
+            saddle_mode: GyroidSaddleMode::Standard,
         }
+    }
+
+    /// Distance from `(x, y)` to the nearest TPMS saddle point on saddle plane `saddle_n`.
+    /// For `saddle_n` even (kz = pi/4, 5pi/4): saddles at `(m*lambda, (j - 0.25)*lambda)`
+    /// and `((m + 0.5)*lambda, (j + 0.25)*lambda)`. For `saddle_n` odd (3pi/4, 7pi/4):
+    /// the +/-0.25 Y-offsets swap.
+    #[inline]
+    fn dist_to_nearest_saddle_xy(x: f64, y: f64, lambda: f64, saddle_n: i64) -> f64 {
+        let half = 0.5 * lambda;
+        let q = 0.25 * lambda;
+        let odd_plane = (saddle_n & 1) != 0;
+        let ix = floor_f32((x / half) as f32) as i64;
+        let mut best_d2 = f64::MAX;
+        for di in 0..=1 {
+            let hx = ix + di;
+            let sx = (hx as f64) * half;
+            let y_shift = if ((hx & 1) != 0) ^ odd_plane { q } else { -q };
+            let iy = floor_f32(((y - y_shift) / lambda) as f32) as i64;
+            for dj in 0..=1 {
+                let sy = ((iy + dj) as f64) * lambda + y_shift;
+                let dx = x - sx;
+                let dy = y - sy;
+                let d2 = dx * dx + dy * dy;
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                }
+            }
+        }
+        sqrt_f64(best_d2)
     }
 
     /// Default 15% density Gyroid infill configuration.
@@ -248,15 +313,69 @@ impl GyroidLatticeInfillPass {
             0.4_f64.min(lambda * 0.15)
         };
 
-        let kz = (k * z_mm) as f32;
+        // Determine effective Z, straight-through saddle weave flags, and pinch bulge weight.
+        let z_aspect = match self.saddle_mode {
+            GyroidSaddleMode::Standard => 1.0,
+            GyroidSaddleMode::PinchFlowBulge
+            | GyroidSaddleMode::StaggeredWeave
+            | GyroidSaddleMode::NonPlanarZWeave => 1.4,
+        };
+        let z_eff = z_mm / z_aspect;
+        let quarter = 0.25 * lambda;
+        let saddle_n = floor_f32((z_eff / quarter) as f32) as i64;
+        let z_saddle = (saddle_n as f64 + 0.5) * quarter;
+        let dz_eff = (layer_height_mm / z_aspect).max(1e-4);
+        let z_delta = z_eff - z_saddle;
+
+        let mut z_eval = z_eff;
+        let mut swap_at_saddle = false;
+        let mut only_branch: Option<u8> = None;
+        let mut zweave_branch1_arch = false;
+        let mut bulge_z_weight = 0.0f64;
+
+        match self.saddle_mode {
+            GyroidSaddleMode::Standard => {}
+            GyroidSaddleMode::PinchFlowBulge => {
+                // Smooth quadratic Z-envelope peaking on layers adjacent to the saddle plane
+                let z_win = 1.15 * dz_eff;
+                let u = (z_delta.abs() / z_win).min(1.0);
+                bulge_z_weight = (1.0 - u) * (1.0 - u);
+            }
+            GyroidSaddleMode::StaggeredWeave => {
+                // Two consecutive transition layers straddling z_saddle:
+                // L (just before/at saddle) = Branch 0 straight-through (\)
+                // L+1 (just after saddle)   = Branch 1 straight-through (/)
+                if z_delta > -dz_eff && z_delta <= 0.0 {
+                    z_eval = z_saddle;
+                    swap_at_saddle = true;
+                    only_branch = Some(0);
+                } else if z_delta > 0.0 && z_delta <= dz_eff {
+                    z_eval = z_saddle;
+                    swap_at_saddle = true;
+                    only_branch = Some(1);
+                }
+            }
+            GyroidSaddleMode::NonPlanarZWeave => {
+                // Single transition layer closest to z_saddle: both straight-through
+                // branches print, with Branch 1 smoothly arching +0.5*h over Branch 0.
+                if z_delta.abs() <= 0.5 * dz_eff {
+                    z_eval = z_saddle;
+                    swap_at_saddle = true;
+                    zweave_branch1_arch = true;
+                }
+            }
+        }
+
+        let kz = (k * z_eval) as f32;
         let cz = cos_f32(kz) as f64;
         let sz = sin_f32(kz) as f64;
 
-        let mut polylines: Vec<Vec<[f64; 2]>> = Vec::new();
+        // Track `(branch_id, clipped_polyline)` so Branch 1 can apply non-planar Z-weave arch.
+        let mut polylines: Vec<(u8, Vec<[f64; 2]>)> = Vec::new();
         let mut wave_buf: Vec<[f64; 2]> = Vec::new();
 
-        if cz.abs() >= sz.abs() {
-            // Case 1: X-running continuous waves y(x).
+        if swap_at_saddle || cz.abs() >= sz.abs() {
+            // Case 1: X-running continuous waves y(x) (or straight-through saddle weave).
             let s = if cz >= 0.0 { 1.0 } else { -1.0 };
             let b_prime = cz.abs();
 
@@ -291,16 +410,20 @@ impl GyroidLatticeInfillPass {
                 }
             }
 
-            let m_min = floor_f32((min_y / lambda) as f32) as i64 - 1;
-            let m_max = ceil_f64(max_y / lambda) as i64 + 1;
+            let m_min = floor_f32((min_y / lambda) as f32) as i64 - 2;
+            let m_max = ceil_f64(max_y / lambda) as i64 + 2;
 
             for m in m_min..=m_max {
                 let y_period_offset = (m as f64) * lambda;
                 for branch in 0..2u8 {
+                    if let Some(req) = only_branch {
+                        if branch != req {
+                            continue;
+                        }
+                    }
                     wave_buf.clear();
                     let mut flush_wave = |buf: &mut Vec<[f64; 2]>| {
                         if buf.len() >= 2 {
-                            // Quick Y-range rejection against contour bbox before clipping
                             let mut wmin_y = f64::MAX;
                             let mut wmax_y = f64::MIN;
                             for p in buf.iter() {
@@ -312,7 +435,9 @@ impl GyroidLatticeInfillPass {
                                 }
                             }
                             if wmax_y >= min_y - 1e-6 && wmin_y <= max_y + 1e-6 {
-                                polylines.extend(clip_polyline_to_contour(buf, contour));
+                                for clipped in clip_polyline_to_contour(buf, contour) {
+                                    polylines.push((branch, clipped));
+                                }
                             }
                         }
                         buf.clear();
@@ -320,12 +445,28 @@ impl GyroidLatticeInfillPass {
 
                     for i in 0..n_samples {
                         if let Some((alpha, phi)) = alpha_vals[i] {
-                            let ky = if branch == 0 {
+                            let eff_branch = if swap_at_saddle {
+                                let half_idx = floor_f32((x_vals[i] / (0.5 * lambda)) as f32) as i64;
+                                branch ^ ((half_idx & 1) as u8)
+                            } else {
+                                branch
+                            };
+                            let ky = if eff_branch == 0 {
                                 alpha - phi
                             } else {
                                 core::f64::consts::PI - alpha - phi
                             };
-                            let y = ky * inv_k + y_period_offset;
+                            let mut y = ky * inv_k + y_period_offset;
+                            if swap_at_saddle {
+                                if let Some(&prev) = wave_buf.last() {
+                                    while y - prev[1] > 0.5 * lambda {
+                                        y -= lambda;
+                                    }
+                                    while y - prev[1] < -0.5 * lambda {
+                                        y += lambda;
+                                    }
+                                }
+                            }
                             wave_buf.push([x_vals[i], y]);
                         } else if !wave_buf.is_empty() {
                             flush_wave(&mut wave_buf);
@@ -388,7 +529,9 @@ impl GyroidLatticeInfillPass {
                                 }
                             }
                             if wmax_x >= min_x - 1e-6 && wmin_x <= max_x + 1e-6 {
-                                polylines.extend(clip_polyline_to_contour(buf, contour));
+                                for clipped in clip_polyline_to_contour(buf, contour) {
+                                    polylines.push((branch, clipped));
+                                }
                             }
                         }
                         buf.clear();
@@ -413,17 +556,38 @@ impl GyroidLatticeInfillPass {
         }
 
         // Convert clipped continuous wave polylines into ExtrusionBeadComponent
+        let bulge_radius = 0.22 * lambda;
+        let arch_radius = 0.22 * lambda;
         polylines
             .into_iter()
-            .map(|pts| {
+            .map(|(branch, pts)| {
                 let vertices = pts
                     .into_iter()
-                    .map(|p| BeadVertex {
-                        x: p[0],
-                        y: p[1],
-                        z: z_mm,
-                        width_mm,
-                        height_mm: layer_height_mm,
+                    .map(|p| {
+                        let mut v_width = width_mm;
+                        let mut v_z = z_mm;
+                        if bulge_z_weight > 0.01 {
+                            let d = Self::dist_to_nearest_saddle_xy(p[0], p[1], lambda, saddle_n);
+                            if d < bulge_radius {
+                                let w_xy = 1.0 - d / bulge_radius;
+                                let boost = 0.60 * bulge_z_weight * w_xy * w_xy;
+                                v_width = width_mm * (1.0 + boost);
+                            }
+                        }
+                        if zweave_branch1_arch && branch == 1 {
+                            let d = Self::dist_to_nearest_saddle_xy(p[0], p[1], lambda, saddle_n);
+                            if d < arch_radius {
+                                let w_xy = 1.0 - d / arch_radius;
+                                v_z = z_mm + 0.5 * layer_height_mm * w_xy * w_xy;
+                            }
+                        }
+                        BeadVertex {
+                            x: p[0],
+                            y: p[1],
+                            z: v_z,
+                            width_mm: v_width,
+                            height_mm: layer_height_mm,
+                        }
                     })
                     .collect();
                 ExtrusionBeadComponent {
@@ -594,6 +758,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_saddle_modes_bulge_staggered_and_zweave() {
+        let contour = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [15.0, 0.0], [15.0, 15.0], [0.0, 15.0]],
+            signed_area_mm2: 225.0,
+        };
+        let lambda = 5.0;
+        let h = 0.228;
+        let base_w = 0.50;
+        // Saddle 0 at z_eff = 0.625 => z_mm = 0.625 * 1.4 = 0.875mm
+        let z_saddle_mm = 0.625 * 1.4;
+
+        // 1. PinchFlowBulge: must boost width_mm significantly above base_w near saddles
+        let mut g_bulge = GyroidLatticeInfillPass::new(lambda, 0.0);
+        g_bulge.saddle_mode = GyroidSaddleMode::PinchFlowBulge;
+        let beads_bulge = g_bulge.generate_infill_beads_for_contour(&contour, z_saddle_mm, h, base_w);
+        assert!(!beads_bulge.is_empty());
+        let max_w = beads_bulge
+            .iter()
+            .flat_map(|b| b.vertices.iter())
+            .map(|v| v.width_mm)
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_w > base_w * 1.25,
+            "PinchFlowBulge should visibly widen bead at saddle, got max_w={max_w:.3}"
+        );
+
+        // 2. StaggeredWeave: L (just before saddle) and L+1 (just after) each emit non-empty straight-through waves
+        let mut g_stag = GyroidLatticeInfillPass::new(lambda, 0.0);
+        g_stag.saddle_mode = GyroidSaddleMode::StaggeredWeave;
+        let b_l0 = g_stag.generate_infill_beads_for_contour(&contour, z_saddle_mm - 0.10, h, base_w);
+        let b_l1 = g_stag.generate_infill_beads_for_contour(&contour, z_saddle_mm + 0.10, h, base_w);
+        assert!(!b_l0.is_empty() && !b_l1.is_empty());
+
+        // 3. NonPlanarZWeave: Branch 1 must arch upward in Z by > 0.25*h over saddle crossings
+        let mut g_zw = GyroidLatticeInfillPass::new(lambda, 0.0);
+        g_zw.saddle_mode = GyroidSaddleMode::NonPlanarZWeave;
+        let b_zw = g_zw.generate_infill_beads_for_contour(&contour, z_saddle_mm, h, base_w);
+        assert!(!b_zw.is_empty());
+        let max_z = b_zw
+            .iter()
+            .flat_map(|b| b.vertices.iter())
+            .map(|v| v.z)
+            .fold(f64::MIN, f64::max);
+        assert!(
+            max_z > z_saddle_mm + 0.25 * h,
+            "NonPlanarZWeave should arch Branch 1 in Z over crossings, got max_z={max_z:.4} vs z={z_saddle_mm:.4}"
+        );
+
+        // 4. Intent token parsing
+        assert_eq!(GyroidSaddleMode::from_intent_str("structural"), GyroidSaddleMode::Standard);
+        assert_eq!(GyroidSaddleMode::from_intent_str("structural, gyroid:bulge"), GyroidSaddleMode::PinchFlowBulge);
+        assert_eq!(GyroidSaddleMode::from_intent_str("gyroid:staggered"), GyroidSaddleMode::StaggeredWeave);
+        assert_eq!(GyroidSaddleMode::from_intent_str("gyroid:zweave"), GyroidSaddleMode::NonPlanarZWeave);
     }
 
     #[test]

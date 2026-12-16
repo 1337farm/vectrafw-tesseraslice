@@ -1594,7 +1594,10 @@
         try { if (status.default_stl_info && status.default_stl_info.mesh) setMeshStats(status.default_stl_info.mesh); } catch (_) {}
       }
       return chain.then(function (info) {
-        var q = '/api/slice/start?' + (file ? 'name=' + encodeURIComponent(info.name) : 'default=benchy');
+        var gmEl = $('sel-gyroid-saddle');
+        var gm = (gmEl && gmEl.value) ? gmEl.value : 'standard';
+        var q = '/api/slice/start?' + (file ? 'name=' + encodeURIComponent(info.name) : 'default=benchy')
+          + (gm !== 'standard' ? '&gyroid_mode=' + encodeURIComponent(gm) : '');
         return fetch(q, { method: 'POST', body: buf || undefined }).then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.json();
@@ -1647,7 +1650,10 @@
     var slicer = slicerEngine || 'tessera';
     var t0 = performance.now();
     showLoading('Slicing ' + label + '...');
-    fetch('/api/slice/start?model=' + encodeURIComponent(modelId) + '&slicer=' + encodeURIComponent(slicer), { method: 'POST' })
+    var gmEl = $('sel-gyroid-saddle');
+    var gm = (gmEl && gmEl.value) ? gmEl.value : 'standard';
+    fetch('/api/slice/start?model=' + encodeURIComponent(modelId) + '&slicer=' + encodeURIComponent(slicer)
+      + (gm !== 'standard' ? '&gyroid_mode=' + encodeURIComponent(gm) : ''), { method: 'POST' })
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();

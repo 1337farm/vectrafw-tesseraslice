@@ -289,7 +289,9 @@ impl TwoStageIntentSolver {
     /// Solves GBNF-constrained JSON or natural language into an IntentVector and SynthesizedSliceProfile.
     pub fn solve(spec_json: &str) -> Result<(IntentVector, SynthesizedSliceProfile), &'static str> {
         let compiled = NeuroSymbolicSlmCompiler::parse_gbnf_json(spec_json)?;
-        let profile = MultiObjectiveIntentSolver::solve_stage2_parameters(compiled.intent);
+        let mut profile = MultiObjectiveIntentSolver::solve_stage2_parameters(compiled.intent);
+        profile.gyroid_saddle_mode =
+            tessera_slicer::gyroid_infill::GyroidSaddleMode::from_intent_str(spec_json);
         Ok((compiled.intent, profile))
     }
 }
@@ -1629,7 +1631,13 @@ where
         cb("{\"event\":\"stage\",\"stage\":\"ingest\",\"progress\":0.02,\"message\":\"Ingesting geometry & auto-centering bed volume...\"}\n");
     }
     let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
-    let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
+    let (intent, mut profile) = TwoStageIntentSolver::solve(&intent_json)?;
+    let saddle_mode =
+        tessera_slicer::gyroid_infill::GyroidSaddleMode::from_intent_str(natural_language_intent);
+    if saddle_mode != tessera_slicer::gyroid_infill::GyroidSaddleMode::Standard {
+        profile.gyroid_saddle_mode = saddle_mode;
+        profile.infill_pattern = InfillPatternKind::Gyroid;
+    }
 
     let (raw_triangles, _offset) = ingest()?;
     let (triangles, vault) = vault_and_sort_triangles(&raw_triangles);
@@ -1729,7 +1737,13 @@ where
         cb("{\"event\":\"stage\",\"stage\":\"ingest\",\"progress\":0.02,\"message\":\"Ingesting geometry & auto-detecting mesh format...\"}\n");
     }
     let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
-    let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
+    let (intent, mut profile) = TwoStageIntentSolver::solve(&intent_json)?;
+    let saddle_mode =
+        tessera_slicer::gyroid_infill::GyroidSaddleMode::from_intent_str(natural_language_intent);
+    if saddle_mode != tessera_slicer::gyroid_infill::GyroidSaddleMode::Standard {
+        profile.gyroid_saddle_mode = saddle_mode;
+        profile.infill_pattern = InfillPatternKind::Gyroid;
+    }
 
     let (mut raw_triangles, _offset) = ingest()?;
 

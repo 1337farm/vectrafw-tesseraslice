@@ -9,6 +9,7 @@
 //!   `BrickStackPerimeterPass`, sets `perimeter_count >= 3`, widens inner beads, and caps fan speed).
 
 use crate::adhesion::AdhesionKind;
+use crate::gyroid_infill::GyroidSaddleMode;
 use crate::infill_patterns::InfillPatternKind;
 use core::f32::consts::PI;
 use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
@@ -103,6 +104,8 @@ pub struct SynthesizedSliceProfile {
     pub infill_pattern: InfillPatternKind,
     /// Sparse infill density as fraction [0.0, 1.0] (default: 0.15).
     pub infill_density: f64,
+    /// Gyroid saddle-transition strategy (default: Standard 1:1).
+    pub gyroid_saddle_mode: GyroidSaddleMode,
     // Phase 3: Advanced Features
     /// Enable anti-warp mouse-ear corner pads (Fin::AntiWarpMouseEar) on Layer 0.
     /// Detects sharp convex corners (θ < 110°) and places circular brims with thermal neck.
@@ -491,6 +494,7 @@ impl MultiObjectiveIntentSolver {
             min_layer_time_s: 10.0,
             infill_pattern: InfillPatternKind::Grid,
             infill_density: 0.15,
+            gyroid_saddle_mode: GyroidSaddleMode::Standard,
             enable_mouse_ear_brims: true,
             enable_aero_cooling_fins: false, // Disabled by default - geometry bugs
             enable_tree_supports: true,
