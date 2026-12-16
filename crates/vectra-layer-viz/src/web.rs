@@ -830,7 +830,12 @@ fn append_parsed_layers(
         app.prefix_keys[slot] = None;
         app.prefix_dirty_from[slot] = 0;
     }
-    render(app)?;
+    // Defer ModelSweptCache build + GPU upload until the stream seals
+    // (`done == true`) so streaming load is strictly O(N) instead of O(N^2)
+    // quadratic re-sweeps on every network chunk.
+    if done {
+        render(app)?;
+    }
     Ok(format!(
         "{{\"layers\":{n},\"total_dur\":{dur:.1},\"loaded\":{loaded},\"total\":{total},\"done\":{},\"hud\":\"{}\"}}",
         done as u8,
