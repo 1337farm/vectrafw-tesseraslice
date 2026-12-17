@@ -23,6 +23,20 @@ struct Globals {
 @group(0) @binding(0)
 var<uniform> u_globals: Globals;
 
+struct ShadowUniforms {
+    light_view_proj: mat4x4<f32>,
+    // .x = texel_size (1/2048), .y = depth_bias, .z = normal_bias_mm, .w = enabled
+    params: vec4<f32>,
+    flags: vec4<u32>,
+};
+
+@group(1) @binding(0)
+var<uniform> u_shadow: ShadowUniforms;
+@group(1) @binding(1)
+var shadow_map: texture_depth_2d;
+@group(1) @binding(2)
+var shadow_sampler: sampler_comparison;
+
 struct SweptVertexInput {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -110,14 +124,38 @@ fn role_albedo_for(line_type: u32, heat: vec3<f32>) -> vec3<f32> {
     return role_albedo;
 }
 
+// 9-tap hardware-PCF soft shadow lookup in the directional key-light depth map.
+// Uses textureSampleCompareLevel so it is legal in non-uniform control flow
+// (after feature-mask discard). Returns 1.0 when lit, 0.0 when fully shadowed.
+fn sample_shadow(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (u_shadow.params.w < 0.5) {
+        return 1.0;
+    }
+    let biased_pos = world_pos + n * u_shadow.params.z;
+    let clip = u_shadow.light_view_proj * vec4<f32>(biased_pos, 1.0);
+    let ndc = clip.xyz / max(clip.w, 1e-6);
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let cmp_z = ndc.z - u_shadow.params.y;
+    let r = u_shadow.params.x * 1.65;
+    var sum = 0.0;
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( r,  0.0), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-r,  0.0), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r), cmp_z);
+    let d = r * 0.7071;
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( d,  d), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d,  d), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( d, -d), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d, -d), cmp_z);
+    return sum / 9.0;
+}
+
 @fragment
 fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
-    // Compute screen-space normal variation in uniform control flow (before
-    // discard) so Tint/WebGPU uniformity validation is satisfied. Rapid normal
-    // change across tight bead seams and Gyroid saddle pockets drives subtle
-    // micro-crevice ambient occlusion.
-    let n_fw = length(fwidth(in.normal));
-
     if (in.line_type <= 21u && ((u_globals.color_mode.y >> in.line_type) & 1u) == 0u) {
         discard;
     }
@@ -135,55 +173,34 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let vl = length(v_vec);
     let v = select(vec3<f32>(0.0, 0.0, 1.0), v_vec / max(vl, 1e-6), vl > 1e-6);
 
-    // 1. Analytic multi-scale Ambient Occlusion (zero extra GPU passes):
-    //    - Underside self-occlusion: downward-facing bead halves sit in the
-    //      shadow of the bead above and the layer stack below.
-    //    - Micro-crevice AO: normal convergence at stacked layer grooves and
-    //      tight Gyroid saddle pinches darkens crevices softly.
-    //    - Bed-contact AO: gentle grounding shadow near z = 0..4.5 mm.
-    //    - Cavity AO: interior infill/inner walls receive slightly less sky.
-    let under_ao = mix(0.52, 1.0, smoothstep(-0.95, 0.45, n.z));
-    let crevice_ao = 1.0 - clamp(n_fw * 0.16, 0.0, 0.24);
-    let bed_ao = mix(0.82, 1.0, smoothstep(0.0, 4.5, in.world_pos.z));
-    let cavity_ao = select(
-        1.0,
-        select(0.92, 0.86, in.line_type == 4u),
-        in.line_type == 2u || in.line_type == 4u || in.line_type == 11u,
-    );
-    let ao = under_ao * crevice_ao * bed_ao * cavity_ao;
+    // 1. Real ray-cast directional soft shadow from 2048x2048 light depth map.
+    let shadow = sample_shadow(in.world_pos, n);
 
-    // 2. Three-point studio lighting with soft wrapped key shadow:
-    //    - Warm overhead key light with soft wrap (mimics diffused softbox +
-    //      slight polymer translucency so shadow terminators aren't harsh).
+    // 2. Clean 3-point studio lighting (balanced ambient so undersides never
+    //    crush to black; real cast shadows provide natural depth & occlusion).
     let l_key = normalize(vec3<f32>(0.42, -0.52, 0.74));
-    let ndl_key = dot(n, l_key);
-    let soft_key = clamp((ndl_key + 0.28) / 1.28, 0.0, 1.0);
-    // Soft self-shadow ramp that deepens smoothly on faces turned away from key
-    let key_shadow = mix(0.26, 1.0, smoothstep(0.0, 0.85, soft_key));
-    let key_light = vec3<f32>(1.04, 0.99, 0.94) * (soft_key * key_shadow * 0.78);
+    let ndl_key = max(dot(n, l_key), 0.0);
+    let key_light = vec3<f32>(1.04, 1.00, 0.95) * (ndl_key * shadow * 0.64);
 
-    //    - Cool hemisphere sky / warm bed-bounce ambient (tinted by AO)
+    //    - Soft sky-to-bed hemisphere ambient (undersides get warm-neutral bed
+    //      bounce instead of turning black).
     let hemi_t = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
-    let hemi_light = mix(vec3<f32>(0.16, 0.17, 0.21), vec3<f32>(0.38, 0.42, 0.49), hemi_t) * ao;
+    let hemi_light = mix(vec3<f32>(0.34, 0.36, 0.40), vec3<f32>(0.50, 0.53, 0.58), hemi_t);
 
-    //    - Soft cool back-rim fill to carve 3D depth on curved walls & gyroids
+    //    - Subtle cool back-rim fill to keep silhouettes & gyroid waves crisp
     let l_rim = normalize(vec3<f32>(-0.62, 0.58, 0.42));
     let ndl_rim = max(dot(n, l_rim), 0.0);
-    let rim_light = vec3<f32>(0.20, 0.25, 0.34) * (ndl_rim * 0.38 * ao);
+    let rim_light = vec3<f32>(0.18, 0.22, 0.28) * (ndl_rim * 0.28);
 
-    // 3. Satin PLA/PETG specular highlight (Blinn-Phong + Schlick Fresnel)
+    // 3. Satin PLA/PETG specular highlight (masked by real shadow so occluded
+    //    areas never show fake specular glints).
     let h_key = normalize(l_key + v);
     let ndh = max(dot(n, h_key), 0.0);
     let ndv = max(dot(n, v), 0.0);
-    let fresnel = 0.04 + 0.24 * pow(1.0 - ndv, 4.0);
-    let spec_lobe = pow(ndh, 38.0) * key_shadow * ao;
-    let specular = vec3<f32>(1.0, 0.98, 0.95) * (spec_lobe * (0.22 + fresnel * 0.8));
+    let fresnel = 0.04 + 0.20 * pow(1.0 - ndv, 4.0);
+    let specular = vec3<f32>(1.0, 0.99, 0.96) * (pow(ndh, 42.0) * shadow * (0.20 + fresnel * 0.6));
 
-    // 4. Subtle polymer rim sheen / subsurface edge scatter
-    let sss = pow(max(dot(v, -l_key), 0.0), 3.0) * (1.0 - ndv) * 0.07 * ao;
-
-    var lit = albedo * (key_light + hemi_light + rim_light + vec3<f32>(sss)) + specular;
-    // Soft highlight rolloff so bright specular peaks never clip harshly
-    lit = lit / (vec3<f32>(1.0) + max(lit - vec3<f32>(0.85), vec3<f32>(0.0)) * 0.55);
+    var lit = albedo * (key_light + hemi_light + rim_light) + specular;
+    lit = lit / (vec3<f32>(1.0) + max(lit - vec3<f32>(0.88), vec3<f32>(0.0)) * 0.5);
     return vec4<f32>(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

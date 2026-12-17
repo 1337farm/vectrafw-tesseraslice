@@ -41,6 +41,8 @@ pub struct PanelDraw {
     /// Render-effect flags mirror (`Panel::RENDER_*`, CLAIM-1154): the
     /// LINES bit routes this panel through the line-preview pipeline.
     pub render_flags: u32,
+    /// Feature-visibility bitmask (bit N = role N visible and casts shadow).
+    pub feature_mask: u32,
 }
 
 #[derive(Clone)]
@@ -77,6 +79,7 @@ impl Panel {
             instance_count: self.instances.len() as u32,
             lod_count: self.lod_count,
             render_flags: self.render_flags,
+            feature_mask: self.feature_mask,
         }
     }
 }
@@ -121,6 +124,12 @@ pub struct VizGpu {
     pub plate_vb: wgpu::Buffer,
     pub plate_ib: wgpu::Buffer,
     pub plate_count: u32,
+    /// Directional ray-cast shadow map (2048x2048 Depth32Float) + pipelines/bind groups.
+    pub shadow_pipeline: wgpu::RenderPipeline,
+    pub shadow_view: wgpu::TextureView,
+    pub shadow_ubo: wgpu::Buffer,
+    pub shadow_pass_bg: wgpu::BindGroup,
+    pub shadow_bg: wgpu::BindGroup,
     /// When true, frames draw only the v2 plate (no tubes, no bg triangle).
     pub v2: bool,
     /// Orbit camera state, shared by the wgpu viewport so the JS side can drive
@@ -792,6 +801,71 @@ pub fn init(
     // V2 plate quad (CLAIM-1115): static geometry, uploaded once like the
     // unit tube; per-frame cost is one indexed draw per panel.
     let (plate_verts, plate_indices) = tessera_render::v2::plate_quad();
+    let shadow_pass_bgl = tessera_render::v2::create_shadow_pass_bgl(&device);
+    let shadow_bgl = tessera_render::v2::create_shadow_bgl(&device);
+    let shadow_pipeline = tessera_render::v2::create_shadow_pipeline(&device, &shadow_pass_bgl);
+    let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadow-map-2d"),
+        size: wgpu::Extent3d {
+            width: tessera_render::v2::SHADOW_MAP_SIZE,
+            height: tessera_render::v2::SHADOW_MAP_SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("shadow-cmp-sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+        compare: Some(wgpu::CompareFunction::LessEqual),
+        ..Default::default()
+    });
+    let init_shadow = tessera_render::v2::ShadowUniforms {
+        light_view_proj: tessera_render::v2::build_light_view_proj([110.0, 110.0, 20.0], 90.0),
+        params: [1.0 / tessera_render::v2::SHADOW_MAP_SIZE as f32, 0.0012, 0.10, 0.0],
+        flags: [u32::MAX, 0, 0, 0],
+    };
+    let shadow_ubo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("shadow-ubo"),
+        contents: bytemuck::bytes_of(&init_shadow),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+    let shadow_pass_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shadow-pass-bg"),
+        layout: &shadow_pass_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: shadow_ubo.as_entire_binding(),
+        }],
+    });
+    let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shadow-recv-bg"),
+        layout: &shadow_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: shadow_ubo.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&shadow_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+            },
+        ],
+    });
     let bead_pipeline = tessera_render::v2::create_bead_pipeline(
         &device,
         format,
@@ -803,12 +877,14 @@ pub fn init(
         format,
         cfg.msaa_count(),
         &tube_bgl,
+        &shadow_bgl,
     );
     let plate_pipeline = tessera_render::v2::create_plate_pipeline(
         &device,
         format,
         cfg.msaa_count(),
         &tube_bgl,
+        &shadow_bgl,
     );
     let plate_axes_pipeline = tessera_render::v2::create_plate_axes_pipeline(
         &device,
@@ -854,6 +930,11 @@ pub fn init(
         plate_vb,
         plate_ib,
         plate_count: plate_indices.len() as u32,
+        shadow_pipeline,
+        shadow_view,
+        shadow_ubo,
+        shadow_pass_bg,
+        shadow_bg,
         v2: false,
         camera,
         samples: cfg.msaa_count(),
@@ -1553,6 +1634,59 @@ pub fn encode_v2_frame(
     globals_bgs: &[wgpu::BindGroup],
     clear: Option<[f32; 3]>,
 ) {
+    // 0. Directional ray-cast shadow map pass: render visible swept beads into
+    //    the 2048x2048 Depth32Float map from the studio key light's frustum.
+    let has_swept = swept_bufs
+        .iter()
+        .any(|d| d.iter().any(|(_, _, cnt)| *cnt > 0));
+    let smooth_on = panels
+        .first()
+        .map(|p| (p.render_flags & Panel::RENDER_SMOOTH) != 0 && (p.render_flags & Panel::RENDER_LINES) == 0)
+        .unwrap_or(true);
+    let active_mask = panels.first().map(|p| p.feature_mask).unwrap_or(u32::MAX);
+    let shadow_enabled = has_swept && smooth_on;
+    let half_ext = (g.camera.dist_mm * 0.55).clamp(45.0, 145.0);
+    let shadow_u = tessera_render::v2::ShadowUniforms {
+        light_view_proj: tessera_render::v2::build_light_view_proj(g.camera.target, half_ext),
+        params: [
+            1.0 / tessera_render::v2::SHADOW_MAP_SIZE as f32,
+            0.0012,
+            0.10,
+            if shadow_enabled { 1.0 } else { 0.0 },
+        ],
+        flags: [active_mask, 0, 0, 0],
+    };
+    g.queue
+        .write_buffer(&g.shadow_ubo, 0, bytemuck::bytes_of(&shadow_u));
+    if shadow_enabled {
+        let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("layer-viz-shadow-pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &g.shadow_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        spass.set_pipeline(&g.shadow_pipeline);
+        spass.set_bind_group(0, &g.shadow_pass_bg, &[]);
+        if let Some(draws) = swept_bufs.first() {
+            for (svb, sib, scount) in draws {
+                if *scount > 0 {
+                    spass.set_vertex_buffer(0, svb.slice(..));
+                    spass.set_index_buffer(sib.slice(..), wgpu::IndexFormat::Uint32);
+                    spass.draw_indexed(0..*scount, 0, 0..1);
+                }
+            }
+        }
+    }
+
     let (color_view, resolve_target, depth_view): (
         &wgpu::TextureView,
         Option<&wgpu::TextureView>,
@@ -1594,6 +1728,7 @@ pub fn encode_v2_frame(
         pass.set_viewport(x, y, w, h, 0.0, 1.0);
         pass.set_pipeline(&g.plate_pipeline);
         pass.set_bind_group(0, &globals_bgs[i], &[]);
+        pass.set_bind_group(1, &g.shadow_bg, &[]);
         pass.draw_indexed(0..g.plate_count, 0, 0..1);
         // Below-plate axes (CLAIM-1153): same quad through the
         // Front-culling cross-only pass, so looking up keeps the red/green
@@ -1619,6 +1754,7 @@ pub fn encode_v2_frame(
             } else if let Some(draws) = swept_bufs.get(i).filter(|d| !d.is_empty()) {
                 pass.set_pipeline(&g.swept_pipeline);
                 pass.set_bind_group(0, &globals_bgs[i], &[]);
+                pass.set_bind_group(1, &g.shadow_bg, &[]);
                 for (svb, sib, scount) in draws {
                     if *scount > 0 {
                         pass.set_vertex_buffer(0, svb.slice(..));

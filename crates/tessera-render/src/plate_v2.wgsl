@@ -22,6 +22,37 @@ struct V2Globals {
 
 @group(0) @binding(0) var<uniform> u: V2Globals;
 
+struct ShadowUniforms {
+    light_view_proj: mat4x4<f32>,
+    params: vec4<f32>,
+    flags: vec4<u32>,
+};
+
+@group(1) @binding(0) var<uniform> u_shadow: ShadowUniforms;
+@group(1) @binding(1) var shadow_map: texture_depth_2d;
+@group(1) @binding(2) var shadow_sampler: sampler_comparison;
+
+fn sample_plate_shadow(world_pos: vec3<f32>) -> f32 {
+    if (u_shadow.params.w < 0.5) {
+        return 1.0;
+    }
+    let clip = u_shadow.light_view_proj * vec4<f32>(world_pos + vec3<f32>(0.0, 0.0, 0.08), 1.0);
+    let ndc = clip.xyz / max(clip.w, 1e-6);
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let cmp_z = ndc.z - u_shadow.params.y;
+    let r = u_shadow.params.x * 2.0;
+    var sum = 0.0;
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( r,  0.0), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-r,  0.0), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r), cmp_z);
+    return sum / 5.0;
+}
+
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -97,6 +128,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let arm: f32 = select(0.0, 1.0, adb >= 0.0);
     let cross_col = mix(vec3<f32>(0.05, 0.95, 0.42), vec3<f32>(0.90, 0.22, 0.28), arm);
     col = mix(col, cross_col, band_cov(c, fwidth(c)));
+
+    // Soft cast shadow from the printed model onto the build plate
+    let plate_shadow = sample_plate_shadow(in.world);
+    col *= mix(0.42, 1.0, plate_shadow);
 
     return vec4<f32>(col, 1.0);
 }

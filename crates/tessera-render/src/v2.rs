@@ -49,6 +49,176 @@ pub const BEAD_V2_WGSL: &str = include_str!("bead_v2.wgsl");
 /// the bead pass drawn as a LineList (volumetric off = 1px centerlines).
 pub const LINE_V2_WGSL: &str = include_str!("line_v2.wgsl");
 pub const SWEPT_V2_WGSL: &str = include_str!("swept_v2.wgsl");
+/// Directional ray-cast shadow map pass shader source.
+pub const SHADOW_V2_WGSL: &str = include_str!("shadow_v2.wgsl");
+/// Shadow map resolution (2048x2048 Depth32Float).
+pub const SHADOW_MAP_SIZE: u32 = 2048;
+
+/// Uniform block shared by the shadow caster pass (`@group(0)`) and the
+/// shadow-receiving main passes (`@group(1)` in `swept_v2.wgsl` and `plate_v2.wgsl`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ShadowUniforms {
+    pub light_view_proj: [[f32; 4]; 4],
+    /// `[texel_size, depth_bias, normal_bias_mm, enabled]`
+    pub params: [f32; 4],
+    /// `[feature_mask, 0, 0, 0]`
+    pub flags: [u32; 4],
+}
+
+/// Key sun direction in Z-up world coordinates (matches `swept_v2.wgsl`).
+pub const KEY_LIGHT_DIR: [f32; 3] = [0.42, -0.52, 0.74];
+
+/// Build a right-handed Z-up orthographic view-projection matrix (`[0, 1]` WebGPU
+/// NDC depth) for the directional key sun centered on `center` with half-width
+/// `half_extent` mm.
+pub fn build_light_view_proj(center: [f32; 3], half_extent: f32) -> [[f32; 4]; 4] {
+    let l = KEY_LIGHT_DIR;
+    let len = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt().max(1e-6);
+    let fwd = [-l[0] / len, -l[1] / len, -l[2] / len]; // light-to-scene direction
+    let up_hint = [0.0f32, 0.0, 1.0];
+    // right = normalize(cross(fwd, up_hint))
+    let rx = fwd[1] * up_hint[2] - fwd[2] * up_hint[1];
+    let ry = fwd[2] * up_hint[0] - fwd[0] * up_hint[2];
+    let rz = fwd[0] * up_hint[1] - fwd[1] * up_hint[0];
+    let rlen = (rx * rx + ry * ry + rz * rz).sqrt().max(1e-6);
+    let right = [rx / rlen, ry / rlen, rz / rlen];
+    // up = cross(right, fwd)
+    let up = [
+        right[1] * fwd[2] - right[2] * fwd[1],
+        right[2] * fwd[0] - right[0] * fwd[2],
+        right[0] * fwd[1] - right[1] * fwd[0],
+    ];
+    let he = half_extent.max(15.0);
+    let dist = he * 2.2;
+    let eye = [
+        center[0] - fwd[0] * dist,
+        center[1] - fwd[1] * dist,
+        center[2] - fwd[2] * dist,
+    ];
+    let near = 1.0f32;
+    let far = dist * 2.2;
+    let inv_h = 1.0 / he;
+    let inv_z = 1.0 / (far - near);
+    let dot3 = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let tx = -dot3(right, eye);
+    let ty = -dot3(up, eye);
+    let tz = -dot3(fwd, eye);
+    // Column-major: ortho * view where camera looks along +fwd (z_view = dot(fwd, p - eye))
+    // NDC x = (dot(right, p) + tx) / he
+    // NDC y = (dot(up, p) + ty) / he
+    // NDC z = (dot(fwd, p) + tz - near) / (far - near)  in [0, 1]
+    [
+        [right[0] * inv_h, up[0] * inv_h, fwd[0] * inv_z, 0.0],
+        [right[1] * inv_h, up[1] * inv_h, fwd[1] * inv_z, 0.0],
+        [right[2] * inv_h, up[2] * inv_h, fwd[2] * inv_z, 0.0],
+        [tx * inv_h, ty * inv_h, (tz - near) * inv_z, 1.0],
+    ]
+}
+
+/// Bind group layout for the depth-only shadow caster pass (`@group(0)`).
+pub fn create_shadow_pass_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("shadow-pass-bgl"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
+
+/// Bind group layout for shadow-receiving main passes (`@group(1)`).
+pub fn create_shadow_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("shadow-recv-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Depth-only shadow caster pipeline for swept toolpath tubes.
+pub fn create_shadow_pipeline(
+    device: &wgpu::Device,
+    shadow_pass_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("shadow-v2-layout"),
+        bind_group_layouts: &[Some(shadow_pass_bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("shadow-v2"),
+        source: wgpu::ShaderSource::Wgsl(SHADOW_V2_WGSL.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow-v2-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_shadow"),
+            buffers: &[Some(swept_vertex_buffer_layout())],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_shadow"),
+            targets: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            front_face: wgpu::FrontFace::Ccw,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState {
+                constant: 2,
+                slope_scale: 2.0,
+                clamp: 0.0,
+            },
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
 
 /// One position-only vertex; world position == bed position (z = 0,
 /// Z-up world like v1 plate tubes).
@@ -104,10 +274,11 @@ pub fn create_plate_pipeline(
     color_format: wgpu::TextureFormat,
     samples: u32,
     globals_bgl: &wgpu::BindGroupLayout,
+    shadow_bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("plate-v2-layout"),
-        bind_group_layouts: &[Some(globals_bgl)],
+        bind_group_layouts: &[Some(globals_bgl), Some(shadow_bgl)],
         immediate_size: 0,
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -339,10 +510,11 @@ pub fn create_swept_pipeline(
     color_format: wgpu::TextureFormat,
     samples: u32,
     globals_bgl: &wgpu::BindGroupLayout,
+    shadow_bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("swept-v2-layout"),
-        bind_group_layouts: &[Some(globals_bgl)],
+        bind_group_layouts: &[Some(globals_bgl), Some(shadow_bgl)],
         immediate_size: 0,
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

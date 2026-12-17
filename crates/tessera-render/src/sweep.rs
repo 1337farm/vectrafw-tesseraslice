@@ -469,17 +469,41 @@ struct SweepScratch {
     binormals: Vec<[f32; 3]>,
 }
 
+/// Deterministic sub-micron Z micro-offset (mm) that breaks exact coplanar
+/// Z-fighting between overlapping beads on the same layer (e.g., infill anchors
+/// touching inner walls, perimeter seams, or saddle overlaps). Magnitudes stay
+/// within 0..0.006 mm (6 um) — visually imperceptible, well above 24-bit depth
+/// resolution at normal orbit distances.
+#[inline]
+fn role_run_z_bias(line_type: u32, run_idx: usize) -> f32 {
+    let role_bias = match line_type {
+        1 => 0.0040,      // outer wall wins over inner wall / infill
+        7 | 11 => 0.0032, // overhang / hole walls
+        2 | 12 => 0.0022, // inner wall / brick
+        3 | 5 => 0.0014,  // skin / bridge
+        4 => 0.0000,      // infill base
+        0 => 0.0050,      // travel hairline above beads
+        _ => 0.0010,
+    };
+    let run_jitter = ((run_idx % 5) as f32 - 2.0) * 0.00035;
+    role_bias + run_jitter
+}
+
 fn sweep_run_into(
     run: &[ToolpathSegmentInstance],
+    run_idx: usize,
     sides: usize,
     unit_ring: &[(f32, f32)],
     scratch: &mut SweepScratch,
     verts: &mut Vec<SweptVertex>,
     indices: &mut Vec<u32>,
 ) {
-    const VERTICAL_OVERLAP: f32 = 1.18;
+    // 1.02x vertical overlap seals flat-top/flat-bottom FDM beads flush without
+    // deep 18% interpenetration between stacked layers (which caused Z-fighting).
+    const VERTICAL_OVERLAP: f32 = 1.02;
 
     let n = run.len() + 1;
+    let z_bias = role_run_z_bias(run[0].line_type, run_idx);
     scratch.pts.clear();
     scratch.widths.clear();
     scratch.heights.clear();
@@ -491,14 +515,18 @@ fn sweep_run_into(
     scratch.heats.reserve(n);
     scratch.tangents.reserve(n);
 
-    scratch.pts.push(run[0].start_pos);
+    let mut p0 = run[0].start_pos;
+    p0[2] += z_bias;
+    scratch.pts.push(p0);
     scratch.widths.push(run[0].extrusion_width.max(0.05));
     scratch
         .heights
         .push((run[0].layer_height * VERTICAL_OVERLAP).max(0.02));
     scratch.heats.push(run[0].heat_rgb);
     for seg in run {
-        scratch.pts.push(seg.end_pos);
+        let mut pe = seg.end_pos;
+        pe[2] += z_bias;
+        scratch.pts.push(pe);
         scratch.widths.push(seg.extrusion_width.max(0.05));
         scratch
             .heights
@@ -645,6 +673,7 @@ pub fn sweep_segments_to_mesh(
     let mut verts = Vec::with_capacity(segments.len() * sides + 2);
     let mut indices = Vec::with_capacity(segments.len() * sides * 6);
     let mut i = 0;
+    let mut run_idx = 0usize;
     while i < segments.len() {
         let first = &segments[i];
         // Skip travel moves (14) and zero-length degenerates.
@@ -668,12 +697,14 @@ pub fn sweep_segments_to_mesh(
 
         sweep_run_into(
             &segments[i..end],
+            run_idx,
             sides,
             ring_cs,
             &mut scratch,
             &mut verts,
             &mut indices,
         );
+        run_idx += 1;
 
         i = end;
     }
@@ -797,12 +828,13 @@ mod tests {
         segments: &[ToolpathSegmentInstance],
         sides: usize,
     ) -> (Vec<SweptVertex>, Vec<u32>) {
-        const VERTICAL_OVERLAP: f32 = 1.18;
+        const VERTICAL_OVERLAP: f32 = 1.02;
         const CONTIGUOUS_EPS2: f32 = 1e-4;
 
         let mut verts = Vec::with_capacity(segments.len() * sides + 2);
         let mut indices = Vec::with_capacity(segments.len() * sides * 6);
         let mut i = 0;
+        let mut run_idx = 0usize;
         while i < segments.len() {
             let first = &segments[i];
             if first.line_type == 14 || dist2(first.start_pos, first.end_pos) < 1e-12 {
@@ -824,17 +856,23 @@ mod tests {
             }
 
             let run = &segments[i..end];
+            let z_bias = role_run_z_bias(run[0].line_type, run_idx);
+            run_idx += 1;
             let mut pts = Vec::with_capacity(run.len() + 1);
             let mut widths = Vec::with_capacity(run.len() + 1);
             let mut heights = Vec::with_capacity(run.len() + 1);
             let mut heats = Vec::with_capacity(run.len() + 1);
 
-            pts.push(run[0].start_pos);
+            let mut p0 = run[0].start_pos;
+            p0[2] += z_bias;
+            pts.push(p0);
             widths.push(run[0].extrusion_width.max(0.05));
             heights.push((run[0].layer_height * VERTICAL_OVERLAP).max(0.02));
             heats.push(run[0].heat_rgb);
             for seg in run {
-                pts.push(seg.end_pos);
+                let mut pe = seg.end_pos;
+                pe[2] += z_bias;
+                pts.push(pe);
                 widths.push(seg.extrusion_width.max(0.05));
                 heights.push((seg.layer_height * VERTICAL_OVERLAP).max(0.02));
                 heats.push(seg.heat_rgb);
@@ -1148,8 +1186,8 @@ mod tests {
         let vz_span = verts.iter().map(|v| v.pos[2]).fold(f32::MIN, f32::max)
             - verts.iter().map(|v| v.pos[2]).fold(f32::MAX, f32::min);
         assert!((vy_span - 0.50).abs() < 1e-4, "vy_span={vy_span}");
-        // `sweep_segments_to_mesh` applies `VERTICAL_OVERLAP = 1.18` to Z height.
-        assert!((vz_span - 0.20 * 1.18).abs() < 1e-4, "vz_span={vz_span}");
+        // `sweep_segments_to_mesh` applies `VERTICAL_OVERLAP = 1.02` to Z height.
+        assert!((vz_span - 0.20 * 1.02).abs() < 1e-4, "vz_span={vz_span}");
     }
 
     #[test]
