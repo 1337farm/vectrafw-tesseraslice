@@ -444,7 +444,8 @@ fn bead_instance(
 /// hairline at phone zoom without hiding adjacent beads. Pure Z-hop
 /// lifts/drops collapse to a 2D point (hop travels join the layer at its Z)
 /// and are skipped here — the nozzle marker still animates through them.
-/// Squared-length epsilon 1e-12 mm² sits far below the finest FDM step.
+/// Squared-length epsilon 1e-4 mm² (0.01 mm) filters f32 spline endpoint
+/// rounding noise (>1000x above f32 ULP at 110 mm, 40x below any real travel).
 fn push_travel(
     instances: &mut Vec<tessera_render::ToolpathSegmentInstance>,
     a: [f32; 2],
@@ -454,7 +455,7 @@ fn push_travel(
 ) {
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
-    if dx * dx + dy * dy < 1e-12 {
+    if dx * dx + dy * dy < 1e-4 {
         return;
     }
     instances.push(

@@ -633,7 +633,7 @@ pub fn sweep_segments_to_mesh(
     sides: usize,
 ) -> (Vec<SweptVertex>, Vec<u32>) {
     assert!(sides >= 3, "tube needs at least 3 sides");
-    const CONTIGUOUS_EPS2: f32 = 1e-6; // (0.001 mm)^2
+    const CONTIGUOUS_EPS2: f32 = 1e-4; // (0.01 mm)^2 — absorbs f32 spline endpoint ULP noise
 
     if segments.is_empty() {
         return (Vec::new(), Vec::new());
@@ -798,7 +798,7 @@ mod tests {
         sides: usize,
     ) -> (Vec<SweptVertex>, Vec<u32>) {
         const VERTICAL_OVERLAP: f32 = 1.18;
-        const CONTIGUOUS_EPS2: f32 = 1e-6;
+        const CONTIGUOUS_EPS2: f32 = 1e-4;
 
         let mut verts = Vec::with_capacity(segments.len() * sides + 2);
         let mut indices = Vec::with_capacity(segments.len() * sides * 6);

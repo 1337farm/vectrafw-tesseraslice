@@ -29,10 +29,14 @@ const TRAVEL_SPEED_MM_S: f32 = 120.0;
 const TRAVEL_WIDTH_MM: f32 = 0.12;
 /// Travel tube height (mm): matches `push_travel`, not the layer height.
 const TRAVEL_HEIGHT_MM: f32 = 0.12;
-/// 2D-degeneracy epsilon (mm^2): mirrors the `push_travel` hop skip
-/// (`dx*dx + dy*dy < 1e-12`) so flatten and viz agree exactly on which
-/// derived jumps draw geometry and which stay dwell-only.
-const TRAVEL_DEGEN_EPS_SQ: f32 = 1e-12;
+/// 2D-degeneracy / contiguous-junction epsilon (mm^2): `1e-4` mm² (`0.01 mm` =
+/// 10 µm). At bed coordinates around 110 mm, 1 ULP of `f32` is ~7.6e-6 mm, so
+/// power-basis spline endpoints `p(1) = sum(poly)` routinely differ from the
+/// next contiguous packet's `p(0)` by ~1e-5 mm. The old `1e-12` (1 nm) cutoff
+/// turned every rounded spline junction into a fake 0.12 mm grey travel stub.
+/// 10 µm sits >1000x above `f32` ULP noise and 40x below any real travel hop;
+/// mirrors `push_travel` in `viz.rs`.
+const TRAVEL_DEGEN_EPS_SQ: f32 = 1e-4;
 /// Midpoint-chord deviation in mm below which a curved span is accepted as
 /// straight. Derivation: the fixed-16 probe on benchy showed 90.7% of pieces
 /// are visually straight at 0.02 mm (12.0% kept at 0.01 mm, 9.3% at 0.02 mm,
@@ -308,8 +312,9 @@ fn derive_travel(a: [f32; 3], b: [f32; 3]) -> TravelEmit {
     let dy = b[1] - a[1];
     let dz = b[2] - a[2];
     let len_sq = dx * dx + dy * dy + dz * dz;
-    if len_sq <= 1e-12 {
-        // Zero-gap: continuous path, nothing emitted (not even dwell).
+    if len_sq <= TRAVEL_DEGEN_EPS_SQ {
+        // Zero-gap / f32-rounding-noise junction (<= 0.01 mm): continuous path,
+        // nothing emitted (not even dwell).
         return TravelEmit::Skip;
     }
     let dur = len_sq.sqrt() / TRAVEL_SPEED_MM_S;
@@ -403,7 +408,13 @@ fn flatten_one_layer(
         // there during this layer); non-finite jumps cannot.
         if let Some((a, fan)) = prev_state {
             match derive_travel(a, s) {
-                TravelEmit::Skip => {}
+                TravelEmit::Skip => {
+                    // Snap contiguous f32-rounded junction bit-exactly to `a`
+                    // so downstream swept-tube stitching shares the exact vertex.
+                    if a.iter().all(|v| v.is_finite()) {
+                        s = a;
+                    }
+                }
                 TravelEmit::Dwell(dur) => {
                     for p in [a, s] {
                         for ax in 0..3 {
@@ -1174,5 +1185,35 @@ mod tests {
             total_inst,
             elapsed
         );
+    }
+
+    #[test]
+    fn f32_rounding_junction_emits_no_micro_travel_and_snaps_contiguous() {
+        // Two consecutive infill packets near bed center (110 mm) whose endpoints
+        // differ by 0.002 mm (typical f32 power-basis rounding noise) must NOT
+        // emit a fake micro-travel, and packet 2's start must snap bit-exactly to
+        // packet 1's end for watertight swept-tube stitching. A real 0.5 mm jump
+        // to packet 3 must still emit a travel move.
+        let mut p1 = straight_packet(110.0, 115.0, 4, 0.084);
+        p1.poly_y = [110.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        p1.seal();
+        let mut p2 = straight_packet(115.002, 120.0, 4, 0.084);
+        p2.poly_y = [110.001, 0.0, 0.0, 0.0, 0.0, 0.0];
+        p2.seal();
+        let mut p3 = straight_packet(120.5, 125.0, 4, 0.084);
+        p3.poly_y = [110.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        p3.seal();
+        let bytes = container_with_layers(&[(200_000, vec![p1, p2, p3])]);
+        let layers = flatten_vir(&bytes).expect("flatten");
+        let layer = &layers[0];
+        // Only the real 0.5 mm jump between p2 and p3 should emit a travel.
+        assert_eq!(
+            layer.travels.len(),
+            1,
+            "expected exactly 1 real travel (no f32-rounding micro-travel), got {}",
+            layer.travels.len()
+        );
+        // p2's start must have snapped bit-exactly to p1's end [115.0, 110.0, 0.2].
+        assert_eq!(layer.instances[0].end_pos, layer.instances[1].start_pos);
     }
 }
