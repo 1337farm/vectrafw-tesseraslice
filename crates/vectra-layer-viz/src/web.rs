@@ -467,7 +467,13 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         }
         wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
             app.surface.configure(&app.gpu.device, &app.config);
-            return Ok(());
+            // Retry once in the same frame so foreground resume (`rePresentForeground`)
+            // immediately repaints instead of leaving a freshly-cleared black canvas.
+            match app.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(tex)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+                _ => return Ok(()),
+            }
         }
         wgpu::CurrentSurfaceTexture::Validation => return Err(err("surface validation")),
     };
@@ -625,9 +631,10 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     c.idx_cnt = cnt;
                     draws.push((c.vb.clone(), c.ib.clone(), cnt));
                 } else {
-                    // Allocate with 1.5x headroom so growing layers during Play rarely reallocate.
-                    let vb_cap = (vb_bytes.len() * 3 / 2).max(4096);
-                    let ib_cap = (ib_bytes.len() * 3 / 2).max(2048);
+                    // Allocate with 1.5x headroom (4-byte aligned for COPY_BUFFER_ALIGNMENT)
+                    // so growing layers during Play rarely reallocate.
+                    let vb_cap = crate::align_copy_buffer_size(vb_bytes.len(), 4096);
+                    let ib_cap = crate::align_copy_buffer_size(ib_bytes.len(), 2048);
                     let vb = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("swept-suffix-vb"),
                         size: vb_cap as u64,
@@ -696,6 +703,9 @@ fn hud(app: &App) -> String {
 
 #[wasm_bindgen]
 pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<String, JsValue> {
+    std::panic::set_hook(Box::new(|info| {
+        report_gpu_error(&format!("wasm panic: {info}"));
+    }));
     let canvas = canvas_by_id(&canvas_id)?;
     let win = web_sys::window().ok_or_else(|| err("no window"))?;
     // Fail loud and early when the page cannot offer WebGPU at all (e.g. a
@@ -754,6 +764,11 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     }));
     device.set_device_lost_callback(|reason, msg| {
         report_gpu_error(&format!("wgpu device lost ({reason:?}): {msg}"));
+        if let Some(win) = web_sys::window() {
+            if let Ok(ev) = web_sys::Event::new("vectra-gpu-lost") {
+                let _ = win.dispatch_event(&ev);
+            }
+        }
     });
     let max_tex_dim = device.limits().max_texture_dimension_2d.max(1);
     let caps = surface.get_capabilities(&adapter);

@@ -42,9 +42,31 @@ pub fn webgpu_unavailable_help(secure: bool) -> String {
     }
 }
 
+/// Compute a 1.5x growth buffer capacity (at least `min_bytes`), rounded up to
+/// WebGPU's 4-byte `COPY_BUFFER_ALIGNMENT` so `create_buffer` / `write_buffer` /
+/// `set_index_buffer` never receive a non-4-byte-aligned size (e.g. odd triangle
+/// counts where `12 * (2k+1) * 3 / 2` ends in `2 mod 4`).
+pub fn align_copy_buffer_size(len: usize, min_bytes: usize) -> usize {
+    let grown = len.saturating_mul(3) / 2;
+    let base = grown.max(min_bytes);
+    (base + 3) & !3
+}
+
 #[cfg(test)]
 mod webgpu_help_tests {
-    use super::webgpu_unavailable_help;
+    use super::{align_copy_buffer_size, webgpu_unavailable_help};
+
+    #[test]
+    fn align_copy_buffer_size_always_multiple_of_4() {
+        // Odd triangle count: 171 * 12 = 2052 bytes -> 2052 * 3 / 2 = 3078 (2 mod 4!)
+        // Must round up to 3080 (0 mod 4).
+        assert_eq!(align_copy_buffer_size(2052, 2048), 3080);
+        for len in [0usize, 1, 2, 3, 4, 12, 2048, 2052, 2060, 4096, 4100, 12348] {
+            let cap = align_copy_buffer_size(len, 2048);
+            assert_eq!(cap % 4, 0, "cap {cap} for len {len} must be 4-byte aligned");
+            assert!(cap >= len && cap >= 2048);
+        }
+    }
 
     #[test]
     fn insecure_arm_names_localhost_fix() {

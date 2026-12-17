@@ -1543,12 +1543,26 @@
     }
   }
 
+  var gpuLostPending = false;
   function rePresentForeground() {
     // CLAIM-1140: foreground re-present (ports the CLAIM-923 contract from the
     // retired v1 main.js to the native wgpu backend). After minimize/restore
     // the compositor may drop the drawing buffer; the rAF loop is throttled
     // while hidden and tick() early-outs when paused, so restore the surface
     // and force one synchronous present here instead of waiting for input.
+    if (gpuLostPending && !document.hidden) {
+      gpuLostPending = false;
+      try {
+        var last = Number(sessionStorage.getItem('vectra_gpu_reload_ts') || '0');
+        var now = Date.now();
+        if (now - last >= 5000) {
+          sessionStorage.setItem('vectra_gpu_reload_ts', String(now));
+          showLoading('GPU context lost — reconnecting...');
+          setTimeout(function () { window.location.reload(); }, 150);
+          return;
+        }
+      } catch (_) {}
+    }
     try { var s = sizeCanvas(); sendViewportSize(s); } catch (_) {}
     try { if (W && ready) { var hud = W.viz_tick(0); syncHud(hud); recordFrame(); } } catch (_) {}
   }
@@ -1558,6 +1572,11 @@
       if (!document.hidden) rePresentForeground();
     });
     window.addEventListener('pageshow', function () { rePresentForeground(); });
+    window.addEventListener('vectra-gpu-lost', function () {
+      gpuLostPending = true;
+      showLoading('GPU context lost — reconnecting...');
+      if (!document.hidden) rePresentForeground();
+    });
   }
 
   // --- STL slice flow (DOM + fetch only; no THREE) ---

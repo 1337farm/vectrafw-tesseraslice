@@ -1650,6 +1650,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     "notes": read_shot_notes(img)})
         if self._serve_static_maybe_gzip(u.path):
             return
+        if self.command == "HEAD":
+            return super().do_HEAD()
         return super().do_GET()
 
     def do_HEAD(self):
@@ -4011,6 +4013,9 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
+        if code >= 400 and getattr(self, "command", "") == "POST":
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
 
