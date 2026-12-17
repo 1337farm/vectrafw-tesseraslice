@@ -35,6 +35,7 @@ struct SweptOut {
     @location(0) normal: vec3<f32>,
     @location(1) heat: vec3<f32>,
     @location(2) @interpolate(flat) line_type: u32,
+    @location(3) world_pos: vec3<f32>,
 };
 
 @vertex
@@ -44,6 +45,7 @@ fn vs_main(v: SweptVertexInput) -> SweptOut {
     out.normal = v.normal;
     out.heat = v.heat;
     out.line_type = v.line_type;
+    out.world_pos = v.pos;
     return out;
 }
 
@@ -110,15 +112,78 @@ fn role_albedo_for(line_type: u32, heat: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
+    // Compute screen-space normal variation in uniform control flow (before
+    // discard) so Tint/WebGPU uniformity validation is satisfied. Rapid normal
+    // change across tight bead seams and Gyroid saddle pockets drives subtle
+    // micro-crevice ambient occlusion.
+    let n_fw = length(fwidth(in.normal));
+
     if (in.line_type <= 21u && ((u_globals.color_mode.y >> in.line_type) & 1u) == 0u) {
         discard;
     }
-    var albedo = role_albedo_for(in.line_type, in.heat);
-    if ((u_globals.color_mode.z & 1u) != 0u) {
-        let nl = length(in.normal);
-        let n = select(vec3<f32>(0.0, 0.0, 1.0), in.normal / max(nl, 1e-6), nl > 1e-6);
-        let dif = max(dot(n, normalize(vec3<f32>(0.4, -0.5, 0.75))), 0.0) * 0.45 + 0.55;
-        albedo *= dif;
+    let albedo = role_albedo_for(in.line_type, in.heat);
+
+    // Keep UI chrome (15..=21: bed chrome, nozzle reticle, brass tip) and
+    // flat-shaded mode (Smooth toggle off) crisp and unlit.
+    if (in.line_type >= 15u || (u_globals.color_mode.z & 1u) == 0u) {
+        return vec4<f32>(albedo, 1.0);
     }
-    return vec4<f32>(albedo, 1.0);
+
+    let nl = length(in.normal);
+    let n = select(vec3<f32>(0.0, 0.0, 1.0), in.normal / max(nl, 1e-6), nl > 1e-6);
+    let v_vec = u_globals.camera_pos - in.world_pos;
+    let vl = length(v_vec);
+    let v = select(vec3<f32>(0.0, 0.0, 1.0), v_vec / max(vl, 1e-6), vl > 1e-6);
+
+    // 1. Analytic multi-scale Ambient Occlusion (zero extra GPU passes):
+    //    - Underside self-occlusion: downward-facing bead halves sit in the
+    //      shadow of the bead above and the layer stack below.
+    //    - Micro-crevice AO: normal convergence at stacked layer grooves and
+    //      tight Gyroid saddle pinches darkens crevices softly.
+    //    - Bed-contact AO: gentle grounding shadow near z = 0..4.5 mm.
+    //    - Cavity AO: interior infill/inner walls receive slightly less sky.
+    let under_ao = mix(0.52, 1.0, smoothstep(-0.95, 0.45, n.z));
+    let crevice_ao = 1.0 - clamp(n_fw * 0.16, 0.0, 0.24);
+    let bed_ao = mix(0.82, 1.0, smoothstep(0.0, 4.5, in.world_pos.z));
+    let cavity_ao = select(
+        1.0,
+        select(0.92, 0.86, in.line_type == 4u),
+        in.line_type == 2u || in.line_type == 4u || in.line_type == 11u,
+    );
+    let ao = under_ao * crevice_ao * bed_ao * cavity_ao;
+
+    // 2. Three-point studio lighting with soft wrapped key shadow:
+    //    - Warm overhead key light with soft wrap (mimics diffused softbox +
+    //      slight polymer translucency so shadow terminators aren't harsh).
+    let l_key = normalize(vec3<f32>(0.42, -0.52, 0.74));
+    let ndl_key = dot(n, l_key);
+    let soft_key = clamp((ndl_key + 0.28) / 1.28, 0.0, 1.0);
+    // Soft self-shadow ramp that deepens smoothly on faces turned away from key
+    let key_shadow = mix(0.26, 1.0, smoothstep(0.0, 0.85, soft_key));
+    let key_light = vec3<f32>(1.04, 0.99, 0.94) * (soft_key * key_shadow * 0.78);
+
+    //    - Cool hemisphere sky / warm bed-bounce ambient (tinted by AO)
+    let hemi_t = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
+    let hemi_light = mix(vec3<f32>(0.16, 0.17, 0.21), vec3<f32>(0.38, 0.42, 0.49), hemi_t) * ao;
+
+    //    - Soft cool back-rim fill to carve 3D depth on curved walls & gyroids
+    let l_rim = normalize(vec3<f32>(-0.62, 0.58, 0.42));
+    let ndl_rim = max(dot(n, l_rim), 0.0);
+    let rim_light = vec3<f32>(0.20, 0.25, 0.34) * (ndl_rim * 0.38 * ao);
+
+    // 3. Satin PLA/PETG specular highlight (Blinn-Phong + Schlick Fresnel)
+    let h_key = normalize(l_key + v);
+    let ndh = max(dot(n, h_key), 0.0);
+    let ndv = max(dot(n, v), 0.0);
+    let fresnel = 0.04 + 0.24 * pow(1.0 - ndv, 4.0);
+    let spec_lobe = pow(ndh, 38.0) * key_shadow * ao;
+    let specular = vec3<f32>(1.0, 0.98, 0.95) * (spec_lobe * (0.22 + fresnel * 0.8));
+
+    // 4. Subtle polymer rim sheen / subsurface edge scatter
+    let sss = pow(max(dot(v, -l_key), 0.0), 3.0) * (1.0 - ndv) * 0.07 * ao;
+
+    var lit = albedo * (key_light + hemi_light + rim_light + vec3<f32>(sss)) + specular;
+    // Soft highlight rolloff so bright specular peaks never clip harshly
+    lit = lit / (vec3<f32>(1.0) + max(lit - vec3<f32>(0.85), vec3<f32>(0.0)) * 0.55);
+    return vec4<f32>(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
