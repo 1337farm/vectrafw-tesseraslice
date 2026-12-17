@@ -141,7 +141,7 @@ pub fn create_plate_pipeline(
         // flipped content must never vanish); only the bed slab is gated.
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: None,
+            cull_mode: Some(wgpu::Face::Back),
             front_face: wgpu::FrontFace::Ccw,
             ..Default::default()
         },
