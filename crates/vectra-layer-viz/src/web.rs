@@ -34,6 +34,15 @@ struct CachedSlot {
     model_gen: usize,
 }
 
+struct SuffixSweptCache {
+    key: (usize, usize, u32, u32, (u8, u32, u32)),
+    vb: wgpu::Buffer,
+    vb_cap_bytes: usize,
+    ib: wgpu::Buffer,
+    ib_cap_bytes: usize,
+    idx_cnt: u32,
+}
+
 struct App {
     gpu: VizGpu,
     surface: wgpu::Surface<'static>,
@@ -67,7 +76,7 @@ struct App {
     prefix_dirty_from: [usize; 2],
     content_keys: [Option<(usize, usize, u32)>; 2],
     model_swept: [Option<ModelSweptCache>; 2],
-    swept_cache: [Option<(usize, usize, u32, wgpu::Buffer, wgpu::Buffer, u32)>; 2],
+    swept_cache: [Option<SuffixSweptCache>; 2],
     panels: [Option<Panel>; 2],
     inst_bufs: [Option<wgpu::Buffer>; 2],
     inst_caps: [usize; 2],
@@ -573,45 +582,76 @@ fn render(app: &mut App) -> Result<(), JsValue> {
             }
         }
         // 2) Active layer + nozzle/reticle suffix (only ~1 layer of segments!):
+        //    Keyed by (model_gen, layer_idx, quantized t_frac, flags, heat_key) —
+        //    never by raw Vec ptr/len, because intra-segment playback mutates the
+        //    active bead endpoint and nozzle position in-place without changing len.
+        //    Reuses pre-allocated COPY_DST GPU buffers to avoid per-frame allocs.
         let start = if prior_drawn {
             app.prefixes[slot].len().min(p.instances.len())
         } else {
             0
         };
         let suffix = &p.instances[start..];
-        let ptr = suffix.as_ptr() as usize;
-        let len = suffix.len();
-        let flags = p.render_flags;
-        let cached = match &app.swept_cache[slot] {
-            Some((c_ptr, c_len, c_flags, vb, ib, cnt))
-                if *c_ptr == ptr && *c_len == len && *c_flags == flags =>
-            {
-                Some((*cnt, vb.clone(), ib.clone()))
-            }
+        let t_q = (app.t_frac.clamp(0.0, 1.0) * 100_000.0) as u32;
+        let suffix_key = (app.model_gen, app.layer_idx, t_q, p.render_flags, heat_key);
+        let hit = match &app.swept_cache[slot] {
+            Some(c) if c.key == suffix_key => Some((c.idx_cnt, c.vb.clone(), c.ib.clone())),
             _ => None,
         };
-        if let Some((cnt, vb, ib)) = cached {
+        if let Some((cnt, vb, ib)) = hit {
             if cnt > 0 {
                 draws.push((vb, ib, cnt));
             }
         } else {
             let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(suffix, 6);
             if si.is_empty() {
-                app.swept_cache[slot] = None;
+                if let Some(c) = app.swept_cache[slot].as_mut() {
+                    c.key = suffix_key;
+                    c.idx_cnt = 0;
+                }
             } else {
-                let vb = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("swept-suffix-vb"),
-                    contents: bytemuck::cast_slice(&sv),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                let ib = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("swept-suffix-ib"),
-                    contents: bytemuck::cast_slice(&si),
-                    usage: wgpu::BufferUsages::INDEX,
-                });
+                let vb_bytes: &[u8] = bytemuck::cast_slice(&sv);
+                let ib_bytes: &[u8] = bytemuck::cast_slice(&si);
                 let cnt = si.len() as u32;
-                app.swept_cache[slot] = Some((ptr, len, flags, vb.clone(), ib.clone(), cnt));
-                draws.push((vb, ib, cnt));
+                let reuse_ok = match &app.swept_cache[slot] {
+                    Some(c) => c.vb_cap_bytes >= vb_bytes.len() && c.ib_cap_bytes >= ib_bytes.len(),
+                    None => false,
+                };
+                if reuse_ok {
+                    let c = app.swept_cache[slot].as_mut().unwrap();
+                    app.gpu.queue.write_buffer(&c.vb, 0, vb_bytes);
+                    app.gpu.queue.write_buffer(&c.ib, 0, ib_bytes);
+                    c.key = suffix_key;
+                    c.idx_cnt = cnt;
+                    draws.push((c.vb.clone(), c.ib.clone(), cnt));
+                } else {
+                    // Allocate with 1.5x headroom so growing layers during Play rarely reallocate.
+                    let vb_cap = (vb_bytes.len() * 3 / 2).max(4096);
+                    let ib_cap = (ib_bytes.len() * 3 / 2).max(2048);
+                    let vb = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("swept-suffix-vb"),
+                        size: vb_cap as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    let ib = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("swept-suffix-ib"),
+                        size: ib_cap as u64,
+                        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    app.gpu.queue.write_buffer(&vb, 0, vb_bytes);
+                    app.gpu.queue.write_buffer(&ib, 0, ib_bytes);
+                    draws.push((vb.clone(), ib.clone(), cnt));
+                    app.swept_cache[slot] = Some(SuffixSweptCache {
+                        key: suffix_key,
+                        vb,
+                        vb_cap_bytes: vb_cap,
+                        ib,
+                        ib_cap_bytes: ib_cap,
+                        idx_cnt: cnt,
+                    });
+                }
             }
         }
         swept_bufs.push(draws);

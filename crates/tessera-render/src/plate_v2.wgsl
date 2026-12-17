@@ -101,23 +101,33 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(col, 1.0);
 }
 
-// Below-plate axes (CLAIM-1153): the one-sided plate culls its back faces,
-// so looking up shows only the clear color — the red/green center cross
-// vanishes with it. This entry repaints JUST the cross (same colors, same
-// crisp X-wins-ties arm rule) with the cross coverage as alpha, drawn
-// through a Front-culling pipeline so it exists only from below, over the
-// clear, before the beads. Painted-glass behavior: depth writes stay on,
-// so the 1.4 mm strips occlude the model behind them exactly where the
-// glass paint sits.
+// Below-plate look-through grid + axes: the one-sided plate culls its back
+// faces, so looking up from underneath is completely transparent between lines
+// while keeping the full minor/major Tron cyan grid, border, and red/green
+// center cross visible over the clear color so Layer 0 can be inspected from below.
 @fragment
 fn fs_axes_below(in: VertexOut) -> @location(0) vec4<f32> {
     let px = in.world.x - 110.0;
     let py = in.world.y - 110.0;
+
+    let minor = max(axis_cov(in.world.x / 10.0), axis_cov(in.world.y / 10.0));
+    let major = max(axis_cov(px / 50.0), axis_cov(py / 50.0));
+
+    let b = max(abs(px), abs(py)) - 108.2;
+    let border_cov = band_cov(b, fwidth(b));
+
     let c = 0.7 - min(abs(px), abs(py));
-    let cov = band_cov(c, fwidth(c));
-    if (cov <= 0.0) { discard; }
+    let cross_cov = band_cov(c, fwidth(c));
+
+    let alpha = max(max(minor * 0.65, major * 0.85), max(border_cov * 0.90, cross_cov));
+    if (alpha <= 0.01) { discard; }
+
+    var col = vec3<f32>(0.08, 0.52, 0.78);
+    col = mix(col, vec3<f32>(0.16, 0.82, 1.00), major);
+    col = mix(col, vec3<f32>(0.35, 0.92, 1.00), border_cov);
     let adb = abs(px) - abs(py);
     let arm: f32 = select(0.0, 1.0, adb >= 0.0);
     let cross_col = mix(vec3<f32>(0.05, 0.95, 0.42), vec3<f32>(0.90, 0.22, 0.28), arm);
-    return vec4<f32>(cross_col, cov);
+    col = mix(col, cross_col, cross_cov);
+    return vec4<f32>(col, alpha);
 }
