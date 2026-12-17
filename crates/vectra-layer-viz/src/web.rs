@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
-use wgpu::util::DeviceExt;
 use web_sys::HtmlCanvasElement;
 
 use crate::model::{
@@ -91,6 +90,32 @@ struct App {
     /// Bounded LRU of already-parsed models + pre-swept GPU buffers for <5ms mode switches.
     slot_lru: Vec<CachedSlot>,
     active_slot_key: [Option<String>; 2],
+}
+
+/// Upload a potentially large GPU buffer without `mappedAtCreation: true`.
+/// Chrome/Dawn rejects `mappedAtCreation: true` with `RangeError: size (...) is
+/// too large for the implementation` on multi-tens-of-MB swept meshes (e.g.
+/// 56.6 MB Benchy vertex buffer). Creating with `mapped_at_creation: false` and
+/// streaming in 4 MiB `queue.write_buffer` chunks avoids the staging ring cap.
+fn upload_buffer_chunked(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    usage: wgpu::BufferUsages,
+    bytes: &[u8],
+) -> wgpu::Buffer {
+    const CHUNK: usize = 4 * 1024 * 1024;
+    let aligned_size = ((bytes.len().max(4) + 3) & !3) as u64;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: aligned_size,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    for (off, end) in crate::chunk_upload_ranges(bytes.len(), CHUNK) {
+        queue.write_buffer(&buf, off as u64, &bytes[off..end]);
+    }
+    buf
 }
 
 fn park_active_slot(app: &mut App, slot: usize) {
@@ -549,18 +574,20 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                         layer_idx_end.push(all_indices.len() as u32);
                     }
                     if !all_indices.is_empty() {
-                        let vb =
-                            app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                label: Some("swept-model-vb"),
-                                contents: bytemuck::cast_slice(&all_verts),
-                                usage: wgpu::BufferUsages::VERTEX,
-                            });
-                        let ib =
-                            app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                label: Some("swept-model-ib"),
-                                contents: bytemuck::cast_slice(&all_indices),
-                                usage: wgpu::BufferUsages::INDEX,
-                            });
+                        let vb = upload_buffer_chunked(
+                            &app.gpu.device,
+                            &app.gpu.queue,
+                            "swept-model-vb",
+                            wgpu::BufferUsages::VERTEX,
+                            bytemuck::cast_slice(&all_verts),
+                        );
+                        let ib = upload_buffer_chunked(
+                            &app.gpu.device,
+                            &app.gpu.queue,
+                            "swept-model-ib",
+                            wgpu::BufferUsages::INDEX,
+                            bytemuck::cast_slice(&all_indices),
+                        );
                         app.model_swept[slot] = Some(ModelSweptCache {
                             model_gen: app.model_gen,
                             layer_count: m.layers.len(),

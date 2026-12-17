@@ -52,9 +52,24 @@ pub fn align_copy_buffer_size(len: usize, min_bytes: usize) -> usize {
     (base + 3) & !3
 }
 
+/// Chunked upload byte ranges for large GPU buffers (`mapped_at_creation: false`
+/// + `queue.write_buffer`) so multi-tens-of-MB swept meshes never exceed Dawn's
+/// `mappedAtCreation` staging ring limit.
+pub fn chunk_upload_ranges(total_bytes: usize, chunk_bytes: usize) -> Vec<(usize, usize)> {
+    let chunk = chunk_bytes.max(4);
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    while off < total_bytes {
+        let end = (off + chunk).min(total_bytes);
+        out.push((off, end));
+        off = end;
+    }
+    out
+}
+
 #[cfg(test)]
 mod webgpu_help_tests {
-    use super::{align_copy_buffer_size, webgpu_unavailable_help};
+    use super::{align_copy_buffer_size, chunk_upload_ranges, webgpu_unavailable_help};
 
     #[test]
     fn align_copy_buffer_size_always_multiple_of_4() {
@@ -65,6 +80,22 @@ mod webgpu_help_tests {
             let cap = align_copy_buffer_size(len, 2048);
             assert_eq!(cap % 4, 0, "cap {cap} for len {len} must be 4-byte aligned");
             assert!(cap >= len && cap >= 2048);
+        }
+    }
+
+    #[test]
+    fn chunk_upload_ranges_covers_benchy_56mb_without_gaps() {
+        const CHUNK: usize = 4 * 1024 * 1024;
+        assert!(chunk_upload_ranges(0, CHUNK).is_empty());
+        assert_eq!(chunk_upload_ranges(1024, CHUNK), vec![(0, 1024)]);
+        assert_eq!(chunk_upload_ranges(CHUNK, CHUNK), vec![(0, CHUNK)]);
+        let ranges = chunk_upload_ranges(56_613_760, CHUNK);
+        assert_eq!(ranges.len(), 14);
+        assert_eq!(ranges.first().copied(), Some((0, CHUNK)));
+        assert_eq!(ranges.last().copied(), Some((13 * CHUNK, 56_613_760)));
+        for w in ranges.windows(2) {
+            assert_eq!(w[0].1, w[1].0, "chunks must be contiguous");
+            assert_eq!(w[0].0 % 4, 0, "chunk offset must be 4-byte aligned");
         }
     }
 
