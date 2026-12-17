@@ -162,33 +162,35 @@ fn clip_polyline_to_contour(
     out
 }
 
-/// Saddle-transition strategy for Gyroid infill.
+/// Saddle-transition strategy for Gyroid infill (2x2 matrix of Z-aspect x Pinch Flow Bulge).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GyroidSaddleMode {
     /// Default 1:1 isotropic analytic continuous-wave TPMS gyroid.
     #[default]
     Standard,
-    /// Variant A: 1.4x Z-aspect with smooth per-vertex flow/width bulge (1.0x -> 1.6x)
-    /// right at each saddle pinch so opposing lobes weld shut with zero crossings.
+    /// 1.4x Z-aspect gyroid (constant bead width, 100% overlapping saddle shoulders, zero air gap).
+    Aspect14,
+    /// 1:1 isotropic TPMS gyroid + smooth per-vertex flow/width bulge (1.0x -> 1.65x)
+    /// right at each saddle pinch so opposing lobes kiss & weld shut with zero crossings.
+    Bulge1x,
+    /// 1.4x Z-aspect gyroid + smooth per-vertex flow/width bulge (1.0x -> 1.60x)
+    /// right at each saddle pinch (100% overlapping shoulders + welded saddle kiss).
     PinchFlowBulge,
-    /// Variant B1: Planar staggered 2-layer straight-through weave (Branch 0 on L,
-    /// Branch 1 on L+1 across each saddle) with zero same-layer crossings.
-    StaggeredWeave,
-    /// Variant B2: Non-planar 3D Z-weave on transition layer L (Branch 1 arches
-    /// +0.5*layer_height in Z over Branch 0 at each saddle crossing via poly_z).
-    NonPlanarZWeave,
 }
 
 impl GyroidSaddleMode {
     /// Parses an optional `gyroid:<mode>` token from a user intent string.
     pub fn from_intent_str(intent: &str) -> Self {
         let lower = intent.to_ascii_lowercase();
-        if lower.contains("gyroid:bulge") || lower.contains("saddle:bulge") {
+        if lower.contains("gyroid:aspect14") || lower.contains("saddle:aspect14") {
+            Self::Aspect14
+        } else if lower.contains("gyroid:bulge1x") || lower.contains("saddle:bulge1x") {
+            Self::Bulge1x
+        } else if lower.contains("gyroid:bulge14")
+            || lower.contains("gyroid:bulge")
+            || lower.contains("saddle:bulge")
+        {
             Self::PinchFlowBulge
-        } else if lower.contains("gyroid:staggered") || lower.contains("saddle:staggered") {
-            Self::StaggeredWeave
-        } else if lower.contains("gyroid:zweave") || lower.contains("saddle:zweave") {
-            Self::NonPlanarZWeave
         } else {
             Self::Standard
         }
@@ -313,12 +315,10 @@ impl GyroidLatticeInfillPass {
             0.4_f64.min(lambda * 0.15)
         };
 
-        // Determine effective Z, straight-through saddle weave flags, and pinch bulge weight.
+        // Determine effective Z-aspect and pinch flow-bulge envelope.
         let z_aspect = match self.saddle_mode {
-            GyroidSaddleMode::Standard => 1.0,
-            GyroidSaddleMode::PinchFlowBulge
-            | GyroidSaddleMode::StaggeredWeave
-            | GyroidSaddleMode::NonPlanarZWeave => 1.4,
+            GyroidSaddleMode::Standard | GyroidSaddleMode::Bulge1x => 1.0,
+            GyroidSaddleMode::Aspect14 | GyroidSaddleMode::PinchFlowBulge => 1.4,
         };
         let z_eff = z_mm / z_aspect;
         let quarter = 0.25 * lambda;
@@ -327,44 +327,24 @@ impl GyroidLatticeInfillPass {
         let dz_eff = (layer_height_mm / z_aspect).max(1e-4);
         let z_delta = z_eff - z_saddle;
 
-        let mut z_eval = z_eff;
-        let mut swap_at_saddle = false;
-        let mut only_branch: Option<u8> = None;
-        let mut zweave_branch1_arch = false;
-        let mut bulge_z_weight = 0.0f64;
-
-        match self.saddle_mode {
-            GyroidSaddleMode::Standard => {}
+        let z_eval = z_eff;
+        let swap_at_saddle = false;
+        let only_branch: Option<u8> = None;
+        let zweave_branch1_arch = false;
+        let (bulge_z_weight, bulge_gain) = match self.saddle_mode {
+            GyroidSaddleMode::Standard | GyroidSaddleMode::Aspect14 => (0.0f64, 0.0f64),
+            GyroidSaddleMode::Bulge1x => {
+                // Wider Z-window + 1.65x peak width so 1:1 lobes visibly swell and kiss shut.
+                let z_win = 1.25 * dz_eff;
+                let u = (z_delta.abs() / z_win).min(1.0);
+                ((1.0 - u) * (1.0 - u), 0.65)
+            }
             GyroidSaddleMode::PinchFlowBulge => {
-                // Smooth quadratic Z-envelope peaking on layers adjacent to the saddle plane
                 let z_win = 1.15 * dz_eff;
                 let u = (z_delta.abs() / z_win).min(1.0);
-                bulge_z_weight = (1.0 - u) * (1.0 - u);
+                ((1.0 - u) * (1.0 - u), 0.60)
             }
-            GyroidSaddleMode::StaggeredWeave => {
-                // Two consecutive transition layers straddling z_saddle:
-                // L (just before/at saddle) = Branch 0 straight-through (\)
-                // L+1 (just after saddle)   = Branch 1 straight-through (/)
-                if z_delta > -dz_eff && z_delta <= 0.0 {
-                    z_eval = z_saddle;
-                    swap_at_saddle = true;
-                    only_branch = Some(0);
-                } else if z_delta > 0.0 && z_delta <= dz_eff {
-                    z_eval = z_saddle;
-                    swap_at_saddle = true;
-                    only_branch = Some(1);
-                }
-            }
-            GyroidSaddleMode::NonPlanarZWeave => {
-                // Single transition layer closest to z_saddle: both straight-through
-                // branches print, with Branch 1 smoothly arching +0.5*h over Branch 0.
-                if z_delta.abs() <= 0.5 * dz_eff {
-                    z_eval = z_saddle;
-                    swap_at_saddle = true;
-                    zweave_branch1_arch = true;
-                }
-            }
-        }
+        };
 
         let kz = (k * z_eval) as f32;
         let cz = cos_f32(kz) as f64;
@@ -570,7 +550,7 @@ impl GyroidLatticeInfillPass {
                             let d = Self::dist_to_nearest_saddle_xy(p[0], p[1], lambda, saddle_n);
                             if d < bulge_radius {
                                 let w_xy = 1.0 - d / bulge_radius;
-                                let boost = 0.60 * bulge_z_weight * w_xy * w_xy;
+                                let boost = bulge_gain * bulge_z_weight * w_xy * w_xy;
                                 v_width = width_mm * (1.0 + boost);
                             }
                         }
@@ -765,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn test_saddle_modes_bulge_staggered_and_zweave() {
+    fn test_saddle_modes_aspect14_and_bulge_variants() {
         let contour = PolygonContour2D {
             vertices: vec![[0.0, 0.0], [15.0, 0.0], [15.0, 15.0], [0.0, 15.0]],
             signed_area_mm2: 225.0,
@@ -773,51 +753,50 @@ mod tests {
         let lambda = 5.0;
         let h = 0.228;
         let base_w = 0.50;
-        // Saddle 0 at z_eff = 0.625 => z_mm = 0.625 * 1.4 = 0.875mm
-        let z_saddle_mm = 0.625 * 1.4;
 
-        // 1. PinchFlowBulge: must boost width_mm significantly above base_w near saddles
-        let mut g_bulge = GyroidLatticeInfillPass::new(lambda, 0.0);
-        g_bulge.saddle_mode = GyroidSaddleMode::PinchFlowBulge;
-        let beads_bulge = g_bulge.generate_infill_beads_for_contour(&contour, z_saddle_mm, h, base_w);
-        assert!(!beads_bulge.is_empty());
-        let max_w = beads_bulge
+        // 1. Aspect14: constant width_mm, non-empty continuous waves
+        let mut g_a14 = GyroidLatticeInfillPass::new(lambda, 0.0);
+        g_a14.saddle_mode = GyroidSaddleMode::Aspect14;
+        let beads_a14 = g_a14.generate_infill_beads_for_contour(&contour, 0.625 * 1.4, h, base_w);
+        assert!(!beads_a14.is_empty());
+        for v in beads_a14.iter().flat_map(|b| b.vertices.iter()) {
+            assert!((v.width_mm - base_w).abs() < 1e-6);
+        }
+
+        // 2. Bulge1x: boosts width_mm at 1:1 saddle plane (z = 0.625mm)
+        let mut g_b1 = GyroidLatticeInfillPass::new(lambda, 0.0);
+        g_b1.saddle_mode = GyroidSaddleMode::Bulge1x;
+        let beads_b1 = g_b1.generate_infill_beads_for_contour(&contour, 0.625, h, base_w);
+        let max_w_b1 = beads_b1
             .iter()
             .flat_map(|b| b.vertices.iter())
             .map(|v| v.width_mm)
             .fold(0.0f64, f64::max);
         assert!(
-            max_w > base_w * 1.25,
-            "PinchFlowBulge should visibly widen bead at saddle, got max_w={max_w:.3}"
+            max_w_b1 > base_w * 1.30,
+            "Bulge1x should visibly widen bead at 1:1 saddle, got max_w={max_w_b1:.3}"
         );
 
-        // 2. StaggeredWeave: L (just before saddle) and L+1 (just after) each emit non-empty straight-through waves
-        let mut g_stag = GyroidLatticeInfillPass::new(lambda, 0.0);
-        g_stag.saddle_mode = GyroidSaddleMode::StaggeredWeave;
-        let b_l0 = g_stag.generate_infill_beads_for_contour(&contour, z_saddle_mm - 0.10, h, base_w);
-        let b_l1 = g_stag.generate_infill_beads_for_contour(&contour, z_saddle_mm + 0.10, h, base_w);
-        assert!(!b_l0.is_empty() && !b_l1.is_empty());
-
-        // 3. NonPlanarZWeave: Branch 1 must arch upward in Z by > 0.25*h over saddle crossings
-        let mut g_zw = GyroidLatticeInfillPass::new(lambda, 0.0);
-        g_zw.saddle_mode = GyroidSaddleMode::NonPlanarZWeave;
-        let b_zw = g_zw.generate_infill_beads_for_contour(&contour, z_saddle_mm, h, base_w);
-        assert!(!b_zw.is_empty());
-        let max_z = b_zw
+        // 3. PinchFlowBulge (1.4x + bulge): boosts width_mm at 1.4x saddle plane (z = 0.875mm)
+        let mut g_b14 = GyroidLatticeInfillPass::new(lambda, 0.0);
+        g_b14.saddle_mode = GyroidSaddleMode::PinchFlowBulge;
+        let beads_b14 = g_b14.generate_infill_beads_for_contour(&contour, 0.625 * 1.4, h, base_w);
+        let max_w_b14 = beads_b14
             .iter()
             .flat_map(|b| b.vertices.iter())
-            .map(|v| v.z)
-            .fold(f64::MIN, f64::max);
+            .map(|v| v.width_mm)
+            .fold(0.0f64, f64::max);
         assert!(
-            max_z > z_saddle_mm + 0.85 * h,
-            "NonPlanarZWeave should arch Branch 1 by ~1.0*h over crossings, got max_z={max_z:.4} vs z={z_saddle_mm:.4}"
+            max_w_b14 > base_w * 1.25,
+            "PinchFlowBulge should visibly widen bead at 1.4x saddle, got max_w={max_w_b14:.3}"
         );
 
         // 4. Intent token parsing
         assert_eq!(GyroidSaddleMode::from_intent_str("structural"), GyroidSaddleMode::Standard);
-        assert_eq!(GyroidSaddleMode::from_intent_str("structural, gyroid:bulge"), GyroidSaddleMode::PinchFlowBulge);
-        assert_eq!(GyroidSaddleMode::from_intent_str("gyroid:staggered"), GyroidSaddleMode::StaggeredWeave);
-        assert_eq!(GyroidSaddleMode::from_intent_str("gyroid:zweave"), GyroidSaddleMode::NonPlanarZWeave);
+        assert_eq!(GyroidSaddleMode::from_intent_str("gyroid:aspect14"), GyroidSaddleMode::Aspect14);
+        assert_eq!(GyroidSaddleMode::from_intent_str("gyroid:bulge1x"), GyroidSaddleMode::Bulge1x);
+        assert_eq!(GyroidSaddleMode::from_intent_str("gyroid:bulge"), GyroidSaddleMode::PinchFlowBulge);
+        assert_eq!(GyroidSaddleMode::from_intent_str("gyroid:bulge14"), GyroidSaddleMode::PinchFlowBulge);
     }
 
     #[test]

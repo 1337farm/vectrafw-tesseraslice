@@ -592,7 +592,7 @@ def _vpb1_layer_event(ev):
     return ev
 
 
-GYROID_MODES = ("standard", "bulge", "staggered", "zweave")
+GYROID_MODES = ("standard", "aspect14", "bulge1x", "bulge")
 SLICE_LRU_MAX_ENTRIES = 16
 SLICE_LRU_MAX_BYTES = 128 * 1024 * 1024  # 128 MiB RAM cap
 

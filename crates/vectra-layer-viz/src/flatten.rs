@@ -473,8 +473,17 @@ fn flatten_one_layer(
                 packet_duration * (u1 - u0)
             };
             elapsed_duration += duration;
+            // Evaluate area_poly(u) = a0 + a1*u + a2*u^2 + a3*u^3 across the span
+            // so variable-width swell (e.g. gyroid pinch flow bulge) tapers smoothly.
+            let area_at = |u: f32| {
+                pkt.area_poly[0]
+                    + u * (pkt.area_poly[1] + u * (pkt.area_poly[2] + u * pkt.area_poly[3]))
+            };
+            let w0 = (area_at(*u0) / h_mm).clamp(0.05, 2.5);
+            let w1 = (area_at(*u1) / h_mm).clamp(0.05, 2.5);
+            let span_width = 0.5 * (w0 + w1);
             let inst =
-                ToolpathSegmentInstance::new(s, e, line_type as u32, width, width, h_mm, h_mm);
+                ToolpathSegmentInstance::new(s, e, line_type as u32, w0, w1, h_mm, h_mm);
             let len_sq = inst.len_sq();
             if len_sq > 1e-12 {
                 for p in [s, e] {
@@ -495,7 +504,7 @@ fn flatten_one_layer(
                 let span_speed = if duration > 1e-9 { span_len / duration } else { 0.0 };
                 let (span_temp, span_heal, span_press) = crate::viz::bead_physics(
                     span_speed,
-                    width,
+                    span_width,
                     h_mm,
                     duration,
                     fan_01,
