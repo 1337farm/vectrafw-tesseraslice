@@ -419,16 +419,20 @@ fn bead_instance(
     b: [f32; 2],
     z: f32,
     role: u32,
+    width_mm: f32,
+    height_mm: f32,
     heat: [f32; 3],
 ) -> tessera_render::ToolpathSegmentInstance {
+    let w = if width_mm > 0.01 { width_mm } else { 0.42 };
+    let h = if height_mm > 0.01 { height_mm } else { 0.2 };
     tessera_render::ToolpathSegmentInstance::new(
         [a[0], a[1], z],
         [b[0], b[1], z],
         role.max(1),
-        0.42,
-        0.42,
-        0.2,
-        0.2,
+        w,
+        w,
+        h,
+        h,
     )
     .with_heat(heat)
 }
@@ -1025,7 +1029,15 @@ pub fn append_layer_instances(
     for prev in layers {
         for s in &prev.segs {
             if s.extrude {
-                let inst = bead_instance(s.a, s.b, prev.z, s.role, heat_albedo(heat, s, prev.z));
+                let inst = bead_instance(
+                    s.a,
+                    s.b,
+                    prev.z,
+                    s.role,
+                    s.width_mm,
+                    s.height_mm,
+                    heat_albedo(heat, s, prev.z),
+                );
                 if is_lod_role(s.role) {
                     prefix.lod.push(inst);
                 } else {
@@ -1132,7 +1144,15 @@ pub fn suffix_instances(
     // hairlines (the nozzle animates through both).
     for s in &layer.segs[..si] {
         if s.extrude {
-            instances.push(bead_instance(s.a, s.b, z, s.role, heat_albedo(heat, s, z)));
+            instances.push(bead_instance(
+                s.a,
+                s.b,
+                z,
+                s.role,
+                s.width_mm,
+                s.height_mm,
+                heat_albedo(heat, s, z),
+            ));
         } else {
             push_travel(&mut instances, s.a, s.b, z, heat_albedo(heat, s, z));
         }
@@ -1150,6 +1170,8 @@ pub fn suffix_instances(
                 [cur[0], cur[1]],
                 z,
                 s.role,
+                s.width_mm,
+                s.height_mm,
                 heat_albedo(heat, s, z),
             ));
         } else if !s.extrude && frac > 0.0 {
@@ -1624,6 +1646,35 @@ pub fn encode_v2_frame(
 mod tests {
     use super::*;
     use crate::model::{Layer, Model, Seg};
+
+    #[test]
+    fn bead_instance_preserves_width_and_height() {
+        let mut s = hot_seg();
+        s.width_mm = 0.74;
+        s.height_mm = 0.228;
+        let layer = Layer {
+            z: 1.14,
+            segs: vec![s],
+            t0: 0.0,
+        };
+        let mut prefix = Prefix::default();
+        append_layer_instances(&mut prefix, &[layer], &HeatSpec::role());
+        let inst = prefix
+            .hero
+            .first()
+            .or_else(|| prefix.lod.first())
+            .expect("expected 1 extruded instance");
+        assert!(
+            (inst.extrusion_width - 0.74).abs() < 1e-5,
+            "expected preserved swell width 0.74mm, got {}",
+            inst.extrusion_width
+        );
+        assert!(
+            (inst.layer_height - 0.228).abs() < 1e-5,
+            "expected preserved layer height 0.228mm, got {}",
+            inst.layer_height
+        );
+    }
 
     /// Minimal extruding seg for heat-bake tests (10 mm @ 1 s = 10 mm/s).
     fn hot_seg() -> Seg {

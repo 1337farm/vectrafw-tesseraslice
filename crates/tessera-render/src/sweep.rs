@@ -123,6 +123,31 @@ enum UnitRing {
 
 impl UnitRing {
     fn new(sides: usize) -> Self {
+        // Real FDM extruded beads are squished flat on top and bottom by the
+        // nozzle and underlying layer. For low-poly swept LODs (sides = 4, 6),
+        // an inscribed circle starting at -pi/2 produces a pointy diamond
+        // `(0,-1),(1,0),(0,1),(-1,0)` that leaves massive triangular daylight
+        // gaps between stacked layers on 45-deg Gyroid walls. Use a flat-top /
+        // flat-bottom stadium profile for sides=4 and sides=6 (CCW winding,
+        // vertex 0 at bottom -1.0, opposite vertex at top +1.0).
+        if sides == 4 {
+            let mut data = [(0.0f32, 0.0f32); 32];
+            data[0] = (-0.95, -1.0);
+            data[1] = (0.95, -1.0);
+            data[2] = (0.95, 1.0);
+            data[3] = (-0.95, 1.0);
+            return Self::Stack { data, len: 4 };
+        }
+        if sides == 6 {
+            let mut data = [(0.0f32, 0.0f32); 32];
+            data[0] = (-0.68, -1.0);
+            data[1] = (0.68, -1.0);
+            data[2] = (1.0, 0.0);
+            data[3] = (0.68, 1.0);
+            data[4] = (-0.68, 1.0);
+            data[5] = (-1.0, 0.0);
+            return Self::Stack { data, len: 6 };
+        }
         let angle_cs = |i: usize| -> (f32, f32) {
             let theta = -core::f32::consts::FRAC_PI_2
                 + 2.0 * core::f32::consts::PI * (i as f32) / (sides as f32);
@@ -1125,5 +1150,57 @@ mod tests {
         assert!((vy_span - 0.50).abs() < 1e-4, "vy_span={vy_span}");
         // `sweep_segments_to_mesh` applies `VERTICAL_OVERLAP = 1.18` to Z height.
         assert!((vz_span - 0.20 * 1.18).abs() < 1e-4, "vz_span={vz_span}");
+    }
+
+    #[test]
+    fn fdm_stadium_cross_section_seals_45deg_gyroid_layers() {
+        // Two stacked 45-deg Gyroid layers: dz = 0.228mm, dy = 0.228mm,
+        // w = 0.45mm, h = 0.228mm. With the old 4-sided diamond `(0,-1),(1,0),...`,
+        // top/bottom width was 0 and a massive daylight gap opened between layers.
+        // With the flat-top/flat-bottom stadium profile (sides=4 & sides=6),
+        // layer L's top flat and layer L+1's bottom flat overlap cleanly.
+        for sides in [4usize, 6] {
+            let seg_lo = ToolpathSegmentInstance::new(
+                [0.0, 0.0, 1.000],
+                [10.0, 0.0, 1.000],
+                4,
+                0.45,
+                0.45,
+                0.228,
+                0.228,
+            );
+            let seg_hi = ToolpathSegmentInstance::new(
+                [0.0, 0.228, 1.228],
+                [10.0, 0.228, 1.228],
+                4,
+                0.45,
+                0.45,
+                0.228,
+                0.228,
+            );
+            let (v_lo, _) = sweep_segments_to_mesh(&[seg_lo], sides);
+            let (v_hi, _) = sweep_segments_to_mesh(&[seg_hi], sides);
+            let lo_top_z = v_lo.iter().map(|v| v.pos[2]).fold(f32::MIN, f32::max);
+            let hi_bot_z = v_hi.iter().map(|v| v.pos[2]).fold(f32::MAX, f32::min);
+            assert!(
+                lo_top_z > hi_bot_z,
+                "sides={sides}: layers must overlap vertically ({lo_top_z} vs {hi_bot_z})"
+            );
+            let lo_top_max_y = v_lo
+                .iter()
+                .filter(|v| (v.pos[2] - lo_top_z).abs() < 1e-3)
+                .map(|v| v.pos[1])
+                .fold(f32::MIN, f32::max);
+            let hi_bot_min_y = v_hi
+                .iter()
+                .filter(|v| (v.pos[2] - hi_bot_z).abs() < 1e-3)
+                .map(|v| v.pos[1])
+                .fold(f32::MAX, f32::min);
+            assert!(
+                lo_top_max_y > hi_bot_min_y,
+                "sides={sides}: 45-deg sloped layers must overlap horizontally at mating face \
+                 (lo_top_max_y={lo_top_max_y:.4} vs hi_bot_min_y={hi_bot_min_y:.4})"
+            );
+        }
     }
 }
