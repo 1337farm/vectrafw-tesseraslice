@@ -86,10 +86,11 @@ fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
     let x4 = x2 * x2;
     val = 15.5 * x4 * x2 - 40.14 * x4 * val + 31.96 * x4 - 6.868 * x2 * val + 0.4298 * x2 + 0.1191 * val - 0.00232;
     val = clamp(val, vec3<f32>(0.0), vec3<f32>(1.0));
-    // Gentle Punchy look in AgX log-encoded space (preserves rich crimson shadow tones).
-    val = pow(max(val, vec3<f32>(1e-6)), vec3<f32>(1.06));
+    // Punchy photographic look in AgX log-encoded space (preserves deep ruby crimson
+    // saturation without salmon washout while keeping specular highlights silky).
+    val = pow(max(val, vec3<f32>(1e-6)), vec3<f32>(1.10));
     let luma = dot(val, vec3<f32>(0.2126, 0.7152, 0.0722));
-    val = clamp(vec3<f32>(luma) + 1.05 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
+    val = clamp(vec3<f32>(luma) + 1.14 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
     return clamp(agx_inv * pow(max(val, vec3<f32>(1e-6)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
@@ -146,9 +147,15 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
 
     var acc = c_log;
     var w_sum = 1.0;
-    let inv_2sig_s2 = 1.0 / (2.0 * 1.15 * 1.15);
-    let inv_2sig_l2 = 1.0 / (2.0 * 0.095 * 0.095);
-    let inv_2sig_c2 = 1.0 / (2.0 * 0.20 * 0.20);
+    // Shadow-adaptive bilateral sigmas: razor-tight on bright illuminated layer lines
+    // and metallic PEI glints, smoothly broader in dark interior-hull shadows.
+    let dark_t = 1.0 - smoothstep(0.06, 0.28, c_ll);
+    let sig_s = mix(1.05, 1.55, dark_t);
+    let sig_l = mix(0.078, 0.165, dark_t);
+    let sig_c = mix(0.18, 0.30, dark_t);
+    let inv_2sig_s2 = 1.0 / (2.0 * sig_s * sig_s);
+    let inv_2sig_l2 = 1.0 / (2.0 * sig_l * sig_l);
+    let inv_2sig_c2 = 1.0 / (2.0 * sig_c * sig_c);
 
     for (var dy = -2; dy <= 2; dy++) {
         for (var dx = -2; dx <= 2; dx++) {

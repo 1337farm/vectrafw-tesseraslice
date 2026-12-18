@@ -89,12 +89,23 @@ fn rand01(state: ptr<function, u32>) -> f32 {
     return f32(pcg_next(state)) * (1.0 / 4294967296.0);
 }
 
+// Per-pixel decorrelated integer hash -> [0, 1)^2 (eliminates diagonal IGN
+// striping on thin-lens DoF bokeh over high-contrast bright edges like the LED).
+fn hash_px2(px: vec2<u32>, salt: u32) -> vec2<f32> {
+    var h1 = (px.x * 0x85EBCA6Bu) ^ (px.y * 0xC2B2AE35u) ^ (salt * 0x27D4EB2Fu);
+    h1 = (h1 ^ (h1 >> 15u)) * 0x2C1B3C6Du;
+    h1 = h1 ^ (h1 >> 12u);
+    var h2 = (px.x * 0x27D4EB2Fu) ^ (px.y * 0x165667B1u) ^ ((salt + 17u) * 0x85EBCA6Bu);
+    h2 = (h2 ^ (h2 >> 15u)) * 0x297A2D39u;
+    h2 = h2 ^ (h2 >> 12u);
+    return vec2<f32>(f32(h1 >> 8u), f32(h2 >> 8u)) * (1.0 / 16777216.0);
+}
+
 // Cranley-Patterson rotated R2 low-discrepancy 2D pair (faster convergence than white noise).
 fn r2_sample(pixel: vec2<f32>, spp: u32, salt: f32) -> vec2<f32> {
-    let shift_x = fract(52.9829189 * fract(0.06711056 * (pixel.x + salt) + 0.00583715 * (pixel.y + salt * 1.7)));
-    let shift_y = fract(52.9829189 * fract(0.06711056 * (pixel.x + 17.0 + salt) + 0.00583715 * (pixel.y + 31.0)));
+    let shift = hash_px2(vec2<u32>(pixel), u32(salt * 13.0));
     let n = f32(spp) + 1.0;
-    return fract(vec2<f32>(shift_x, shift_y) + vec2<f32>(0.75487767, 0.56984029) * n);
+    return fract(shift + vec2<f32>(0.75487767, 0.56984029) * n);
 }
 
 // Importance-sampled radius-1 px triangle reconstruction filter (suppresses
@@ -276,10 +287,13 @@ fn pei_plate_surface(xy_mm: vec2<f32>, cell_fw: f32, out_rough: ptr<function, f3
             }
         }
     }
-    let grain_r = clamp(0.20 + sqrt(min_d) * 0.22 + (min_id.x - 0.5) * 0.14, 0.15, 0.52);
-    let macro_r = clamp(0.40 + coarse * 0.07, 0.32, 0.48);
+    // Dual-scale powder-coat pebble facets: steep micro-facets catch crisp
+    // silvery-white glints in the foreground while darker valley grit stays matte.
+    let glint = smoothstep(0.62, 0.96, min_id.y);
+    let grain_r = clamp(mix(0.26, 0.09, glint) + sqrt(min_d) * 0.20 + (min_id.x - 0.5) * 0.10, 0.08, 0.52);
+    let macro_r = clamp(0.38 + coarse * 0.07, 0.30, 0.46);
     *out_rough = mix(macro_r, grain_r, fade);
-    let slope = (-min_v * 0.44 + (min_id - vec2<f32>(0.5)) * 0.14) * fade;
+    let slope = (-min_v * 0.68 + (min_id - vec2<f32>(0.5)) * 0.24) * fade;
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }
 
@@ -1006,15 +1020,29 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let px_mm = (hit.t * px_tan) / max(abs(dot(macro_n_b, v)), 0.30);
                 let bead_h = max(rz * 2.0, 0.08);
                 let n_rate_b = px_mm / bead_h;
-                let relief_b = smoothstep(0.85, 0.14, n_rate_b) * 0.65;
+                let relief_b = smoothstep(0.95, 0.14, n_rate_b) * 0.72;
                 let n_filt = mix(macro_n_b, n_raw, relief_b);
                 n = n_filt * inverseSqrt(max(dot(n_filt, n_filt), 1e-12));
                 // Offset shadow/bounce rays outward along macro_n_b so rays
                 // originating inside a layer weld groove clear the bead above.
                 bias_n = macro_n_b;
-                let base_r = pla_rough + 0.08 * pv * pv * pv * pv * relief_b;
-                let toksvig_var = min(n_rate_b * n_rate_b * 0.08, 0.16) * (1.0 - relief_b);
-                rough = clamp(sqrt(base_r * base_r + toksvig_var), 0.14, 0.92);
+
+                // Physical inter-layer weld-seam micro-AO: concave pinch between
+                // stacked 0.2mm beads traps light (deeper on underside ns.z < 0,
+                // crisper on top crown), faded cleanly past Nyquist.
+                let wall_factor = clamp(1.0 - abs(macro_n_b.z) * 0.9, 0.0, 1.0);
+                let groove_pow = pv * pv * pv;
+                let under_bias = select(0.75, 1.15, n_raw.z < 0.0);
+                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.34 * wall_factor * relief_b, 0.0, 0.42);
+                // Subtle real-world per-layer extrusion micro-variation (±3% sheen,
+                // ±2% albedo) so stacked layers read as real extruded filament.
+                let layer_id = floor(max(p.z - u_real.params.y, 0.0) / bead_h);
+                let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
+                albedo *= seam_ao * (1.0 + layer_jit * 0.04 * relief_b);
+
+                let base_r = pla_rough + 0.09 * groove_pow * relief_b + layer_jit * 0.025 * relief_b;
+                let toksvig_var = min(n_rate_b * n_rate_b * 0.055, 0.11) * (1.0 - relief_b);
+                rough = clamp(sqrt(base_r * base_r + toksvig_var), 0.12, 0.92);
                 aniso = pla_aniso;
                 let ringing = u_real.defect_a.w;
                 let under = u_real.defect_b.y;
@@ -1218,7 +1246,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let edge_d = min(min(p.x, 220.0 - p.x), min(p.y, 220.0 - p.y));
             let edge_fade = smoothstep(0.0, 2.2, edge_d);
             let macro_var = 0.94 + 0.06 * sin(p.x * 0.07) * cos(p.y * 0.06);
-            albedo = vec3<f32>(0.022, 0.023, 0.026) * macro_var * mix(0.45, 1.0, edge_fade);
+            albedo = vec3<f32>(0.011, 0.012, 0.014) * macro_var * mix(0.40, 1.0, edge_fade);
             ior = 1.66;
             let glow_fw = select(0.35, max(px_mm_p * 0.85, 0.14), is_primary);
             radiance += throughput * eval_pei_edge_glow(p.xy, glow_fw, rough) * select(0.45, 1.0, is_primary);
@@ -1298,7 +1326,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let sigma_t = 1.0 / max(pla_sss, vec3<f32>(0.08));
                 let ch = pcg_next(&rng) % 3u;
                 let st_hero = sigma_t[ch];
-                let sss_alb = pow(max(pla_col, vec3<f32>(0.002)), vec3<f32>(0.55));
+                let sss_alb = pow(max(pla_col, vec3<f32>(0.002)), vec3<f32>(0.72));
                 var sss_tp = vec3<f32>(diff_weight);
                 var total_dist = 0.0;
                 var exited = false;
