@@ -345,7 +345,7 @@ def build_pt_128_convergence(
         else:
             durations.append(45)
 
-    encode_crisp_gif(gif_frames, durations, out_gif, per_frame_palette=False)
+    encode_crisp_gif(gif_frames, durations, out_gif, per_frame_palette=True)
 
     # Static 4x2 milestone strip (powers of 2 up to total_spp)
     milestones = [1, 2, 4, 8, 16, 32, 64, total_spp]
