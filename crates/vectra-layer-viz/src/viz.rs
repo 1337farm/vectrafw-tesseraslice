@@ -294,7 +294,9 @@ pub struct PtMeshGpu {
     pub nodes_buf: wgpu::Buffer,
     pub indices_buf: wgpu::Buffer,
     pub verts_buf: wgpu::Buffer,
+    pub beads_buf: wgpu::Buffer,
     pub has_tris: bool,
+    pub prim_mode: u32, // 0 = triangle BVH, 1 = analytic elliptic-capsule bead BVH
     pub tri_count: u32,
 }
 
@@ -3176,6 +3178,7 @@ fn ensure_pt_bgs(g: &mut VizGpu) {
                 wgpu::BindGroupEntry { binding: 4, resource: mesh.verts_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(read_v) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(write_v) },
+                wgpu::BindGroupEntry { binding: 7, resource: mesh.beads_buf.as_entire_binding() },
             ],
         })
     };
@@ -3200,76 +3203,140 @@ pub fn ensure_pt_mesh(
         return m.tri_count;
     }
     let printed_mask = key.3 & tessera_render::v2::PRINTED_ROLE_MASK;
-    let mut verts = Vec::new();
-    let mut raw_indices = Vec::new();
-    if let Some(m) = model.filter(|m| !m.layers.is_empty()) {
-        let li = layer_idx.min(m.layers.len() - 1);
-        let role = HeatSpec::role();
-        let mut tmp = Prefix::default();
-        for layer in &m.layers[..li] {
-            tmp.lod.clear();
-            tmp.hero.clear();
-            append_layer_instances(&mut tmp, core::slice::from_ref(layer), &role);
-            tessera_render::sweep::sweep_segments_into_pt_mesh(
-                &tmp.lod, sides, printed_mask, &mut verts, &mut raw_indices,
-            );
-            tessera_render::sweep::sweep_segments_into_pt_mesh(
-                &tmp.hero, sides, printed_mask, &mut verts, &mut raw_indices,
-            );
-        }
-        let suffix = suffix_instances(m, li, t_frac, &role);
-        tessera_render::sweep::sweep_segments_into_pt_mesh(
-            &suffix, sides, printed_mask, &mut verts, &mut raw_indices,
-        );
-        let shift = g.defects.layer_shift();
-        let bed_z = g.pt.bed_z_mm;
-        if shift > 1e-4 {
-            for v in &mut verts {
-                let [dx, dy] = tessera_render::v2::layer_shift_xy(v.pz, bed_z, shift);
-                v.px += dx;
-                v.py += dy;
-            }
-        }
-        if g.defects.has_geometry() {
-            crate::defects::append_model_defects_pt(
-                m, layer_idx, t_frac, printed_mask, bed_z, g.defects, &mut verts, &mut raw_indices,
-            );
-        }
-    }
-    let (nodes, indices) = tessera_render::bvh::build_flat_bvh(&verts, &raw_indices, 4);
-    drop(raw_indices);
-    let tri_count = (indices.len() / 3) as u32;
-    let has_tris = tri_count > 0;
-    let nodes_buf = upload_buffer_chunked(
-        &g.device, &g.queue, "pt-bvh-nodes", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&nodes),
-    );
-    drop(nodes);
+    let use_analytic_beads = !g.defects.has_geometry();
     let dummy_idx = [0u32; 3];
-    let indices_bytes = if has_tris {
-        bytemuck::cast_slice(&indices)
-    } else {
-        bytemuck::cast_slice(&dummy_idx)
-    };
-    let indices_buf = upload_buffer_chunked(
-        &g.device, &g.queue, "pt-bvh-indices", wgpu::BufferUsages::STORAGE, indices_bytes,
-    );
-    drop(indices);
     let dummy_vert = [tessera_render::bvh::PtVertex::default(); 1];
-    let verts_bytes = if has_tris {
-        bytemuck::cast_slice(&verts)
-    } else {
-        bytemuck::cast_slice(&dummy_vert)
-    };
-    let verts_buf = upload_buffer_chunked(
-        &g.device, &g.queue, "pt-bvh-verts", wgpu::BufferUsages::STORAGE, verts_bytes,
-    );
-    drop(verts);
+    let dummy_bead = [tessera_render::bvh::PtBead::default(); 1];
+
+    let (nodes_buf, indices_buf, verts_buf, beads_buf, has_tris, prim_mode, tri_count) =
+        if use_analytic_beads {
+            let mut raw_beads = Vec::new();
+            if let Some(m) = model.filter(|m| !m.layers.is_empty()) {
+                let li = layer_idx.min(m.layers.len() - 1);
+                let role = HeatSpec::role();
+                let mut tmp = Prefix::default();
+                for layer in &m.layers[..li] {
+                    tmp.lod.clear();
+                    tmp.hero.clear();
+                    append_layer_instances(&mut tmp, core::slice::from_ref(layer), &role);
+                    tessera_render::sweep::collect_pt_beads(&tmp.lod, printed_mask, &mut raw_beads);
+                    tessera_render::sweep::collect_pt_beads(&tmp.hero, printed_mask, &mut raw_beads);
+                }
+                let suffix = suffix_instances(m, li, t_frac, &role);
+                tessera_render::sweep::collect_pt_beads(&suffix, printed_mask, &mut raw_beads);
+                let shift = g.defects.layer_shift();
+                let bed_z = g.pt.bed_z_mm;
+                if shift > 1e-4 {
+                    for b in &mut raw_beads {
+                        let [dax, day] = tessera_render::v2::layer_shift_xy(b.a_rxy[2], bed_z, shift);
+                        b.a_rxy[0] += dax;
+                        b.a_rxy[1] += day;
+                        let [dbx, dby] = tessera_render::v2::layer_shift_xy(b.b_rz[2], bed_z, shift);
+                        b.b_rz[0] += dbx;
+                        b.b_rz[1] += dby;
+                    }
+                }
+            }
+            let (nodes, beads) = tessera_render::bvh::build_bead_bvh(&raw_beads, 4);
+            drop(raw_beads);
+            let bead_count = beads.len() as u32;
+            let has_prims = bead_count > 0;
+            let nodes_buf = upload_buffer_chunked(
+                &g.device, &g.queue, "pt-bvh-nodes", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&nodes),
+            );
+            drop(nodes);
+            let indices_buf = upload_buffer_chunked(
+                &g.device, &g.queue, "pt-bvh-indices", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&dummy_idx),
+            );
+            let verts_buf = upload_buffer_chunked(
+                &g.device, &g.queue, "pt-bvh-verts", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&dummy_vert),
+            );
+            let beads_bytes = if has_prims {
+                bytemuck::cast_slice(&beads)
+            } else {
+                bytemuck::cast_slice(&dummy_bead)
+            };
+            let beads_buf = upload_buffer_chunked(
+                &g.device, &g.queue, "pt-bvh-beads", wgpu::BufferUsages::STORAGE, beads_bytes,
+            );
+            drop(beads);
+            (nodes_buf, indices_buf, verts_buf, beads_buf, has_prims, 1u32, bead_count)
+        } else {
+            let mut verts = Vec::new();
+            let mut raw_indices = Vec::new();
+            if let Some(m) = model.filter(|m| !m.layers.is_empty()) {
+                let li = layer_idx.min(m.layers.len() - 1);
+                let role = HeatSpec::role();
+                let mut tmp = Prefix::default();
+                for layer in &m.layers[..li] {
+                    tmp.lod.clear();
+                    tmp.hero.clear();
+                    append_layer_instances(&mut tmp, core::slice::from_ref(layer), &role);
+                    tessera_render::sweep::sweep_segments_into_pt_mesh(
+                        &tmp.lod, sides, printed_mask, &mut verts, &mut raw_indices,
+                    );
+                    tessera_render::sweep::sweep_segments_into_pt_mesh(
+                        &tmp.hero, sides, printed_mask, &mut verts, &mut raw_indices,
+                    );
+                }
+                let suffix = suffix_instances(m, li, t_frac, &role);
+                tessera_render::sweep::sweep_segments_into_pt_mesh(
+                    &suffix, sides, printed_mask, &mut verts, &mut raw_indices,
+                );
+                let shift = g.defects.layer_shift();
+                let bed_z = g.pt.bed_z_mm;
+                if shift > 1e-4 {
+                    for v in &mut verts {
+                        let [dx, dy] = tessera_render::v2::layer_shift_xy(v.pz, bed_z, shift);
+                        v.px += dx;
+                        v.py += dy;
+                    }
+                }
+                if g.defects.has_geometry() {
+                    crate::defects::append_model_defects_pt(
+                        m, layer_idx, t_frac, printed_mask, bed_z, g.defects, &mut verts, &mut raw_indices,
+                    );
+                }
+            }
+            let (nodes, indices) = tessera_render::bvh::build_flat_bvh(&verts, &raw_indices, 4);
+            drop(raw_indices);
+            let tri_count = (indices.len() / 3) as u32;
+            let has_tris = tri_count > 0;
+            let nodes_buf = upload_buffer_chunked(
+                &g.device, &g.queue, "pt-bvh-nodes", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&nodes),
+            );
+            drop(nodes);
+            let indices_bytes = if has_tris {
+                bytemuck::cast_slice(&indices)
+            } else {
+                bytemuck::cast_slice(&dummy_idx)
+            };
+            let indices_buf = upload_buffer_chunked(
+                &g.device, &g.queue, "pt-bvh-indices", wgpu::BufferUsages::STORAGE, indices_bytes,
+            );
+            drop(indices);
+            let verts_bytes = if has_tris {
+                bytemuck::cast_slice(&verts)
+            } else {
+                bytemuck::cast_slice(&dummy_vert)
+            };
+            let verts_buf = upload_buffer_chunked(
+                &g.device, &g.queue, "pt-bvh-verts", wgpu::BufferUsages::STORAGE, verts_bytes,
+            );
+            drop(verts);
+            let beads_buf = upload_buffer_chunked(
+                &g.device, &g.queue, "pt-bvh-beads", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&dummy_bead),
+            );
+            (nodes_buf, indices_buf, verts_buf, beads_buf, has_tris, 0u32, tri_count)
+        };
     g.pt_mesh = Some(PtMeshGpu {
         key,
         nodes_buf,
         indices_buf,
         verts_buf,
+        beads_buf,
         has_tris,
+        prim_mode,
         tri_count,
     });
     if let Some(rt) = g.realistic_targets.as_mut() {
@@ -3391,6 +3458,7 @@ pub fn encode_pt_step(
     ensure_realistic_targets(g, tw, th);
     ensure_pt_bgs(g);
     let has_tris = g.pt_mesh.as_ref().is_some_and(|m| m.has_tris);
+    let prim_mode = g.pt_mesh.as_ref().map_or(0u32, |m| m.prim_mode);
     let ts = if tile_size == 0 { tw.max(th) } else { tile_size.max(8) };
     let nx = tw.div_ceil(ts);
     let ny = th.div_ceil(ts);
@@ -3414,7 +3482,7 @@ pub fn encode_pt_step(
         cam_up_pad: [up[0], up[1], up[2], px_tan],
         dims_sample: [tw, th, g.pt.completed_spp, g.pt.max_bounces],
         tile_rect: [tx, ty, tx_end, ty_end],
-        flags: [u32::from(has_tris), 0, 0, 0],
+        flags: [u32::from(has_tris), prim_mode, 0, 0],
     };
     g.queue.write_buffer(&g.pt_ubo, 0, bytemuck::bytes_of(&pu));
     let read_idx = g.pt.read_idx.min(1);

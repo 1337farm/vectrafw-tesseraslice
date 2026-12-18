@@ -712,6 +712,30 @@ pub fn sweep_segments_to_mesh(
     (verts, indices)
 }
 
+/// Collect extruded printed segments (`line_type` in `1..=12` and enabled in
+/// `feature_mask`) directly into analytical 32-byte [`crate::bvh::PtBead`]
+/// elliptic-capsule primitives (zero polygonization, exact C^1 capsule surface).
+pub fn collect_pt_beads(
+    segments: &[ToolpathSegmentInstance],
+    feature_mask: u32,
+    out: &mut Vec<crate::bvh::PtBead>,
+) {
+    const VERTICAL_OVERLAP: f32 = 1.02;
+    for seg in segments {
+        let lt = seg.line_type;
+        if lt == 0
+            || lt >= 13
+            || ((feature_mask >> lt) & 1) == 0
+            || dist2(seg.start_pos, seg.end_pos) < 1e-12
+        {
+            continue;
+        }
+        let r_xy = seg.extrusion_width.max(0.05) * 0.5;
+        let r_z = (seg.layer_height * VERTICAL_OVERLAP).max(0.02) * 0.5;
+        out.push(crate::bvh::PtBead::new(seg.start_pos, seg.end_pos, r_xy, r_z));
+    }
+}
+
 /// Sweep only extruded printed segments (`line_type` in `1..=12` and enabled in
 /// `feature_mask`) directly into compact 24-byte [`crate::bvh::PtVertex`]
 /// buffers carrying octahedral surface normals, analytic nozzle extrusion

@@ -1161,6 +1161,7 @@ pub fn create_pathtrace_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 },
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry { binding: 7, visibility: wgpu::ShaderStages::COMPUTE, ty: sro, count: None },
         ],
     })
 }

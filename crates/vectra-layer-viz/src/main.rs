@@ -696,7 +696,8 @@ fn run() -> i32 {
                 t_frac,
                 sweep_sides,
             );
-            eprintln!("built PT BVH: {tris} printed tris in {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            let prim_kind = if g.pt_mesh.as_ref().is_some_and(|m| m.prim_mode == 1) { "analytic beads" } else { "printed tris" };
+            eprintln!("built PT BVH: {tris} {prim_kind} in {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
             g.pt.max_spp = pt_spp;
             g.pt.reset();
             let shadow_he = shadow_specs[0].half_extent;

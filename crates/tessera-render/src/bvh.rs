@@ -1,11 +1,15 @@
-//! Compact packed vertex format and iterative 8-bin SAH flat BVH builder for
-//! Tier 2B progressive compute path tracing (`pathtrace_v2.wgsl`).
+//! Compact packed vertex/bead formats and iterative 3-axis 12-bin SAH flat BVH
+//! builder for Tier 2B progressive compute path tracing (`pathtrace_v2.wgsl`).
 //!
 //! Design choices:
 //! - [`PtVertex`] is strictly 24 bytes (no `vec3` 16-byte WGSL padding) with
 //!   octahedral `snorm16x2` normals and extrusion tangents (Cigolle et al. 2014).
+//! - [`PtBead`] is strictly 32 bytes (two `vec4<f32>` in WGSL) representing an
+//!   exact analytical elliptic-cross-section capsule (`r_xy = width/2`,
+//!   `r_z = height/2`) — 12× fewer primitives than polygonized swept tubes,
+//!   with exact $C^1$ analytical normals and zero polygon faceting.
 //! - [`BvhNode`] is strictly 32 bytes (cache-line-friendly, 24-bit right-child
-//!   index up to 16.7M nodes, low 8 bits triangle count, `0` = internal).
+//!   index up to 16.7M nodes, low 8 bits primitive count, `0` = internal).
 //! - Iterative build avoids recursion stack overflow on WASM32's 1 MiB stack.
 //! - Always emits at least 1 dummy leaf node so WebGPU storage bindings stay
 //!   non-empty even on an empty scene (the shader gates traversal on `has_bvh`).
@@ -47,6 +51,45 @@ impl PtVertex {
     }
 }
 
+/// Analytical elliptic-cross-section extruded filament capsule (32 bytes, matches
+/// two `vec4<f32>` in `pathtrace_v2.wgsl`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct PtBead {
+    /// `[ax, ay, az, r_xy]` — start centerline mm and horizontal half-width `width * 0.5`.
+    pub a_rxy: [f32; 4],
+    /// `[bx, by, bz, r_z]` — end centerline mm and vertical half-height `height * 0.5`.
+    pub b_rz: [f32; 4],
+}
+
+impl PtBead {
+    #[inline]
+    pub fn new(a: [f32; 3], b: [f32; 3], r_xy: f32, r_z: f32) -> Self {
+        Self {
+            a_rxy: [a[0], a[1], a[2], r_xy.max(0.025)],
+            b_rz: [b[0], b[1], b[2], r_z.max(0.01)],
+        }
+    }
+
+    #[inline]
+    pub fn aabb(self) -> ([f32; 3], [f32; 3]) {
+        let rxy = self.a_rxy[3];
+        let rz = self.b_rz[3];
+        (
+            [
+                self.a_rxy[0].min(self.b_rz[0]) - rxy,
+                self.a_rxy[1].min(self.b_rz[1]) - rxy,
+                self.a_rxy[2].min(self.b_rz[2]) - rz,
+            ],
+            [
+                self.a_rxy[0].max(self.b_rz[0]) + rxy,
+                self.a_rxy[1].max(self.b_rz[1]) + rxy,
+                self.a_rxy[2].max(self.b_rz[2]) + rz,
+            ],
+        )
+    }
+}
+
 /// 32-byte flat binary BVH node matching `pathtrace_v2.wgsl`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
@@ -54,12 +97,12 @@ pub struct BvhNode {
     pub min_x: f32,
     pub min_y: f32,
     pub min_z: f32,
-    /// If `count == 0`: left child index. Else: first triangle index.
+    /// If `count == 0`: left child index. Else: first primitive index.
     pub left_or_first: u32,
     pub max_x: f32,
     pub max_y: f32,
     pub max_z: f32,
-    /// Low 8 bits: triangle count (`0` = internal). High 24 bits: right child index.
+    /// Low 8 bits: primitive count (`0` = internal). High 24 bits: right child index.
     pub count_and_right: u32,
 }
 
@@ -140,11 +183,11 @@ pub fn decode_oct_snorm16(packed: u32) -> [f32; 3] {
 }
 
 #[derive(Copy, Clone)]
-struct TriRef {
+struct PrimRef {
     bmin: [f32; 3],
     bmax: [f32; 3],
     centroid: [f32; 3],
-    tri_idx: u32,
+    prim_idx: u32,
 }
 
 #[inline]
@@ -180,64 +223,21 @@ fn half_area(bmin: [f32; 3], bmax: [f32; 3]) -> f32 {
     dx * dy + dy * dz + dz * dx
 }
 
-/// Build a flat binary BVH over `indices` (triangle list into `verts`) using
-/// iterative 8-bin SAH along the longest centroid axis. Returns `(nodes, reordered_indices)`.
-///
-/// When `indices` has fewer than 3 elements, returns a single empty placeholder
-/// node and an empty index list so GPU buffers stay valid and non-empty.
-pub fn build_flat_bvh(
-    verts: &[PtVertex],
-    indices: &[u32],
-    max_leaf_tris: usize,
-) -> (Vec<BvhNode>, Vec<u32>) {
-    let raw_tris = indices.len() / 3;
-    if raw_tris == 0 || verts.is_empty() {
-        return (vec![BvhNode::default()], Vec::new());
-    }
-    let vlen = verts.len();
-    let mut refs = Vec::with_capacity(raw_tris);
-    for t in 0..raw_tris {
-        let i0 = indices[t * 3] as usize;
-        let i1 = indices[t * 3 + 1] as usize;
-        let i2 = indices[t * 3 + 2] as usize;
-        if i0 >= vlen || i1 >= vlen || i2 >= vlen {
-            continue;
-        }
-        let p0 = verts[i0].pos();
-        let p1 = verts[i1].pos();
-        let p2 = verts[i2].pos();
-        let (mut bmin, mut bmax) = (p0, p0);
-        grow_pt(&mut bmin, &mut bmax, p1);
-        grow_pt(&mut bmin, &mut bmax, p2);
-        if !bmin.iter().chain(&bmax).all(|v| v.is_finite()) {
-            continue;
-        }
-        let centroid = [
-            0.5 * (bmin[0] + bmax[0]),
-            0.5 * (bmin[1] + bmax[1]),
-            0.5 * (bmin[2] + bmax[2]),
-        ];
-        refs.push(TriRef {
-            bmin,
-            bmax,
-            centroid,
-            tri_idx: t as u32,
-        });
-    }
-    let tri_count = refs.len();
-    if tri_count == 0 {
-        return (vec![BvhNode::default()], Vec::new());
+fn build_bvh_from_refs(refs: &mut [PrimRef], max_leaf_prims: usize) -> Vec<BvhNode> {
+    let prim_count = refs.len();
+    if prim_count == 0 {
+        return vec![BvhNode::default()];
     }
     // Keep total node count safely below 2^24 (24-bit right_child field).
-    let leaf_cap = max_leaf_tris.clamp(1, 255).max((tri_count / 6_000_000).min(255));
-    let mut nodes = Vec::with_capacity((tri_count / leaf_cap.max(1)) * 2 + 2);
+    let leaf_cap = max_leaf_prims.clamp(1, 255).max((prim_count / 6_000_000).min(255));
+    let mut nodes = Vec::with_capacity((prim_count / leaf_cap.max(1)) * 2 + 2);
     nodes.push(BvhNode::default());
 
     const BINS: usize = 12;
     const MAX_DEPTH: u32 = 30;
     // Iterative work stack: (node_idx, start, len, depth).
     let mut stack: Vec<(usize, usize, usize, u32)> = Vec::with_capacity(64);
-    stack.push((0, 0, tri_count, 0));
+    stack.push((0, 0, prim_count, 0));
 
     while let Some((node_idx, start, len, depth)) = stack.pop() {
         let slice = &mut refs[start..start + len];
@@ -270,7 +270,7 @@ pub fn build_flat_bvh(
             // Full 3-axis binned SAH: evaluates X, Y, and Z splits and picks the
             // globally lowest-cost partition. For layered 3D prints (flat Z-slabs +
             // curved XY walls), evaluating all 3 axes significantly tightens child
-            // AABBs and reduces GPU ray-box + ray-triangle intersection counts.
+            // AABBs and reduces GPU ray-box + ray-primitive intersection counts.
             let mut best_cost = f32::INFINITY;
             let mut best_axis = 0usize;
             let mut best_split_pos = 0.0f32;
@@ -357,14 +357,104 @@ pub fn build_flat_bvh(
         }
     }
 
-    let mut out_indices = Vec::with_capacity(tri_count * 3);
+    nodes
+}
+
+/// Build a flat binary BVH over `indices` (triangle list into `verts`) using
+/// iterative 3-axis 12-bin SAH. Returns `(nodes, reordered_indices)`.
+///
+/// When `indices` has fewer than 3 elements, returns a single empty placeholder
+/// node and an empty index list so GPU buffers stay valid and non-empty.
+pub fn build_flat_bvh(
+    verts: &[PtVertex],
+    indices: &[u32],
+    max_leaf_tris: usize,
+) -> (Vec<BvhNode>, Vec<u32>) {
+    let raw_tris = indices.len() / 3;
+    if raw_tris == 0 || verts.is_empty() {
+        return (vec![BvhNode::default()], Vec::new());
+    }
+    let vlen = verts.len();
+    let mut refs = Vec::with_capacity(raw_tris);
+    for t in 0..raw_tris {
+        let i0 = indices[t * 3] as usize;
+        let i1 = indices[t * 3 + 1] as usize;
+        let i2 = indices[t * 3 + 2] as usize;
+        if i0 >= vlen || i1 >= vlen || i2 >= vlen {
+            continue;
+        }
+        let p0 = verts[i0].pos();
+        let p1 = verts[i1].pos();
+        let p2 = verts[i2].pos();
+        let (mut bmin, mut bmax) = (p0, p0);
+        grow_pt(&mut bmin, &mut bmax, p1);
+        grow_pt(&mut bmin, &mut bmax, p2);
+        if !bmin.iter().chain(&bmax).all(|v| v.is_finite()) {
+            continue;
+        }
+        let centroid = [
+            0.5 * (bmin[0] + bmax[0]),
+            0.5 * (bmin[1] + bmax[1]),
+            0.5 * (bmin[2] + bmax[2]),
+        ];
+        refs.push(PrimRef {
+            bmin,
+            bmax,
+            centroid,
+            prim_idx: t as u32,
+        });
+    }
+    if refs.is_empty() {
+        return (vec![BvhNode::default()], Vec::new());
+    }
+    let nodes = build_bvh_from_refs(&mut refs, max_leaf_tris);
+    let mut out_indices = Vec::with_capacity(refs.len() * 3);
     for r in &refs {
-        let base = (r.tri_idx as usize) * 3;
+        let base = (r.prim_idx as usize) * 3;
         out_indices.push(indices[base]);
         out_indices.push(indices[base + 1]);
         out_indices.push(indices[base + 2]);
     }
     (nodes, out_indices)
+}
+
+/// Build a flat binary BVH over analytical [`PtBead`] elliptic capsules using
+/// iterative 3-axis 12-bin SAH. Returns `(nodes, reordered_beads)` so the GPU
+/// reads `beads[first + i]` sequentially with zero index-buffer indirection.
+pub fn build_bead_bvh(
+    beads: &[PtBead],
+    max_leaf_beads: usize,
+) -> (Vec<BvhNode>, Vec<PtBead>) {
+    if beads.is_empty() {
+        return (vec![BvhNode::default()], Vec::new());
+    }
+    let mut refs = Vec::with_capacity(beads.len());
+    for (idx, b) in beads.iter().enumerate() {
+        let (bmin, bmax) = b.aabb();
+        if !bmin.iter().chain(&bmax).all(|v| v.is_finite()) {
+            continue;
+        }
+        let centroid = [
+            0.5 * (bmin[0] + bmax[0]),
+            0.5 * (bmin[1] + bmax[1]),
+            0.5 * (bmin[2] + bmax[2]),
+        ];
+        refs.push(PrimRef {
+            bmin,
+            bmax,
+            centroid,
+            prim_idx: idx as u32,
+        });
+    }
+    if refs.is_empty() {
+        return (vec![BvhNode::default()], Vec::new());
+    }
+    let nodes = build_bvh_from_refs(&mut refs, max_leaf_beads);
+    let mut out_beads = Vec::with_capacity(refs.len());
+    for r in &refs {
+        out_beads.push(beads[r.prim_idx as usize]);
+    }
+    (nodes, out_beads)
 }
 
 #[cfg(test)]
@@ -375,6 +465,8 @@ mod tests {
     fn struct_sizes_and_alignment_match_wgsl() {
         assert_eq!(std::mem::size_of::<PtVertex>(), 24);
         assert_eq!(std::mem::align_of::<PtVertex>(), 4);
+        assert_eq!(std::mem::size_of::<PtBead>(), 32);
+        assert_eq!(std::mem::align_of::<PtBead>(), 4);
         assert_eq!(std::mem::size_of::<BvhNode>(), 32);
         assert_eq!(std::mem::align_of::<BvhNode>(), 4);
     }
@@ -457,5 +549,50 @@ mod tests {
             }
         }
         assert!(seen.iter().all(|&c| c == 1), "every triangle visited exactly once");
+    }
+
+    #[test]
+    fn bead_bvh_covers_all_beads_with_tight_aabbs() {
+        let (empty_nodes, empty_beads) = build_bead_bvh(&[], 4);
+        assert_eq!(empty_nodes.len(), 1);
+        assert!(empty_beads.is_empty());
+
+        let mut beads = Vec::new();
+        for i in 0..96usize {
+            let x = (i % 12) as f32 * 2.0;
+            let y = (i / 12) as f32 * 1.5;
+            let z = (i % 6) as f32 * 0.2;
+            beads.push(PtBead::new([x, y, z], [x + 1.8, y + 0.3, z], 0.21, 0.102));
+        }
+        let (nodes, reordered) = build_bead_bvh(&beads, 4);
+        assert_eq!(reordered.len(), 96);
+
+        let mut visited = 0usize;
+        let mut stack = vec![0usize];
+        while let Some(ni) = stack.pop() {
+            let n = nodes[ni];
+            let cnt = n.tri_count();
+            if cnt > 0 {
+                for k in 0..cnt {
+                    let b = reordered[(n.left_or_first + k) as usize];
+                    let (bmin, bmax) = b.aabb();
+                    assert!(bmin[0] >= n.min_x - 1e-4 && bmax[0] <= n.max_x + 1e-4);
+                    assert!(bmin[1] >= n.min_y - 1e-4 && bmax[1] <= n.max_y + 1e-4);
+                    assert!(bmin[2] >= n.min_z - 1e-4 && bmax[2] <= n.max_z + 1e-4);
+                    visited += 1;
+                }
+            } else {
+                let l = n.left_or_first as usize;
+                let r = n.right_child() as usize;
+                for c in [nodes[l], nodes[r]] {
+                    assert!(c.min_x >= n.min_x - 1e-4 && c.max_x <= n.max_x + 1e-4);
+                    assert!(c.min_y >= n.min_y - 1e-4 && c.max_y <= n.max_y + 1e-4);
+                    assert!(c.min_z >= n.min_z - 1e-4 && c.max_z <= n.max_z + 1e-4);
+                }
+                stack.push(l);
+                stack.push(r);
+            }
+        }
+        assert_eq!(visited, 96);
     }
 }

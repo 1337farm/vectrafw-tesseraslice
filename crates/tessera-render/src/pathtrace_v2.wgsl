@@ -26,7 +26,7 @@ struct PtUniforms {
     cam_up_pad: vec4<f32>,       // xyz = camUp, w = pxTan (2*tan(fovY/2)/vp_h)
     dims_sample: vec4<u32>,      // [vp_w, vp_h, sample_index, max_bounces]
     tile_rect: vec4<u32>,        // [tile_min_x, tile_min_y, tile_end_x, tile_end_y]
-    flags: vec4<u32>,            // [has_bvh_tris (0/1), 0, 0, 0]
+    flags: vec4<u32>,            // [has_bvh (0/1), prim_mode (0=tris, 1=analytic beads), 0, 0]
 };
 
 struct AreaQuadLight {
@@ -63,6 +63,11 @@ struct PtVertex {
     v_mat: u32,
 };
 
+struct PtBead {
+    a_rxy: vec4<f32>, // xyz = start centerline mm, w = r_xy (width * 0.5)
+    b_rz: vec4<f32>,  // xyz = end centerline mm,   w = r_z  (height * 0.5)
+};
+
 @group(0) @binding(0) var<uniform> pt: PtUniforms;
 @group(0) @binding(1) var<uniform> u_real: RealisticUniforms;
 @group(0) @binding(2) var<storage, read> bvh_nodes: array<BvhNode>;
@@ -70,6 +75,7 @@ struct PtVertex {
 @group(0) @binding(4) var<storage, read> verts: array<PtVertex>;
 @group(0) @binding(5) var accum_read: texture_2d<f32>;
 @group(0) @binding(6) var accum_write: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(7) var<storage, read> beads: array<PtBead>;
 
 // PCG32 RNG
 fn pcg_next(state: ptr<function, u32>) -> u32 {
@@ -378,6 +384,147 @@ fn intersect_tri_any(orig: vec3<f32>, dir: vec3<f32>, tri_idx: u32, t_max: f32) 
     return t > 1e-4 && t < t_max;
 }
 
+// Exact analytical ray vs. elliptic-cross-section capsule (squished capsule)
+// via anisotropic Z-scaling S = diag(1, 1, r_xy / r_z). Because S*(o + t*d) =
+// (S*o) + t*(S*d), the ray parameter `t` is exact in world space.
+// When `allow_inside` is false (primary, bounce, shadow rays), only front-face
+// entry hits are returned, eliminating self-occlusion at overlapping layer welds.
+// When `allow_inside` is true (Random-Walk SSS), exit hits from inside the bead
+// are also returned.
+fn intersect_bead(orig: vec3<f32>, dir: vec3<f32>, bead_idx: u32, t_max: f32, allow_inside: bool) -> f32 {
+    let bd = beads[bead_idx];
+    let r = bd.a_rxy.w;
+    let sz = r / max(bd.b_rz.w, 1e-4);
+    let pa = vec3<f32>(bd.a_rxy.x, bd.a_rxy.y, bd.a_rxy.z * sz);
+    let pb = vec3<f32>(bd.b_rz.x, bd.b_rz.y, bd.b_rz.z * sz);
+    let ro = vec3<f32>(orig.x, orig.y, orig.z * sz);
+    let rd = vec3<f32>(dir.x, dir.y, dir.z * sz);
+
+    let ba = pb - pa;
+    let oa = ro - pa;
+    let baba = dot(ba, ba);
+    let rd2 = dot(rd, rd);
+    let bard = dot(ba, rd);
+    let baoa = dot(ba, oa);
+    let rdoa = dot(rd, oa);
+    let oaoa = dot(oa, oa);
+    let r2 = r * r;
+
+    let a = baba * rd2 - bard * bard;
+    let b = baba * rdoa - baoa * bard;
+    let c = baba * oaoa - baoa * baoa - r2 * baba;
+    let h = b * b - a * c;
+    if (h < 0.0) {
+        return INF_T;
+    }
+
+    // 1. Front-face entry test (exact for all rays starting outside the capsule).
+    if (a > 1e-10 * baba * rd2) {
+        let sh = sqrt(h);
+        let t_cyl = (-b - sh) / a;
+        let y = baoa + t_cyl * bard;
+        if (y > 0.0 && y < baba) {
+            if (t_cyl > 1e-4 && t_cyl < t_max) {
+                return t_cyl;
+            }
+        } else {
+            let oc = select(oa, oa - ba, y > 0.0);
+            let bs = dot(rd, oc);
+            let cs = dot(oc, oc) - r2;
+            let hs = bs * bs - rd2 * cs;
+            if (hs > 0.0) {
+                let t_cap = (-bs - sqrt(hs)) / rd2;
+                if (t_cap > 1e-4 && t_cap < t_max) {
+                    return t_cap;
+                }
+            }
+        }
+        // 2. Exit hit for internal Random-Walk SSS rays starting inside the bead.
+        if (allow_inside) {
+            let t_exit = (-b + sh) / a;
+            let y_exit = baoa + t_exit * bard;
+            if (y_exit > 0.0 && y_exit < baba) {
+                if (t_exit > 1e-4 && t_exit < t_max) {
+                    return t_exit;
+                }
+            } else {
+                let oc = select(oa, oa - ba, y_exit > 0.0);
+                let bs = dot(rd, oc);
+                let cs = dot(oc, oc) - r2;
+                let hs = bs * bs - rd2 * cs;
+                if (hs > 0.0) {
+                    let t_cap = (-bs + sqrt(hs)) / rd2;
+                    if (t_cap > 1e-4 && t_cap < t_max) {
+                        return t_cap;
+                    }
+                }
+            }
+        }
+        return INF_T;
+    }
+
+    // Degenerate ray parallel to capsule axis: test nearer (or far for SSS) endcap sphere.
+    let oc_near = select(oa - ba, oa, bard > 0.0);
+    let bs_n = dot(rd, oc_near);
+    let cs_n = dot(oc_near, oc_near) - r2;
+    let hs_n = bs_n * bs_n - rd2 * cs_n;
+    if (hs_n > 0.0) {
+        let t_cap = (-bs_n - sqrt(hs_n)) / rd2;
+        if (t_cap > 1e-4 && t_cap < t_max) {
+            return t_cap;
+        }
+    }
+    if (allow_inside) {
+        let oc_far = select(oa, oa - ba, bard > 0.0);
+        let bs_f = dot(rd, oc_far);
+        let cs_f = dot(oc_far, oc_far) - r2;
+        let hs_f = bs_f * bs_f - rd2 * cs_f;
+        if (hs_f > 0.0) {
+            let t_cap = (-bs_f + sqrt(hs_f)) / rd2;
+            if (t_cap > 1e-4 && t_cap < t_max) {
+                return t_cap;
+            }
+        }
+    }
+    return INF_T;
+}
+
+fn eval_bead_surface(
+    p: vec3<f32>,
+    bead_idx: u32,
+    out_n: ptr<function, vec3<f32>>,
+    out_macro_n: ptr<function, vec3<f32>>,
+    out_t: ptr<function, vec3<f32>>,
+    out_pv: ptr<function, f32>,
+    out_rz: ptr<function, f32>,
+) {
+    let bd = beads[bead_idx];
+    let a = bd.a_rxy.xyz;
+    let b = bd.b_rz.xyz;
+    let r = bd.a_rxy.w;
+    let rz = max(bd.b_rz.w, 1e-4);
+    let sz = r / rz;
+    let pa = vec3<f32>(a.x, a.y, a.z * sz);
+    let pb = vec3<f32>(b.x, b.y, b.z * sz);
+    let ps = vec3<f32>(p.x, p.y, p.z * sz);
+    let ba = pb - pa;
+    let baba = max(dot(ba, ba), 1e-10);
+    let u = clamp(dot(ps - pa, ba) / baba, 0.0, 1.0);
+    let ns = ps - (pa + ba * u);
+    // Exact analytical world-space normal: S^T * grad(g) = (ns.x, ns.y, ns.z * sz).
+    let wn = vec3<f32>(ns.x, ns.y, ns.z * sz);
+    *out_n = wn * inverseSqrt(max(dot(wn, wn), 1e-12));
+    // Smooth Nyquist macro normal in un-amplified scaled space: damps sub-pixel
+    // vertical groove Z-swing on walls while keeping flat top roofs pointing (0,0,1).
+    let mn = vec3<f32>(ns.x, ns.y, ns.z * 0.25);
+    *out_macro_n = mn * inverseSqrt(max(dot(mn, mn), 1e-12));
+    let seg = b - a;
+    let seg_len = length(seg);
+    *out_t = select(vec3<f32>(1.0, 0.0, 0.0), seg / seg_len, seg_len > 1e-5);
+    *out_pv = clamp(abs(ns.z) / max(r, 1e-4), 0.0, 1.0);
+    *out_rz = rz;
+}
+
 fn intersect_quad(orig: vec3<f32>, dir: vec3<f32>, q: AreaQuadLight, t_max: f32) -> f32 {
     let denom = dot(dir, q.n_pad.xyz);
     if (q.n_pad.w < 0.5) {
@@ -400,7 +547,7 @@ fn intersect_quad(orig: vec3<f32>, dir: vec3<f32>, q: AreaQuadLight, t_max: f32)
     return INF_T;
 }
 
-fn trace_mesh(orig: vec3<f32>, dir: vec3<f32>, t_max_in: f32, any_hit: bool) -> HitInfo {
+fn trace_mesh(orig: vec3<f32>, dir: vec3<f32>, t_max_in: f32, any_hit: bool, allow_inside: bool) -> HitInfo {
     var best: HitInfo;
     best.t = t_max_in;
     best.kind = 0u;
@@ -423,17 +570,32 @@ fn trace_mesh(orig: vec3<f32>, dir: vec3<f32>, t_max_in: f32, any_hit: bool) -> 
         var need_pop = false;
         if (cnt > 0u) {
             let first = node.left_or_first;
-            for (var i = 0u; i < cnt; i++) {
-                var uv = vec2<f32>(0.0);
-                let ti = first + i;
-                let t = intersect_tri(orig, dir, ti, best.t, &uv);
-                if (t < best.t) {
-                    best.t = t;
-                    best.bary = uv;
-                    best.tri_idx = ti;
-                    best.kind = 1u;
-                    if (any_hit) {
-                        return best;
+            if (pt.flags.y == 1u) {
+                for (var i = 0u; i < cnt; i++) {
+                    let bi = first + i;
+                    let t = intersect_bead(orig, dir, bi, best.t, allow_inside);
+                    if (t < best.t) {
+                        best.t = t;
+                        best.tri_idx = bi;
+                        best.kind = 1u;
+                        if (any_hit) {
+                            return best;
+                        }
+                    }
+                }
+            } else {
+                for (var i = 0u; i < cnt; i++) {
+                    var uv = vec2<f32>(0.0);
+                    let ti = first + i;
+                    let t = intersect_tri(orig, dir, ti, best.t, &uv);
+                    if (t < best.t) {
+                        best.t = t;
+                        best.bary = uv;
+                        best.tri_idx = ti;
+                        best.kind = 1u;
+                        if (any_hit) {
+                            return best;
+                        }
                     }
                 }
             }
@@ -514,7 +676,7 @@ fn trace_scene(orig: vec3<f32>, dir: vec3<f32>, t_max: f32, is_primary: bool, an
             }
         }
     }
-    let mh = trace_mesh(orig, dir, best.t, any_hit);
+    let mh = trace_mesh(orig, dir, best.t, any_hit, false);
     if (mh.kind != 0u && mh.t < best.t) {
         return mh;
     }
@@ -542,9 +704,17 @@ fn trace_mesh_any(orig: vec3<f32>, dir: vec3<f32>, t_max: f32) -> bool {
         var need_pop = false;
         if (cnt > 0u) {
             let first = node.left_or_first;
-            for (var i = 0u; i < cnt; i++) {
-                if (intersect_tri_any(orig, dir, first + i, t_max)) {
-                    return true;
+            if (pt.flags.y == 1u) {
+                for (var i = 0u; i < cnt; i++) {
+                    if (intersect_bead(orig, dir, first + i, t_max, false) < t_max) {
+                        return true;
+                    }
+                }
+            } else {
+                for (var i = 0u; i < cnt; i++) {
+                    if (intersect_tri_any(orig, dir, first + i, t_max)) {
+                        return true;
+                    }
                 }
             }
             need_pop = true;
@@ -712,7 +882,11 @@ fn sample_direct_lights(
         if (cos_s <= 1e-4 || cos_l <= 1e-4) {
             continue;
         }
-        let sh_bias = 0.085 + 0.075 * (1.0 - max(abs(dot(bias_n, l)), 0.0));
+        let sh_bias = select(
+            0.085 + 0.075 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
+            0.045 + 0.035 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
+            pt.flags.y == 1u,
+        );
         if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
             continue;
         }
@@ -813,7 +987,83 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         var aniso = 0.0;
         var ior = pla_ior;
 
-        if (hit.kind == 1u) {
+        if (hit.kind == 1u && pt.flags.y == 1u) {
+            var n_raw = vec3<f32>(0.0, 0.0, 1.0);
+            var macro_n_b = vec3<f32>(0.0, 0.0, 1.0);
+            var pv = 0.0;
+            var rz = 0.102;
+            eval_bead_surface(p, hit.tri_idx, &n_raw, &macro_n_b, &t_hint, &pv, &rz);
+            let moisture = u_real.defect_a.y;
+            if (!is_primary) {
+                n = macro_n_b;
+                bias_n = macro_n_b;
+                rough = clamp(max(pla_rough, 0.30), 0.30, 0.92);
+                aniso = 0.0;
+            } else {
+                // Exact analytical C^1 elliptic-capsule surface normal with
+                // smooth Nyquist vertical-curvature filtering + Toksvig AA.
+                let px_tan = select(0.001, pt.cam_up_pad.w, pt.cam_up_pad.w > 0.0);
+                let px_mm = (hit.t * px_tan) / max(abs(dot(macro_n_b, v)), 0.30);
+                let bead_h = max(rz * 2.0, 0.08);
+                let n_rate_b = px_mm / bead_h;
+                let relief_b = smoothstep(0.85, 0.14, n_rate_b) * 0.65;
+                let n_filt = mix(macro_n_b, n_raw, relief_b);
+                n = n_filt * inverseSqrt(max(dot(n_filt, n_filt), 1e-12));
+                // Offset shadow/bounce rays outward along macro_n_b so rays
+                // originating inside a layer weld groove clear the bead above.
+                bias_n = macro_n_b;
+                let base_r = pla_rough + 0.08 * pv * pv * pv * pv * relief_b;
+                let toksvig_var = min(n_rate_b * n_rate_b * 0.08, 0.16) * (1.0 - relief_b);
+                rough = clamp(sqrt(base_r * base_r + toksvig_var), 0.14, 0.92);
+                aniso = pla_aniso;
+                let ringing = u_real.defect_a.w;
+                let under = u_real.defect_b.y;
+                if (moisture > 0.001 || ringing > 0.001 || under > 0.001) {
+                    let hz = max(p.z - u_real.params.y, 0.0);
+                    let detail_fade = smoothstep(1.8, 0.16, px_mm);
+                    let t_xy_raw = vec3<f32>(n.y, -n.x, 0.0);
+                    let t_xy_len = length(t_xy_raw);
+                    let t_xy = select(vec3<f32>(1.0, 0.0, 0.0), t_xy_raw / t_xy_len, t_xy_len > 1e-4);
+                    var np = n;
+                    if (moisture > 0.001) {
+                        let bub_g = noise3d(p * 2.4);
+                        let bub = bub_g.x;
+                        let coarse = noise3(p * 0.65 + vec3<f32>(4.1, 1.7, 9.3));
+                        let pit_raw = noise3(p * 4.8 + vec3<f32>(11.3, 3.7, 5.1));
+                        let pit = smoothstep(0.74 - moisture * 0.14, 0.90 - moisture * 0.08, pit_raw) * moisture;
+                        let rim = smoothstep(0.62 - moisture * 0.10, 0.74 - moisture * 0.14, pit_raw) * (1.0 - pit) * moisture;
+                        rough = min(rough + moisture * (0.40 + 0.24 * bub) * (0.65 + 0.35 * coarse), 0.95);
+                        aniso *= (1.0 - moisture * 0.85);
+                        let foam_ext = smoothstep(0.70, 1.0, moisture);
+                        albedo = mix(albedo, vec3<f32>(0.54, 0.095, 0.105), foam_ext * smoothstep(0.45, 0.85, bub) * 0.22);
+                        albedo *= 1.0 - pit * 0.68 + rim * 0.08;
+                        if (detail_fade > 0.01) {
+                            let bx = dot(bub_g.yzw, t_xy);
+                            let bz = bub_g.w;
+                            np += (t_xy * bx + vec3<f32>(0.0, 0.0, bz)) * (moisture * 0.18 * detail_fade);
+                        }
+                    }
+                    if (ringing > 0.001) {
+                        let wall_mask = clamp(1.0 - abs(n.z), 0.0, 1.0);
+                        let wx = sin(p.x * 13.5) * exp(-fract(abs(p.y) * 0.11) * 2.2);
+                        let wy = sin(p.y * 13.5) * exp(-fract(abs(p.x) * 0.11) * 2.2);
+                        let lid = floor(hz * 5.0);
+                        let zb = fract(sin(lid * 37.2) * 43758.5) - 0.5;
+                        np += t_xy * ((wx + wy) * ringing * wall_mask * 0.11 * detail_fade);
+                        np += vec3<f32>(0.0, 0.0, zb * ringing * 0.07);
+                    }
+                    if (under > 0.001) {
+                        let band = smoothstep(0.52, 0.90, noise1(hz * 0.35));
+                        let starve_n = noise3(vec3<f32>(p.x * 0.45, p.y * 0.45, hz * 5.2));
+                        let starve = smoothstep(0.68 - under * 0.28, 0.92 - under * 0.18, starve_n * (0.65 + 0.55 * band)) * under;
+                        albedo *= 1.0 - starve * 0.58;
+                        rough = mix(rough, 0.88, starve);
+                        np += vec3<f32>(0.0, 0.0, sin(hz * 31.4159) * starve * 0.26 * detail_fade);
+                    }
+                    n = normalize(np);
+                }
+            }
+        } else if (hit.kind == 1u) {
             let v0 = verts[indices[hit.tri_idx * 3u + 0u]];
             let v1 = verts[indices[hit.tri_idx * 3u + 1u]];
             let v2 = verts[indices[hit.tri_idx * 3u + 2u]];
@@ -1033,7 +1283,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let pdf_spec = (g1_v * d) / max(4.0 * vl.z, 1e-6);
             prev_pdf_bsdf = mix(ll.z / PI, pdf_spec, spec_prob);
             prev_was_sss = false;
-            ray_orig = p + bias_n * 0.085;
+            ray_orig = p + bias_n * select(0.085, 0.045, pt.flags.y == 1u);
             ray_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
         } else {
             let f_dielec = f_schlick(vl.z, f0);
@@ -1056,31 +1306,42 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 var exit_n = n;
                 for (var step = 0u; step < 4u; step++) {
                     let dist = -log(max(1.0 - rand01(&rng), 1e-5)) / st_hero;
-                    let eh = trace_mesh(sp, sd, dist, false);
+                    let eh = trace_mesh(sp, sd, dist, false, true);
                     if (eh.kind == 1u) {
                         total_dist += eh.t;
                         let tr = exp(-sigma_t * eh.t);
                         let pdf_t = (tr.r + tr.g + tr.b) / 3.0;
                         sss_tp *= min(tr / max(pdf_t, 1e-4), vec3<f32>(2.0));
-                        let ev0 = verts[indices[eh.tri_idx * 3u + 0u]];
-                        let ev1 = verts[indices[eh.tri_idx * 3u + 1u]];
-                        let ev2 = verts[indices[eh.tri_idx * 3u + 2u]];
-                        let ew0 = 1.0 - eh.bary.x - eh.bary.y;
-                        let en_lin = decode_oct(ev0.n_oct) * ew0 + decode_oct(ev1.n_oct) * eh.bary.x + decode_oct(ev2.n_oct) * eh.bary.y;
-                        let en_raw = en_lin * inverseSqrt(max(dot(en_lin, en_lin), 1e-12));
-                        let ep0 = vec3<f32>(ev0.px, ev0.py, ev0.pz);
-                        let eg = cross(vec3<f32>(ev1.px, ev1.py, ev1.pz) - ep0, vec3<f32>(ev2.px, ev2.py, ev2.pz) - ep0);
-                        let eg2 = dot(eg, eg);
-                        var egeo = select(en_raw, eg * inverseSqrt(max(eg2, 1e-12)), eg2 > 1e-12);
-                        if (dot(egeo, en_raw) < 0.0) { egeo = -egeo; }
-                        let ehxy2 = en_lin.x * en_lin.x + en_lin.y * en_lin.y;
-                        let ehz = select(egeo, vec3<f32>(en_lin.x, en_lin.y, 0.0) * inverseSqrt(max(ehxy2, 1e-12)), ehxy2 > 1e-10);
-                        let emix = mix(ehz, egeo, smoothstep(0.86, 0.96, abs(egeo.z)));
-                        var en = emix * inverseSqrt(max(dot(emix, emix), 1e-12));
+                        let ep = sp + sd * eh.t;
+                        var en = vec3<f32>(0.0, 0.0, 1.0);
+                        if (pt.flags.y == 1u) {
+                            var _en_raw = vec3<f32>(0.0, 0.0, 1.0);
+                            var _et = vec3<f32>(1.0, 0.0, 0.0);
+                            var _epv = 0.0;
+                            var _erz = 0.102;
+                            eval_bead_surface(ep, eh.tri_idx, &_en_raw, &en, &_et, &_epv, &_erz);
+                        } else {
+                            let ev0 = verts[indices[eh.tri_idx * 3u + 0u]];
+                            let ev1 = verts[indices[eh.tri_idx * 3u + 1u]];
+                            let ev2 = verts[indices[eh.tri_idx * 3u + 2u]];
+                            let ew0 = 1.0 - eh.bary.x - eh.bary.y;
+                            let en_lin = decode_oct(ev0.n_oct) * ew0 + decode_oct(ev1.n_oct) * eh.bary.x + decode_oct(ev2.n_oct) * eh.bary.y;
+                            let en_raw = en_lin * inverseSqrt(max(dot(en_lin, en_lin), 1e-12));
+                            let ep0 = vec3<f32>(ev0.px, ev0.py, ev0.pz);
+                            let eg = cross(vec3<f32>(ev1.px, ev1.py, ev1.pz) - ep0, vec3<f32>(ev2.px, ev2.py, ev2.pz) - ep0);
+                            let eg2 = dot(eg, eg);
+                            var egeo = select(en_raw, eg * inverseSqrt(max(eg2, 1e-12)), eg2 > 1e-12);
+                            if (dot(egeo, en_raw) < 0.0) { egeo = -egeo; }
+                            let ehxy2 = en_lin.x * en_lin.x + en_lin.y * en_lin.y;
+                            let ehz = select(egeo, vec3<f32>(en_lin.x, en_lin.y, 0.0) * inverseSqrt(max(ehxy2, 1e-12)), ehxy2 > 1e-10);
+                            let emix = mix(ehz, egeo, smoothstep(0.86, 0.96, abs(egeo.z)));
+                            en = emix * inverseSqrt(max(dot(emix, emix), 1e-12));
+                        }
                         if (dot(en, sd) < 0.0) {
                             en = -en;
                         }
-                        exit_p = sp + sd * eh.t + en * 0.065;
+                        let exit_eps = select(0.065, 0.015, pt.flags.y == 1u);
+                        exit_p = ep + en * exit_eps;
                         exit_n = en;
                         exited = true;
                         break;
@@ -1123,7 +1384,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let pdf_spec = (g1_v * d_ggx_aniso(h, ax, ay)) / max(4.0 * vl.z, 1e-6);
                 prev_pdf_bsdf = mix(ll.z / PI, pdf_spec, spec_prob);
                 prev_was_sss = false;
-                ray_orig = p + bias_n * 0.085;
+                ray_orig = p + bias_n * select(0.085, 0.045, pt.flags.y == 1u);
                 ray_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
             }
         }
