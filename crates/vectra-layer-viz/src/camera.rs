@@ -192,6 +192,7 @@ pub struct V2Matrices {
     pub proj: Mat4,
     pub inv_proj: Mat4,
     pub view_proj: Mat4,
+    pub inv_view_proj: Mat4,
     pub near: f32,
     pub far: f32,
 }
@@ -441,6 +442,13 @@ impl OrbitCamera {
         look_at(self.eye(), self.target, [0.0, 0.0, 1.0])
     }
 
+    /// Set vertical field of view in degrees (clamped to `15..=75`, ignores non-finite).
+    pub fn set_fov_deg(&mut self, fov_deg: f32) {
+        if fov_deg.is_finite() {
+            self.fov_y_deg = fov_deg.clamp(15.0, 75.0);
+        }
+    }
+
     /// Near/far clip planes (mm) for the v2 Reversed-Z depth buffer.
     pub fn v2_near_far(&self) -> (f32, f32) {
         (0.5, (self.dist_mm * 20.0).max(2000.0))
@@ -460,11 +468,13 @@ impl OrbitCamera {
         let proj = perspective_reversed_z(self.fov_y_deg, aspect, near, far);
         let inv_proj = mat4_inverse(&proj).unwrap_or(IDENTITY);
         let view_proj = mat4_mul(&proj, &view);
+        let inv_view_proj = mat4_inverse(&view_proj).unwrap_or(IDENTITY);
         V2Matrices {
             view,
             proj,
             inv_proj,
             view_proj,
+            inv_view_proj,
             near,
             far,
         }
@@ -610,6 +620,13 @@ mod tests {
         let m2 = cam.v2_matrices(1.5);
         assert_eq!((m2.near, m2.far), (0.5, 6000.0));
         assert!(m2.view_proj.iter().flatten().all(|v| v.is_finite()));
+        assert!(m2.inv_view_proj.iter().flatten().all(|v| v.is_finite()));
+        cam.set_fov_deg(30.0);
+        assert_eq!(cam.fov_y_deg, 30.0);
+        cam.set_fov_deg(f32::NAN);
+        assert_eq!(cam.fov_y_deg, 30.0);
+        cam.set_fov_deg(5.0);
+        assert_eq!(cam.fov_y_deg, 15.0);
     }
 
     #[test]

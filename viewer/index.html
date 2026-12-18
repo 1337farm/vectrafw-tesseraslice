@@ -1488,6 +1488,10 @@
         <!-- Volumetric Fluid Bead & Rheology Engine -->
         <div class="card">
           <div class="card-title">Volumetric Fluid Dynamics & Kinodynamics</div>
+          <div class="btn-group" id="shading-mode-toggle" role="group" aria-label="Shading Mode" style="margin-bottom:8px;">
+            <button type="button" class="btn-mini active" id="btn-mode-cad" aria-pressed="true" title="Shadow-free CAD inspection shading with dual-scale GTAO and curvature">CAD</button>
+            <button type="button" class="btn-mini" id="btn-mode-render" aria-pressed="false" title="Single-color Deep Satin Crimson PLA (including brim, skirt, and supports) with studio softboxes, DoF, and progressive path tracing (hides travels and nozzle)">Render</button>
+          </div>
           <div class="toggle-grid">
             <label class="toggle-chip">
               <input type="checkbox" id="chk-volumetric" checked>
@@ -1514,11 +1518,52 @@
               <div class="color-dot" style="background:#ff5555;"></div>
               <span>Nozzle Toolhead</span>
             </label>
-            <label class="toggle-chip" title="Shadow-free CAD inspection shading with dual-scale GTAO and curvature">
-              <input type="checkbox" id="chk-editor-mode">
-              <div class="color-dot" style="background:#c8ccd4;"></div>
-              <span>Editor Mode (CAD)</span>
-            </label>
+          </div>
+        </div>
+
+        <!-- Print Oddities / Imperfections (Render Mode only) -->
+        <div class="card" id="card-print-defects">
+          <div class="card-title" style="display:flex; justify-content:space-between; align-items:center;">
+            <span>Print Oddities (Render)</span>
+            <span id="val-defect-preset" style="color:var(--accent); font-size:0.68rem; font-weight:600;">Off / Clean</span>
+          </div>
+          <div class="btn-group" id="defect-preset-group" role="group" aria-label="Print Oddities Preset" style="margin-bottom:8px;">
+            <button type="button" class="btn-mini active" data-defect="clean" aria-pressed="true">Off / Clean</button>
+            <button type="button" class="btn-mini" data-defect="mild" aria-pressed="false">Mild</button>
+            <button type="button" class="btn-mini" data-defect="wet" aria-pressed="false">Wet Filament</button>
+            <button type="button" class="btn-mini" data-defect="noretract" aria-pressed="false">No Retraction</button>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:5px; font-size:11px;">
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span style="color:var(--text-muted); min-width:86px;">Stringing</span>
+              <input type="range" id="rng-def-string" min="0" max="100" step="1" value="0" style="flex:1; height:18px;">
+              <span id="val-def-string" style="min-width:34px; text-align:right; font-family:monospace;">0%</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span style="color:var(--text-muted); min-width:86px;">Retraction</span>
+              <input type="range" id="rng-def-retract" min="0" max="100" step="1" value="100" style="flex:1; height:18px;">
+              <span id="val-def-retract" style="min-width:34px; text-align:right; font-family:monospace;">100%</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span style="color:var(--text-muted); min-width:86px;">Moisture</span>
+              <input type="range" id="rng-def-moisture" min="0" max="100" step="1" value="0" style="flex:1; height:18px;">
+              <span id="val-def-moisture" style="min-width:34px; text-align:right; font-family:monospace;">0%</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span style="color:var(--text-muted); min-width:86px;">Blobs / Seam</span>
+              <input type="range" id="rng-def-zits" min="0" max="100" step="1" value="0" style="flex:1; height:18px;">
+              <span id="val-def-zits" style="min-width:34px; text-align:right; font-family:monospace;">0%</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span style="color:var(--text-muted); min-width:86px;">Shift / Ringing</span>
+              <input type="range" id="rng-def-ringing" min="0" max="100" step="1" value="0" style="flex:1; height:18px;">
+              <span id="val-def-ringing" style="min-width:34px; text-align:right; font-family:monospace;">0%</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span style="color:var(--text-muted); min-width:86px;">Under-Extrude</span>
+              <input type="range" id="rng-def-under" min="0" max="100" step="1" value="0" style="flex:1; height:18px;">
+              <span id="val-def-under" style="min-width:34px; text-align:right; font-family:monospace;">0%</span>
+            </div>
           </div>
         </div>
 
@@ -1532,6 +1577,11 @@
             <button class="btn-mini" id="cam-top">Top (XY)</button>
             <button class="btn-mini" id="cam-front">Front (XZ)</button>
             <button class="btn-mini" id="cam-side">Side (YZ)</button>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; margin-top:8px; font-size:11px;">
+            <span style="color:var(--text-muted); white-space:nowrap;">Lens FOV</span>
+            <input type="range" id="rng-camera-fov" min="20" max="60" step="1" value="42" style="flex:1;">
+            <span id="val-camera-fov" style="min-width:28px; text-align:right; font-family:monospace;">42°</span>
           </div>
         </div>
 
@@ -1581,6 +1631,7 @@
             <div>Peak Speed: <span id="hud-peak-speed">300 mm/s</span></div>
             <div>Nozzle: <span id="hud-nozzle-pos" style="color:#50fa7b; font-family:monospace; font-weight:600;">Ø0.4 · X: 110.0 Y: 110.0 Z: 0.20 mm</span></div>
             <div>Framerate: <span id="hud-fps" style="color:#8be9fd; font-weight:700;">∞ FPS (Idle)</span></div>
+            <div>Display / Scale: <span id="hud-perf" style="color:#50fa7b; font-family:monospace; font-weight:600;">measuring…</span></div>
             <div>Overhang Policy: <span id="hud-overhang-policy" style="color:#ff9f43; font-weight:600;">60° Threshold | [75, 50, 25]%</span></div>
           </div>
         </div>

@@ -14,6 +14,12 @@ use crate::model::{
 use tessera_export::vir_container::{open_prefix, VirReader};
 use crate::viz::{self, Panel, PanelDraw, VizGpu};
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn perf_now_ms() -> f64;
+}
+
 struct ModelSweptCache {
     model_gen: usize,
     layer_count: usize,
@@ -38,6 +44,22 @@ struct SuffixSweptCache {
     vb: wgpu::Buffer,
     vb_cap_bytes: usize,
     ib: wgpu::Buffer,
+    ib_cap_bytes: usize,
+    idx_cnt: u32,
+}
+
+struct ModelDefectCache {
+    key: (usize, usize, u32, u64),
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    layer_idx_end: Vec<u32>,
+}
+
+struct SuffixDefectCache {
+    key: (usize, usize, u32, u32, u64),
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    vb_cap_bytes: usize,
     ib_cap_bytes: usize,
     idx_cnt: u32,
 }
@@ -76,6 +98,8 @@ struct App {
     content_keys: [Option<(usize, usize, u32)>; 2],
     model_swept: [Option<ModelSweptCache>; 2],
     swept_cache: [Option<SuffixSweptCache>; 2],
+    model_defects: [Option<ModelDefectCache>; 2],
+    suffix_defects: [Option<SuffixDefectCache>; 2],
     panels: [Option<Panel>; 2],
     /// Lazily uploaded per-slot instance vertex buffer (only needed for the
     /// 1px line-preview or octagon fallback when swept buffers aren't drawn).
@@ -91,32 +115,10 @@ struct App {
     /// Bounded LRU of already-parsed models + pre-swept GPU buffers for <5ms mode switches.
     slot_lru: Vec<CachedSlot>,
     active_slot_key: [Option<String>; 2],
-}
-
-/// Upload a potentially large GPU buffer without `mappedAtCreation: true`.
-/// Chrome/Dawn rejects `mappedAtCreation: true` with `RangeError: size (...) is
-/// too large for the implementation` on multi-tens-of-MB swept meshes (e.g.
-/// 56.6 MB Benchy vertex buffer). Creating with `mapped_at_creation: false` and
-/// streaming in 4 MiB `queue.write_buffer` chunks avoids the staging ring cap.
-fn upload_buffer_chunked(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-    usage: wgpu::BufferUsages,
-    bytes: &[u8],
-) -> wgpu::Buffer {
-    const CHUNK: usize = 4 * 1024 * 1024;
-    let aligned_size = ((bytes.len().max(4) + 3) & !3) as u64;
-    let buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: aligned_size,
-        usage: usage | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    for (off, end) in crate::chunk_upload_ranges(bytes.len(), CHUNK) {
-        queue.write_buffer(&buf, off as u64, &bytes[off..end]);
-    }
-    buf
+    /// Just-in-time pre-`rAF` frame pacer & per-workload CPU/GPU timing model.
+    pacer: crate::pacing::FramePacer,
+    target_hz: f64,
+    next_render_is_gesture: bool,
 }
 
 fn park_active_slot(app: &mut App, slot: usize) {
@@ -144,6 +146,7 @@ fn park_active_slot(app: &mut App, slot: usize) {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static GPU_DONE_CB: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
     /// CLAIM-1128: chunked `.vir` load state. `bytes` is an owned copy of
     /// the fetched container; parsed layers are appended directly onto
     /// `app.models[slot]` so chunked loading stays O(N) instead of O(N^2).
@@ -336,6 +339,15 @@ fn sync_inst_buf(
     inst_buf.clone()
 }
 
+fn realistic_active(app: &App) -> bool {
+    (app.render_flags & Panel::RENDER_REALISTIC) != 0
+        && (app.render_flags & Panel::RENDER_LINES) == 0
+}
+
+fn shared_stage_active(app: &App) -> bool {
+    (app.render_flags & (Panel::RENDER_EDITOR | Panel::RENDER_REALISTIC)) != 0
+}
+
 fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
     let mut panels = Vec::new();
     let mut gbs = Vec::new();
@@ -447,10 +459,19 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
         }
         let p: &Panel = app.panels[slot].as_ref().expect("cached panel");
         let vp_rz = app.gpu.camera.v2_matrices(vp.2 / vp.3.max(1.0)).view_proj;
+        let bed_z = if shared_stage_active(app) {
+            viz::model_bed_z(app.models[slot].as_ref())
+        } else {
+            0.0
+        };
+        let mut globals = viz::make_v2_globals_with_bed(p, vp_rz, bed_z);
+        if realistic_active(app) {
+            globals.color_mode[3] = app.gpu.defects.shift_u16() as u32;
+        }
         app.gpu.queue.write_buffer(
             app.globals_bufs[slot].as_ref().expect("globals buf"),
             0,
-            bytemuck::cast_slice(&[viz::make_v2_globals(p, vp_rz)]),
+            bytemuck::cast_slice(&[globals]),
         );
         panels.push(p.draw_spec());
         gbs.push(app.globals_bgs[slot].as_ref().expect("globals bg").clone());
@@ -458,7 +479,32 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
     (panels, gbs)
 }
 
+fn notify_gpu_done(seq: u32) {
+    let cb = GPU_DONE_CB.with(|c| c.borrow().clone());
+    if let Some(f) = cb {
+        let _ = f.call1(&JsValue::NULL, &JsValue::from(seq));
+    }
+}
+
+fn track_gpu_submit(
+    app: &mut App,
+    start_ms: f64,
+    submit_ms: f64,
+    bucket: u8,
+    pass_mask: u8,
+    is_gesture: bool,
+) {
+    app.gpu.kick_gpu_timer_readback();
+    let seq = app
+        .pacer
+        .record_submit(start_ms, submit_ms, app.target_hz, bucket, pass_mask, is_gesture);
+    app.gpu.queue.on_submitted_work_done(move || {
+        notify_gpu_done(seq);
+    });
+}
+
 fn render(app: &mut App) -> Result<(), JsValue> {
+    let start_ms = perf_now_ms();
     let frame = match app.surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(tex)
         | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
@@ -497,7 +543,29 @@ fn render(app: &mut App) -> Result<(), JsValue> {
     let mut bufs: Vec<Option<wgpu::Buffer>> = Vec::with_capacity(panels.len());
     let mut swept_bufs: Vec<Vec<viz::SweptDraw>> = Vec::with_capacity(panels.len());
     let mut shadow_specs: Vec<viz::PanelShadowSpec> = Vec::with_capacity(panels.len());
+    let realistic = realistic_active(app);
+    let light_dir = if realistic {
+        tessera_render::v2::REALISTIC_KEY_LIGHT_DIR
+    } else {
+        tessera_render::v2::KEY_LIGHT_DIR
+    };
     let t_q = (app.t_frac.clamp(0.0, 1.0) * 100_000.0) as u32;
+    if shared_stage_active(app) {
+        let primary = app.models[0].as_ref().or(app.models[1].as_ref());
+        let bed_z = viz::model_bed_z(primary);
+        let (center, rad) = viz::model_scene_center_radius(primary, bed_z);
+        app.gpu.set_realistic_scene(center, rad, bed_z, tessera_render::v2::REALISTIC_DEFAULT_FSTOP);
+    }
+    if realistic {
+        let printed_mask = app.feature_mask & tessera_render::v2::PRINTED_ROLE_MASK;
+        app.gpu.pt.sync(
+            &app.gpu.camera,
+            (app.model_gen, app.layer_idx, t_q, printed_mask, app.config.width, app.config.height, app.gpu.defects.cache_key()),
+        );
+        if app.playing {
+            app.gpu.pt.reset();
+        }
+    }
     for slot in 0..2 {
         if slot_viewport(app, slot).is_none() {
             continue;
@@ -508,12 +576,13 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         if swept_bufs.len() >= panels.len() {
             break;
         }
-        shadow_specs.push(viz::PanelShadowSpec::from_model(
+        shadow_specs.push(viz::PanelShadowSpec::from_model_dir(
             slot as u8,
             app.models[slot].as_ref(),
             app.model_gen,
             app.layer_idx,
             t_q,
+            light_dir,
         ));
         if (p.render_flags & Panel::RENDER_LINES) != 0 {
             let pb = sync_inst_buf(
@@ -530,6 +599,8 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         let mut draws = Vec::with_capacity(2);
         // 1) Resident per-model swept buffer for frozen prior layers (0..li):
         //    built ONCE per (model_gen, heat) so layer scrubbing is O(1) draw!
+        let top_down = app.gpu.camera.pitch_rad > 0.05;
+        let mut prior_draws: Vec<viz::SweptDraw> = Vec::new();
         let mut prior_drawn = false;
         if let Some(m) = app.models[slot].as_ref() {
             if !m.layers.is_empty() {
@@ -554,7 +625,9 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                             core::slice::from_ref(layer),
                             &app.heat,
                         );
-                        for slice in [&tmp_prefix.lod[..], &tmp_prefix.hero[..]] {
+                        // Emit outer walls (`hero`) before inner infill (`lod`) so Early-Z rejects
+                        // hidden interior beads on every layer with zero extra draw calls.
+                        for slice in [&tmp_prefix.hero[..], &tmp_prefix.lod[..]] {
                             if slice.is_empty() {
                                 continue;
                             }
@@ -569,14 +642,14 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                         layer_idx_end.push(all_indices.len() as u32);
                     }
                     if !all_indices.is_empty() {
-                        let vb = upload_buffer_chunked(
+                        let vb = viz::upload_buffer_chunked(
                             &app.gpu.device,
                             &app.gpu.queue,
                             "swept-model-vb",
                             wgpu::BufferUsages::VERTEX,
                             bytemuck::cast_slice(&all_verts),
                         );
-                        let ib = upload_buffer_chunked(
+                        let ib = viz::upload_buffer_chunked(
                             &app.gpu.device,
                             &app.gpu.queue,
                             "swept-model-ib",
@@ -603,7 +676,23 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                         0
                     };
                     if prior_cnt > 0 {
-                        draws.push((cache.vb.clone(), cache.ib.clone(), prior_cnt));
+                        if top_down && li >= 8 {
+                            // Draw up to 16 coarse slabs top-down so upper layers Early-Z reject lower ones.
+                            const MAX_SLABS: usize = 16;
+                            let step = li.div_ceil(MAX_SLABS).max(1);
+                            let mut top = li;
+                            while top > 0 {
+                                let bot = top.saturating_sub(step);
+                                let start = if bot > 0 { cache.layer_idx_end[bot - 1] } else { 0 };
+                                let end = cache.layer_idx_end[top - 1];
+                                if end > start {
+                                    prior_draws.push((cache.vb.clone(), cache.ib.clone(), start, end));
+                                }
+                                top = bot;
+                            }
+                        } else {
+                            prior_draws.push((cache.vb.clone(), cache.ib.clone(), 0, prior_cnt));
+                        }
                     }
                     prior_drawn = true;
                 }
@@ -627,9 +716,10 @@ fn render(app: &mut App) -> Result<(), JsValue> {
             Some(c) if c.key == suffix_key => Some((c.idx_cnt, c.vb.clone(), c.ib.clone())),
             _ => None,
         };
+        let mut suffix_draw: Option<viz::SweptDraw> = None;
         if let Some((cnt, vb, ib)) = hit {
             if cnt > 0 {
-                draws.push((vb, ib, cnt));
+                suffix_draw = Some((vb, ib, 0, cnt));
             }
         } else {
             let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(suffix, 6);
@@ -652,7 +742,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     app.gpu.queue.write_buffer(&c.ib, 0, ib_bytes);
                     c.key = suffix_key;
                     c.idx_cnt = cnt;
-                    draws.push((c.vb.clone(), c.ib.clone(), cnt));
+                    suffix_draw = Some((c.vb.clone(), c.ib.clone(), 0, cnt));
                 } else {
                     // Allocate with 1.5x headroom (4-byte aligned for COPY_BUFFER_ALIGNMENT)
                     // so growing layers during Play rarely reallocate.
@@ -672,7 +762,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     });
                     app.gpu.queue.write_buffer(&vb, 0, vb_bytes);
                     app.gpu.queue.write_buffer(&ib, 0, ib_bytes);
-                    draws.push((vb.clone(), ib.clone(), cnt));
+                    suffix_draw = Some((vb.clone(), ib.clone(), 0, cnt));
                     app.swept_cache[slot] = Some(SuffixSweptCache {
                         key: suffix_key,
                         vb,
@@ -683,6 +773,107 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     });
                 }
             }
+        }
+        if top_down {
+            if let Some(sd) = suffix_draw {
+                draws.push(sd);
+            }
+            draws.extend(prior_draws);
+        } else {
+            draws.extend(prior_draws);
+            if let Some(sd) = suffix_draw {
+                draws.push(sd);
+            }
+        }
+        // 3) Render-mode-only 3D print oddities (stringing wisps, ooze blobs, Z-seam
+        //    and wet-filament steam-pop zits). Zero work/memory when clean or in CAD.
+        let def_geom_key = if realistic { app.gpu.defects.geom_key() } else { 0 };
+        if def_geom_key != 0 {
+            if let Some(m) = app.models[slot].as_ref().filter(|m| !m.layers.is_empty()) {
+                let printed_mask = app.feature_mask & tessera_render::v2::PRINTED_ROLE_MASK;
+                let bed_z = viz::model_bed_z(Some(m));
+                let pkey = (app.model_gen, m.layers.len(), printed_mask, def_geom_key);
+                if app.model_defects[slot].as_ref().is_none_or(|c| c.key != pkey) {
+                    let (dv, di, dend) = crate::defects::build_prefix_defects_swept(
+                        m, printed_mask, bed_z, app.gpu.defects,
+                    );
+                    if !di.is_empty() {
+                        let vb = viz::upload_buffer_chunked(
+                            &app.gpu.device, &app.gpu.queue, "defect-model-vb",
+                            wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&dv),
+                        );
+                        let ib = viz::upload_buffer_chunked(
+                            &app.gpu.device, &app.gpu.queue, "defect-model-ib",
+                            wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&di),
+                        );
+                        app.model_defects[slot] = Some(ModelDefectCache { key: pkey, vb, ib, layer_idx_end: dend });
+                    } else {
+                        app.model_defects[slot] = None;
+                    }
+                }
+                let li = app.layer_idx.min(m.layers.len() - 1);
+                if let Some(dc) = &app.model_defects[slot] {
+                    let prior_cnt = if li > 0 { dc.layer_idx_end.get(li - 1).copied().unwrap_or(0) } else { 0 };
+                    if prior_cnt > 0 {
+                        draws.push((dc.vb.clone(), dc.ib.clone(), 0, prior_cnt));
+                    }
+                }
+                let skey = (app.model_gen, li, t_q, printed_mask, def_geom_key);
+                if let Some(sc) = app.suffix_defects[slot].as_ref().filter(|c| c.key == skey) {
+                    if sc.idx_cnt > 0 {
+                        draws.push((sc.vb.clone(), sc.ib.clone(), 0, sc.idx_cnt));
+                    }
+                } else {
+                    let (sv, si) = crate::defects::build_suffix_defects_swept(
+                        m, li, app.t_frac, printed_mask, bed_z, app.gpu.defects,
+                    );
+                    if si.is_empty() {
+                        if let Some(sc) = app.suffix_defects[slot].as_mut() {
+                            sc.key = skey;
+                            sc.idx_cnt = 0;
+                        }
+                    } else {
+                        let vb_b: &[u8] = bytemuck::cast_slice(&sv);
+                        let ib_b: &[u8] = bytemuck::cast_slice(&si);
+                        let cnt = si.len() as u32;
+                        let reuse = app.suffix_defects[slot]
+                            .as_ref()
+                            .is_some_and(|c| c.vb_cap_bytes >= vb_b.len() && c.ib_cap_bytes >= ib_b.len());
+                        if reuse {
+                            let sc = app.suffix_defects[slot].as_mut().unwrap();
+                            app.gpu.queue.write_buffer(&sc.vb, 0, vb_b);
+                            app.gpu.queue.write_buffer(&sc.ib, 0, ib_b);
+                            sc.key = skey;
+                            sc.idx_cnt = cnt;
+                            draws.push((sc.vb.clone(), sc.ib.clone(), 0, cnt));
+                        } else {
+                            let vc = crate::align_copy_buffer_size(vb_b.len(), 2048);
+                            let ic = crate::align_copy_buffer_size(ib_b.len(), 1024);
+                            let vb = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("defect-suffix-vb"),
+                                size: vc as u64,
+                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            });
+                            let ib = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("defect-suffix-ib"),
+                                size: ic as u64,
+                                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            });
+                            app.gpu.queue.write_buffer(&vb, 0, vb_b);
+                            app.gpu.queue.write_buffer(&ib, 0, ib_b);
+                            draws.push((vb.clone(), ib.clone(), 0, cnt));
+                            app.suffix_defects[slot] = Some(SuffixDefectCache {
+                                key: skey, vb, ib, vb_cap_bytes: vc, ib_cap_bytes: ic, idx_cnt: cnt,
+                            });
+                        }
+                    }
+                }
+            }
+        } else if app.model_defects[slot].is_some() || app.suffix_defects[slot].is_some() {
+            app.model_defects[slot] = None;
+            app.suffix_defects[slot] = None;
         }
         let pb = if draws.is_empty() {
             sync_inst_buf(
@@ -714,6 +905,19 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         app.clear_override,
     );
     app.gpu.queue.submit(Some(enc.finish()));
+    let submit_ms = perf_now_ms();
+    let lines = (app.render_flags & Panel::RENDER_LINES) != 0;
+    let editor = !realistic && (app.render_flags & Panel::RENDER_EDITOR) != 0;
+    let bucket = crate::pacing::bucket_for(
+        realistic,
+        editor,
+        lines,
+        app.gpu.perf_tier,
+        !app.gpu.defects.is_clean(),
+        app.gpu.last_shadow_rebuilt,
+    );
+    let is_gesture = core::mem::take(&mut app.next_render_is_gesture);
+    track_gpu_submit(app, start_ms, submit_ms, bucket, app.gpu.last_pass_mask, is_gesture);
     app.gpu.queue.present(frame);
     Ok(())
 }
@@ -724,8 +928,13 @@ fn hud(app: &App) -> String {
         Some(m) if !m.layers.is_empty() => {
             let li = app.layer_idx.min(m.layers.len() - 1);
             let line = viz::current_line(m, li, app.t_frac);
+            let pt_tag = if realistic_active(app) && app.gpu.pt.completed_spp > 0 {
+                format!(" · PT {}/{}", app.gpu.pt.completed_spp, app.gpu.pt.max_spp)
+            } else {
+                String::new()
+            };
             format!(
-                "layer {}/{} · t={:.0}% · {} · {}",
+                "layer {}/{} · t={:.0}% · {} · {}{pt_tag}",
                 li + 1,
                 m.layers.len(),
                 app.t_frac * 100.0,
@@ -769,7 +978,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     // kills mid-rotate as an ANR. Try the hardware adapter first, retry
     // with the fallback only when nothing else answers.
     let opts = |fallback: bool| wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
+        power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
         force_fallback_adapter: fallback,
         apply_limit_buckets: false,
@@ -786,17 +995,32 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     let surface = instance
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
         .map_err(|e| err(format!("surface: {e:?}")))?;
-    let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("layer-viz"),
-            required_features: wgpu::Features::empty(),
-            required_limits: adapter.limits(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-            experimental_features: Default::default(),
-        })
-        .await
-        .map_err(|e| err(format!("device: {e:?}")))?;
+    let want_ts = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+    let make_dev_desc = |features| wgpu::DeviceDescriptor {
+        label: Some("layer-viz"),
+        required_features: features,
+        required_limits: adapter.limits(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        trace: wgpu::Trace::Off,
+        experimental_features: Default::default(),
+    };
+    let (device, queue) = if want_ts {
+        match adapter
+            .request_device(&make_dev_desc(wgpu::Features::TIMESTAMP_QUERY))
+            .await
+        {
+            Ok(pair) => pair,
+            Err(_) => adapter
+                .request_device(&make_dev_desc(wgpu::Features::empty()))
+                .await
+                .map_err(|e| err(format!("device: {e:?}")))?,
+        }
+    } else {
+        adapter
+            .request_device(&make_dev_desc(wgpu::Features::empty()))
+            .await
+            .map_err(|e| err(format!("device: {e:?}")))?
+    };
     device.on_uncaptured_error(Arc::new(|e| {
         report_gpu_error(&format!("wgpu uncaptured error: {e}"));
     }));
@@ -826,7 +1050,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
         width: width.clamp(1, max_tex_dim),
         height: height.clamp(1, max_tex_dim),
         present_mode: wgpu::PresentMode::Fifo,
-        desired_maximum_frame_latency: 2,
+        desired_maximum_frame_latency: 1,
         alpha_mode: caps.alpha_modes[0],
         view_formats: vec![],
         color_space: wgpu::SurfaceColorSpace::default(),
@@ -835,6 +1059,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     // CLAIM-1006: 4x MSAA when the surface format supports it; 1x otherwise
     // (WebGPU forbids sample_count=2). Only allocate 1x depth when aa is None.
     let samples = viz::pick_samples(&adapter, format);
+    let hdr_samples = viz::pick_hdr_samples(&adapter);
     let aa = viz::create_aa_targets_with_depth(
         &device,
         format,
@@ -848,7 +1073,8 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     } else {
         None
     };
-    let gpu = viz::init(device, queue, format, samples);
+    let gpu = viz::init_with_hdr_samples(device, queue, format, samples, hdr_samples);
+    let has_ts = gpu.has_gpu_timestamps();
     APP.with(|c| {
         *c.borrow_mut() = Some(App {
             gpu,
@@ -866,7 +1092,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             bg_f: 0.02,
             heat: viz::HeatSpec::role(),
             feature_mask: viz::Panel::FEATURE_MASK_ALL,
-            render_flags: viz::Panel::RENDER_FLAGS_DEFAULT,
+            render_flags: viz::Panel::RENDER_FLAGS_DEFAULT | viz::Panel::RENDER_EDITOR,
             model_gen: 0,
             prefix_keys: [None, None],
             prefixes: [viz::Prefix::default(), viz::Prefix::default()],
@@ -874,6 +1100,8 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             content_keys: [None, None],
             model_swept: [None, None],
             swept_cache: [None, None],
+            model_defects: [None, None],
+            suffix_defects: [None, None],
             panels: [None, None],
             inst_bufs: [None, None],
             inst_caps: [0, 0],
@@ -883,9 +1111,16 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             clear_override: None,
             slot_lru: Vec::with_capacity(SLOT_LRU_MAX),
             active_slot_key: [None, None],
+            pacer: crate::pacing::FramePacer::default(),
+            target_hz: 60.0,
+            next_render_is_gesture: false,
         })
     });
-    Ok(format!("{format:?}"))
+    if has_ts {
+        Ok(format!("{format:?} (ts)"))
+    } else {
+        Ok(format!("{format:?}"))
+    }
 }
 
 /// Shared tail for the chunked (`viz_load_slot_poll`) and streaming
@@ -1390,6 +1625,7 @@ pub fn viz_set_color_mode(mode: u32, amb_c: f32, noz_c: f32) -> Result<String, J
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
         app.heat = viz::HeatSpec::wire(mode, amb_c, noz_c);
+        app.gpu.defects.nozzle_temp_c = if noz_c.is_finite() { noz_c.clamp(150.0, 320.0) } else { 215.0 };
         // Heat is baked per instance, so the cached prefix/suffix/panel
         // (keyed without heat) are all stale: force full rebuild +
         // full GPU re-upload on the next frame of each live slot.
@@ -1414,6 +1650,178 @@ pub fn viz_set_feature_mask(mask: u32) -> Result<String, JsValue> {
         render(app)?;
         Ok(hud(app))
     })
+}
+
+/// Configure Render-mode-only print oddity simulation (0..=1 each; `retraction`
+/// = 1.0 is properly tuned, 0.0 is disabled). Repaints only when Render is active.
+#[wasm_bindgen]
+pub fn viz_set_defects(
+    stringing: f32,
+    retraction: f32,
+    moisture: f32,
+    seam_zits: f32,
+    ringing: f32,
+    under_extrusion: f32,
+) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let next = tessera_render::v2::DefectParams {
+            stringing,
+            retraction,
+            moisture,
+            seam_zits,
+            ringing,
+            under_extrusion,
+            nozzle_temp_c: app.heat.noz_c,
+        }
+        .clamped();
+        if app.gpu.defects.cache_key() != next.cache_key() {
+            app.gpu.defects = next;
+            if realistic_active(app) {
+                render(app)?;
+            }
+        }
+        Ok(hud(app))
+    })
+}
+
+/// Set dynamic GPU performance tier (`0` = full, `1` = fast GTAO/PCF/DoF,
+/// `2` = skip G-Buffer/GTAO, `3` = 0.68x internal scale + 1x MSAA). Does not
+/// trigger an immediate render; takes effect on the next `viz_render_now` / `viz_tick`.
+#[wasm_bindgen]
+pub fn viz_set_perf_tier(tier: u8) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.gpu.perf_tier = tier.min(3);
+        Ok(())
+    })
+}
+
+/// Register the JS callback fired (with submission `seq: u32`) whenever
+/// `queue.on_submitted_work_done` signals a completed GPU submission.
+#[wasm_bindgen]
+pub fn viz_set_gpu_done_cb(cb: Option<js_sys::Function>) {
+    GPU_DONE_CB.with(|c| *c.borrow_mut() = cb);
+}
+
+/// Re-anchor the pacer's vsync phase from a `requestAnimationFrame(ts)` tick.
+#[wasm_bindgen]
+pub fn viz_anchor_vsync(raf_ts_ms: f64, now_ms: f64, hz: f64) {
+    APP.with(|c| {
+        if let Some(app) = c.borrow_mut().as_mut() {
+            if hz.is_finite() && hz > 0.0 {
+                app.target_hz = hz.clamp(30.0, 240.0);
+            }
+            app.pacer.anchor_vsync(raf_ts_ms, now_ms, app.target_hz);
+        }
+    });
+}
+
+/// Plan the delay (ms) before launching the next gesture-driven frame:
+/// `-2` = GPU busy (wait for `on_submitted_work_done`), `-1` = wait for `rAF`,
+/// `0` = render immediately now, `> 0` = `setTimeout` delay before next `rAF`.
+#[wasm_bindgen]
+pub fn viz_plan_gesture(now_ms: f64, hz: f64, from_raf: bool, has_raw_pointer: bool) -> f64 {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let Some(app) = b.as_mut() else {
+            return crate::pacing::WAIT_RAF;
+        };
+        if hz.is_finite() && hz > 0.0 {
+            app.target_hz = hz.clamp(30.0, 240.0);
+        }
+        let realistic = realistic_active(app);
+        let lines = (app.render_flags & Panel::RENDER_LINES) != 0;
+        let editor = !realistic && (app.render_flags & Panel::RENDER_EDITOR) != 0;
+        let bucket = crate::pacing::bucket_for(
+            realistic,
+            editor,
+            lines,
+            app.gpu.perf_tier,
+            !app.gpu.defects.is_clean(),
+            false,
+        );
+        app.pacer
+            .plan_gesture_delay(now_ms, app.target_hz, bucket, from_raf, has_raw_pointer)
+    })
+}
+
+/// Tag the immediately following `viz_render_now` as a gesture-paced submission.
+#[wasm_bindgen]
+pub fn viz_mark_next_gesture() {
+    APP.with(|c| {
+        if let Some(app) = c.borrow_mut().as_mut() {
+            app.next_render_is_gesture = true;
+        }
+    });
+}
+
+/// True while a GPU submission is still in flight (auto-clears after 120 ms).
+#[wasm_bindgen]
+pub fn viz_gpu_busy(now_ms: f64) -> bool {
+    APP.with(|c| {
+        c.borrow_mut()
+            .as_mut()
+            .is_some_and(|app| app.pacer.is_gpu_busy(now_ms))
+    })
+}
+
+/// Record GPU completion for `seq` and return compact timing + flush JSON.
+#[wasm_bindgen]
+pub fn viz_on_gpu_done(seq: u32, done_ms: f64, hz: f64) -> String {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let Some(app) = b.as_mut() else {
+            return "{\"matched\":0}".to_string();
+        };
+        if hz.is_finite() && hz > 0.0 {
+            app.target_hz = hz.clamp(30.0, 240.0);
+        }
+        let rep = app.pacer.on_gpu_done(seq, done_ms, app.target_hz);
+        let passes = app.gpu.pass_timings();
+        let hz_u = if hz.is_finite() && hz >= 30.0 { hz.round() as u32 } else { 0 };
+        let hud_str = app
+            .pacer
+            .format_hud(hz_u, app.gpu.perf_tier, realistic_active(app), &passes);
+        format!(
+            "{{\"matched\":{},\"bucket\":{},\"cpu\":{:.2},\"gpu\":{:.2},\"total\":{:.2},\"flush\":{},\"late\":{},\"hud\":\"{}\"}}",
+            u8::from(rep.matched),
+            rep.bucket,
+            rep.cpu_ms,
+            rep.gpu_ms,
+            rep.total_ms,
+            u8::from(rep.flush_dirty),
+            u8::from(rep.late),
+            hud_str,
+        )
+    })
+}
+
+/// Format the compact `#hud-perf` telemetry string (Hz, tier, GPU/CPU, lead, passes).
+#[wasm_bindgen]
+pub fn viz_perf_hud(hz: u32) -> String {
+    APP.with(|c| {
+        let b = c.borrow();
+        let Some(app) = b.as_ref() else {
+            return String::new();
+        };
+        let passes = app.gpu.pass_timings();
+        app.pacer
+            .format_hud(hz, app.gpu.perf_tier, realistic_active(app), &passes)
+    })
+}
+
+/// Clear transient in-flight GPU pacing state (foreground restore / GPU lost).
+#[wasm_bindgen]
+pub fn viz_reset_pacer() {
+    APP.with(|c| {
+        if let Some(app) = c.borrow_mut().as_mut() {
+            app.pacer.reset_transient();
+            app.next_render_is_gesture = false;
+        }
+    });
 }
 
 /// Render-effect flags (CLAIM-1154): SMOOTH/DROOP/WAVE/LINES bits (see
@@ -1538,6 +1946,140 @@ pub fn viz_hud_text() -> String {
             .as_ref()
             .map(hud)
             .unwrap_or_else(|| "no gpu".into())
+    })
+}
+
+/// Set vertical camera lens FOV in degrees (`15..=75`), then repaint.
+#[wasm_bindgen]
+pub fn viz_set_fov(fov_deg: f32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.gpu.camera_set_fov(fov_deg);
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+/// Advance the Tier 2B progressive path tracer by one watchdog-safe tile when
+/// Realistic Mode is active and settled (1 panel, not playing). Presents the
+/// swapchain only when a full sample sweep completes; returns JSON
+/// `{"active":0|1,"spp":N,"max_spp":M,"presented":0|1,"hud":"..."}`.
+#[wasm_bindgen]
+pub fn viz_pt_step() -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let max_spp = app.gpu.pt.max_spp;
+        if !realistic_active(app) || app.gpu.perf_tier > 0 || app.playing || app.models[1].is_some() || app.models[0].is_none() {
+            return Ok(format!(
+                "{{\"active\":0,\"spp\":{},\"max_spp\":{max_spp},\"presented\":0,\"hud\":\"{}\"}}",
+                app.gpu.pt.completed_spp,
+                hud(app)
+            ));
+        }
+        let (tw, th) = (app.config.width.max(1), app.config.height.max(1));
+        let t_q = (app.t_frac.clamp(0.0, 1.0) * 100_000.0) as u32;
+        let printed_mask = app.feature_mask & tessera_render::v2::PRINTED_ROLE_MASK;
+        let primary = app.models[0].as_ref();
+        let bed_z = viz::model_bed_z(primary);
+        let (center, rad) = viz::model_scene_center_radius(primary, bed_z);
+        let (_, shadow_he) = viz::model_shadow_bounds_dir(
+            primary,
+            tessera_render::v2::REALISTIC_KEY_LIGHT_DIR,
+        );
+        app.gpu.set_realistic_scene(center, rad, bed_z, tessera_render::v2::REALISTIC_DEFAULT_FSTOP);
+        app.gpu.pt.sync(
+            &app.gpu.camera,
+            (app.model_gen, app.layer_idx, t_q, printed_mask, tw, th, app.gpu.defects.cache_key()),
+        );
+        if app.gpu.pt.completed_spp >= max_spp {
+            return Ok(format!(
+                "{{\"active\":0,\"spp\":{},\"max_spp\":{max_spp},\"presented\":0,\"hud\":\"{}\"}}",
+                app.gpu.pt.completed_spp,
+                hud(app)
+            ));
+        }
+        let start_ms = perf_now_ms();
+        if app.pacer.is_gpu_busy(start_ms) {
+            return Ok(format!(
+                "{{\"active\":1,\"spp\":{},\"max_spp\":{max_spp},\"presented\":0,\"hud\":\"\"}}",
+                app.gpu.pt.completed_spp,
+            ));
+        }
+        let defect_geom_key = app.gpu.defects.geom_key();
+        let _tris = viz::ensure_pt_mesh(
+            &mut app.gpu,
+            (app.model_gen, app.layer_idx, t_q, printed_mask, defect_geom_key),
+            app.models[0].as_ref(),
+            app.layer_idx,
+            app.t_frac,
+            4,
+        );
+        let mut enc = app.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("pt-step-enc"),
+        });
+        let finished_sample = viz::encode_pt_step(
+            &mut app.gpu,
+            &mut enc,
+            tw,
+            th,
+            tessera_render::v2::REALISTIC_TILE_SIZE,
+            shadow_he,
+        );
+        let mut presented = 0u8;
+        if finished_sample {
+            if let wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) = app.surface.get_current_texture()
+            {
+                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let pd = PanelDraw {
+                    viewport: (0.0, 0.0, tw as f32, th as f32),
+                    instance_count: 1,
+                    lod_count: 0,
+                    render_flags: app.render_flags,
+                    feature_mask: app.feature_mask,
+                };
+                viz::encode_realistic_post(&mut app.gpu, &mut enc, &view, tw, th, &[pd], true);
+                app.gpu.queue.submit(Some(enc.finish()));
+                track_gpu_submit(
+                    app,
+                    start_ms,
+                    perf_now_ms(),
+                    crate::pacing::BUCKET_PT_TILE,
+                    crate::pacing::PASS_PT,
+                    false,
+                );
+                app.gpu.queue.present(frame);
+                presented = 1;
+            } else {
+                app.gpu.queue.submit(Some(enc.finish()));
+                track_gpu_submit(
+                    app,
+                    start_ms,
+                    perf_now_ms(),
+                    crate::pacing::BUCKET_PT_TILE,
+                    crate::pacing::PASS_PT,
+                    false,
+                );
+            }
+        } else {
+            app.gpu.queue.submit(Some(enc.finish()));
+            track_gpu_submit(
+                app,
+                start_ms,
+                perf_now_ms(),
+                crate::pacing::BUCKET_PT_TILE,
+                crate::pacing::PASS_PT,
+                false,
+            );
+        }
+        let spp = app.gpu.pt.completed_spp;
+        let active = u8::from(spp < max_spp);
+        Ok(format!(
+            "{{\"active\":{active},\"spp\":{spp},\"max_spp\":{max_spp},\"presented\":{presented},\"hud\":\"{}\"}}",
+            hud(app)
+        ))
     })
 }
 

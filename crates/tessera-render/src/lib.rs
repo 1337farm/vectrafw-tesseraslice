@@ -6,6 +6,7 @@
 //! between the control points, shaped to the exact extrusion width and layer
 //! height. No watertight CAD mesh is involved at any stage.
 
+pub mod bvh;
 pub mod frustum;
 pub mod instance;
 pub mod sweep;
@@ -542,6 +543,10 @@ mod tests {
             ("gbuffer_v2.wgsl", v2::GBUFFER_V2_WGSL),
             ("gtao_v2.wgsl", v2::GTAO_V2_WGSL),
             ("gtao_blur_v2.wgsl", v2::GTAO_BLUR_V2_WGSL),
+            ("realistic_v2.wgsl", v2::REALISTIC_V2_WGSL),
+            ("pathtrace_v2.wgsl", v2::PATHTRACE_V2_WGSL),
+            ("post_v2.wgsl", v2::POST_V2_WGSL),
+            ("blit_v2.wgsl", v2::BLIT_V2_WGSL),
         ] {
             let module = naga::front::wgsl::parse_str(src)
                 .unwrap_or_else(|e| panic!("{name} parses: {e:?}"));

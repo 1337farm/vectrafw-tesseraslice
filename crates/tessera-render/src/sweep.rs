@@ -712,6 +712,157 @@ pub fn sweep_segments_to_mesh(
     (verts, indices)
 }
 
+/// Sweep only extruded printed segments (`line_type` in `1..=12` and enabled in
+/// `feature_mask`) directly into compact 24-byte [`crate::bvh::PtVertex`]
+/// buffers carrying octahedral surface normals, analytic nozzle extrusion
+/// tangents, and cross-section `profile_v` in `[-1, 1]`. Appends into `verts`
+/// and `indices` so callers can stream per-layer without an intermediate 40-byte
+/// `SweptVertex` allocation.
+pub fn sweep_segments_into_pt_mesh(
+    segments: &[ToolpathSegmentInstance],
+    sides: usize,
+    feature_mask: u32,
+    verts: &mut Vec<crate::bvh::PtVertex>,
+    indices: &mut Vec<u32>,
+) {
+    assert!(sides >= 3, "tube needs at least 3 sides");
+    const CONTIGUOUS_EPS2: f32 = 1e-4;
+    const VERTICAL_OVERLAP: f32 = 1.02;
+    if segments.is_empty() {
+        return;
+    }
+    let unit_ring = UnitRing::new(sides);
+    let ring_cs = unit_ring.as_slice();
+    let mut scratch = SweepScratch::default();
+    let mut i = 0;
+    let mut run_idx = 0usize;
+    while i < segments.len() {
+        let first = &segments[i];
+        let lt = first.line_type;
+        if lt == 0
+            || lt >= 13
+            || ((feature_mask >> lt) & 1) == 0
+            || dist2(first.start_pos, first.end_pos) < 1e-12
+        {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < segments.len() {
+            let prev = &segments[end - 1];
+            let next = &segments[end];
+            if next.line_type == lt
+                && dist2(prev.end_pos, next.start_pos) <= CONTIGUOUS_EPS2
+                && dist2(next.start_pos, next.end_pos) >= 1e-12
+            {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        let run = &segments[i..end];
+        let n = run.len() + 1;
+        let z_bias = role_run_z_bias(lt, run_idx);
+        scratch.pts.clear();
+        scratch.widths.clear();
+        scratch.heights.clear();
+        scratch.tangents.clear();
+        let mut p0 = run[0].start_pos;
+        p0[2] += z_bias;
+        scratch.pts.push(p0);
+        scratch.widths.push(run[0].extrusion_width.max(0.05));
+        scratch.heights.push((run[0].layer_height * VERTICAL_OVERLAP).max(0.02));
+        for seg in run {
+            let mut pe = seg.end_pos;
+            pe[2] += z_bias;
+            scratch.pts.push(pe);
+            scratch.widths.push(seg.extrusion_width.max(0.05));
+            scratch.heights.push((seg.layer_height * VERTICAL_OVERLAP).max(0.02));
+        }
+        let pts = &scratch.pts;
+        for k in 0..n {
+            let t = if k == 0 {
+                norm3([pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]])
+            } else if k + 1 == n {
+                norm3([pts[n - 1][0] - pts[n - 2][0], pts[n - 1][1] - pts[n - 2][1], pts[n - 1][2] - pts[n - 2][2]])
+            } else {
+                let d0 = norm3([pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1], pts[k][2] - pts[k - 1][2]]);
+                let d1 = norm3([pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1], pts[k + 1][2] - pts[k][2]]);
+                let sum = [d0[0] + d1[0], d0[1] + d1[1], d0[2] + d1[2]];
+                if sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] > 1e-6 {
+                    norm3(sum)
+                } else {
+                    d1
+                }
+            };
+            scratch.tangents.push(t);
+        }
+        parallel_transport_frames_from_iter(
+            n,
+            scratch.tangents[0],
+            scratch.tangents.iter().copied(),
+            &mut scratch.normals,
+            &mut scratch.binormals,
+        );
+        let base_v = verts.len() as u32;
+        for r in 0..n {
+            let pos_r = scratch.pts[r];
+            let w2 = scratch.widths[r] * 0.5;
+            let h2 = scratch.heights[r] * 0.5;
+            let w2s = w2.max(1e-9);
+            let h2s = h2.max(1e-9);
+            let nrm = scratch.normals[r];
+            let bin = scratch.binormals[r];
+            let tan = scratch.tangents[r];
+            for &(cn, sn) in ring_cs {
+                let pos = [
+                    pos_r[0] + nrm[0] * cn * w2 + bin[0] * sn * h2,
+                    pos_r[1] + nrm[1] * cn * w2 + bin[1] * sn * h2,
+                    pos_r[2] + nrm[2] * cn * w2 + bin[2] * sn * h2,
+                ];
+                let nvec = norm3([
+                    nrm[0] * cn / w2s + bin[0] * sn / h2s,
+                    nrm[1] * cn / w2s + bin[1] * sn / h2s,
+                    nrm[2] * cn / w2s + bin[2] * sn / h2s,
+                ]);
+                verts.push(crate::bvh::PtVertex::new(pos, nvec, tan, sn, 1));
+            }
+        }
+        let c_start = verts.len() as u32;
+        let t0 = scratch.tangents[0];
+        verts.push(crate::bvh::PtVertex::new(
+            scratch.pts[0],
+            [-t0[0], -t0[1], -t0[2]],
+            t0,
+            0.0,
+            1,
+        ));
+        let c_end = verts.len() as u32;
+        let tl = scratch.tangents[n - 1];
+        verts.push(crate::bvh::PtVertex::new(scratch.pts[n - 1], tl, tl, 0.0, 1));
+        for r in 0..n - 1 {
+            let r0 = base_v + (r * sides) as u32;
+            let r1 = base_v + ((r + 1) * sides) as u32;
+            for k in 0..sides {
+                let j = if k + 1 == sides { 0 } else { k + 1 };
+                let (a, b, c, d) = (r0 + k as u32, r0 + j as u32, r1 + j as u32, r1 + k as u32);
+                indices.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+        for k in 0..sides {
+            let j = if k + 1 == sides { 0 } else { k + 1 };
+            indices.extend_from_slice(&[c_start, base_v + j as u32, base_v + k as u32]);
+        }
+        let r_last = base_v + ((n - 1) * sides) as u32;
+        for k in 0..sides {
+            let j = if k + 1 == sides { 0 } else { k + 1 };
+            indices.extend_from_slice(&[c_end, r_last + k as u32, r_last + j as u32]);
+        }
+        run_idx += 1;
+        i = end;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

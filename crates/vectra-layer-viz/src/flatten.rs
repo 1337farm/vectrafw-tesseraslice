@@ -77,6 +77,12 @@ pub struct PlaybackSegment {
     pub width_mm: f32,
     /// Layer height mm used for the width derivation.
     pub height_mm: f32,
+    /// Retraction distance (mm) observed prior to this travel segment.
+    pub retract_mm: f32,
+    /// True when the preceding packet flagged `GUILLOTINE_SHEAR_WIPE`.
+    pub wiped: bool,
+    /// True when the source stream explicitly recorded a negative-E retraction.
+    pub has_retract: bool,
 }
 
 /// One printable layer's worth of instances plus its world-space bounds.
@@ -388,6 +394,10 @@ fn flatten_one_layer(
     // Set once per packet below; returned so the range loop can thread the
     // chain without re-evaluating endpoints.
     let mut cur_end: Option<([f32; 3], f32)> = None;
+    let mut prev_e: Option<f32> = None;
+    let mut prev_retract_mm = 0.0f32;
+    let mut prev_wiped = false;
+    let mut saw_retract = false;
     use tessera_render::line_type_for_role_code;
     for pkt in packets {
         // Adaptive spans tile [0,1] exactly: straight packets yield one
@@ -440,6 +450,9 @@ fn flatten_one_layer(
                         pressure_mpa: 0.0,
                         width_mm: TRAVEL_WIDTH_MM,
                         height_mm: TRAVEL_HEIGHT_MM,
+                        retract_mm: prev_retract_mm,
+                        wiped: prev_wiped,
+                        has_retract: saw_retract,
                     });
                 }
                 TravelEmit::Draw(inst, dur) => {
@@ -468,6 +481,9 @@ fn flatten_one_layer(
                         pressure_mpa: 0.0,
                         width_mm: TRAVEL_WIDTH_MM,
                         height_mm: TRAVEL_HEIGHT_MM,
+                        retract_mm: prev_retract_mm,
+                        wiped: prev_wiped,
+                        has_retract: saw_retract,
                     });
                 }
             }
@@ -538,6 +554,9 @@ fn flatten_one_layer(
                     pressure_mpa: span_press,
                     width_mm: width,
                     height_mm: h_mm,
+                    retract_mm: 0.0,
+                    wiped: false,
+                    has_retract: false,
                 });
             } else if duration > 0.0 {
                 // A stationary timed packet is playback dwell, not draw
@@ -557,6 +576,9 @@ fn flatten_one_layer(
                     pressure_mpa: 0.0,
                     width_mm: width,
                     height_mm: h_mm,
+                    retract_mm: 0.0,
+                    wiped: false,
+                    has_retract: false,
                 });
             }
             s = e;
@@ -567,6 +589,21 @@ fn flatten_one_layer(
         // layers); without the former only entry-hops would ever derive.
         cur_end = Some((s, fan_01));
         prev_state = cur_end;
+        prev_wiped = pkt.feedforward_flags.contains(
+            vectra_core::vectra_ir::FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE,
+        );
+        if pkt.target_extruder_mm.is_finite() {
+            if let Some(pe) = prev_e {
+                let de = pkt.target_extruder_mm - pe;
+                if de < -1e-4 {
+                    prev_retract_mm = (prev_retract_mm - de).min(40.0);
+                    saw_retract = true;
+                } else if de > 1e-4 {
+                    prev_retract_mm = 0.0;
+                }
+            }
+            prev_e = Some(pkt.target_extruder_mm);
+        }
     }
     let total_instances: usize = typed.iter().map(Vec::len).sum();
     let mut instances = Vec::with_capacity(total_instances);

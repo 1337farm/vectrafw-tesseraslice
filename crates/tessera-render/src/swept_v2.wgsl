@@ -71,6 +71,20 @@ struct SweptOut {
 @vertex
 fn vs_main(v: SweptVertexInput) -> SweptOut {
     var out: SweptOut;
+    // Clip Render-only defects (22/23), masked roles, and redundant v1 bed-chrome
+    // tubes (15..=17) in Editor/Shared-stage mode (`RENDER_EDITOR | RENDER_REALISTIC`)
+    // in the vertex stage so Early-Z stays enabled (zero fragment `discard`).
+    let editor_stage = (u_globals.color_mode.z & 48u) != 0u;
+    if (v.line_type == 22u || v.line_type == 23u
+        || (v.line_type <= 21u && ((u_globals.color_mode.y >> v.line_type) & 1u) == 0u)
+        || (editor_stage && v.line_type >= 15u && v.line_type <= 17u)) {
+        out.clip_position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+        out.normal = vec3<f32>(0.0, 0.0, 1.0);
+        out.heat = vec3<f32>(0.0);
+        out.line_type = v.line_type;
+        out.world_pos = vec3<f32>(0.0);
+        return out;
+    }
     out.clip_position = u_globals.view_proj * vec4<f32>(v.pos, 1.0);
     out.normal = v.normal;
     out.heat = v.heat;
@@ -211,16 +225,6 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let raw_curvature = (dot(dndx, dpdx_w) + dot(dndy, dpdy_w))
         / max(dot(dpdx_w, dpdx_w) + dot(dpdy_w, dpdy_w), 1e-5);
 
-    if (in.line_type <= 21u && ((u_globals.color_mode.y >> in.line_type) & 1u) == 0u) {
-        discard;
-    }
-    // In Editor Mode, `plate_v2.wgsl` draws the matte slate procedural grid,
-    // border, and muted X/Y cross with GTAO contact halo; hide the redundant
-    // v1 neon bed-chrome tubes (15..=17) while keeping origin triad (18..=20)
-    // and nozzle/reticle chrome (14, 21).
-    if ((u_editor.flags.x & 1u) != 0u && in.line_type >= 15u && in.line_type <= 17u) {
-        discard;
-    }
     let albedo = role_albedo_for(in.line_type, in.heat);
 
     // Keep UI chrome (15..=21: bed chrome, nozzle reticle, brass tip) already

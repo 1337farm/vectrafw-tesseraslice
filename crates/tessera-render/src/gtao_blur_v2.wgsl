@@ -40,7 +40,10 @@ fn cs_bilateral_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let center_z = linear_depth_mm(center_rev_z);
+    let near = blur.near_mm;
+    let near_far = near * blur.far_mm;
+    let far_minus_near = blur.far_mm - near;
+    let center_z = near_far / max(center_rev_z * far_minus_near + near, 1e-6);
     let cn_sample = textureLoad(normal_tex, px, 0);
     let center_is_plate = cn_sample.w < 0.5;
     let center_relief = clamp(cn_sample.w - 1.0, 0.0, 1.0);
@@ -63,21 +66,28 @@ fn cs_bilateral_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (s_rev_z <= 0.0) {
                 continue;
             }
-            let sample_z = linear_depth_mm(s_rev_z);
+            let sample_z = near_far / max(s_rev_z * far_minus_near + near, 1e-6);
+            let dz = (sample_z - center_z) * inv_sigma_z;
+            let w_depth = exp(-dz * dz);
+            if (w_depth < 0.004) {
+                continue;
+            }
             let sn_sample = textureLoad(normal_tex, spx, 0);
             if ((sn_sample.w < 0.5) != center_is_plate) {
                 continue;
             }
+            let sn2 = dot(sn_sample.xyz, sn_sample.xyz);
             let sample_n = select(
                 vec3<f32>(0.0, 0.0, 1.0),
-                sn_sample.xyz / max(length(sn_sample.xyz), 1e-6),
-                length(sn_sample.xyz) > 1e-6,
+                sn_sample.xyz * inverseSqrt(max(sn2, 1e-12)),
+                sn2 > 1e-12,
             );
-            let dz = abs(sample_z - center_z) * inv_sigma_z;
-            let w_depth = exp(-dz * dz);
             let nd = max(dot(center_n, sample_n), 0.0);
-            let w_norm_sharp = pow(nd, 16.0);
-            let w_norm_soft = mix(0.35, 1.0, pow(nd, 8.0));
+            let n2 = nd * nd;
+            let n4 = n2 * n2;
+            let n8 = n4 * n4;
+            let w_norm_sharp = n8 * n8;
+            let w_norm_soft = mix(0.35, 1.0, n8);
             let w_normal = select(mix(w_norm_soft, w_norm_sharp, center_relief), w_norm_sharp, center_is_plate);
             let w = w_spatial * w_depth * w_normal;
             sum_ao += textureLoad(in_ao, spx, 0).rg * w;

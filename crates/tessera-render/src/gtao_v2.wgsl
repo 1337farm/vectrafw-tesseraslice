@@ -37,18 +37,24 @@ fn ign_noise(pixel: vec2<u32>, frame: u32) -> vec2<f32> {
     return vec2<f32>(phi, jitter);
 }
 
-// Reconstruct right-handed view-space position in mm (-Z forward) from panel-local UV.
-fn reconstruct_view_pos_mm(uv: vec2<f32>, rev_z: f32) -> vec3<f32> {
-    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, rev_z, 1.0);
-    let vh = gtao.inv_proj * ndc;
-    let inv_w = 1.0 / select(vh.w, 1e-7, abs(vh.w) < 1e-7);
-    return vh.xyz * inv_w;
+// Closed-form right-handed view-space reconstruction in mm (-Z forward) using
+// per-thread hoisted projection factors (1 reciprocal + 2 FMAs per horizon tap).
+fn reconstruct_vs_fast(
+    px_rel: vec2<f32>,
+    rev_z: f32,
+    near: f32,
+    near_far: f32,
+    far_minus_near: f32,
+    xy_scale: vec2<f32>,
+    xy_base: vec2<f32>,
+) -> vec3<f32> {
+    let z_mm = near_far / max(rev_z * far_minus_near + near, 1e-6);
+    let xy = (px_rel * xy_scale + xy_base) * z_mm;
+    return vec3<f32>(xy.x, xy.y, -z_mm);
 }
 
 // Analytic cosine-weighted GTAO inner integral (Jimenez et al. 2016).
-fn integrate_arc(h1: f32, h2: f32, n: f32) -> f32 {
-    let cos_n = cos(n);
-    let sin_n = sin(n);
+fn integrate_arc(h1: f32, h2: f32, n: f32, cos_n: f32, sin_n: f32) -> f32 {
     let t1 = -cos(2.0 * h1 - n) + cos_n + 2.0 * h1 * sin_n;
     let t2 = -cos(2.0 * h2 - n) + cos_n + 2.0 * h2 * sin_n;
     return 0.25 * (t1 + t2);
@@ -57,62 +63,49 @@ fn integrate_arc(h1: f32, h2: f32, n: f32) -> f32 {
 fn trace_horizon_scale(
     origin_vs: vec3<f32>,
     view_dir_vs: vec3<f32>,
-    normal_vs: vec3<f32>,
     px_center_f: vec2<f32>,
+    vp_origin: vec2<f32>,
     vp_min: vec2<i32>,
     vp_max: vec2<i32>,
+    near: f32,
+    near_far: f32,
+    far_minus_near: f32,
+    xy_scale: vec2<f32>,
+    xy_base: vec2<f32>,
     slice_dir_2d: vec2<f32>,
+    proj_normal_len: f32,
+    n: f32,
+    cos_n: f32,
+    sin_n: f32,
     world_radius_mm: f32,
+    screen_radius_px: f32,
     radial_jitter: f32,
     steps_per_side: u32,
 ) -> f32 {
-    let dist_z = max(-origin_vs.z, gtao.depth_params.x);
-    let proj_scale_y = abs(gtao.proj[1][1]) * 0.5;
-    let screen_radius_px = clamp(
-        (world_radius_mm * proj_scale_y * gtao.vp_rect.w) / dist_z,
-        1.5,
-        160.0,
-    );
-    if (screen_radius_px < 1.6) {
-        return 1.0;
-    }
-
-    let slice_dir_vs = vec3<f32>(slice_dir_2d.x, -slice_dir_2d.y, 0.0);
-    let ortho_dir_vs = slice_dir_vs - dot(slice_dir_vs, view_dir_vs) * view_dir_vs;
-    let axis_raw = cross(ortho_dir_vs, view_dir_vs);
-    let axis_len = length(axis_raw);
-    if (axis_len < 1e-6) {
-        return 1.0;
-    }
-    let axis_vec = axis_raw / axis_len;
-    let proj_normal = normal_vs - axis_vec * dot(normal_vs, axis_vec);
-    let proj_normal_len = max(length(proj_normal), 1e-5);
-    let sign_n = select(-1.0, 1.0, dot(ortho_dir_vs, proj_normal) >= 0.0);
-    let cos_norm = clamp(dot(proj_normal, view_dir_vs) / proj_normal_len, -1.0, 1.0);
-    let n = sign_n * acos(cos_norm);
-
-    let falloff_start = gtao.depth_params.z;
-    let falloff_inv = 1.0 / max(world_radius_mm * (1.15 - falloff_start), 1e-4);
+    let falloff_end = world_radius_mm * 1.15;
+    let falloff_inv = 1.0 / max(world_radius_mm * (1.15 - gtao.depth_params.z), 1e-4);
     let max_len = world_radius_mm * 1.25;
-    let vp_origin = gtao.vp_rect.xy;
-    let inv_vp = gtao.radii.xy;
+    let max_len2 = max_len * max_len;
+    let inv_steps = 1.0 / f32(steps_per_side);
+    let half_minus_orig = vec2<f32>(0.5) - vp_origin;
 
     var h_pos = -1.0;
     var h_neg = -1.0;
     for (var step = 0u; step < steps_per_side; step++) {
-        let t = (f32(step) + radial_jitter) / f32(steps_per_side);
+        let t = (f32(step) + radial_jitter) * inv_steps;
         let step_px = max(t * t * screen_radius_px, 1.0 + f32(step));
         let px_off = slice_dir_2d * step_px;
 
         let px1 = clamp(vec2<i32>(floor(px_center_f + px_off)), vp_min, vp_max);
         let d1 = textureLoad(depth_tex, px1, 0);
         if (d1 > 0.0) {
-            let uv1 = (vec2<f32>(px1) + vec2<f32>(0.5) - vp_origin) * inv_vp;
-            let delta1 = reconstruct_view_pos_mm(uv1, d1) - origin_vs;
-            let len1 = length(delta1);
-            if (len1 > 1e-4 && len1 < max_len) {
-                let fall1 = clamp((world_radius_mm * 1.15 - len1) * falloff_inv, 0.0, 1.0);
-                let cos_h1 = dot(delta1 / len1, view_dir_vs);
+            let delta1 = reconstruct_vs_fast(vec2<f32>(px1) + half_minus_orig, d1, near, near_far, far_minus_near, xy_scale, xy_base) - origin_vs;
+            let len2 = dot(delta1, delta1);
+            if (len2 > 1e-8 && len2 < max_len2) {
+                let inv_len = inverseSqrt(len2);
+                let len1 = len2 * inv_len;
+                let fall1 = clamp((falloff_end - len1) * falloff_inv, 0.0, 1.0);
+                let cos_h1 = dot(delta1, view_dir_vs) * inv_len;
                 h_pos = max(h_pos, mix(-1.0, cos_h1, fall1));
             }
         }
@@ -120,12 +113,13 @@ fn trace_horizon_scale(
         let px2 = clamp(vec2<i32>(floor(px_center_f - px_off)), vp_min, vp_max);
         let d2 = textureLoad(depth_tex, px2, 0);
         if (d2 > 0.0) {
-            let uv2 = (vec2<f32>(px2) + vec2<f32>(0.5) - vp_origin) * inv_vp;
-            let delta2 = reconstruct_view_pos_mm(uv2, d2) - origin_vs;
-            let len2 = length(delta2);
-            if (len2 > 1e-4 && len2 < max_len) {
-                let fall2 = clamp((world_radius_mm * 1.15 - len2) * falloff_inv, 0.0, 1.0);
-                let cos_h2 = dot(delta2 / len2, view_dir_vs);
+            let delta2 = reconstruct_vs_fast(vec2<f32>(px2) + half_minus_orig, d2, near, near_far, far_minus_near, xy_scale, xy_base) - origin_vs;
+            let len2 = dot(delta2, delta2);
+            if (len2 > 1e-8 && len2 < max_len2) {
+                let inv_len = inverseSqrt(len2);
+                let len2s = len2 * inv_len;
+                let fall2 = clamp((falloff_end - len2s) * falloff_inv, 0.0, 1.0);
+                let cos_h2 = dot(delta2, view_dir_vs) * inv_len;
                 h_neg = max(h_neg, mix(-1.0, cos_h2, fall2));
             }
         }
@@ -133,7 +127,7 @@ fn trace_horizon_scale(
 
     let h1 = n + clamp(acos(clamp(h_pos, -1.0, 1.0)) - n, -HALF_PI, HALF_PI);
     let h2 = n + clamp(-acos(clamp(h_neg, -1.0, 1.0)) - n, -HALF_PI, HALF_PI);
-    return max(proj_normal_len * integrate_arc(h1, h2, n), 0.0);
+    return max(proj_normal_len * integrate_arc(h1, h2, n, cos_n, sin_n), 0.0);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -161,9 +155,19 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
+    let near = gtao.depth_params.x;
+    let far = gtao.depth_params.y;
+    let near_far = near * far;
+    let far_minus_near = far - near;
+    let inv_fx = 1.0 / select(1e-6, gtao.proj[0][0], abs(gtao.proj[0][0]) > 1e-6);
+    let inv_fy = 1.0 / select(1e-6, gtao.proj[1][1], abs(gtao.proj[1][1]) > 1e-6);
+    let vp_origin = gtao.vp_rect.xy;
+    let inv_vp = gtao.radii.xy;
+    let xy_scale = vec2<f32>(2.0 * inv_fx * inv_vp.x, -2.0 * inv_fy * inv_vp.y);
+    let xy_base = vec2<f32>(-inv_fx, inv_fy);
+
     let px_center_f = vec2<f32>(px) + vec2<f32>(0.5);
-    let uv = (px_center_f - gtao.vp_rect.xy) * gtao.radii.xy;
-    let origin_vs = reconstruct_view_pos_mm(uv, rev_z);
+    let origin_vs = reconstruct_vs_fast(px_center_f - vp_origin, rev_z, near, near_far, far_minus_near, xy_scale, xy_base);
     let view_len = length(origin_vs);
     if (view_len < 1e-5) {
         textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.0, 1.0));
@@ -197,8 +201,8 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         let sd = textureLoad(world_normal_tex, px_d, 0);
         var bridged = false;
         if (du > 0.0 && dd > 0.0 && su.w >= 0.5 && sd.w >= 0.5) {
-            let pu = reconstruct_view_pos_mm((vec2<f32>(px_u) + vec2<f32>(0.5) - gtao.vp_rect.xy) * gtao.radii.xy, du);
-            let pd = reconstruct_view_pos_mm((vec2<f32>(px_d) + vec2<f32>(0.5) - gtao.vp_rect.xy) * gtao.radii.xy, dd);
+            let pu = reconstruct_vs_fast(vec2<f32>(px_u) + vec2<f32>(0.5) - vp_origin, du, near, near_far, far_minus_near, xy_scale, xy_base);
+            let pd = reconstruct_vs_fast(vec2<f32>(px_d) + vec2<f32>(0.5) - vp_origin, dd, near, near_far, far_minus_near, xy_scale, xy_base);
             if (abs(pu.z - origin_vs.z) < max_dz && abs(pd.z - origin_vs.z) < max_dz) {
                 let nu = su.xyz / max(length(su.xyz), 1e-6);
                 let nd = sd.xyz / max(length(sd.xyz), 1e-6);
@@ -218,8 +222,8 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
             let sl = textureLoad(world_normal_tex, px_l, 0);
             let sr = textureLoad(world_normal_tex, px_r, 0);
             if (dl > 0.0 && dr > 0.0 && sl.w >= 0.5 && sr.w >= 0.5) {
-                let pl = reconstruct_view_pos_mm((vec2<f32>(px_l) + vec2<f32>(0.5) - gtao.vp_rect.xy) * gtao.radii.xy, dl);
-                let pr = reconstruct_view_pos_mm((vec2<f32>(px_r) + vec2<f32>(0.5) - gtao.vp_rect.xy) * gtao.radii.xy, dr);
+                let pl = reconstruct_vs_fast(vec2<f32>(px_l) + vec2<f32>(0.5) - vp_origin, dl, near, near_far, far_minus_near, xy_scale, xy_base);
+                let pr = reconstruct_vs_fast(vec2<f32>(px_r) + vec2<f32>(0.5) - vp_origin, dr, near, near_far, far_minus_near, xy_scale, xy_base);
                 if (abs(pl.z - origin_vs.z) < max_dz && abs(pr.z - origin_vs.z) < max_dz) {
                     let nl = sl.xyz / max(length(sl.xyz), 1e-6);
                     let nr = sr.xyz / max(length(sr.xyz), 1e-6);
@@ -240,24 +244,63 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         normal_vs = -normal_vs;
     }
     let biased_origin = base_origin_vs + normal_vs * max(-base_origin_vs.z * 0.0005, 0.01);
+    let dist_z = max(-biased_origin.z, near);
+    let px_per_mm = (abs(gtao.proj[1][1]) * 0.5 * gtao.vp_rect.w) / dist_z;
+    let micro_sr = clamp(gtao.radii.z * px_per_mm, 1.5, 160.0);
+    let macro_sr = clamp(gtao.radii.w * px_per_mm, 1.5, 160.0);
+    let do_micro = micro_sr >= 1.6;
+    let do_macro = macro_sr >= 1.6;
+    if (!do_micro && !do_macro) {
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.0, 1.0));
+        return;
+    }
 
     let noise = ign_noise(vec2<u32>(px - vp_min), gtao.flags.x);
-    let slice_count = 3u;
-    var vis_micro = 0.0;
-    var vis_macro = 0.0;
+    let fast_mode = gtao.flags.y != 0u;
+    let slice_count = select(3u, 2u, fast_mode);
+    let micro_steps = select(4u, 3u, fast_mode);
+    let macro_steps = select(5u, 3u, fast_mode);
+    let slice_f = f32(slice_count);
+    var vis_micro = select(slice_f, 0.0, do_micro);
+    var vis_macro = select(slice_f, 0.0, do_macro);
     for (var s = 0u; s < slice_count; s++) {
-        let phi = (PI / f32(slice_count)) * (f32(s) + noise.x);
+        let phi = (PI / slice_f) * (f32(s) + noise.x);
         let slice_dir = vec2<f32>(cos(phi), sin(phi));
-        vis_micro += trace_horizon_scale(
-            biased_origin, view_dir_vs, normal_vs, px_center_f, vp_min, vp_max,
-            slice_dir, gtao.radii.z, noise.y, 4u,
-        );
-        vis_macro += trace_horizon_scale(
-            biased_origin, view_dir_vs, normal_vs, px_center_f, vp_min, vp_max,
-            slice_dir, gtao.radii.w, noise.y, 5u,
-        );
+        let slice_dir_vs = vec3<f32>(slice_dir.x, -slice_dir.y, 0.0);
+        let ortho_dir_vs = slice_dir_vs - dot(slice_dir_vs, view_dir_vs) * view_dir_vs;
+        let axis_raw = cross(ortho_dir_vs, view_dir_vs);
+        let axis_len = length(axis_raw);
+        if (axis_len < 1e-6) {
+            if (do_micro) { vis_micro += 1.0; }
+            if (do_macro) { vis_macro += 1.0; }
+            continue;
+        }
+        let axis_vec = axis_raw / axis_len;
+        let proj_normal = normal_vs - axis_vec * dot(normal_vs, axis_vec);
+        let proj_normal_len = max(length(proj_normal), 1e-5);
+        let sign_n = select(-1.0, 1.0, dot(ortho_dir_vs, proj_normal) >= 0.0);
+        let cos_norm = clamp(dot(proj_normal, view_dir_vs) / proj_normal_len, -1.0, 1.0);
+        let n_ang = sign_n * acos(cos_norm);
+        let cos_n = cos(n_ang);
+        let sin_n = sin(n_ang);
+        if (do_micro) {
+            vis_micro += trace_horizon_scale(
+                biased_origin, view_dir_vs, px_center_f, vp_origin, vp_min, vp_max,
+                near, near_far, far_minus_near, xy_scale, xy_base,
+                slice_dir, proj_normal_len, n_ang, cos_n, sin_n,
+                gtao.radii.z, micro_sr, noise.y, micro_steps,
+            );
+        }
+        if (do_macro) {
+            vis_macro += trace_horizon_scale(
+                biased_origin, view_dir_vs, px_center_f, vp_origin, vp_min, vp_max,
+                near, near_far, far_minus_near, xy_scale, xy_base,
+                slice_dir, proj_normal_len, n_ang, cos_n, sin_n,
+                gtao.radii.w, macro_sr, noise.y, macro_steps,
+            );
+        }
     }
-    let inv_slices = 1.0 / f32(slice_count);
+    let inv_slices = 1.0 / slice_f;
     let micro_ao = clamp(vis_micro * inv_slices, 0.0, 1.0);
     let macro_ao = clamp(vis_macro * inv_slices, 0.0, 1.0);
     textureStore(out_raw_ao, px, vec4<f32>(micro_ao, macro_ao, 0.0, 1.0));

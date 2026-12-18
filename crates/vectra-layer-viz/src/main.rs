@@ -4,7 +4,8 @@
 //!
 //! Usage: layer-viz-headless <file1.vir|file1.gcode> [file2] [--layer N]
 //!        [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm]
-//!        [--w 1280] [--h 720] [--no-resume] [--v2] [--editor] [--sides 6]
+//!        [--w 1280] [--h 720] [--no-resume] [--v2] [--editor] [--realistic]
+//!        [--keep-helpers] [--spp N] [--fov DEG] [--fstop F] [--sides 6]
 //!        [--yaw DEG] [--pitch DEG] [--dist MM]
 //!        [--heat 0..7] [--amb 25] [--noz 215]
 
@@ -63,7 +64,7 @@ fn arg(name: &str, default: &str) -> String {
 
 fn usage(program: &str) -> String {
     format!(
-        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume] [--v2] [--editor] [--sides 6] [--yaw DEG] [--pitch DEG] [--dist MM] [--heat 0..7] [--amb 25] [--noz 215]\n\
+        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume] [--v2] [--editor] [--realistic] [--hide-helpers|--keep-helpers] [--defects clean|mild|wet|noretract] [--spp N] [--fov DEG] [--fstop F] [--sides 6] [--yaw DEG] [--pitch DEG] [--dist MM] [--heat 0..7] [--amb 25] [--noz 215]\n\
          Renders one frame of one layer (1-2 panels) offscreen via wgpu and writes a PPM P6 image.\n\
          --heat selects the heatmap bake (0=role,1=velocity,2=thermal,3=fan,4=Z-layer,5=flow,6=healing,7=pressure); --amb/--noz tune thermal normalization.\n\
          exit codes: 0 = ok, 1 = usage/IO/lock/map error, 2 = no GPU adapter (environmental, not a bug; agent next-steps on stderr, contract in crates/vectra-layer-viz/RECOVERY.md)\n\
@@ -113,7 +114,15 @@ fn run() -> i32 {
                 skip = false;
                 continue;
             }
-            if a == "--no-resume" || a == "--v2" || a == "--editor" || a == "-h" || a == "--help" {
+            if a == "--no-resume"
+                || a == "--v2"
+                || a == "--editor"
+                || a == "--realistic"
+                || a == "--keep-helpers"
+                || a == "--hide-helpers"
+                || a == "-h"
+                || a == "--help"
+            {
                 continue;
             }
             if a.starts_with("--") {
@@ -147,14 +156,33 @@ fn run() -> i32 {
     let noz_c: f32 = arg("--noz", "215.0").parse().unwrap_or(215.0);
     let heat = viz::HeatSpec::wire(heat_mode, amb_c, noz_c);
     // V2 visibility probe (CLAIM-1115): plate-only frame instead of tubes.
-    let v2 = args.iter().any(|a| a == "--v2");
-    let editor = args.iter().any(|a| a == "--editor");
+    let realistic = args.iter().any(|a| a == "--realistic");
+    let hide_helpers = args.iter().any(|a| a == "--hide-helpers")
+        && !args.iter().any(|a| a == "--keep-helpers");
+    let v2 = args.iter().any(|a| a == "--v2") || realistic;
+    let editor = !realistic && args.iter().any(|a| a == "--editor");
     let opt_arg = |name: &str| -> Option<String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
     };
+    let pt_spp: u32 = opt_arg("--spp")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(if realistic { 16 } else { 0 });
+    let fov_deg: Option<f32> = opt_arg("--fov").and_then(|s| s.parse().ok());
+    let f_stop: f32 = opt_arg("--fstop")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(tessera_render::v2::REALISTIC_DEFAULT_FSTOP);
     let yaw_deg: Option<f32> = opt_arg("--yaw").and_then(|s| s.parse().ok());
     let pitch_deg: Option<f32> = opt_arg("--pitch").and_then(|s| s.parse().ok());
     let dist_mm: Option<f32> = opt_arg("--dist").and_then(|s| s.parse().ok());
+    let perf_tier: u8 = opt_arg("--perf-tier")
+        .and_then(|s| s.parse::<u8>().ok())
+        .map(|t| t.min(3))
+        .unwrap_or(0);
+    let defect_preset = opt_arg("--defects").unwrap_or_else(|| "clean".to_string());
+    let mut defects = tessera_render::v2::DefectParams::from_preset(&defect_preset);
+    if noz_c.is_finite() {
+        defects.nozzle_temp_c = defects.nozzle_temp_c.max(noz_c.clamp(150.0, 320.0));
+    }
     let sweep_sides: usize = opt_arg("--sides")
         .and_then(|s| s.parse::<usize>().ok())
         .map(|n| n.max(3))
@@ -207,13 +235,15 @@ fn run() -> i32 {
     // cannot use degrades to a plain run with a warning — persistence must
     // never fail a render.
     let intent = format!(
-        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h} v2:{v2} ed:{editor} s{sweep_sides} y{:?} p{:?} d{:?} heat:{} amb{:08x} noz{:08x}",
+        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h} v2:{v2} ed:{editor} rl:{realistic} hh:{hide_helpers} df:{defect_preset} pt:{perf_tier} spp:{pt_spp} fov:{:?} fs:{:08x} s{sweep_sides} y{:?} p{:?} d{:?} heat:{} amb{:08x} noz{:08x}",
         file_sig(&f1),
         f2.as_deref()
             .map(file_sig)
             .unwrap_or_else(|| "-".to_string()),
         t_frac.to_bits(),
         bg_f.to_bits(),
+        fov_deg.map(f32::to_bits),
+        f_stop.to_bits(),
         yaw_deg.map(f32::to_bits),
         pitch_deg.map(f32::to_bits),
         dist_mm.map(f32::to_bits),
@@ -348,7 +378,8 @@ fn run() -> i32 {
     // aliasing source); headless keeps Rgba8Unorm so PPM bytes stay
     // comparable across runs.
     let samples = viz::pick_samples(&adapter, fmt);
-    let mut g = viz::init(device, queue, fmt, samples);
+    let hdr_samples = viz::pick_hdr_samples(&adapter);
+    let mut g = viz::init_with_hdr_samples(device, queue, fmt, samples, hdr_samples);
 
     // Frame the model exactly like the viewer does (`viz_camera_fit` in
     // web.rs): the default orbit camera stares at the origin, but real
@@ -385,6 +416,11 @@ fn run() -> i32 {
         }
         if let Some(d) = dist_mm.filter(|v| v.is_finite() && *v > 0.0) {
             g.camera.dist_mm = d.clamp(5.0, 20000.0);
+        }
+        if let Some(fv) = fov_deg {
+            g.camera_set_fov(fv);
+        } else if realistic {
+            g.camera_set_fov(tessera_render::v2::REALISTIC_DEFAULT_FOV_DEG);
         }
     }
 
@@ -508,11 +544,26 @@ fn run() -> i32 {
             p.render_flags |= Panel::RENDER_EDITOR;
         }
     }
+    if realistic {
+        for p in &mut panels {
+            p.render_flags |= Panel::RENDER_REALISTIC;
+            if hide_helpers {
+                p.feature_mask &= !tessera_render::v2::FINISHED_PART_HIDE_MASK;
+            }
+        }
+    }
+    let shared_stage = realistic || editor;
+    let bed_z_0 = if shared_stage { viz::model_bed_z(Some(&m1)) } else { 0.0 };
+    let bed_z_1 = if shared_stage { viz::model_bed_z(m2.as_ref()) } else { 0.0 };
+    if shared_stage {
+        let (center, rad) = viz::model_scene_center_radius(Some(&m1), bed_z_0);
+        g.set_realistic_scene(center, rad, bed_z_0, f_stop);
+    }
 
     let mut panel_bufs = Vec::new();
     let mut globals_bgs = Vec::new();
     let mut bg_bgs = Vec::new();
-    for p in &panels {
+    for (pi, p) in panels.iter().enumerate() {
         panel_bufs.push(
             g.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -523,7 +574,11 @@ fn run() -> i32 {
         );
         let globals = if v2 {
             let vp_rz = g.camera.v2_matrices(p.viewport.2 / p.viewport.3.max(1.0)).view_proj;
-            viz::make_v2_globals(p, vp_rz)
+            let mut ug = viz::make_v2_globals_with_bed(p, vp_rz, if pi == 0 { bed_z_0 } else { bed_z_1 });
+            if realistic {
+                ug.color_mode[3] = defects.shift_u16() as u32;
+            }
+            ug
         } else {
             viz::make_globals(p)
         };
@@ -566,51 +621,117 @@ fn run() -> i32 {
     let aa_ref = aa.as_ref().map(|t| (&t.color, &t.depth));
     if v2 {
         g.set_v2(true);
+        g.perf_tier = perf_tier;
+        if realistic {
+            g.defects = defects;
+        }
         let t_q = (t_frac.clamp(0.0, 1.0) * 100_000.0) as u32;
+        let light_dir = if realistic {
+            tessera_render::v2::REALISTIC_KEY_LIGHT_DIR
+        } else {
+            tessera_render::v2::KEY_LIGHT_DIR
+        };
         let shadow_specs: Vec<viz::PanelShadowSpec> = match &m2 {
             Some(m2) => vec![
-                viz::PanelShadowSpec::from_model(0, Some(&m1), 1, layer_idx, t_q),
-                viz::PanelShadowSpec::from_model(1, Some(m2), 2, layer_idx, t_q),
+                viz::PanelShadowSpec::from_model_dir(0, Some(&m1), 1, layer_idx, t_q, light_dir),
+                viz::PanelShadowSpec::from_model_dir(1, Some(m2), 2, layer_idx, t_q, light_dir),
             ],
-            None => vec![viz::PanelShadowSpec::from_model(0, Some(&m1), 1, layer_idx, t_q)],
+            None => vec![viz::PanelShadowSpec::from_model_dir(0, Some(&m1), 1, layer_idx, t_q, light_dir)],
         };
-        let swept_bufs: Vec<Vec<viz::SweptDraw>> = panels
-            .iter()
-            .map(|p| {
-                let (sv, si) =
-                    tessera_render::sweep::sweep_segments_to_mesh(&p.instances, sweep_sides);
-                if si.is_empty() {
-                    return Vec::new();
+        if realistic && pt_spp > 0 && panels.len() == 1 {
+            let printed_mask = panels[0].feature_mask & tessera_render::v2::PRINTED_ROLE_MASK;
+            let defect_geom_key = g.defects.geom_key();
+            let t0 = std::time::Instant::now();
+            let tris = viz::ensure_pt_mesh(
+                &mut g,
+                (1, layer_idx, t_q, printed_mask, defect_geom_key),
+                Some(&m1),
+                layer_idx,
+                t_frac,
+                sweep_sides,
+            );
+            eprintln!("built PT BVH: {tris} printed tris in {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            g.pt.max_spp = pt_spp;
+            g.pt.reset();
+            let shadow_he = shadow_specs[0].half_extent;
+            let ts0 = std::time::Instant::now();
+            for s in 0..pt_spp {
+                let mut pt_enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("pt-sample"),
+                });
+                viz::encode_pt_step(&mut g, &mut pt_enc, w, h, 0, shadow_he);
+                g.queue.submit(Some(pt_enc.finish()));
+                let _ = g.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+                if s + 1 == pt_spp || (s + 1) % 4 == 0 {
+                    eprintln!("  PT sample {}/{pt_spp} ({:.2} s)", s + 1, ts0.elapsed().as_secs_f64());
                 }
-                let vb = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("swept-v2-vb"),
-                    contents: bytemuck::cast_slice(&sv),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                let ib = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("swept-v2-ib"),
-                    contents: bytemuck::cast_slice(&si),
-                    usage: wgpu::BufferUsages::INDEX,
-                });
-                vec![(vb, ib, si.len() as u32)]
-            })
-            .collect();
-        let opt_panel_bufs: Vec<Option<wgpu::Buffer>> =
-            panel_bufs.into_iter().map(Some).collect();
-        viz::encode_v2_frame(
-            &mut g,
-            &mut enc,
-            &view,
-            (w, h),
-            Some(&depth_view),
-            aa_ref,
-            &panel_draws,
-            &opt_panel_bufs,
-            &swept_bufs,
-            &shadow_specs,
-            &globals_bgs,
-            None,
-        );
+            }
+            viz::encode_realistic_post(&mut g, &mut enc, &view, w, h, &panel_draws, true);
+        } else {
+            let swept_bufs: Vec<Vec<viz::SweptDraw>> = panels
+                .iter()
+                .enumerate()
+                .map(|(pi, p)| {
+                    let (sv, si) =
+                        tessera_render::sweep::sweep_segments_to_mesh(&p.instances, sweep_sides);
+                    let mut out = Vec::new();
+                    if !si.is_empty() {
+                        let vb = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("swept-v2-vb"),
+                            contents: bytemuck::cast_slice(&sv),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                        let ib = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("swept-v2-ib"),
+                            contents: bytemuck::cast_slice(&si),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                        out.push((vb, ib, 0, si.len() as u32));
+                    }
+                    if realistic && g.defects.has_geometry() {
+                        let mref = if pi == 0 { Some(&m1) } else { m2.as_ref() };
+                        if let Some(m) = mref {
+                            let pmask = p.feature_mask & tessera_render::v2::PRINTED_ROLE_MASK;
+                            let bz = if pi == 0 { bed_z_0 } else { bed_z_1 };
+                            let (dv, di) = vectra_layer_viz::defects::build_model_defects_swept(
+                                m, layer_idx, t_frac, pmask, bz, g.defects,
+                            );
+                            if !di.is_empty() {
+                                eprintln!("built defect mesh (panel {pi}): {} tris", di.len() / 3);
+                                let dvb = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some("defect-v2-vb"),
+                                    contents: bytemuck::cast_slice(&dv),
+                                    usage: wgpu::BufferUsages::VERTEX,
+                                });
+                                let dib = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some("defect-v2-ib"),
+                                    contents: bytemuck::cast_slice(&di),
+                                    usage: wgpu::BufferUsages::INDEX,
+                                });
+                                out.push((dvb, dib, 0, di.len() as u32));
+                            }
+                        }
+                    }
+                    out
+                })
+                .collect();
+            let opt_panel_bufs: Vec<Option<wgpu::Buffer>> =
+                panel_bufs.into_iter().map(Some).collect();
+            viz::encode_v2_frame(
+                &mut g,
+                &mut enc,
+                &view,
+                (w, h),
+                Some(&depth_view),
+                aa_ref,
+                &panel_draws,
+                &opt_panel_bufs,
+                &swept_bufs,
+                &shadow_specs,
+                &globals_bgs,
+                None,
+            );
+        }
     } else {
         viz::encode_frame(
             &g,

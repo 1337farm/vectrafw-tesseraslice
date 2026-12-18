@@ -90,6 +90,8 @@ if (renderFlagsFor) {
     renderFlagsFor({ volumetric: 1, tube: 0, squish: 1, wave: 0 }) === 2);
   check('editor on adds EDITOR (16)',
     renderFlagsFor({ volumetric: 1, tube: 1, squish: 1, wave: 0, editor: 1 }) === 19);
+  check('realistic on adds REALISTIC (32)',
+    renderFlagsFor({ volumetric: 1, tube: 1, squish: 1, wave: 0, realistic: 1 }) === 35);
 }
 
 // ---- wiring: each control reaches its wasm export ----
@@ -116,9 +118,30 @@ if (featureMaskFor) {
 ['cam-iso', 'cam-dimetric', 'cam-trimetric', 'cam-top', 'cam-front', 'cam-side'].forEach((id) => {
   check('preset map covers ' + id, new RegExp("'" + id + "': \\[").test(js));
 });
-['chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer', 'chk-nozzle-indicator', 'chk-editor-mode'].forEach((id) => {
+['chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer', 'chk-nozzle-indicator', 'btn-mode-cad', 'btn-mode-render'].forEach((id) => {
   check('volumetric card listens on ' + id, js.indexOf(id) !== -1);
 });
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const cadIdx = html.indexOf('id="btn-mode-cad"');
+const rndIdx = html.indexOf('id="btn-mode-render"');
+check('CAD button precedes Render button in DOM', cadIdx !== -1 && rndIdx !== -1 && cadIdx < rndIdx);
+check('CAD button is active on boot', /class="btn-mini active"\s+id="btn-mode-cad"/.test(html));
+check('Render button is inactive on boot', /class="btn-mini"\s+id="btn-mode-render"/.test(html));
+check('legacy mode checkboxes removed from markup', !html.includes('chk-editor-mode') && !html.includes('chk-realistic-mode'));
+
+check('FOV slider wired to viz_set_fov', /rng-camera-fov[\s\S]{0,250}W\.viz_set_fov/.test(js));
+check('progressive PT step wired to viz_pt_step', /W\.viz_pt_step\(\)/.test(js));
+check('Render toggle preserves brim/skirt/support checkboxes', !/savedPreRealistic = \{\s*support:/.test(js));
+check('Print Oddities card and default clean preset exist',
+  html.includes('id="card-print-defects"') &&
+  /class="btn-mini active"\s+data-defect="clean"/.test(html) &&
+  html.includes('data-defect="mild"') &&
+  html.includes('data-defect="wet"') &&
+  html.includes('data-defect="noretract"'));
+['rng-def-string', 'rng-def-retract', 'rng-def-moisture', 'rng-def-zits', 'rng-def-ringing', 'rng-def-under'].forEach((id) => {
+  check('defect slider ' + id + ' exists and is wired', html.includes('id="' + id + '"') && js.includes(id));
+});
+check('defect controls wired to viz_set_defects', /W\.viz_set_defects\(/.test(js));
 
 if (failures) { console.error('FAILURES: ' + failures); process.exit(1); }
 console.log('display_controls: all checks passed');

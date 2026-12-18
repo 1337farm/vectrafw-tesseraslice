@@ -8,9 +8,11 @@
 //! Zero new external crates, zero JS app logic, zero assets.
 
 pub mod camera;
+pub mod defects;
 pub mod flatten;
 pub mod model;
 pub mod nozzle;
+pub mod pacing;
 pub mod viz;
 
 #[cfg(target_arch = "wasm32")]

@@ -20,8 +20,10 @@ pub struct Seg {
     pub b: [f32; 2],
     pub extrude: bool,
     pub dur: f32,
-    #[allow(dead_code)]
-    pub _line_reserved: usize, // was `line: usize` into removed `Layer::lines`; kept for struct layout stability
+    /// Bit-packed retraction/wipe metadata recorded from `.gcode`/`.vir` (`0` = unset):
+    /// bits `0..=11` = retraction length in 0.01 mm (`0..=40.95 mm`),
+    /// bit `12` = guillotine wipe before travel, bit `13` = explicit retraction recorded.
+    pub _line_reserved: usize,
     pub role: u32,
     /// Bead temperature °C (mid-span, decay-simulated from nozzle + fan + Z).
     pub temp_c: f32,
@@ -35,6 +37,26 @@ pub struct Seg {
     pub width_mm: f32,
     /// Layer/bead height mm (nominal 0.2 for gcode).
     pub height_mm: f32,
+}
+
+/// Pack retraction distance (mm) and wipe flag into `Seg::_line_reserved`.
+#[inline]
+pub fn pack_retract_meta(retract_mm: f32, wiped: bool, has_retract: bool) -> usize {
+    let q = if retract_mm.is_finite() {
+        (retract_mm.clamp(0.0, 40.95) * 100.0 + 0.5) as usize & 0x0FFF
+    } else {
+        0
+    };
+    q | ((wiped as usize) << 12) | ((has_retract as usize) << 13)
+}
+
+impl Seg {
+    /// Decode `(has_explicit_retract, retract_mm, wiped)` from `_line_reserved`.
+    #[inline]
+    pub fn retract_meta(&self) -> (bool, f32, bool) {
+        let m = self._line_reserved;
+        ((m & (1 << 13)) != 0, (m & 0x0FFF) as f32 * 0.01, (m & (1 << 12)) != 0)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -150,7 +172,11 @@ fn flat_layers_to_records(flat: &[FlatLayer]) -> Vec<Layer> {
                 // off this flag, never off `role`/`line_type` alone.
                 extrude: playback.extrude,
                 dur: playback.duration_secs,
-                _line_reserved: 0, // was index into Layer::lines; no longer used
+                _line_reserved: pack_retract_meta(
+                    playback.retract_mm,
+                    playback.wiped,
+                    playback.has_retract,
+                ),
                 role: playback.role,
                 temp_c: playback.temp_c,
                 fan_01: playback.fan_01,
@@ -309,10 +335,19 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
         }
     };
 
+    let mut retracted_mm = 0.0f32;
     for raw in text.lines() {
         let s = raw.trim();
         if s.starts_with(";TYPE:") {
             cur_type = s.trim_start_matches(";TYPE:").trim().to_string();
+            continue;
+        }
+        if s.starts_with("G10") {
+            retracted_mm = (retracted_mm + 0.8).min(20.0);
+            continue;
+        }
+        if s.starts_with("G11") {
+            retracted_mm = 0.0;
             continue;
         }
         if s.starts_with("G90") {
@@ -359,6 +394,11 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
             }
         }
         let de = ne - e;
+        if de < -1e-6 {
+            retracted_mm = (retracted_mm - de).min(40.0);
+        } else if de > 1e-6 {
+            retracted_mm = (retracted_mm - de).max(0.0);
+        }
         let dxy = ((nx - x).powi(2) + (ny - y).powi(2)).sqrt();
         let extrude = de > 1e-9 && dxy > 1e-9;
 
@@ -414,7 +454,11 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
                 b: [nx, ny],
                 extrude,
                 dur,
-                _line_reserved: 0,
+                _line_reserved: if !extrude {
+                    pack_retract_meta(retracted_mm, false, true)
+                } else {
+                    0
+                },
                 role: if extrude { role_for(&cur_type) } else { 0 },
                 temp_c,
                 fan_01,

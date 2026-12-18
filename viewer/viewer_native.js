@@ -405,8 +405,11 @@
   // HUD format from Rust: "layer N/M · t=P% · OW (..)->(..) @z"
   // Same fields the smoke gate + bridge parse: layer-range-display,
   // current-layer-max, play-progress-display, current-layer-z, HUD text.
+  var lastHudText = '';
   function syncHud(hudText) {
-    if (!hudText) return;
+    // Camera-only frames emit identical HUD text; skip regexes and DOM writes.
+    if (!hudText || hudText === lastHudText) return;
+    lastHudText = hudText;
     var m = /layer (\d+)\/(\d+) · t=(\d+)%/.exec(hudText);
     if (m) {
       curLayer = parseInt(m[1], 10) - 1; maxLayer = parseInt(m[2], 10) - 1;
@@ -442,6 +445,247 @@
   }
 
   var lastRenderErr = '';
+  var lastCpuMs = 0;
+  var lastBucketGpuMs = 0;
+  // Measured display/compositor refresh rate (Hz), discovered dynamically via
+  // zero-draw rAF probes and promoted upward when LTPO ramps (e.g. 60 -> 90/120 Hz).
+  // Kept above FPS_WINDOW_MS so fps_meter_test.js's isolated vm sandbox sees 0.
+  var detectedHz = 0;
+  var activePointers = 0;
+  var inertiaActive = false;
+  var gestureRaf = 0;
+  var gestureTimer = 0;
+  var gestureDirty = false;
+  var hasRawPointer = (typeof window !== 'undefined' && 'onpointerrawupdate' in window);
+  var lastActivityMs = 0;
+  var lastActiveRafMs = 0;
+  var activeRafDeltas = [];
+  var probeRaf = 0;
+  var probeDelayTimer = 0;
+  var qualitySettleTimer = 0;
+  var perfState = { tier: 0, slowStreak: 0, fastStreak: 0, lastChangeMs: 0, upCooldownMs: 900 };
+  var PERF_TIER_LABELS = ['Full', 'Fast (Q1)', 'Lite (Q2)', '68% (Q3)'];
+  function updatePerfLabel() {
+    var hzStr = detectedHz > 0 ? (detectedHz + ' Hz') : 'measuring\u2026';
+    var fallback = hzStr + ' \u00B7 ' + (PERF_TIER_LABELS[perfState.tier] || 'Full');
+    try {
+      if (W && ready && W.viz_perf_hud) {
+        var s = W.viz_perf_hud(detectedHz || 0);
+        if (s) { setText('hud-perf', s); return; }
+      }
+    } catch (_) {}
+    setText('hud-perf', fallback);
+  }
+  function isGpuBusy(now) {
+    try { return !!(W && ready && W.viz_gpu_busy && W.viz_gpu_busy(now || performance.now())); } catch (_) { return false; }
+  }
+  function anchorVsync(ts, now) {
+    try { if (W && ready && W.viz_anchor_vsync) W.viz_anchor_vsync(ts || 0, now || performance.now(), detectedHz || 60); } catch (_) {}
+  }
+  function applyDetectedHz(hz) {
+    if (!hz || hz === detectedHz) return;
+    detectedHz = hz;
+    updatePerfLabel();
+    updateFpsLabel();
+    TelemetryLog('info', 'perf: display ' + hz + ' Hz (budget ' + (1000 / hz).toFixed(1) + 'ms)');
+  }
+  function setPerfTier(tier) {
+    var next = Math.max(0, Math.min(3, tier | 0));
+    if (perfState.tier === next) return false;
+    perfState.tier = next;
+    lastBucketGpuMs = 0;
+    try { if (W && ready && W.viz_set_perf_tier) W.viz_set_perf_tier(next); } catch (_) {}
+    updatePerfLabel();
+    return true;
+  }
+  function cancelQualitySettle() {
+    if (qualitySettleTimer) { clearTimeout(qualitySettleTimer); qualitySettleTimer = 0; }
+  }
+  function restoreFullQuality(repaint) {
+    cancelQualitySettle();
+    perfState.slowStreak = 0;
+    perfState.fastStreak = 0;
+    if (setPerfTier(0) && repaint && W && ready) renderNow();
+  }
+  function scheduleQualitySettle() {
+    cancelQualitySettle();
+    if (perfState.tier === 0 || playing || inertiaActive || activePointers > 0) return;
+    if (typeof setTimeout !== 'function') return;
+    qualitySettleTimer = setTimeout(function () {
+      qualitySettleTimer = 0;
+      if (perfState.tier > 0 && !playing && !inertiaActive && activePointers === 0) {
+        restoreFullQuality(true);
+      }
+    }, 140);
+  }
+  function resetPerfStream() {
+    lastActiveRafMs = 0;
+    lastBucketGpuMs = 0;
+    perfState.slowStreak = 0;
+    perfState.fastStreak = 0;
+  }
+  function cancelGestureRender() {
+    if (gestureTimer) { clearTimeout(gestureTimer); gestureTimer = 0; }
+    if (gestureRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(gestureRaf);
+      gestureRaf = 0;
+    }
+    gestureDirty = false;
+  }
+  function recordPerfSample(now, cpuMs, continuous, fromRaf) {
+    lastActivityMs = now;
+    if (!continuous) return;
+    var activeMotion = playing || inertiaActive || activePointers > 0;
+    var maxGap = activeMotion ? 500 : 120;
+    if (lastActiveRafMs > 0) {
+      var dt = now - lastActiveRafMs;
+      if (dt > 0.5 && dt <= maxGap) {
+        if (fromRaf !== false && dt > 2.5 && dt <= 45) {
+          activeRafDeltas.push(dt);
+          if (activeRafDeltas.length > 24) activeRafDeltas.shift();
+          if (activeRafDeltas.length >= 10 && (activeRafDeltas.length & 3) === 0) {
+            var est = estimateRefreshHz(activeRafDeltas);
+            if (est > detectedHz) applyDetectedHz(est);
+          }
+        }
+        var target = detectedHz || 60;
+        var res = stepPerfTier(perfState, dt, cpuMs, target, now);
+        perfState.slowStreak = res.slowStreak;
+        perfState.fastStreak = res.fastStreak;
+        perfState.lastChangeMs = res.lastChangeMs;
+        perfState.upCooldownMs = res.upCooldownMs;
+        if (res.changed) setPerfTier(res.tier);
+      } else if (dt > maxGap) {
+        perfState.slowStreak = 0;
+        perfState.fastStreak = 0;
+      }
+    }
+    lastActiveRafMs = now;
+  }
+  function flushGestureFrame(now, fromRaf) {
+    if (gestureTimer) { clearTimeout(gestureTimer); gestureTimer = 0; }
+    gestureDirty = false;
+    if (!W || !ready || playing) return;
+    try { if (W.viz_mark_next_gesture) W.viz_mark_next_gesture(); } catch (_) {}
+    renderNow();
+    var tNow = now || performance.now();
+    recordPerfSample(tNow, Math.max(lastCpuMs, lastBucketGpuMs), true, !!fromRaf);
+    if (activePointers === 0 && !inertiaActive) scheduleQualitySettle();
+  }
+  function armGestureAnchorRaf() {
+    if (gestureRaf || typeof requestAnimationFrame !== 'function') return;
+    gestureRaf = requestAnimationFrame(function (ts) {
+      gestureRaf = 0;
+      var now = performance.now();
+      anchorVsync(ts, now);
+      if (playing || !W || !ready || !gestureDirty) return;
+      if (gestureTimer) { armGestureAnchorRaf(); return; }
+      var delay = W.viz_plan_gesture
+        ? W.viz_plan_gesture(now, detectedHz || 60, true, hasRawPointer)
+        : 0;
+      if (delay === 0) {
+        flushGestureFrame(now, true);
+      } else if (delay > 0 && typeof setTimeout === 'function') {
+        gestureTimer = setTimeout(onGestureTimer, delay);
+        armGestureAnchorRaf();
+      } else if (delay === -1) {
+        armGestureAnchorRaf();
+      }
+    });
+  }
+  function onGestureTimer() {
+    gestureTimer = 0;
+    if (playing || !W || !ready || !gestureDirty) return;
+    var now = performance.now();
+    var delay = W.viz_plan_gesture
+      ? W.viz_plan_gesture(now, detectedHz || 60, false, hasRawPointer)
+      : 0;
+    if (delay === 0) {
+      flushGestureFrame(now, false);
+    } else if (delay > 0 && typeof setTimeout === 'function') {
+      gestureTimer = setTimeout(onGestureTimer, delay);
+      armGestureAnchorRaf();
+    } else if (delay === -1) {
+      armGestureAnchorRaf();
+    }
+  }
+  function onGpuDone(seq) {
+    if (!W || !ready || !W.viz_on_gpu_done) return;
+    try {
+      var now = performance.now();
+      var rep = JSON.parse(W.viz_on_gpu_done(seq >>> 0, now, detectedHz || 60));
+      if (rep.hud) setText('hud-perf', rep.hud);
+      // Exclude one-off shadow rebuilds (12) and PT tiles (13) from steady-state orbit lag.
+      if (rep.matched && rep.bucket !== 12 && rep.bucket !== 13) {
+        lastBucketGpuMs = rep.gpu || 0;
+      }
+      if ((rep.flush || gestureDirty) && !playing) {
+        scheduleGestureRender();
+      }
+    } catch (_) {}
+  }
+  function scheduleGestureRender() {
+    if (!W || !ready) return;
+    cancelQualitySettle();
+    cancelPtSettle();
+    // During playback `tick()` already draws once per vsync with the updated camera.
+    if (playing) return;
+    gestureDirty = true;
+    if (typeof requestAnimationFrame !== 'function') { flushGestureFrame(performance.now()); return; }
+    if (gestureTimer) return; // keep existing pre-rAF JIT deadline so touch cannot starve it
+    var now = performance.now();
+    var delay = W.viz_plan_gesture
+      ? W.viz_plan_gesture(now, detectedHz || 60, false, hasRawPointer)
+      : -1;
+    if (delay === 0) {
+      flushGestureFrame(now, false);
+      armGestureAnchorRaf();
+    } else if (delay > 0 && typeof setTimeout === 'function') {
+      gestureTimer = setTimeout(onGestureTimer, delay);
+      armGestureAnchorRaf();
+    } else if (delay === -1) {
+      armGestureAnchorRaf();
+    }
+    // delay === -2 (WAIT_GPU): onGpuDone wakes scheduleGestureRender() with latest pose.
+  }
+  function probeRefreshRate() {
+    if (probeRaf || typeof requestAnimationFrame !== 'function') return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    var samples = [], prev = 0, clean = true, ticks = 0;
+    var step = function (now) {
+      probeRaf = 0;
+      ticks += 1;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (now > 0) anchorVsync(now, performance.now());
+      if (playing || activePointers > 0 || inertiaActive || gestureRaf) clean = false;
+      if (prev > 0) {
+        var dt = now - prev;
+        if (dt > 2.5 && dt <= 45) samples.push(dt);
+      }
+      prev = now;
+      if (samples.length >= 10) {
+        var early = estimateRefreshHz(samples);
+        if (early > detectedHz) applyDetectedHz(early);
+      }
+      if (samples.length < 28 && ticks < 90) {
+        probeRaf = requestAnimationFrame(step);
+        return;
+      }
+      var est = estimateRefreshHz(samples);
+      if (est > 0 && (clean || detectedHz === 0 || est > detectedHz)) {
+        applyDetectedHz(est);
+      }
+    };
+    probeRaf = requestAnimationFrame(step);
+  }
+  function scheduleRefreshProbe(delayMs) {
+    if (typeof setTimeout !== 'function') return;
+    if (probeDelayTimer) clearTimeout(probeDelayTimer);
+    probeDelayTimer = setTimeout(function () {
+      probeDelayTimer = 0;
+      probeRefreshRate();
+    }, delayMs || 200);
+  }
   // FPS meter: counts every presented frame (rAF playback ticks AND on-demand
   // renderNow from rotate/pan/zoom/scrub/inertia). A sliding 1 s window of
   // frame timestamps gives the rate; once no frame has presented for
@@ -459,14 +703,18 @@
     var t = performance.now();
     while (fpsFrames.length && t - fpsFrames[0] > FPS_WINDOW_MS) fpsFrames.shift();
     var last = fpsFrames.length ? fpsFrames[fpsFrames.length - 1] : 0;
-    if (!last || t - last > FPS_IDLE_MS) { el.textContent = '\u221E FPS (Idle)'; return; }
+    var hz = (typeof detectedHz === 'number' && detectedHz > 0) ? detectedHz : 0;
+    if (!last || t - last > FPS_IDLE_MS) {
+      el.textContent = hz ? ('\u221E FPS (Idle \u00B7 ' + hz + ' Hz)') : '\u221E FPS (Idle)';
+      return;
+    }
     var span = Math.max(1, last - fpsFrames[0]);
     var fps = fpsFrames.length > 1 ? (fpsFrames.length - 1) * 1000 / span : 1000 / Math.max(1, t - last);
     // Avg frame interval over the same window: the number that tells whether
     // 90-120 fps playback is in reach (11.1ms @90, 8.3ms @120). Same window
     // as fps so the two always agree (fps == 1000/avgMs by construction).
     var avgMs = fpsFrames.length > 1 ? span / (fpsFrames.length - 1) : Math.max(1, t - last);
-    el.textContent = Math.round(fps) + ' FPS \u00B7 ' + avgMs.toFixed(1) + 'ms';
+    el.textContent = Math.round(fps) + (hz ? '/' + hz : '') + ' FPS \u00B7 ' + avgMs.toFixed(1) + 'ms';
   }
   // Started from DOMContentLoaded (startFpsLabel), not at module eval, so the
   // vm-based viewer test harnesses that lack timers still load the script.
@@ -474,6 +722,38 @@
   function startFpsLabel() {
     if (fpsTimer || typeof setInterval !== 'function') return;
     fpsTimer = setInterval(updateFpsLabel, 200);
+    updatePerfLabel();
+    scheduleRefreshProbe(250);
+  }
+  var ptSettleTimer = 0;
+  var ptRafId = 0;
+  function cancelPtSettle() {
+    if (ptSettleTimer) { clearTimeout(ptSettleTimer); ptSettleTimer = 0; }
+    if (ptRafId && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(ptRafId); ptRafId = 0; }
+  }
+  function isRenderMode() {
+    var rb = $('btn-mode-render');
+    return !!(rb && rb.classList.contains('active'));
+  }
+  function schedulePtSettle() {
+    cancelPtSettle();
+    if (!W || !ready || playing || perfState.tier > 0 || !W.viz_pt_step || typeof setTimeout !== 'function') return;
+    if (!isRenderMode()) return;
+    ptSettleTimer = setTimeout(function () {
+      ptSettleTimer = 0;
+      var step = function () {
+        ptRafId = 0;
+        if (!W || !ready || playing || !isRenderMode()) return;
+        try {
+          var res = JSON.parse(W.viz_pt_step());
+          if (res.presented && res.hud) { syncHud(res.hud); recordFrame(); }
+          if (res.active && typeof requestAnimationFrame === 'function') ptRafId = requestAnimationFrame(step);
+        } catch (err) {
+          TelemetryLog('error', 'pt step failed: ' + fmtErr3d(err));
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') ptRafId = requestAnimationFrame(step);
+    }, 180);
   }
   function renderNow() {
     // Camera ops + layer scrub present synchronously: call render_now and
@@ -482,7 +762,12 @@
     // lost device, validation) into an unexplained freeze with no log.
     // Report the first occurrence of each distinct error via telemetry.
     try {
-      if (W && ready) { syncHud(W.viz_render_now()); recordFrame(); }
+      if (W && ready) {
+        var cpuT0 = performance.now();
+        syncHud(W.viz_render_now()); recordFrame();
+        lastCpuMs = performance.now() - cpuT0;
+        schedulePtSettle();
+      }
       // BROKEN-1125: the boot veil paints at first contentful paint and
       // must die on the first PRESENTED frame — not at init resolve (the
       // surface can still be blank then) and not at model load (the plate
@@ -508,6 +793,7 @@
       if (frac1 !== undefined) syncHud(W.viz_set_layer_frac(i, Math.max(0, Math.min(1, frac1))));
       else syncHud(W.viz_set_layer(i));
       recordFrame();
+      schedulePtSettle();
     } catch (e) { TelemetryLog('warn', 'setLayer: ' + e); }
   }
 
@@ -907,6 +1193,8 @@
       try { coldGpuMs = Math.round(performance.now() - coldT0); } catch (_) {}
       TelemetryLog('info', 'native wgpu backend ready: ' + info);
       window.__nativeWasm = W;
+      try { if (W.viz_set_gpu_done_cb) W.viz_set_gpu_done_cb(onGpuDone); } catch (_) {}
+      updatePerfLabel();
       // CLAIM-1115: ?v2=1 selects the plate-only probe renderer (no PBR,
       // no tonemap) so the phone can discriminate surface/present faults
       // from scene-content faults. Set before first present.
@@ -1119,7 +1407,9 @@
     var playBtn = $('btn-play-pause');
     var setPlaying = function (p) {
       playing = p;
+      if (p) { cancelPtSettle(); cancelQualitySettle(); cancelGestureRender(); resetPerfStream(); }
       try { if (W && ready) W.viz_set_playing(p); } catch (_) {}
+      if (!p) { resetPerfStream(); restoreFullQuality(true); schedulePtSettle(); }
       if (playBtn) playBtn.innerHTML = p
         ? '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="2" width="3.5" height="12" rx="1"/><rect x="9.5" y="2" width="3.5" height="12" rx="1"/></svg>'
         : '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>';
@@ -1187,7 +1477,7 @@
       });
       var nz = $('chk-nozzle-indicator');
       st.nozzle = !nz || !!nz.checked;
-      try { if (W && ready && W.viz_set_feature_mask) syncHud(W.viz_set_feature_mask(featureMaskFor(st))); } catch (_) {}
+      try { if (W && ready && W.viz_set_feature_mask) syncHud(W.viz_set_feature_mask(featureMaskFor(st))); schedulePtSettle(); } catch (_) {}
     };
     FILTER_BOXES.forEach(function (pair) {
       var el = $(pair[0]);
@@ -1197,21 +1487,149 @@
     // Volumetric Fluid Dynamics & Kinodynamics card (CLAIM-1154): checkbox
     // state -> render flags uniform. The nozzle toggle lives on the mask
     // (bits 13+21), so it funnels through applyFeatureFilter instead.
+    var savedPreRealistic = null;
+    var setFovUi = function (deg) {
+      var rng = $('rng-camera-fov'), val = $('val-camera-fov');
+      if (rng) rng.value = String(deg);
+      if (val) val.textContent = deg + '\u00B0';
+    };
     var applyRenderFlags = function () {
+      var rlOn = isRenderMode();
+      if (rlOn && !savedPreRealistic) {
+        var rng = $('rng-camera-fov');
+        savedPreRealistic = { fov: rng ? Number(rng.value) || 42 : 42 };
+        setFovUi(30);
+        try { if (W && ready && W.viz_set_fov) W.viz_set_fov(30); } catch (_) {}
+      } else if (!rlOn && savedPreRealistic) {
+        cancelPtSettle();
+        var prevFov = savedPreRealistic.fov;
+        savedPreRealistic = null;
+        setFovUi(prevFov);
+        try { if (W && ready && W.viz_set_fov) W.viz_set_fov(prevFov); } catch (_) {}
+      }
       var g = function (id, dflt) { var el = $(id); return el ? !!el.checked : dflt; };
       var st = {
         volumetric: g('chk-volumetric', true),
         tube: g('chk-tube-shader', true),
         squish: g('chk-squish-droop', true),
         wave: g('chk-wave-stabilizer', false),
-        editor: g('chk-editor-mode', false)
+        editor: !rlOn,
+        realistic: rlOn
       };
-      try { if (W && ready && W.viz_set_render_flags) syncHud(W.viz_set_render_flags(renderFlagsFor(st))); } catch (_) {}
+      try { if (W && ready && W.viz_set_render_flags) syncHud(W.viz_set_render_flags(renderFlagsFor(st))); schedulePtSettle(); } catch (_) {}
+      if (typeof refreshDefectBadge === 'function') refreshDefectBadge();
     };
-    ['chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer', 'chk-editor-mode'].forEach(function (id) {
+    var setShadingMode = function (mode) {
+      var rl = mode === 'render';
+      if (rl === isRenderMode()) return;
+      var cadBtn = $('btn-mode-cad'), rndBtn = $('btn-mode-render');
+      if (cadBtn) { cadBtn.classList.toggle('active', !rl); cadBtn.setAttribute('aria-pressed', String(!rl)); }
+      if (rndBtn) { rndBtn.classList.toggle('active', rl); rndBtn.setAttribute('aria-pressed', String(rl)); }
+      applyRenderFlags();
+    };
+    var cadBtn = $('btn-mode-cad'), rndBtn = $('btn-mode-render');
+    if (cadBtn && !cadBtn.__nativeWired) { cadBtn.__nativeWired = true; cadBtn.addEventListener('click', function () { setShadingMode('cad'); }); }
+    if (rndBtn && !rndBtn.__nativeWired) { rndBtn.__nativeWired = true; rndBtn.addEventListener('click', function () { setShadingMode('render'); }); }
+    ['chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(function (id) {
       var el = $(id);
       if (el && !el.__nativeWired) { el.__nativeWired = true; el.addEventListener('change', applyRenderFlags); }
     });
+    // Print Oddities (Render mode only): presets + sliders -> W.viz_set_defects.
+    var DEFECT_PRESETS = {
+      clean: { label: 'Off / Clean', v: [0, 100, 0, 0, 0, 0] },
+      mild: { label: 'Mild', v: [22, 72, 12, 24, 20, 10] },
+      wet: { label: 'Wet Filament', v: [72, 60, 88, 78, 25, 55] },
+      noretract: { label: 'No Retraction', v: [95, 0, 18, 85, 22, 30] }
+    };
+    var DEFECT_SLIDERS = [
+      ['rng-def-string', 'val-def-string', 0],
+      ['rng-def-retract', 'val-def-retract', 100],
+      ['rng-def-moisture', 'val-def-moisture', 0],
+      ['rng-def-zits', 'val-def-zits', 0],
+      ['rng-def-ringing', 'val-def-ringing', 0],
+      ['rng-def-under', 'val-def-under', 0]
+    ];
+    var curDefectPreset = 'clean';
+    var defectRaf = 0;
+    var readDefectPct = function () {
+      return DEFECT_SLIDERS.map(function (s) {
+        var el = $(s[0]);
+        var n = el ? Number(el.value) : s[2];
+        return isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : s[2];
+      });
+    };
+    var refreshDefectBadge = function () {
+      var v = readDefectPct();
+      var isClean = v[0] === 0 && v[1] === 100 && v[2] === 0 && v[3] === 0 && v[4] === 0 && v[5] === 0;
+      var base = (DEFECT_PRESETS[curDefectPreset] && DEFECT_PRESETS[curDefectPreset].label) || 'Custom';
+      if (isClean) base = 'Off / Clean';
+      setText('val-defect-preset', (!isClean && !isRenderMode()) ? (base + ' \u00B7 Render') : base);
+    };
+    var pushDefectsNow = function () {
+      var v = readDefectPct();
+      refreshDefectBadge();
+      try {
+        if (W && ready && W.viz_set_defects) {
+          syncHud(W.viz_set_defects(v[0] / 100, v[1] / 100, v[2] / 100, v[3] / 100, v[4] / 100, v[5] / 100));
+          if (isRenderMode()) { recordFrame(); schedulePtSettle(); }
+        }
+      } catch (_) {}
+    };
+    var scheduleDefectPush = function () {
+      if (typeof requestAnimationFrame !== 'function') { pushDefectsNow(); return; }
+      if (defectRaf) return;
+      defectRaf = requestAnimationFrame(function () { defectRaf = 0; pushDefectsNow(); });
+    };
+    var defGroup = $('defect-preset-group');
+    var setDefectButtons = function (key) {
+      if (!defGroup) return;
+      Array.prototype.forEach.call(defGroup.querySelectorAll('[data-defect]'), function (b) {
+        var on = b.getAttribute('data-defect') === key;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+    };
+    if (defGroup) {
+      Array.prototype.forEach.call(defGroup.querySelectorAll('[data-defect]'), function (b) {
+        if (b.__nativeWired) return;
+        b.__nativeWired = true;
+        b.addEventListener('click', function () {
+          var key = b.getAttribute('data-defect');
+          var p = DEFECT_PRESETS[key];
+          if (!p) return;
+          curDefectPreset = key;
+          setDefectButtons(key);
+          DEFECT_SLIDERS.forEach(function (s, idx) {
+            var r = $(s[0]);
+            if (r) r.value = String(p.v[idx]);
+            setText(s[1], p.v[idx] + '%');
+          });
+          pushDefectsNow();
+        });
+      });
+    }
+    DEFECT_SLIDERS.forEach(function (s) {
+      var r = $(s[0]);
+      if (r && !r.__nativeWired) {
+        r.__nativeWired = true;
+        r.addEventListener('input', function () {
+          var n = Math.max(0, Math.min(100, Math.round(Number(r.value) || 0)));
+          setText(s[1], n + '%');
+          curDefectPreset = 'custom';
+          setDefectButtons('');
+          scheduleDefectPush();
+        });
+      }
+    });
+    var fovRng = $('rng-camera-fov');
+    if (fovRng && !fovRng.__nativeWired) {
+      fovRng.__nativeWired = true;
+      fovRng.addEventListener('input', function () {
+        var deg = Number(fovRng.value) || 42;
+        setFovUi(deg);
+        try { if (W && ready && W.viz_set_fov) syncHud(W.viz_set_fov(deg)); schedulePtSettle(); } catch (_) {}
+      });
+    }
     var nzBox = $('chk-nozzle-indicator');
     if (nzBox && !nzBox.__nativeWired) { nzBox.__nativeWired = true; nzBox.addEventListener('change', applyFeatureFilter); }
 
@@ -1330,6 +1748,7 @@
     var tapCand = null, tapMulti = false; // tap-to-pivot candidate + multi-touch flag
     var stopInertia = function () {
       if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; }
+      inertiaActive = false;
       velX = 0; velY = 0;
     };
     var spreadCentroid = function () {
@@ -1367,8 +1786,14 @@
     canvas.style.touchAction = 'none';
     canvas.addEventListener('pointerdown', function (e) {
       stopInertia();
+      cancelQualitySettle();
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey });
+      activePointers = pointers.size;
+      if (activePointers === 1) {
+        resetPerfStream();
+        if (performance.now() - lastActivityMs > 4000) probeRefreshRate();
+      }
       if (pointers.size === 1) {
         // First finger: arm the tap-to-pivot candidate (legacy tap picks the
         // bead under the finger and retargets the orbit pivot there).
@@ -1385,11 +1810,12 @@
       }
       lastMoveT = performance.now();
     });
-    canvas.addEventListener('pointermove', function (e) {
+    var onPointerMove = function (e) {
       if (!pointers.has(e.pointerId) || !W || !ready) return;
       // Anchor deltas (movementX is mouse-only; touch reports 0 on phones).
       var prevA = pointers.get(e.pointerId);
       var adx = e.clientX - prevA.x, ady = e.clientY - prevA.y;
+      if (!reanchor && adx === 0 && ady === 0) return;
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: prevA.button, shift: e.shiftKey });
       if (tapCand && (Math.abs(e.clientX - tapCand.x) > 8 || Math.abs(e.clientY - tapCand.y) > 8)) {
         tapCand = null; // finger walked: a drag, not a tap (8px slop)
@@ -1425,23 +1851,28 @@
             if (dx !== 0 || dy !== 0) W.viz_camera_pan(dx, dy, canvas.height || 400);
           }
           lastSpread = sc.d; lastCx = sc.cx; lastCy = sc.cy;
-          renderNow();
+          scheduleGestureRender();
         } else if (e.shiftKey || e.button === 2) {
           userMovedCamera = true;
           W.viz_camera_pan(adx, ady, canvas.height || 400);
-          renderNow();
+          scheduleGestureRender();
         } else {
-          // Single-finger orbit; velocity tracked for the release glide.
+          // Single-finger orbit; velocity normalized to px per 60 Hz frame.
           var now = performance.now();
           var dt = Math.max(1, now - lastMoveT);
           lastMoveT = now;
           userMovedCamera = true;
           W.viz_camera_drag(adx, ady);
-          velX = adx * 16.7 / dt; velY = ady * 16.7 / dt;
-          renderNow();
+          velX = adx * 16.667 / dt; velY = ady * 16.667 / dt;
+          scheduleGestureRender();
         }
       } catch (err) {}
-    });
+    };
+    canvas.addEventListener('pointermove', onPointerMove);
+    if (hasRawPointer) {
+      // High-rate mid-frame touch samples feed the pre-rAF JIT launch window directly.
+      canvas.addEventListener('pointerrawupdate', onPointerMove, { passive: true });
+    }
     var up = function (e) {
       // Tap-to-pivot: single-finger press+release, <8px walk (tracked above),
       // <400ms hold, no second finger, pointerup only (cancel never pivots).
@@ -1465,23 +1896,43 @@
       }
       var wasTwo = pointers.size === 2;
       pointers.delete(e.pointerId);
+      activePointers = pointers.size;
       lastSpread = 0;
       if (wasTwo && pointers.size === 1) reanchor = true; // 2->1: stale anchor
       if (pointers.size === 0 && !wasTwo) {
-        // 1-finger release with fling velocity: inertia glide, same-task
-        // present per frame until decayed (legacy damping settle).
+        // 1-finger release with fling velocity: refresh-rate-independent inertia
+        // glide matching INERTIA_RETAIN per 60 Hz frame across 60/90/120/144 Hz.
         var vx = velX, vy = velY;
         velX = 0; velY = 0;
         if (Math.hypot(vx, vy) > 0.5) {
-          var step = function () {
-            if (!W || !ready) { inertiaRaf = 0; return; }
-            try { W.viz_camera_drag(vx, vy); renderNow(); } catch (_) {}
-            vx *= INERTIA_RETAIN; vy *= INERTIA_RETAIN;
+          inertiaActive = true;
+          var lastStepT = performance.now();
+          var step = function (now) {
+            if (!W || !ready) { inertiaRaf = 0; inertiaActive = false; return; }
+            var tNow = performance.now();
+            anchorVsync(now, tNow);
+            var stepScale = Math.max(1, Math.min(50, tNow - lastStepT)) / 16.667;
+            lastStepT = tNow;
+            try {
+              W.viz_camera_drag(vx * stepScale, vy * stepScale);
+              if (!playing && !isGpuBusy(tNow)) {
+                renderNow();
+                recordPerfSample(tNow, Math.max(lastCpuMs, lastBucketGpuMs), true);
+              }
+            } catch (_) {}
+            var damp = Math.pow(INERTIA_RETAIN, stepScale);
+            vx *= damp; vy *= damp;
             if (Math.hypot(vx, vy) > 0.5) inertiaRaf = requestAnimationFrame(step);
-            else inertiaRaf = 0;
+            else { inertiaRaf = 0; inertiaActive = false; resetPerfStream(); scheduleQualitySettle(); }
           };
           inertiaRaf = requestAnimationFrame(step);
+        } else {
+          resetPerfStream();
+          scheduleQualitySettle();
         }
+      } else if (pointers.size === 0) {
+        resetPerfStream();
+        scheduleQualitySettle();
       }
     };
     canvas.addEventListener('pointerup', up);
@@ -1490,7 +1941,7 @@
       e.preventDefault();
       if (!W || !ready) return;
       userMovedCamera = true;
-      try { W.viz_camera_zoom(-e.deltaY / 120); renderNow(); } catch (_) {}
+      try { W.viz_camera_zoom(-e.deltaY / 120); scheduleGestureRender(); } catch (_) {}
     }, { passive: false });
     canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   }
@@ -1499,13 +1950,18 @@
   function tick(now) {
     if (!playing) return;
     rafId = requestAnimationFrame(tick);
+    cancelGestureRender();
+    var tNow = performance.now();
+    anchorVsync(now, tNow);
+    if (!W || !ready || isGpuBusy(tNow)) return;
     var dt = Math.min(0.05, (now - lastT) / 1000 || 0.016);
     lastT = now;
-    if (!W || !ready) return;
     try {
+      var cpuT0 = performance.now();
       var hud = W.viz_tick(dt); // raw dt: Rust viz_set_speed owns scaling (CLAIM-1002: dt*speed here squared it)
       syncHud(hud);
       recordFrame();
+      recordPerfSample(tNow, Math.max(performance.now() - cpuT0, lastBucketGpuMs), true);
     } catch (err) {}
   }
 
@@ -1524,7 +1980,8 @@
       sendViewportSize(s);
     };
     window.addEventListener('resize', sz);
-    window.addEventListener('orientationchange', function () { setTimeout(sz, 200); });
+    window.addEventListener('resize', function () { scheduleRefreshProbe(400); });
+    window.addEventListener('orientationchange', function () { setTimeout(sz, 200); scheduleRefreshProbe(500); });
     // CLAIM-1013: the phone URL bar showing/hiding changes dvh WITHOUT a
     // window resize, so the split-layout box (50dvh) drifts after every sync
     // path has settled. visualViewport tracks exactly that; sz() dedups, so
@@ -1560,8 +2017,12 @@
         }
       } catch (_) {}
     }
+    cancelGestureRender();
+    lastBucketGpuMs = 0;
+    try { if (W && ready && W.viz_reset_pacer) W.viz_reset_pacer(); } catch (_) {}
     try { var s = sizeCanvas(); sendViewportSize(s); } catch (_) {}
     try { if (W && ready) { var hud = W.viz_tick(0); syncHud(hud); recordFrame(); } } catch (_) {}
+    try { scheduleRefreshProbe(150); } catch (_) {}
   }
 
   function wireForeground() {
@@ -1571,6 +2032,9 @@
     window.addEventListener('pageshow', function () { rePresentForeground(); });
     window.addEventListener('vectra-gpu-lost', function () {
       gpuLostPending = true;
+      cancelGestureRender();
+      lastBucketGpuMs = 0;
+      try { if (W && ready && W.viz_reset_pacer) W.viz_reset_pacer(); } catch (_) {}
       showLoading('GPU context lost — reconnecting...');
       if (!document.hidden) rePresentForeground();
     });
@@ -2495,7 +2959,7 @@
           // compositing task yields, and img.onload runs tasks after the
           // click-task renderNow — so a same-task re-render here is what
           // keeps drawImage(canvas) from reading back a black surface.
-          try { renderNow(); } catch (_) {}
+          try { if (perfState.tier > 0) restoreFullQuality(false); renderNow(); } catch (_) {}
           var r = canvas.getBoundingClientRect();
           var sx = bodySy > 0 ? 0 : (window.scrollX || window.pageXOffset || 0);
           var sy = bodySy > 0 ? 0 : (window.scrollY || window.pageYOffset || 0);
@@ -2610,7 +3074,7 @@
           TelemetryLog('warn', 'snapshot: page composite failed, canvas-only fallback');
           // CLAIM-1025: same-task re-render before toBlob — the click-task
           // frame has composited away by now (black WebGPU readback).
-          try { renderNow(); } catch (_) {}
+          try { if (perfState.tier > 0) restoreFullQuality(false); renderNow(); } catch (_) {}
           canvas.toBlob(function (blob) { doUpload(blob, ''); }, 'image/png');
         });
       } catch (e) {
@@ -2720,6 +3184,70 @@
     if (!st.nozzle) mask &= ~((1 << 13) | (1 << 21));
     return mask >>> 0;
   }
+  // Estimate true display/compositor refresh rate (Hz) from rAF frame intervals.
+  // Uses the 20th percentile so dropped heavy frames do not pull the measured
+  // hardware ceiling down while single jitter outliers cannot spike it upward.
+  function estimateRefreshHz(deltasMs) {
+    if (!deltasMs || !deltasMs.length) return 0;
+    var valid = [];
+    for (var i = 0; i < deltasMs.length; i++) {
+      var d = deltasMs[i];
+      if (typeof d === 'number' && isFinite(d) && d > 2.5 && d <= 45) valid.push(d);
+    }
+    if (valid.length < 8) return 0;
+    valid.sort(function (a, b) { return a - b; });
+    var fastDt = valid[Math.floor((valid.length - 1) * 0.20)];
+    var raw = 1000 / fastDt;
+    var std = [30, 48, 60, 72, 75, 90, 100, 120, 144, 165, 240];
+    var best = Math.round(raw), bestErr = 1;
+    for (var j = 0; j < std.length; j++) {
+      var err = Math.abs(raw - std[j]) / std[j];
+      if (err < bestErr) { bestErr = err; best = std[j]; }
+    }
+    var hz = bestErr <= 0.08 ? best : Math.round(raw);
+    return Math.max(30, Math.min(240, hz));
+  }
+  // Dynamic GPU quality tier controller (0 = full .. 3 = 0.68x 1x-MSAA) with
+  // fast step-down and hysteretic step-up cooldown to prevent oscillation.
+  function stepPerfTier(state, frameDtMs, cpuMs, targetHz, nowMs) {
+    var tier = (state && state.tier) || 0;
+    var slowStreak = (state && state.slowStreak) || 0;
+    var fastStreak = (state && state.fastStreak) || 0;
+    var lastChangeMs = (state && state.lastChangeMs) || 0;
+    var upCooldownMs = (state && state.upCooldownMs) || 900;
+    var hz = Math.max(30, targetHz || 60);
+    var budget = 1000 / hz;
+    var slow = (frameDtMs > budget * 1.18) || (cpuMs > budget * 0.88);
+    var fast = (frameDtMs <= budget * 1.06) && (cpuMs <= budget * 0.58);
+    var changed = false;
+    if (slow) {
+      slowStreak += 1;
+      fastStreak = 0;
+      if (slowStreak >= 4 && tier < 3 && (nowMs - lastChangeMs >= 250 || lastChangeMs === 0)) {
+        tier += 1;
+        slowStreak = 0;
+        lastChangeMs = nowMs;
+        upCooldownMs = Math.min(4000, Math.round(upCooldownMs * 1.5));
+        changed = true;
+      }
+    } else if (fast) {
+      fastStreak += 1;
+      slowStreak = 0;
+      var need = Math.max(24, Math.round(hz * 0.6));
+      if (fastStreak >= need && tier > 0 && nowMs - lastChangeMs >= upCooldownMs) {
+        tier -= 1;
+        fastStreak = 0;
+        lastChangeMs = nowMs;
+        changed = true;
+      }
+    } else {
+      slowStreak = Math.max(0, slowStreak - 1);
+    }
+    return {
+      tier: tier, slowStreak: slowStreak, fastStreak: fastStreak,
+      lastChangeMs: lastChangeMs, upCooldownMs: upCooldownMs, changed: changed
+    };
+  }
   // Volumetric Fluid Dynamics & Kinodynamics card: checkbox state ->
   // viz_set_render_flags bits (Rust Panel::RENDER_*). Volumetric OFF
   // routes the panel through the LineList centerline pipeline; tube =
@@ -2733,6 +3261,7 @@
     if (st.wave) f |= 4;
     if (!st.volumetric) f |= 8;
     if (st.editor) f |= 16;
+    if (st.realistic) f |= 32;
     return f;
   }
   // CLAIM-1156: lockstep stamp — the server/slicer commit AND the viewer
