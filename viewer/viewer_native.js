@@ -3331,4 +3331,42 @@
     // loop toggle is wired in wireControls (idempotent guard included)
     boot();
   });
+
+  // Modular WGSL FDM Print Defect Simulation controls (@group(3))
+  (() => {
+    const presetBtns = Array.from(document.querySelectorAll('[data-defect-preset]'));
+    const bitChecks = Array.from(document.querySelectorAll('input[data-defect-bit]'));
+    if (!presetBtns.length && !bitChecks.length) return;
+    const syncDefectCheckboxes = () => {
+      if (typeof W?.viz_get_defect_flags !== 'function') return;
+      const mask = W.viz_get_defect_flags() >>> 0;
+      bitChecks.forEach((cb) => {
+        const bit = Number(cb.dataset.defectBit);
+        cb.checked = ((mask >>> bit) & 1) !== 0;
+      });
+    };
+    presetBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const name = btn.dataset.defectPreset;
+        presetBtns.forEach((b) => b.classList.toggle('active', b === btn));
+        if (typeof W?.viz_set_defect_preset === 'function') {
+          W.viz_set_defect_preset(name);
+          syncDefectCheckboxes();
+        }
+      });
+    });
+    bitChecks.forEach((cb) => {
+      cb.addEventListener('change', () => {
+        let mask = 0;
+        bitChecks.forEach((el) => {
+          if (el.checked) mask |= (1 << Number(el.dataset.defectBit));
+        });
+        presetBtns.forEach((b) => b.classList.remove('active'));
+        if (typeof W?.viz_set_defect_flags === 'function') {
+          W.viz_set_defect_flags(mask >>> 0);
+        }
+      });
+    });
+  })();
+
 })();

@@ -857,15 +857,17 @@ pub fn create_shadow_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 pub fn create_shadow_pipeline(
     device: &wgpu::Device,
     shadow_pass_bgl: &wgpu::BindGroupLayout,
+    defects_bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("shadow-v2-layout"),
-        bind_group_layouts: &[Some(shadow_pass_bgl)],
+        bind_group_layouts: &[Some(shadow_pass_bgl), None, None, Some(defects_bgl)],
         immediate_size: 0,
     });
+    let wgsl = crate::defects::composed_shadow_v2_wgsl();
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("shadow-v2"),
-        source: wgpu::ShaderSource::Wgsl(SHADOW_V2_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow-v2-pipeline"),
@@ -1901,15 +1903,17 @@ pub fn create_swept_pipeline(
     globals_bgl: &wgpu::BindGroupLayout,
     shadow_bgl: &wgpu::BindGroupLayout,
     editor_bgl: &wgpu::BindGroupLayout,
+    defects_bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("swept-v2-layout"),
-        bind_group_layouts: &[Some(globals_bgl), Some(shadow_bgl), Some(editor_bgl)],
+        bind_group_layouts: &[Some(globals_bgl), Some(shadow_bgl), Some(editor_bgl), Some(defects_bgl)],
         immediate_size: 0,
     });
+    let wgsl = crate::defects::composed_swept_v2_wgsl();
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("swept-v2"),
-        source: wgpu::ShaderSource::Wgsl(SWEPT_V2_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("swept-v2-pipeline"),
@@ -2560,7 +2564,7 @@ mod tests {
             ("gbuffer_v2.wgsl", GBUFFER_V2_WGSL),
             ("gtao_v2.wgsl", GTAO_V2_WGSL),
             ("gtao_blur_v2.wgsl", GTAO_BLUR_V2_WGSL),
-            ("swept_v2.wgsl", SWEPT_V2_WGSL),
+            ("swept_v2.wgsl", crate::defects::composed_swept_v2_wgsl().as_str()),
             ("plate_v2.wgsl", PLATE_V2_WGSL),
         ] {
             assert!(
@@ -2576,7 +2580,7 @@ mod tests {
         assert!(GBUFFER_V2_WGSL.contains("dpdx(in.world_pos)"));
 
         // Explicit sRGB encode + Khronos PBR Neutral tone mapper in both Editor receivers.
-        for (name, src) in [("swept_v2.wgsl", SWEPT_V2_WGSL), ("plate_v2.wgsl", PLATE_V2_WGSL)] {
+        for (name, src) in [("swept_v2.wgsl", crate::defects::composed_swept_v2_wgsl().as_str()), ("plate_v2.wgsl", PLATE_V2_WGSL)] {
             assert!(src.contains("fn srgb_encode"), "{name} defines srgb_encode");
             assert!(src.contains("fn pbr_neutral_tonemap"), "{name} defines pbr_neutral_tonemap");
         }

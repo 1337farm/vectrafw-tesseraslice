@@ -152,6 +152,7 @@ fn run() -> i32 {
     // Threaded into every panel_for call via HeatSpec::wire; part of the
     // checkpoint fingerprint so mode 0 and mode 2 never share a resume.
     let heat_mode: u32 = arg("--heat", "0").parse().unwrap_or(0);
+    let shader_defect_preset: String = arg("--defect", "none");
     let amb_c: f32 = arg("--amb", "25.0").parse().unwrap_or(25.0);
     let noz_c: f32 = arg("--noz", "215.0").parse().unwrap_or(215.0);
     let heat = viz::HeatSpec::wire(heat_mode, amb_c, noz_c);
@@ -621,6 +622,24 @@ fn run() -> i32 {
     let aa_ref = aa.as_ref().map(|t| (&t.color, &t.depth));
     if v2 {
         g.set_v2(true);
+        if shader_defect_preset != "none" {
+            let z_min = m1.layers.first().map(|l| l.z).unwrap_or(0.0);
+            let z_max = m1.layers.last().map(|l| l.z).unwrap_or(40.0).max(z_min + 1.0);
+            let bmin = [m1.bbox_min[0], m1.bbox_min[1], z_min];
+            let bmax = [m1.bbox_max[0], m1.bbox_max[1], z_max];
+            let d = tessera_render::defects::DefectUniforms::preset(&shader_defect_preset, bmin, bmax);
+            if (d.flags[0] & tessera_render::defects::defect_flags::STRINGING) != 0 {
+                if let Some(p0) = panels.first() {
+                    let strands = tessera_render::defects::build_stringing_instances_from_travels(
+                        &p0.instances,
+                        3.0,
+                        0.75,
+                    );
+                    g.set_stringing_instances(&strands);
+                }
+            }
+            g.set_shader_defects(d);
+        }
         g.perf_tier = perf_tier;
         if realistic {
             g.defects = defects;

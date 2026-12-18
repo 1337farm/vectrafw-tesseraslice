@@ -2274,3 +2274,62 @@ pub fn viz_layer_count() -> u32 {
             .unwrap_or(0)
     })
 }
+
+
+/// Enable or disable individual modular WGSL FDM print defects via bitmask.
+#[wasm_bindgen]
+pub fn viz_set_defect_flags(mask: u32) {
+    APP.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(app) = guard.as_mut() else { return; };
+        let mut d = *app.gpu.shader_defects();
+        d.flags[0] = mask;
+        app.gpu.set_shader_defects(d);
+        let _ = render(app);
+    });
+}
+
+/// Apply a named modular WGSL FDM print defect preset ("none", "wet_filament",
+/// "warped_shift", "ringing_vfa", "stringing_overhang", "all_demo").
+#[wasm_bindgen]
+pub fn viz_set_defect_preset(name: &str) {
+    APP.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(app) = guard.as_mut() else { return; };
+        let (bmin, bmax) = if let Some(m) = app.models[0].as_ref() {
+            let z_min = m.layers.first().map(|l| l.z).unwrap_or(0.0);
+            let z_max = m.layers.last().map(|l| l.z).unwrap_or(40.0).max(z_min + 1.0);
+            ([m.bbox_min[0], m.bbox_min[1], z_min], [m.bbox_max[0], m.bbox_max[1], z_max])
+        } else {
+            ([80.0, 80.0, 0.0], [140.0, 140.0, 48.0])
+        };
+        let d = tessera_render::defects::DefectUniforms::preset(name, bmin, bmax);
+        app.gpu.set_shader_defects(d);
+        let _ = render(app);
+    });
+}
+
+/// Blend between procedural slider parameters (0.0) and .vir/physics telemetry (1.0).
+#[wasm_bindgen]
+pub fn viz_set_defect_telemetry_mix(mix: f32) {
+    APP.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(app) = guard.as_mut() else { return; };
+        let mut d = *app.gpu.shader_defects();
+        d.baseline[2] = mix.clamp(0.0, 1.0);
+        app.gpu.set_shader_defects(d);
+        let _ = render(app);
+    });
+}
+
+/// Read the active modular WGSL FDM print defect bitmask.
+#[wasm_bindgen]
+pub fn viz_get_defect_flags() -> u32 {
+    APP.with(|cell| {
+        let guard = cell.borrow();
+        guard
+            .as_ref()
+            .map(|app| app.gpu.shader_defects().flags[0])
+            .unwrap_or(0)
+    })
+}

@@ -7,12 +7,14 @@
 //! height. No watertight CAD mesh is involved at any stage.
 
 pub mod bvh;
+pub mod defects;
 pub mod frustum;
 pub mod instance;
 pub mod sweep;
 pub mod tube;
 pub mod v2;
 
+pub use defects::{defect_flags, DefectUniforms};
 pub use frustum::{aabb_visible, frustum_planes};
 pub use instance::{
     build_instances_from_vertices, build_layer_instances, line_type_for_role_code,
@@ -538,8 +540,8 @@ mod tests {
             ("plate_v2.wgsl", v2::PLATE_V2_WGSL),
             ("bead_v2.wgsl", v2::BEAD_V2_WGSL),
             ("line_v2.wgsl", v2::LINE_V2_WGSL),
-            ("swept_v2.wgsl", v2::SWEPT_V2_WGSL),
-            ("shadow_v2.wgsl", v2::SHADOW_V2_WGSL),
+            ("swept_v2.wgsl", defects::composed_swept_v2_wgsl().as_str()),
+            ("shadow_v2.wgsl", defects::composed_shadow_v2_wgsl().as_str()),
             ("gbuffer_v2.wgsl", v2::GBUFFER_V2_WGSL),
             ("gtao_v2.wgsl", v2::GTAO_V2_WGSL),
             ("gtao_blur_v2.wgsl", v2::GTAO_BLUR_V2_WGSL),

@@ -66,6 +66,7 @@ struct SweptOut {
     @location(1) heat: vec3<f32>,
     @location(2) @interpolate(flat) line_type: u32,
     @location(3) world_pos: vec3<f32>,
+    @location(4) defect_meta: vec2<f32>,
 };
 
 @vertex
@@ -83,13 +84,29 @@ fn vs_main(v: SweptVertexInput) -> SweptOut {
         out.heat = vec3<f32>(0.0);
         out.line_type = v.line_type;
         out.world_pos = vec3<f32>(0.0);
+        out.defect_meta = vec2<f32>(1.0, 0.0);
         return out;
     }
-    out.clip_position = u_globals.view_proj * vec4<f32>(v.pos, 1.0);
-    out.normal = v.normal;
+    var world_pos = v.pos;
+    var world_n = v.normal;
+    var def_meta = vec2<f32>(1.0, 0.0);
+    if (v.line_type >= 1u && v.line_type <= 12u && u_defects.flags.x != 0u) {
+        let def_v = apply_defect_vertex_displacement(
+            world_pos,
+            world_n,
+            v.line_type,
+            vec4<f32>(1.0, 0.5, 0.5, 0.0),
+        );
+        world_pos = def_v.world_pos;
+        world_n = def_v.world_normal;
+        def_meta = vec2<f32>(def_v.squish_factor, def_v.blob_mask);
+    }
+    out.clip_position = u_globals.view_proj * vec4<f32>(world_pos, 1.0);
+    out.normal = world_n;
     out.heat = v.heat;
     out.line_type = v.line_type;
-    out.world_pos = v.pos;
+    out.world_pos = world_pos;
+    out.defect_meta = def_meta;
     return out;
 }
 
@@ -216,6 +233,7 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     // peaking at the midpoint where `normalize()` is steepest.
     let dpdx_w = dpdx(in.world_pos);
     let dpdy_w = dpdy(in.world_pos);
+    let px_mm = max(length(dpdx_w), length(dpdy_w));
     let dndx = dpdx(in.normal);
     let dndy = dpdy(in.normal);
     let n_var = dot(dndx, dndx) + dot(dndy, dndy);
@@ -270,7 +288,34 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let vl = length(v_vec);
     let v = select(vec3<f32>(0.0, 0.0, 1.0), v_vec / max(vl, 1e-6), vl > 1e-6);
 
-    let ndv = max(dot(n, v), 0.0);
+    var n_eff = n;
+    var def_albedo = albedo;
+    var def_rough = u_defects.bounds_max.w;
+    var def_ao = 1.0;
+    if (in.line_type >= 1u && in.line_type <= 12u && u_defects.flags.x != 0u) {
+        let up_ref = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.92);
+        let tangent = normalize(cross(up_ref, n));
+        let def_s = apply_defect_fragment_shading(
+            in.world_pos,
+            n,
+            tangent,
+            albedo,
+            u_defects.bounds_max.w,
+            1.0,
+            px_mm,
+            in.defect_meta.x,
+            in.defect_meta.y,
+            in.line_type,
+            vec4<f32>(1.0, 0.5, 0.5, 0.0),
+            vec4<f32>(0.0),
+        );
+        n_eff = def_s.normal;
+        def_albedo = def_s.albedo;
+        def_rough = def_s.roughness;
+        def_ao = def_s.ao;
+    }
+
+    let ndv = max(dot(n_eff, v), 0.0);
 
     // Editor Inspection Mode: shadow-free omnidirectional hemisphere ambient,
     // dual-scale GTAO (0.55 mm groove + 18 mm macro), distance- and Nyquist-
@@ -279,14 +324,14 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
         let albedo_ed = mix(
             vec3<f32>(0.04),
             vec3<f32>(0.86),
-            clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0)),
+            clamp(def_albedo, vec3<f32>(0.0), vec3<f32>(1.0)),
         );
-        let hemi = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
+        let hemi = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
         let irr = mix(u_editor.ground_color, u_editor.sky_color, hemi);
         let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
         let ao_uv = in.clip_position.xy / ao_dims;
         let ao_sample = textureSampleLevel(gtao_tex, gtao_sampler, ao_uv, 0.0).rg;
-        let combined_ao = clamp(ao_sample.r * ao_sample.g, u_editor.ao_floor, 1.0);
+        let combined_ao = clamp(ao_sample.r * ao_sample.g * def_ao, u_editor.ao_floor, 1.0);
         let micro_fade = relief * exp(-max(vl - 80.0, 0.0) * 0.006);
         let cavity = 1.0 + clamp(raw_curvature * 0.45, -1.0, 1.0) * micro_fade * u_editor.cavity_strength;
         let view_sheen = pow(1.0 - ndv, 3.2) * 0.07 * combined_ao;
@@ -302,31 +347,31 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     // 2. Clean 3-point studio lighting (balanced linear ambient for explicit
     //    sRGB output so undersides stay legible without washing out shadows).
     let l_key = normalize(vec3<f32>(0.42, -0.52, 0.74));
-    let ndl_key = max(dot(n, l_key), 0.0);
+    let ndl_key = max(dot(n_eff, l_key), 0.0);
     let key_light = vec3<f32>(1.04, 1.00, 0.95) * (ndl_key * shadow * 0.72);
 
     //    - Soft sky-to-bed hemisphere ambient (undersides get warm-neutral bed
     //      bounce instead of turning black).
-    let hemi_t = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
+    let hemi_t = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
     let hemi_light = mix(vec3<f32>(0.14, 0.16, 0.20), vec3<f32>(0.28, 0.31, 0.36), hemi_t);
 
     //    - Subtle cool back-rim fill to keep silhouettes & gyroid waves crisp
     let l_rim = normalize(vec3<f32>(-0.62, 0.58, 0.42));
-    let ndl_rim = max(dot(n, l_rim), 0.0);
+    let ndl_rim = max(dot(n_eff, l_rim), 0.0);
     let rim_light = vec3<f32>(0.18, 0.22, 0.28) * (ndl_rim * 0.28);
 
     // 3. Satin PLA/PETG specular highlight with Toksvig-style variance AA
     //    (widens and softens the lobe as per-pixel normal variance rises, and
     //    stays masked by real shadow so occluded areas never glint).
     let h_key = normalize(l_key + v);
-    let ndh = max(dot(n, h_key), 0.0);
+    let ndh = max(dot(n_eff, h_key), 0.0);
     let fresnel = 0.04 + 0.20 * pow(1.0 - ndv, 4.0);
-    let aa_rough = clamp(n_var * 0.9 + (1.0 - relief) * 0.65, 0.0, 1.0);
+    let aa_rough = clamp(max(n_var * 0.9 + (1.0 - relief) * 0.65, (def_rough - 0.20) * 1.15), 0.0, 1.0);
     let spec_exp = mix(42.0, 10.0, aa_rough);
     let spec_gain = mix(1.0, 0.30, aa_rough);
     let specular = vec3<f32>(1.0, 0.99, 0.96) * (pow(ndh, spec_exp) * shadow * spec_gain * (0.20 + fresnel * 0.6));
 
-    var lit = albedo * (key_light + hemi_light + rim_light) + specular;
+    var lit = def_albedo * (key_light + hemi_light + rim_light) * def_ao + specular * mix(0.35, 1.0, def_ao);
     lit = lit / (vec3<f32>(1.0) + max(lit - vec3<f32>(0.88), vec3<f32>(0.0)) * 0.5);
     return vec4<f32>(srgb_encode(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
 }

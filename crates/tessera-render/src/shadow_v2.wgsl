@@ -53,5 +53,14 @@ fn vs_shadow(v: ShadowVertexInput) -> @builtin(position) vec4<f32> {
         wp.x += sh.x;
         wp.y += sh.y;
     }
+    if (!is_defect && u_defects.flags.x != 0u) {
+        let def_v = apply_defect_vertex_displacement(
+            wp,
+            v.normal,
+            v.line_type,
+            vec4<f32>(1.0, 0.5, 0.5, 0.0),
+        );
+        wp = def_v.world_pos;
+    }
     return u_shadow.light_view_proj * vec4<f32>(wp, 1.0);
 }

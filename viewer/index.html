@@ -1567,6 +1567,40 @@
           </div>
         </div>
 
+
+        <!-- Print Defect Simulation (Modular WGSL @group(3)) -->
+        <div class="card">
+          <div class="card-title">FDM Print Defect Simulation</div>
+          <div class="btn-group" style="margin-bottom:8px;">
+            <button class="btn-mini" data-defect-preset="none">None</button>
+            <button class="btn-mini" data-defect-preset="wet_filament">Wet</button>
+            <button class="btn-mini" data-defect-preset="ringing_vfa">Ringing/VFA</button>
+            <button class="btn-mini" data-defect-preset="warped_shift">Warp+Shift</button>
+            <button class="btn-mini" data-defect-preset="stringing_overhang">Stringing</button>
+            <button class="btn-mini" data-defect-preset="all_demo">All</button>
+          </div>
+          <div class="toggle-grid">
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="0"><span>Stringing / Ooze</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="1"><span>Retraction Pits</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="2"><span>Blobs / Z-Seam</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="3"><span>Under-Extrusion</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="4"><span>Over-Extrusion</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="5"><span>Moisture (Wet)</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="6"><span>Warping / Curl</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="7"><span>Elephant's Foot</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="8"><span>Overhang Droop</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="9"><span>Gloss Banding</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="10"><span>Layer Shift</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="11"><span>Ringing / Ghost</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="12"><span>Z-Wobble</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="13"><span>VFA / Salmon</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="14"><span>Infill Show</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="15"><span>Pillowing</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="16"><span>Nozzle Drag</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-defect-bit="17"><span>Support Scars</span></label>
+          </div>
+        </div>
+
         <!-- Camera Perspective Views -->
         <div class="card">
           <div class="card-title">Camera Angles & Projections</div>

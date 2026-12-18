@@ -673,6 +673,18 @@ pub struct VizGpu {
     /// mode can encode both panels' shadow+main passes in one command encoder
     /// without `queue.write_buffer` clobbering panel 0's uniforms.
     pub shadow_pipeline: wgpu::RenderPipeline,
+    /// Modular WGSL FDM print defect uniform bind group layout (@group(3)).
+    pub shader_defects_bgl: wgpu::BindGroupLayout,
+    pub shader_defects_buf: wgpu::Buffer,
+    pub shader_defects_bg: wgpu::BindGroup,
+    pub shader_defects: tessera_render::defects::DefectUniforms,
+    /// Alpha-blended instanced catenary stringing/ooze pass.
+    pub stringing_pipeline: wgpu::RenderPipeline,
+    pub stringing_mesh_vb: wgpu::Buffer,
+    pub stringing_mesh_ib: wgpu::Buffer,
+    pub stringing_index_count: u32,
+    pub stringing_vb: Option<wgpu::Buffer>,
+    pub stringing_count: u32,
     pub shadow_view: wgpu::TextureView,
     pub shadow_ubos: [wgpu::Buffer; 2],
     pub shadow_pass_bgs: [wgpu::BindGroup; 2],
@@ -1436,7 +1448,23 @@ pub fn init_with_hdr_samples(
     let (plate_verts, plate_indices) = tessera_render::v2::plate_quad();
     let shadow_pass_bgl = tessera_render::v2::create_shadow_pass_bgl(&device);
     let shadow_bgl = tessera_render::v2::create_shadow_bgl(&device);
-    let shadow_pipeline = tessera_render::v2::create_shadow_pipeline(&device, &shadow_pass_bgl);
+    let shader_defects_bgl = tessera_render::defects::create_defects_bgl(&device);
+    let shader_defects = tessera_render::defects::DefectUniforms::default();
+    let shader_defects_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("shader-defects-ubo"),
+        contents: bytemuck::bytes_of(&shader_defects),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+    let shader_defects_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shader-defects-bg"),
+        layout: &shader_defects_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: shader_defects_buf.as_entire_binding(),
+        }],
+    });
+    let shadow_pipeline =
+        tessera_render::v2::create_shadow_pipeline(&device, &shadow_pass_bgl, &shader_defects_bgl);
     let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("shadow-map-2d"),
         size: wgpu::Extent3d {
@@ -1614,7 +1642,26 @@ pub fn init_with_hdr_samples(
         &tube_bgl,
         &shadow_bgl,
         &editor_bgl,
+        &shader_defects_bgl,
     );
+    let stringing_pipeline = tessera_render::defects::create_stringing_pipeline(
+        &device,
+        format,
+        cfg.msaa_count(),
+        &tube_bgl,
+    );
+    let (s_verts, s_indices) = tessera_render::defects::unit_stringing_ribbon(12);
+    let stringing_mesh_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("stringing-mesh-vb"),
+        contents: bytemuck::cast_slice(&s_verts),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let stringing_mesh_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("stringing-mesh-ib"),
+        contents: bytemuck::cast_slice(&s_indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    let stringing_index_count = s_indices.len() as u32;
     let plate_pipeline = tessera_render::v2::create_plate_pipeline(
         &device,
         format,
@@ -1715,6 +1762,16 @@ pub fn init_with_hdr_samples(
         plate_ib,
         plate_count: plate_indices.len() as u32,
         shadow_pipeline,
+        shader_defects_bgl,
+        shader_defects_buf,
+        shader_defects_bg,
+        shader_defects,
+        stringing_pipeline,
+        stringing_mesh_vb,
+        stringing_mesh_ib,
+        stringing_index_count,
+        stringing_vb: None,
+        stringing_count: 0,
         shadow_view,
         shadow_ubos,
         shadow_pass_bgs,
@@ -1775,6 +1832,34 @@ pub fn init_with_hdr_samples(
 }
 
 impl VizGpu {
+    pub fn set_shader_defects(&mut self, d: tessera_render::defects::DefectUniforms) {
+        self.shader_defects = d;
+        self.queue.write_buffer(&self.shader_defects_buf, 0, bytemuck::bytes_of(&d));
+    }
+
+    pub fn shader_defects(&self) -> &tessera_render::defects::DefectUniforms {
+        &self.shader_defects
+    }
+
+    pub fn set_stringing_instances(
+        &mut self,
+        instances: &[tessera_render::defects::StringingStrandInstance],
+    ) {
+        if instances.is_empty() {
+            self.stringing_vb = None;
+            self.stringing_count = 0;
+            return;
+        }
+        let vb = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("stringing-inst-vb"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        self.stringing_vb = Some(vb);
+        self.stringing_count = instances.len() as u32;
+    }
     /// True when the active adapter enabled hardware `TIMESTAMP_QUERY` pass timing.
     pub fn has_gpu_timestamps(&self) -> bool {
         self.gpu_timer.is_some()
@@ -2655,6 +2740,7 @@ fn prepare_panel_shadow(
         });
         spass.set_pipeline(&g.shadow_pipeline);
         spass.set_bind_group(0, &g.shadow_pass_bgs[ubo_slot], &[]);
+        spass.set_bind_group(3, &g.shader_defects_bg, &[]);
         draw_swept_list(&mut spass, draws);
         drop(spass);
         g.shadow_key = Some(next_key);
@@ -3014,7 +3100,7 @@ fn ensure_fast_pipelines(g: &mut VizGpu) {
             d, g.color_format, 1, &g.tube_bgl, &g.shadow_bgl, &g.real_bgl,
         ),
         swept: tessera_render::v2::create_swept_pipeline(
-            d, g.color_format, 1, &g.tube_bgl, &g.shadow_bgl, &g.editor_bgl,
+            d, g.color_format, 1, &g.tube_bgl, &g.shadow_bgl, &g.editor_bgl, &g.shader_defects_bgl,
         ),
         real_bg: tessera_render::v2::create_realistic_bg_pipeline(
             d, 1, &g.tube_bgl, &g.shadow_bgl, &g.real_bgl,
@@ -3617,6 +3703,7 @@ pub fn encode_v2_frame(
                 if p.instance_count > 0 && !draws.is_empty() {
                     pass.set_pipeline(&fp.swept);
                     pass.set_bind_group(2, &g.editor_dummy_bg, &[]);
+                    pass.set_bind_group(3, &g.shader_defects_bg, &[]);
                     draw_swept_list(&mut pass, draws);
                 }
                 pass.set_pipeline(&fp.editor_plate);
@@ -3728,7 +3815,20 @@ pub fn encode_v2_frame(
                 pass.set_bind_group(0, &globals_bgs[i], &[]);
                 pass.set_bind_group(1, &g.shadow_bgs[ubo_slot], &[]);
                 pass.set_bind_group(2, editor_bg, &[]);
+                pass.set_bind_group(3, &g.shader_defects_bg, &[]);
                 draw_swept_list(&mut pass, draws);
+                if g.stringing_count > 0
+                    && (g.shader_defects.flags[0] & tessera_render::defects::defect_flags::STRINGING) != 0
+                {
+                    if let Some(svb) = &g.stringing_vb {
+                        pass.set_pipeline(&g.stringing_pipeline);
+                        pass.set_bind_group(0, &globals_bgs[i], &[]);
+                        pass.set_vertex_buffer(0, g.stringing_mesh_vb.slice(..));
+                        pass.set_vertex_buffer(1, svb.slice(..));
+                        pass.set_index_buffer(g.stringing_mesh_ib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..g.stringing_index_count, 0, 0..g.stringing_count);
+                    }
+                }
             } else if let Some(pb) = inst_buf {
                 let lod = p.lod_count.min(p.instance_count);
                 pass.set_pipeline(&g.bead_pipeline);
