@@ -203,6 +203,55 @@ def compose_grid(
     canvas.save(out_png)
 
 
+
+def encode_crisp_gif(frames, durations_ms, out_gif: str, per_frame_palette: bool = False) -> None:
+    """Encode PIL RGB frames into a crisp 256-color animated GIF using ffmpeg
+    palettegen/paletteuse (far cleaner than Pillow FASTOCTREE on dark gradients).
+    Falls back to Pillow MEDIANCUT if ffmpeg is unavailable."""
+    import shutil, tempfile
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        q_frames = [
+            f.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+            for f in frames
+        ]
+        q_frames[0].save(
+            out_gif,
+            save_all=True,
+            append_images=q_frames[1:],
+            duration=durations_ms,
+            loop=0,
+            optimize=True,
+        )
+        return
+
+    with tempfile.TemporaryDirectory(prefix="gifenc_") as td:
+        concat_path = os.path.join(td, "frames.txt")
+        lines = []
+        for idx, (img, dur_ms) in enumerate(zip(frames, durations_ms)):
+            fp = os.path.join(td, f"f_{idx:04d}.png")
+            img.save(fp)
+            lines.append(f"file '{fp}'")
+            lines.append(f"duration {max(dur_ms, 10) / 1000.0:.4f}")
+        # ffmpeg concat demuxer requires repeating the final file without duration
+        lines.append(f"file '{os.path.join(td, f'f_{len(frames)-1:04d}.png')}'")
+        with open(concat_path, "w") as cf:
+            cf.write("\n".join(lines) + "\n")
+
+        if per_frame_palette:
+            vf = "split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=single:reserve_transparent=0[p];[s1][p]paletteuse=new=1:dither=none"
+        else:
+            vf = "split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=full:reserve_transparent=0[p];[s1][p]paletteuse=dither=none"
+
+        cmd = [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "concat", "-safe", "0", "-i", concat_path,
+            "-vf", vf,
+            "-loop", "0",
+            out_gif,
+        ]
+        subprocess.run(cmd, check=True)
+
 def build_suite_slideshow_gif(
     items: list[tuple[str, str, Image.Image]],
     out_gif: str,
@@ -239,18 +288,7 @@ def build_suite_slideshow_gif(
 
     durations = [frame_ms] * len(frames)
     durations[-1] = int(frame_ms * 1.6)
-    q_frames = [
-        f.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-        for f in frames
-    ]
-    q_frames[0].save(
-        out_gif,
-        save_all=True,
-        append_images=q_frames[1:],
-        duration=durations,
-        loop=0,
-        optimize=True,
-    )
+    encode_crisp_gif(frames, durations, out_gif, per_frame_palette=True)
 
 
 def build_pt_128_convergence(
@@ -307,18 +345,7 @@ def build_pt_128_convergence(
         else:
             durations.append(45)
 
-    q_frames = [
-        f.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-        for f in gif_frames
-    ]
-    q_frames[0].save(
-        out_gif,
-        save_all=True,
-        append_images=q_frames[1:],
-        duration=durations,
-        loop=0,
-        optimize=True,
-    )
+    encode_crisp_gif(gif_frames, durations, out_gif, per_frame_palette=False)
 
     # Static 4x2 milestone strip (powers of 2 up to total_spp)
     milestones = [1, 2, 4, 8, 16, 32, 64, total_spp]

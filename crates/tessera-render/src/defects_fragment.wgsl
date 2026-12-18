@@ -138,7 +138,7 @@ fn apply_defect_fragment_shading(
         ao *= (1.0 - 0.35 * edge_crease * u_defects.blobs_zseam_ext.y);
     }
 
-    // 6. Moisture / Wet Filament
+    // 6. Moisture / Wet Filament (pre-extrusion steam-pop voids, matte micro-foam, extreme-only slight pallor)
     if (defect_enabled(DEFECT_MOISTURE)) {
         let sev = u_defects.moisture.x;
         let pit_d = max(u_defects.moisture.y, 0.08);
@@ -146,13 +146,19 @@ fn apply_defect_fragment_shading(
         let r_boost = u_defects.moisture.w;
 
         let vh = defect_voronoi3(world_pos / pit_d);
-        let crater = smoothstep(0.42, 0.08, vh.dist) * sev * aa_micro;
+        let crater = smoothstep(0.40, 0.08, vh.dist) * sev * aa_micro;
+        let lip = smoothstep(0.56, 0.40, vh.dist) * smoothstep(0.28, 0.40, vh.dist) * sev * aa_micro;
         let crater_grad = normalize(vh.offset + vec3<f32>(1e-5));
-        N = normalize(N - crater_grad * crater * pit_depth * 6.0);
-        ao *= (1.0 - 0.45 * crater);
+        N = normalize(N + crater_grad * (lip * 0.65 - crater * 1.15) * pit_depth * 5.8);
+        ao *= (1.0 - 0.58 * crater);
 
+        // Steam-foamed plastic scatters light diffusely (matte/sandpapery, never wet/glossy).
         let micro_r = defect_value_noise3(world_pos * 12.0);
-        rough = clamp(rough + r_boost * sev * (0.7 + 0.3 * micro_r), 0.15, 0.92);
+        rough = clamp(rough + r_boost * sev * (0.75 + 0.30 * micro_r), 0.32, 0.95);
+        clearcoat *= (1.0 - sev * 0.90);
+        // Subtle foamy/chalky lightening only in extreme moisture (> 0.70).
+        let foam_ext = smoothstep(0.70, 1.0, sev);
+        albedo = mix(albedo, mix(albedo, vec3<f32>(0.85), 0.16), foam_ext * (0.4 + 0.6 * micro_r));
     }
 
     // 7. Overhang Drooping / Bridging

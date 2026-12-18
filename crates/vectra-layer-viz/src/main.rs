@@ -435,7 +435,7 @@ fn run() -> i32 {
             g.camera_fit_to_bbox(min, max);
             // Add a small vertical breathing margin (~12%) so pitched 3/4 views
             // show the full height (keel to smokestack) plus surrounding PEI plate.
-            g.camera.dist_mm = (g.camera.dist_mm * 1.12).clamp(5.0, 20000.0);
+            g.camera.dist_mm = (g.camera.dist_mm * 0.95).clamp(5.0, 20000.0);
         }
         if let (Some(y), Some(p)) = (yaw_deg, pitch_deg) {
             g.camera_set_view(y, p);

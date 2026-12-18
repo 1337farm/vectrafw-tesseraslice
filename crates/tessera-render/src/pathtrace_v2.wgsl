@@ -836,7 +836,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 aniso = 0.45;
             } else if (mat_id == 4u) {
                 // Ooze blob / steam-pop zit / Z-seam scar.
-                rough = mix(0.18, 0.58, moisture);
+                rough = mix(0.24, 0.74, moisture);
                 aniso = 0.0;
             } else if (!is_primary) {
                 // Indirect bounce fast path: skip dual-basis triangle normal-gradient
@@ -906,18 +906,26 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let t_xy = select(vec3<f32>(1.0, 0.0, 0.0), t_xy_raw / t_xy_len, t_xy_len > 1e-4);
                     var np = n;
                     if (moisture > 0.001) {
-                        let bub_g = noise3d(p * 2.2);
+                        // Pre-extrusion trapped moisture flashes to steam in the nozzle:
+                        // rough/matte micro-foamed surface + burst steam-pop craters/pits.
+                        // Slight foamy pale tint appears ONLY at extreme moisture (> 0.70).
+                        let bub_g = noise3d(p * 2.4);
                         let bub = bub_g.x;
                         let coarse = noise3(p * 0.65 + vec3<f32>(4.1, 1.7, 9.3));
-                        let pit_raw = noise3(p * 4.4 + vec3<f32>(11.3, 3.7, 5.1));
-                        let pit = smoothstep(0.75 - moisture * 0.14, 0.90 - moisture * 0.08, pit_raw) * moisture;
-                        rough = min(rough + moisture * (0.34 + 0.24 * bub) * (0.60 + 0.40 * coarse), 0.92);
-                        albedo = mix(albedo, vec3<f32>(0.56, 0.095, 0.105), moisture * smoothstep(0.45, 0.85, bub) * 0.28);
-                        albedo *= 1.0 - pit * 0.60;
+                        let pit_raw = noise3(p * 4.8 + vec3<f32>(11.3, 3.7, 5.1));
+                        let pit = smoothstep(0.74 - moisture * 0.14, 0.90 - moisture * 0.08, pit_raw) * moisture;
+                        let rim = smoothstep(0.62 - moisture * 0.10, 0.74 - moisture * 0.14, pit_raw) * (1.0 - pit) * moisture;
+                        // Kill filament gloss/anisotropy: wet filament prints matte and sandpapery.
+                        rough = min(rough + moisture * (0.40 + 0.24 * bub) * (0.65 + 0.35 * coarse), 0.95);
+                        aniso *= (1.0 - moisture * 0.85);
+                        // Extreme-only subtle micro-foam pallor (not wet-painted color).
+                        let foam_ext = smoothstep(0.70, 1.0, moisture);
+                        albedo = mix(albedo, vec3<f32>(0.54, 0.095, 0.105), foam_ext * smoothstep(0.45, 0.85, bub) * 0.22);
+                        albedo *= 1.0 - pit * 0.68 + rim * 0.08;
                         if (detail_fade > 0.01) {
                             let bx = dot(bub_g.yzw, t_xy);
                             let bz = bub_g.w;
-                            np += (t_xy * bx + vec3<f32>(0.0, 0.0, bz)) * (moisture * 0.14 * detail_fade);
+                            np += (t_xy * bx + vec3<f32>(0.0, 0.0, bz)) * (moisture * 0.18 * detail_fade);
                         }
                     }
                     if (ringing > 0.001) {
