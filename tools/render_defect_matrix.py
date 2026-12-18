@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Automated WebGPU Render & Multi-Pass Timeline Proof Suite.
+"""Automated WebGPU Render Proof Suite & Progressive Path-Trace GIF Generator.
 
 Drives `layer-viz-headless` (native wgpu, offscreen -> PPM) to verify and
 visualize every v2 rendering mode, modular @group(3) FDM defect preset, and
-multi-pass progressive rendering step:
+the full 128-step progressive path-trace convergence:
 
-  1. `defect_presets_grid.png`     - 3x2 full-plate comparison of 6 defect presets
-  2. `defect_presets_closeup.png`  - 3x2 auto-cropped 2x close-up around the model
-  3. `render_modes_matrix.png`     - 3x2 matrix: Studio v2, Editor (GTAO), Realistic
-  4. `multipass_timeline.png`      - 4x2 numbered filmstrip of each render pass
-  5. `multipass_timeline.gif`      - Looping animated GIF stepping through each pass
-  6. `render_matrix_report.json`   - Structured pixel-delta & timing pass/fail report
+  1. `render_suite_final.gif`      - GIF 1: Full suite of final labeled renders per test
+  2. `pt_128_convergence.gif`      - GIF 2: All 128 progressive Render-mode steps (PT 1/128..128/128)
+  3. `pt_convergence_strip.png`    - Static 4x2 milestone strip (1, 2, 4, 8, 16, 32, 64, 128 SPP)
+  4. `defect_presets_grid.png`     - 3x2 full-plate comparison of 6 @group(3) defect presets
+  5. `defect_presets_closeup.png`  - 3x2 auto-cropped 2x close-up around the model
+  6. `render_modes_matrix.png`     - 3x2 matrix: Studio v2, Editor (GTAO), Realistic
+  7. `render_matrix_report.json`   - Structured pixel-delta & timing pass/fail report
 
 Run:
   python3 tools/render_defect_matrix.py [fixture.gcode|fixture.vir] [options]
@@ -35,12 +36,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_FIXTURE = os.path.join(ROOT, "tests", "fixtures", "3d_benchy_prusa_no_skirt.gcode")
 
 DEFECT_PRESETS = [
-    ("none", "1. Baseline (Clean Print)"),
-    ("wet_filament", "2. Wet Filament + Under-Extrusion"),
-    ("warped_shift", "3. Warping + Elephant's Foot + Layer Shift"),
-    ("ringing_vfa", "4. Ringing / Ghosting + VFAs + Z-Banding"),
-    ("stringing_overhang", "5. Stringing + Overhang Sag + Blobs"),
-    ("all_demo", "6. All Defects Combined (Demo)"),
+    ("none", "Studio v2 — Baseline (Clean Print)"),
+    ("wet_filament", "Studio v2 — Wet Filament + Under-Extrusion"),
+    ("warped_shift", "Studio v2 — Warping + Elephant's Foot + Layer Shift"),
+    ("ringing_vfa", "Studio v2 — Ringing / Ghosting + VFAs + Z-Banding"),
+    ("stringing_overhang", "Studio v2 — Stringing + Overhang Sag + Blobs"),
+    ("all_demo", "Studio v2 — All Defects Combined (@group(3))"),
 ]
 
 
@@ -91,7 +92,7 @@ def load_fonts():
     reg = next((p for p in reg_paths if os.path.isfile(p)), None)
     if bold:
         return (
-            ImageFont.truetype(bold, 21),
+            ImageFont.truetype(bold, 20),
             ImageFont.truetype(bold, 14),
             ImageFont.truetype(reg or bold, 12),
         )
@@ -149,7 +150,6 @@ def pixel_diff_stats(base: Image.Image, other: Image.Image) -> dict:
 
 
 def auto_model_crop_box(base: Image.Image, defect: Image.Image, margin: int = 44) -> tuple[int, int, int, int]:
-    """Find tight crop around the printed model using pixel deltas between clean & defect frames."""
     a = np.asarray(base, dtype=np.int16)
     b = np.asarray(defect, dtype=np.int16)
     mask = np.any(np.abs(b - a) > 6, axis=2)
@@ -161,7 +161,6 @@ def auto_model_crop_box(base: Image.Image, defect: Image.Image, margin: int = 44
     y0 = max(0, int(ys.min()) - margin)
     x1 = min(w, int(xs.max()) + margin)
     y1 = min(h, int(ys.max()) + margin)
-    # Enforce minimum 260x220 box while staying inside frame
     if (x1 - x0) < 260:
         cx = (x0 + x1) // 2
         x0 = max(0, cx - 130)
@@ -204,47 +203,102 @@ def compose_grid(
     canvas.save(out_png)
 
 
-def build_multipass_timeline(
-    stages: list[dict],
-    out_png: str,
+def build_suite_slideshow_gif(
+    items: list[tuple[str, str, Image.Image]],
     out_gif: str,
-    gif_duration_ms: int,
+    frame_ms: int = 1250,
 ) -> None:
-    """Build both a numbered multi-pass timeline filmstrip PNG and an animated looping GIF."""
-    font_title, font_label, font_sub = load_fonts()
-    n = len(stages)
-    pw, ph = stages[0]["img"].size
-
-    # 1. Animated GIF: each frame gets a clean header bar, pass progress pills, and render timing
-    gif_frames = []
+    """GIF 1: Full suite of final labeled test renders."""
+    _, font_label, font_sub = load_fonts()
+    pw, ph = items[0][2].size
     bar_h = 56
-    for i, st in enumerate(stages):
+    n = len(items)
+    frames = []
+    for i, (label, sub, img) in enumerate(items):
+        if img.size != (pw, ph):
+            img = img.resize((pw, ph), Image.Resampling.LANCZOS)
         frame = Image.new("RGB", (pw, ph + bar_h), (16, 18, 24))
         draw = ImageDraw.Draw(frame)
         draw.rectangle([0, 0, pw, bar_h], fill=(22, 26, 36))
-        # Pass badge
-        badge = f"PASS {i + 1}/{n}"
-        draw.rounded_rectangle([12, 10, 108, 34], radius=5, fill=(24, 198, 120))
-        draw.text((22, 14), badge, fill=(12, 16, 22), font=font_label)
-        draw.text((120, 13), st["label"], fill=(238, 242, 248), font=font_label)
-        timing = f"{st['ms']:.0f} ms"
-        tb = draw.textbbox((0, 0), timing, font=font_sub)
-        draw.text((pw - (tb[2] - tb[0]) - 14, 15), timing, fill=(138, 224, 178), font=font_sub)
-
-        # Progress bar segments along bottom of header
-        seg_gap = 6
-        seg_w = (pw - 24 - (n - 1) * seg_gap) / n
+        badge = f"TEST {i + 1}/{n}"
+        draw.rounded_rectangle([12, 10, 114, 34], radius=5, fill=(24, 198, 120))
+        draw.text((20, 14), badge, fill=(12, 16, 22), font=font_label)
+        draw.text((124, 13), label, fill=(238, 242, 248), font=font_label)
+        if sub:
+            tb = draw.textbbox((0, 0), sub, font=font_sub)
+            draw.text((pw - (tb[2] - tb[0]) - 14, 15), sub, fill=(138, 224, 178), font=font_sub)
+        seg_gap = 5
+        seg_w = (pw - 24 - (n - 1) * seg_gap) / max(n, 1)
         for k in range(n):
             sx0 = 12 + k * (seg_w + seg_gap)
             sx1 = sx0 + seg_w
-            col = (24, 198, 120) if k <= i else (52, 60, 76)
+            col = (24, 198, 120) if k == i else ((56, 118, 92) if k < i else (48, 56, 72))
             draw.rounded_rectangle([sx0, 42, sx1, 48], radius=3, fill=col)
+        frame.paste(img, (0, bar_h))
+        frames.append(frame)
 
-        frame.paste(st["img"], (0, bar_h))
+    durations = [frame_ms] * len(frames)
+    durations[-1] = int(frame_ms * 1.6)
+    frames[0].save(
+        out_gif,
+        save_all=True,
+        append_images=frames[1:],
+        duration=durations,
+        loop=0,
+        optimize=True,
+    )
+
+
+def build_pt_128_convergence(
+    pt_dir: str,
+    total_spp: int,
+    out_gif: str,
+    out_strip_png: str,
+) -> list[Image.Image]:
+    """GIF 2 + milestone strip: All 1..=total_spp progressive path-trace steps."""
+    font_title, font_label, font_sub = load_fonts()
+    raw_frames: list[Image.Image] = []
+    for s in range(1, total_spp + 1):
+        fp = os.path.join(pt_dir, f"pt_{s:04d}.ppm")
+        if not os.path.isfile(fp):
+            raise RuntimeError(f"missing progressive PT frame: {fp}")
+        raw_frames.append(Image.open(fp).convert("RGB"))
+
+    pw, ph = raw_frames[0].size
+    bar_h = 46
+    gif_frames = []
+    durations = []
+
+    for idx, img in enumerate(raw_frames):
+        s = idx + 1
+        frame = Image.new("RGB", (pw, ph + bar_h), (16, 18, 24))
+        draw = ImageDraw.Draw(frame)
+        draw.rectangle([0, 0, pw, bar_h], fill=(20, 24, 34))
+        hud = f"msaa=4x · PT {s}/{total_spp}"
+        draw.rounded_rectangle([10, 8, 186, 30], radius=5, fill=(24, 198, 120))
+        draw.text((18, 11), hud, fill=(10, 14, 20), font=font_label)
+        pct = f"{100.0 * s / total_spp:5.1f}%"
+        tb = draw.textbbox((0, 0), pct, font=font_sub)
+        draw.text((pw - (tb[2] - tb[0]) - 12, 13), pct, fill=(138, 224, 178), font=font_sub)
+        # Continuous progress bar
+        bar_x0, bar_x1 = 10, pw - 10
+        draw.rounded_rectangle([bar_x0, 35, bar_x1, 41], radius=3, fill=(46, 54, 70))
+        fill_x1 = bar_x0 + int((bar_x1 - bar_x0) * (s / total_spp))
+        if fill_x1 > bar_x0 + 2:
+            draw.rounded_rectangle([bar_x0, 35, fill_x1, 41], radius=3, fill=(24, 198, 120))
+        frame.paste(img, (0, bar_h))
         gif_frames.append(frame)
+        # Slightly slower on early noisy samples (1..16) so convergence is clearly visible,
+        # brisk across 17..127, and hold on final 128/128 frame.
+        if s == total_spp:
+            durations.append(2000)
+        elif s <= 8:
+            durations.append(160)
+        elif s <= 24:
+            durations.append(90)
+        else:
+            durations.append(45)
 
-    durations = [gif_duration_ms] * len(gif_frames)
-    durations[-1] = int(gif_duration_ms * 1.8)  # brief hold on final converged pass
     gif_frames[0].save(
         out_gif,
         save_all=True,
@@ -254,55 +308,37 @@ def build_multipass_timeline(
         optimize=True,
     )
 
-    # 2. Static Filmstrip Timeline PNG (4 columns x 2 rows)
-    cols = min(4, n)
-    rows = (n + cols - 1) // cols
-    tw, th = 420, int(420 * ph / pw)
-    pad, header_h, title_h = 16, 44, 52
-    cw = cols * tw + (cols + 1) * pad
-    ch = title_h + rows * (th + header_h) + (rows + 1) * pad
-    sheet = Image.new("RGB", (cw, ch), (16, 18, 24))
-    draw = ImageDraw.Draw(sheet)
-    draw.text(
-        (pad, 14),
-        "TesseraSlice Multi-Pass Render Pipeline Timeline (v1 -> Studio v2 -> Editor GTAO -> Realistic Path Trace)",
-        fill=(238, 242, 248),
-        font=font_title,
+    # Static 4x2 milestone strip (powers of 2 up to total_spp)
+    milestones = [1, 2, 4, 8, 16, 32, 64, total_spp]
+    milestones = sorted(set(min(m, total_spp) for m in milestones))
+    strip_panels = [
+        (f"PT {m}/{total_spp}", f"{100.0 * m / total_spp:.0f}%", raw_frames[m - 1])
+        for m in milestones
+    ]
+    compose_grid(
+        f"TesseraSlice Render Mode — Progressive Path Trace Convergence (1 to {total_spp} SPP)",
+        strip_panels,
+        min(4, len(strip_panels)),
+        out_strip_png,
     )
-
-    for i, st in enumerate(stages):
-        r, c = divmod(i, cols)
-        x = pad + c * (tw + pad)
-        y = title_h + pad + r * (th + header_h + pad)
-        draw.rectangle([x, y, x + tw, y + header_h], fill=(28, 33, 44))
-        draw.rounded_rectangle([x + 8, y + 9, x + 52, y + 33], radius=4, fill=(24, 198, 120))
-        draw.text((x + 15, y + 13), f"P{i + 1}", fill=(12, 16, 22), font=font_label)
-        draw.text((x + 60, y + 8), st["short"], fill=(230, 238, 248), font=font_label)
-        draw.text((x + 60, y + 25), f"{st['ms']:.0f} ms  |  {st['note']}", fill=(150, 168, 192), font=font_sub)
-        thumb = st["img"].resize((tw, th), Image.Resampling.LANCZOS)
-        sheet.paste(thumb, (x, y + header_h))
-        # Draw subtle forward arrow between sequential passes on the same row
-        if c < cols - 1 and i + 1 < n:
-            ax = x + tw + 3
-            ay = y + header_h + th // 2
-            draw.polygon([(ax, ay - 7), (ax + 10, ay), (ax, ay + 7)], fill=(24, 198, 120))
-
-    sheet.save(out_png)
+    return raw_frames
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Render visual defect matrix & multi-pass pipeline timeline.")
+    ap = argparse.ArgumentParser(
+        description="Render defect proof grids, full-suite final GIF, and 128-step PT convergence GIF."
+    )
     ap.add_argument("fixture", nargs="?", default=DEFAULT_FIXTURE, help="Path to .gcode or .vir fixture")
     ap.add_argument("--bin", dest="bin_path", default=None, help="Path to layer-viz-headless binary")
     ap.add_argument("--layer", type=int, default=999999, help="Layer index (clamps to top layer)")
-    ap.add_argument("--w", type=int, default=640, help="Frame width")
-    ap.add_argument("--h", type=int, default=480, help="Frame height")
-    ap.add_argument("--spp-steps", default="1,4,8", help="Comma-separated SPP counts for Realistic timeline")
-    ap.add_argument("--gif-ms", type=int, default=1100, help="GIF frame duration in milliseconds")
-    ap.add_argument("--out-dir", default=None, help="Output directory for PNGs, GIF, and JSON report")
-    ap.add_argument("--skip-presets", action="store_true")
-    ap.add_argument("--skip-modes", action="store_true")
-    ap.add_argument("--skip-timeline", action="store_true")
+    ap.add_argument("--w", type=int, default=640, help="Suite frame width")
+    ap.add_argument("--h", type=int, default=480, help="Suite frame height")
+    ap.add_argument("--pt-spp", type=int, default=128, help="Total progressive path-trace samples (default 128)")
+    ap.add_argument("--pt-w", type=int, default=None, help="PT convergence GIF width (defaults to --w)")
+    ap.add_argument("--pt-h", type=int, default=None, help="PT convergence GIF height (defaults to --h)")
+    ap.add_argument("--pt-defects", default="clean", help="Render-mode defects preset for 128-step PT (clean|mild|wet|noretract)")
+    ap.add_argument("--suite-gif-ms", type=int, default=1250, help="Suite slideshow GIF frame duration (ms)")
+    ap.add_argument("--out-dir", default=None, help="Output directory")
     args = ap.parse_args()
 
     bin_path = find_binary(args.bin_path)
@@ -310,157 +346,156 @@ def main() -> int:
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = args.out_dir or os.path.join(ROOT, "target", "logs", f"render-matrix-{ts}")
     ppm_dir = os.path.join(out_dir, "ppm")
+    pt_dir = os.path.join(out_dir, "pt_frames")
     os.makedirs(ppm_dir, exist_ok=True)
+    os.makedirs(pt_dir, exist_ok=True)
 
-    spp_steps = [int(x.strip()) for x in args.spp_steps.split(",") if x.strip()]
+    pt_w = args.pt_w or args.w
+    pt_h = args.pt_h or args.h
+
     report: dict = {
         "timestamp_utc": ts,
         "fixture": os.path.relpath(args.fixture, ROOT) if os.path.exists(args.fixture) else args.fixture,
         "resolution": [args.w, args.h],
+        "pt_resolution": [pt_w, pt_h],
+        "pt_spp": args.pt_spp,
         "layer": args.layer,
         "presets": {},
         "modes": {},
-        "timeline": [],
         "outputs": {},
         "status": "PASS",
     }
     failures: list[str] = []
 
+    # 1. Legacy v1 + All 6 @group(3) Studio v2 defect presets
+    print("=== 1/3 Rendering Legacy v1 & 6 Studio v2 @group(3) Defect Presets ===")
+    v1_img, v1_ms = render_frame(
+        bin_path, args.fixture, os.path.join(ppm_dir, "v1_legacy.ppm"),
+        [], args.w, args.h, args.layer, env,
+    )
+    print(f"  {'v1_legacy':20s}: {v1_ms:7.1f} ms")
+
     preset_imgs: dict[str, Image.Image] = {}
     preset_ms: dict[str, float] = {}
-
-    # 1. Modular @group(3) Defect Presets Grid + Auto-Cropped Close-up
-    if not args.skip_presets:
-        print("=== 1/3 Rendering @group(3) FDM Defect Presets (Studio v2) ===")
-        for key, label in DEFECT_PRESETS:
-            img, ms = render_frame(
-                bin_path, args.fixture, os.path.join(ppm_dir, f"preset_{key}.ppm"),
-                ["--v2", "--defect", key], args.w, args.h, args.layer, env,
-            )
-            preset_imgs[key] = img
-            preset_ms[key] = ms
-            print(f"  {key:20s}: {ms:7.1f} ms")
-
-        base_img = preset_imgs["none"]
-        grid_panels = []
-        close_panels = []
-        crop_box = auto_model_crop_box(base_img, preset_imgs["all_demo"])
-        cw = (crop_box[2] - crop_box[0]) * 2
-        ch = (crop_box[3] - crop_box[1]) * 2
-
-        for key, label in DEFECT_PRESETS:
-            if key == "none":
-                sub = f"{preset_ms[key]:.0f} ms | baseline"
-            else:
-                st = pixel_diff_stats(base_img, preset_imgs[key])
-                st["render_ms"] = round(preset_ms[key], 1)
-                report["presets"][key] = st
-                sub = f"{st['changed_pct']:.2f}% px | maxΔ {st['max_delta']}"
-                if st["changed_px"] == 0:
-                    failures.append(f"preset {key} produced 0 changed pixels vs baseline")
-            grid_panels.append((label, sub, preset_imgs[key]))
-            cropped = preset_imgs[key].crop(crop_box).resize((cw, ch), Image.Resampling.LANCZOS)
-            close_panels.append((label, sub, cropped))
-
-        p_grid = os.path.join(out_dir, "defect_presets_grid.png")
-        p_close = os.path.join(out_dir, "defect_presets_closeup.png")
-        compose_grid("TesseraSlice WebGPU (v2) — FDM Print Defect Shader Presets", grid_panels, 3, p_grid)
-        compose_grid("TesseraSlice WebGPU (v2) — FDM Print Defect Shaders (Auto-Cropped 2x Close-Up)", close_panels, 3, p_close)
-        report["outputs"]["defect_presets_grid"] = p_grid
-        report["outputs"]["defect_presets_closeup"] = p_close
-
-    # 2. Multi-Mode Verification Matrix (Studio v2, Editor GTAO, Realistic Preview)
-    mode_cache: dict[str, tuple[Image.Image, float]] = {}
-    if not args.skip_modes:
-        print("=== 2/3 Rendering 3-Mode Verification Matrix ===")
-        mode_specs = [
-            ("studio_clean", ["--v2", "--defect", "none"]),
-            ("studio_defects", ["--v2", "--defect", "all_demo"]),
-            ("editor_clean", ["--v2", "--editor", "--defect", "none"]),
-            ("editor_defects", ["--v2", "--editor", "--defect", "all_demo"]),
-            ("realistic_clean", ["--v2", "--realistic", "--spp", str(spp_steps[0]), "--defects", "clean"]),
-            ("realistic_wet", ["--v2", "--realistic", "--spp", str(spp_steps[0]), "--defects", "wet"]),
-        ]
-        for key, extra in mode_specs:
-            if key == "studio_clean" and "none" in preset_imgs:
-                mode_cache[key] = (preset_imgs["none"], preset_ms["none"])
-            elif key == "studio_defects" and "all_demo" in preset_imgs:
-                mode_cache[key] = (preset_imgs["all_demo"], preset_ms["all_demo"])
-            else:
-                img, ms = render_frame(
-                    bin_path, args.fixture, os.path.join(ppm_dir, f"mode_{key}.ppm"),
-                    extra, args.w, args.h, args.layer, env,
-                )
-                mode_cache[key] = (img, ms)
-                print(f"  {key:20s}: {ms:7.1f} ms")
-
-        mode_pairs = [
-            ("studio", "studio_clean", "studio_defects"),
-            ("editor", "editor_clean", "editor_defects"),
-            ("realistic", "realistic_clean", "realistic_wet"),
-        ]
-        for mname, k_a, k_b in mode_pairs:
-            st = pixel_diff_stats(mode_cache[k_a][0], mode_cache[k_b][0])
-            report["modes"][mname] = st
-            if st["changed_px"] == 0:
-                failures.append(f"mode {mname} produced 0 changed pixels between clean and defect")
-
-        matrix_panels = [
-            ("Studio v2 — Clean", f"{mode_cache['studio_clean'][1]:.0f} ms", mode_cache["studio_clean"][0]),
-            ("Editor Mode (GTAO + Reversed-Z) — Clean", f"{mode_cache['editor_clean'][1]:.0f} ms", mode_cache["editor_clean"][0]),
-            (f"Realistic Preview ({spp_steps[0]} SPP) — Clean", f"{mode_cache['realistic_clean'][1]:.0f} ms", mode_cache["realistic_clean"][0]),
-            ("Studio v2 — --defect all_demo", f"{report['modes']['studio']['changed_pct']:.2f}% px", mode_cache["studio_defects"][0]),
-            ("Editor Mode (GTAO) — --defect all_demo", f"{report['modes']['editor']['changed_pct']:.2f}% px", mode_cache["editor_defects"][0]),
-            (f"Realistic Preview ({spp_steps[0]} SPP) — --defects wet", f"{report['modes']['realistic']['changed_pct']:.2f}% px", mode_cache["realistic_wet"][0]),
-        ]
-        p_matrix = os.path.join(out_dir, "render_modes_matrix.png")
-        compose_grid("TesseraSlice Render Verification Matrix — Studio v2, Editor Mode (GTAO), & Realistic Preview", matrix_panels, 3, p_matrix)
-        report["outputs"]["render_modes_matrix"] = p_matrix
-
-    # 3. Multi-Pass Pipeline Timeline Filmstrip PNG + Animated GIF
-    if not args.skip_timeline:
-        print("=== 3/3 Rendering Multi-Pass Pipeline Timeline & GIF ===")
-        stages: list[dict] = []
-
-        def add_stage(key: str, short: str, label: str, note: str, extra: list[str]):
-            if key in mode_cache:
-                img, ms = mode_cache[key]
-            else:
-                img, ms = render_frame(
-                    bin_path, args.fixture, os.path.join(ppm_dir, f"pass_{key}.ppm"),
-                    extra, args.w, args.h, args.layer, env,
-                )
-                print(f"  pass {key:18s}: {ms:7.1f} ms")
-            stages.append({"key": key, "short": short, "label": label, "note": note, "img": img, "ms": ms})
-            report["timeline"].append({"pass": len(stages), "key": key, "label": label, "render_ms": round(ms, 1)})
-
-        add_stage("v1", "Legacy v1 Tubes", "Legacy v1 Instanced Tubes (Baseline)", "Direct v1", [])
-        add_stage("studio_clean", "Studio v2 + Shadows", "Studio v2 Swept Hulls + 2048px Shadow Map", "Swept + PCF", ["--v2", "--defect", "none"])
-        add_stage("editor_clean", "Editor Mode (GTAO)", "Editor Mode: Reversed-Z + Dual-Scale GTAO + PBR Neutral", "GTAO + PEI", ["--v2", "--editor", "--defect", "none"])
-        add_stage("editor_defects", "Editor + FDM Defects", "Editor Mode + @group(3) Modular FDM Defects", "18-defect shader", ["--v2", "--editor", "--defect", "all_demo"])
-        for spp in spp_steps:
-            ck = "realistic_clean" if spp == spp_steps[0] and "realistic_clean" in mode_cache else f"pt_spp_{spp}"
-            add_stage(
-                ck,
-                f"Realistic ({spp} SPP)",
-                f"Realistic Preview — Progressive Path Trace ({spp} SPP)",
-                f"BVH PT {spp} SPP",
-                ["--v2", "--realistic", "--spp", str(spp), "--defects", "clean"],
-            )
-        final_spp = spp_steps[-1]
-        add_stage(
-            f"pt_spp_{final_spp}_wet",
-            f"Realistic ({final_spp} SPP + Wet)",
-            f"Realistic Preview ({final_spp} SPP) + Wet Filament Oddities",
-            "PT + 3D oddities",
-            ["--v2", "--realistic", "--spp", str(final_spp), "--defects", "wet"],
+    for key, _ in DEFECT_PRESETS:
+        img, ms = render_frame(
+            bin_path, args.fixture, os.path.join(ppm_dir, f"preset_{key}.ppm"),
+            ["--v2", "--defect", key], args.w, args.h, args.layer, env,
         )
+        preset_imgs[key] = img
+        preset_ms[key] = ms
+        print(f"  {key:20s}: {ms:7.1f} ms")
 
-        p_tl_png = os.path.join(out_dir, "multipass_timeline.png")
-        p_tl_gif = os.path.join(out_dir, "multipass_timeline.gif")
-        build_multipass_timeline(stages, p_tl_png, p_tl_gif, args.gif_ms)
-        report["outputs"]["multipass_timeline_png"] = p_tl_png
-        report["outputs"]["multipass_timeline_gif"] = p_tl_gif
+    base_img = preset_imgs["none"]
+    crop_box = auto_model_crop_box(base_img, preset_imgs["all_demo"])
+    cw, ch = (crop_box[2] - crop_box[0]) * 2, (crop_box[3] - crop_box[1]) * 2
+
+    grid_panels = []
+    close_panels = []
+    suite_gif_items: list[tuple[str, str, Image.Image]] = [
+        ("Legacy v1 Instanced Tubes", f"{v1_ms:.0f} ms", v1_img),
+    ]
+
+    for key, label in DEFECT_PRESETS:
+        if key == "none":
+            sub = f"{preset_ms[key]:.0f} ms | baseline"
+        else:
+            st = pixel_diff_stats(base_img, preset_imgs[key])
+            st["render_ms"] = round(preset_ms[key], 1)
+            report["presets"][key] = st
+            sub = f"{st['changed_pct']:.2f}% px | maxΔ {st['max_delta']}"
+            if st["changed_px"] == 0:
+                failures.append(f"preset {key} produced 0 changed pixels vs baseline")
+        grid_panels.append((label, sub, preset_imgs[key]))
+        close_panels.append((label, sub, preset_imgs[key].crop(crop_box).resize((cw, ch), Image.Resampling.LANCZOS)))
+        suite_gif_items.append((label, sub, preset_imgs[key]))
+
+    p_grid = os.path.join(out_dir, "defect_presets_grid.png")
+    p_close = os.path.join(out_dir, "defect_presets_closeup.png")
+    compose_grid("TesseraSlice WebGPU (v2) — FDM Print Defect Shader Presets", grid_panels, 3, p_grid)
+    compose_grid("TesseraSlice WebGPU (v2) — FDM Print Defect Shaders (Auto-Cropped 2x Close-Up)", close_panels, 3, p_close)
+    report["outputs"]["defect_presets_grid"] = p_grid
+    report["outputs"]["defect_presets_closeup"] = p_close
+
+    # 2. Editor Mode (GTAO + Reversed-Z) + Realistic Preview (Wet oddities)
+    print("=== 2/3 Rendering Editor Mode (GTAO) & Realistic Preview ===")
+    ed_clean, ed_clean_ms = render_frame(
+        bin_path, args.fixture, os.path.join(ppm_dir, "editor_clean.ppm"),
+        ["--v2", "--editor", "--defect", "none"], args.w, args.h, args.layer, env,
+    )
+    ed_def, ed_def_ms = render_frame(
+        bin_path, args.fixture, os.path.join(ppm_dir, "editor_defects.ppm"),
+        ["--v2", "--editor", "--defect", "all_demo"], args.w, args.h, args.layer, env,
+    )
+    real_wet, real_wet_ms = render_frame(
+        bin_path, args.fixture, os.path.join(ppm_dir, "realistic_wet.ppm"),
+        ["--v2", "--realistic", "--spp", "4", "--defects", "wet"], args.w, args.h, args.layer, env,
+    )
+    print(f"  {'editor_clean':20s}: {ed_clean_ms:7.1f} ms")
+    print(f"  {'editor_defects':20s}: {ed_def_ms:7.1f} ms")
+    print(f"  {'realistic_wet (4SPP)':20s}: {real_wet_ms:7.1f} ms")
+
+    # 3. Full 1..=pt_spp Progressive Path-Trace Render (Single Accumulation Run)
+    print(f"=== 3/3 Rendering All {args.pt_spp} Progressive Path-Trace Steps ({pt_w}x{pt_h}, --defects {args.pt_defects}) ===")
+    real_final, pt_total_ms = render_frame(
+        bin_path,
+        args.fixture,
+        os.path.join(ppm_dir, f"realistic_{args.pt_spp}spp.ppm"),
+        [
+            "--v2", "--realistic",
+            "--spp", str(args.pt_spp),
+            "--defects", args.pt_defects,
+            "--dump-pt-frames", pt_dir,
+        ],
+        pt_w, pt_h, args.layer, env,
+    )
+    print(f"  PT 1..={args.pt_spp} total: {pt_total_ms / 1000.0:.2f} s ({pt_total_ms / max(args.pt_spp, 1):.1f} ms/sample)")
+    report["pt_total_ms"] = round(pt_total_ms, 1)
+
+    p_pt_gif = os.path.join(out_dir, f"pt_{args.pt_spp}_convergence.gif")
+    p_pt_strip = os.path.join(out_dir, "pt_convergence_strip.png")
+    pt_frames = build_pt_128_convergence(pt_dir, args.pt_spp, p_pt_gif, p_pt_strip)
+    report["outputs"]["pt_convergence_gif"] = p_pt_gif
+    report["outputs"]["pt_convergence_strip"] = p_pt_strip
+
+    # Compute mode diffs & build 3x2 mode matrix
+    st_studio = pixel_diff_stats(preset_imgs["none"], preset_imgs["all_demo"])
+    st_editor = pixel_diff_stats(ed_clean, ed_def)
+    real_final_sized = real_final.resize((args.w, args.h), Image.Resampling.LANCZOS)
+    st_real = pixel_diff_stats(real_final_sized, real_wet)
+    st_pt_conv = pixel_diff_stats(pt_frames[0], pt_frames[-1])
+    report["modes"] = {
+        "studio": st_studio,
+        "editor": st_editor,
+        "realistic_vs_wet": st_real,
+        "pt_1_to_final": st_pt_conv,
+    }
+    for mname, st in report["modes"].items():
+        if st["changed_px"] == 0:
+            failures.append(f"mode {mname} produced 0 changed pixels")
+
+    matrix_panels = [
+        ("Studio v2 — Clean", f"{preset_ms['none']:.0f} ms", preset_imgs["none"]),
+        ("Editor Mode (GTAO + Reversed-Z) — Clean", f"{ed_clean_ms:.0f} ms", ed_clean),
+        (f"Realistic Preview ({args.pt_spp} SPP) — Clean", f"{pt_total_ms/1000.0:.1f} s", real_final_sized),
+        ("Studio v2 — --defect all_demo", f"{st_studio['changed_pct']:.2f}% px", preset_imgs["all_demo"]),
+        ("Editor Mode (GTAO) — --defect all_demo", f"{st_editor['changed_pct']:.2f}% px", ed_def),
+        ("Realistic Preview (4 SPP) — --defects wet", f"{st_real['changed_pct']:.2f}% px", real_wet),
+    ]
+    p_matrix = os.path.join(out_dir, "render_modes_matrix.png")
+    compose_grid("TesseraSlice Render Verification Matrix — Studio v2, Editor Mode (GTAO), & Realistic Preview", matrix_panels, 3, p_matrix)
+    report["outputs"]["render_modes_matrix"] = p_matrix
+
+    # Finish GIF 1: Full Suite Final Images Slideshow
+    suite_gif_items.extend([
+        ("Editor Mode (GTAO + Reversed-Z) — Clean", f"{ed_clean_ms:.0f} ms", ed_clean),
+        ("Editor Mode (GTAO) — All Defects (@group(3))", f"{st_editor['changed_pct']:.2f}% px | maxΔ {st_editor['max_delta']}", ed_def),
+        (f"Realistic Preview — Converged (PT {args.pt_spp}/{args.pt_spp})", f"{pt_total_ms/1000.0:.1f} s total", real_final_sized),
+        ("Realistic Preview — Wet Filament Oddities", f"{st_real['changed_pct']:.2f}% px | maxΔ {st_real['max_delta']}", real_wet),
+    ])
+    p_suite_gif = os.path.join(out_dir, "render_suite_final.gif")
+    build_suite_slideshow_gif(suite_gif_items, p_suite_gif, args.suite_gif_ms)
+    report["outputs"]["render_suite_final_gif"] = p_suite_gif
 
     if failures:
         report["status"] = "FAIL"

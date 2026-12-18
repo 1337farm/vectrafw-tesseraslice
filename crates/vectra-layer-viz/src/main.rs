@@ -180,6 +180,7 @@ fn run() -> i32 {
         .map(|t| t.min(3))
         .unwrap_or(0);
     let defect_preset = opt_arg("--defects").unwrap_or_else(|| "clean".to_string());
+    let dump_pt_dir: Option<String> = opt_arg("--dump-pt-frames");
     let mut defects = tessera_render::v2::DefectParams::from_preset(&defect_preset);
     if noz_c.is_finite() {
         defects.nozzle_temp_c = defects.nozzle_temp_c.max(noz_c.clamp(150.0, 320.0));
@@ -674,14 +675,74 @@ fn run() -> i32 {
             g.pt.reset();
             let shadow_he = shadow_specs[0].half_extent;
             let ts0 = std::time::Instant::now();
+            let pt_rb = dump_pt_dir.as_ref().map(|dir| {
+                let _ = std::fs::create_dir_all(dir);
+                let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+                let padded = (w * 4).div_ceil(align) * align;
+                let b = g.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("pt-frame-readback"),
+                    size: (padded as u64) * h as u64,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                (dir.clone(), padded, b)
+            });
             for s in 0..pt_spp {
                 let mut pt_enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("pt-sample"),
                 });
                 viz::encode_pt_step(&mut g, &mut pt_enc, w, h, 0, shadow_he);
-                g.queue.submit(Some(pt_enc.finish()));
-                let _ = g.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
-                if s + 1 == pt_spp || (s + 1) % 4 == 0 {
+                if let Some((ref dir, padded, ref rb)) = pt_rb {
+                    viz::encode_realistic_post(&mut g, &mut pt_enc, &view, w, h, &panel_draws, true);
+                    pt_enc.copy_texture_to_buffer(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &tex,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: rb,
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(padded),
+                                rows_per_image: Some(h),
+                            },
+                        },
+                        wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    g.queue.submit(Some(pt_enc.finish()));
+                    let slice = rb.slice(..);
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    slice.map_async(wgpu::MapMode::Read, move |r| {
+                        let _ = tx.send(r);
+                    });
+                    let _ = g.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+                    if matches!(rx.recv(), Ok(Ok(()))) {
+                        if let Ok(data) = slice.get_mapped_range() {
+                            let mut ppm = Vec::with_capacity(32 + (w * h * 3) as usize);
+                            ppm.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
+                            for row in 0..h as usize {
+                                let row_bytes = &data[row * padded as usize..row * padded as usize + (w * 4) as usize];
+                                for px in row_bytes.chunks_exact(4) {
+                                    ppm.extend_from_slice(&px[..3]);
+                                }
+                            }
+                            drop(data);
+                            let frame_path = format!("{dir}/pt_{:04}.ppm", s + 1);
+                            let _ = std::fs::write(frame_path, ppm);
+                        }
+                        rb.unmap();
+                    }
+                } else {
+                    g.queue.submit(Some(pt_enc.finish()));
+                    let _ = g.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+                }
+                if s + 1 == pt_spp || (s + 1) % 16 == 0 {
                     eprintln!("  PT sample {}/{pt_spp} ({:.2} s)", s + 1, ts0.elapsed().as_secs_f64());
                 }
             }
