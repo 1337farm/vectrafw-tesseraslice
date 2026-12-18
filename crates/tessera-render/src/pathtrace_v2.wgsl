@@ -299,30 +299,30 @@ fn pei_plate_surface(
     out_ao: ptr<function, f32>,
     out_ior: ptr<function, f32>,
 ) -> vec3<f32> {
-    // Primary powder-coat grit: 0.62 mm organic droplets (crisp foreground sparkle,
-    // melting smoothly into velvety dark charcoal toward the far LED corner).
-    let fw1 = px_mm / 0.62;
-    let fade1 = smoothstep(2.4, 0.38, fw1);
-    let coarse = hash22(floor(xy_mm / 2.2)).x - 0.5;
+    // Primary powder-coated PEI pebble domes: 0.88 mm organic droplets
+    // (crisp tactile pebble size while keeping grazing Benchy reflections intact).
+    let fw1 = px_mm / 0.88;
+    let fade1 = smoothstep(2.4, 0.32, fw1);
+    let coarse = hash22(floor(xy_mm / 2.4)).x - 0.5;
     if (fade1 < 0.005) {
-        *out_rough = clamp(0.34 + coarse * 0.05, 0.28, 0.40);
+        *out_rough = clamp(0.26 + coarse * 0.05, 0.20, 0.34);
         *out_ao = 1.0;
-        *out_ior = 1.68;
+        *out_ior = 1.92;
         return vec3<f32>(0.0, 0.0, 1.0);
     }
-    // Subtle organic domain warp breaks up Voronoi regularity so droplets look baked-on.
+    // Organic domain warp breaks Voronoi regularity so powder-coat bumps look baked-on.
     let warp = vec2<f32>(
-        sin(xy_mm.y * 1.9 + xy_mm.x * 0.7),
-        cos(xy_mm.x * 2.1 - xy_mm.y * 0.8),
-    ) * 0.08;
+        sin(xy_mm.y * 1.65 + xy_mm.x * 0.65),
+        cos(xy_mm.x * 1.75 - xy_mm.y * 0.70),
+    ) * 0.11;
     var v1 = vec2<f32>(0.0);
     var id1 = vec2<f32>(0.0);
     var edge1 = 0.0;
-    let r1 = voronoi_pei_layer((xy_mm + warp) / 0.62, &v1, &id1, &edge1);
+    let r1 = voronoi_pei_layer((xy_mm + warp) / 0.88, &v1, &id1, &edge1);
 
-    // Secondary micro-flake grit: 0.26 mm rotated 37 deg for crisp metallic-silver pinpoints.
-    let fw2 = px_mm / 0.26;
-    let fade2 = smoothstep(2.2, 0.32, fw2);
+    // Secondary sharp micro-grit: 0.34 mm rotated 37 deg for crisp sparkling facets.
+    let fw2 = px_mm / 0.34;
+    let fade2 = smoothstep(2.2, 0.28, fw2);
     var slope2 = vec2<f32>(0.0);
     var glint2 = 0.0;
     if (fade2 > 0.01) {
@@ -330,28 +330,28 @@ fn pei_plate_surface(
         var v2 = vec2<f32>(0.0);
         var id2 = vec2<f32>(0.0);
         var edge2 = 0.0;
-        let _r2 = voronoi_pei_layer(rot / 0.26 + vec2<f32>(19.3, 7.1), &v2, &id2, &edge2);
+        let _r2 = voronoi_pei_layer(rot / 0.34 + vec2<f32>(19.3, 7.1), &v2, &id2, &edge2);
         let unrot_v2 = vec2<f32>(v2.x * 0.7986 + v2.y * 0.6018, -v2.x * 0.6018 + v2.y * 0.7986);
-        slope2 = (-unrot_v2 * 0.62 + (id2 - vec2<f32>(0.5)) * 0.34) * fade2;
-        glint2 = smoothstep(0.54, 0.94, id2.y) * fade2;
+        slope2 = (-unrot_v2 * 0.52 + (id2 - vec2<f32>(0.5)) * 0.26) * fade2;
+        glint2 = smoothstep(0.52, 0.92, id2.y) * fade2;
     }
 
-    // Crisp rounded droplet domes + per-flake tilt for bright white-silver glints
-    // juxtaposed directly against deep jet-black valleys.
-    let dome_slope = (-v1 * 1.05 + (id1 - vec2<f32>(0.5)) * 0.42) * fade1;
+    // Controlled ~24-32 deg dome tilt preserves glossy horizontal reflection of the
+    // red Benchy hull while sharp secondary facets catch bright champagne-gold glints.
+    let dome_slope = (-v1 * 0.64 + (id1 - vec2<f32>(0.5)) * 0.24) * fade1;
     let slope = dome_slope + slope2;
 
-    // Deep dark valley micro-AO between powder-coat droplets.
-    let valley = smoothstep(0.02, 0.26, edge1);
-    *out_ao = mix(1.0, 0.24 + 0.76 * valley, fade1);
+    // Deep dark valley micro-AO between rounded powder-coat pebbles.
+    let valley = smoothstep(0.02, 0.28, edge1);
+    *out_ao = mix(1.0, 0.28 + 0.72 * valley, fade1);
 
-    // Metallic-flake pigment in powder-coated PEI boosts Fresnel specular on glinting
-    // crests (IOR up to 2.25, roughness 0.065) while valleys stay dark matte (0.42).
-    let crest_glint = max(smoothstep(0.48, 0.92, id1.y) * smoothstep(0.48, 0.08, r1), glint2 * 0.92);
-    let grain_r = clamp(mix(0.24 + (1.0 - valley) * 0.20, 0.065, crest_glint) + (id1.x - 0.5) * 0.07, 0.06, 0.46);
-    let macro_r = clamp(0.34 + coarse * 0.05, 0.28, 0.40);
+    // Glossy baked-PEI dome tops (rough 0.065..0.16, strong Fresnel IOR 1.95..2.35)
+    // catch crisp golden-champagne glints AND reflect the red Benchy above.
+    let crest_glint = max(smoothstep(0.45, 0.90, id1.y) * smoothstep(0.52, 0.08, r1), glint2 * 0.85);
+    let grain_r = clamp(mix(0.18 + (1.0 - valley) * 0.18, 0.065, crest_glint) + (id1.x - 0.5) * 0.06, 0.06, 0.40);
+    let macro_r = clamp(0.24 + coarse * 0.05, 0.18, 0.32);
     *out_rough = mix(macro_r, grain_r, fade1);
-    *out_ior = mix(1.68, mix(1.74, 2.28, crest_glint), fade1);
+    *out_ior = mix(1.92, mix(1.95, 2.38, crest_glint), fade1);
 
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }
@@ -883,6 +883,7 @@ fn eval_bsdf_pdf(
     vl: vec3<f32>,
     ll: vec3<f32>,
     albedo: vec3<f32>,
+    spec_tint: vec3<f32>,
     ax: f32,
     ay: f32,
     f0: f32,
@@ -901,7 +902,7 @@ fn eval_bsdf_pdf(
     let g1_v = 1.0 / (1.0 + lam_v);
     let g2 = 1.0 / (1.0 + lam_v + lam_l);
     let f = f_schlick(vdh, f0);
-    let spec = (d * g2 * f) / max(4.0 * vl.z * ll.z, 1e-6);
+    let spec = ((d * g2 * f) / max(4.0 * vl.z * ll.z, 1e-6)) * spec_tint;
     let diff = (1.0 - f) * albedo / PI;
     let pdf_spec = (g1_v * vdh * d) / max(vl.z * 4.0 * vdh, 1e-6);
     let pdf_diff = ll.z / PI;
@@ -922,6 +923,7 @@ fn sample_direct_lights(
     b: vec3<f32>,
     vl: vec3<f32>,
     albedo: vec3<f32>,
+    spec_tint: vec3<f32>,
     ax: f32,
     ay: f32,
     f0: f32,
@@ -966,7 +968,7 @@ fn sample_direct_lights(
         }
         let ll = vec3<f32>(dot(l, t), dot(l, b), cos_s);
         var pdf_bsdf = 0.0;
-        let brdf_cos = eval_bsdf_pdf(vl, ll, albedo, ax, ay, f0, spec_prob, &pdf_bsdf);
+        let brdf_cos = eval_bsdf_pdf(vl, ll, albedo, spec_tint, ax, ay, f0, spec_prob, &pdf_bsdf);
         let pdf_light = dist2 / max(cos_l * q.v_area.w, 1e-5);
         let w = power_mis(pdf_light, pdf_bsdf);
         sum += min((q.emission.xyz * brdf_cos * (w * l_weight)) / pdf_light, vec3<f32>(firefly_cap));
@@ -1057,6 +1059,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         var bias_n = vec3<f32>(0.0, 0.0, 1.0);
         var t_hint = vec3<f32>(1.0, 0.0, 0.0);
         var albedo = pla_col;
+        var spec_tint = vec3<f32>(1.0);
         var rough = pla_rough;
         var aniso = 0.0;
         var ior = pla_ior;
@@ -1308,8 +1311,11 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let edge_d = min(min(p.x, 220.0 - p.x), min(p.y, 220.0 - p.y));
             let edge_fade = smoothstep(0.0, 1.8, edge_d);
             let macro_var = 0.94 + 0.06 * sin(p.x * 0.07) * cos(p.y * 0.06);
-            albedo = vec3<f32>(0.007, 0.0075, 0.0088) * pei_ao * macro_var * mix(0.35, 1.0, edge_fade);
+            // Warm bronze-charcoal golden PEI polymer base (Ultem/PEI has warm amber
+            // undertones, never cold blue-grey).
+            albedo = vec3<f32>(0.0155, 0.0138, 0.0112) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
             ior = pei_ior;
+            spec_tint = vec3<f32>(1.0, 0.96, 0.88);
             let glow_fw = select(0.35, max(px_mm_p * 0.85, 0.14), is_primary);
             radiance += throughput * eval_pei_edge_glow(p.xy, glow_fw, rough) * select(0.45, 1.0, is_primary);
         } else {
@@ -1342,7 +1348,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Next-Event Estimation (both lights on first 2 bounces, 1 stochastic light deeper).
         let firefly_cap = select(8.0, 12.0, is_primary);
         radiance += throughput * sample_direct_lights(
-            p, n, bias_n, t_vec, b_vec, vl, albedo, ax, ay, f0, spec_prob,
+            p, n, bias_n, t_vec, b_vec, vl, albedo, spec_tint, ax, ay, f0, spec_prob,
             bounce >= 2u, is_primary, px_f, spp, firefly_cap, &rng,
         );
 
@@ -1368,7 +1374,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let g1_v = 1.0 / (1.0 + lam_v);
             let g2 = 1.0 / (1.0 + lam_v + lam_l);
             let f = f_schlick(vdh, f0);
-            throughput *= (f * (g2 / g1_v)) / spec_prob;
+            throughput *= ((f * (g2 / g1_v)) / spec_prob) * spec_tint;
             let d = d_ggx_aniso(hl, ax, ay);
             let pdf_spec = (g1_v * d) / max(4.0 * vl.z, 1e-6);
             prev_pdf_bsdf = mix(ll.z / PI, pdf_spec, spec_prob);
@@ -1458,7 +1464,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 make_basis(exit_n, t_vec, &et, &eb);
                 let sss_vl = vec3<f32>(0.0, 0.0, 1.0);
                 radiance += throughput * sample_direct_lights(
-                    exit_p, exit_n, exit_n, et, eb, sss_vl, vec3<f32>(1.0), 0.5, 0.5, 0.0, 0.0,
+                    exit_p, exit_n, exit_n, et, eb, sss_vl, vec3<f32>(1.0), vec3<f32>(1.0), 0.5, 0.5, 0.0, 0.0,
                     true, false, px_f, spp, 6.0, &rng,
                 );
                 let out_l = sample_cosine_hemi(rand01(&rng), rand01(&rng));
