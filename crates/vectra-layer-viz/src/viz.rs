@@ -181,6 +181,19 @@ impl ShadowCacheKey {
 
 /// Directional ray-cast shadow map size in bytes (for uniform upload dedup).
 const SHADOW_UBO_BYTES: usize = std::mem::size_of::<tessera_render::v2::ShadowUniforms>();
+const EDITOR_UBO_BYTES: usize = std::mem::size_of::<tessera_render::v2::EditorParams>();
+
+/// Lazily allocated 1x G-Buffer and dual-scale GTAO ping-pong targets for
+/// Editor Inspection Mode, resized only when the output target dimensions change.
+pub struct EditorTargets {
+    pub size: (u32, u32),
+    pub depth_1x: wgpu::TextureView,
+    pub normal_1x: wgpu::TextureView,
+    pub gtao_bgs: [wgpu::BindGroup; 2],
+    pub blur_h_bgs: [wgpu::BindGroup; 2],
+    pub blur_v_bgs: [wgpu::BindGroup; 2],
+    pub editor_recv_bg: wgpu::BindGroup,
+}
 
 /// Pure helper returning whether the shadow depth map must be re-rasterized.
 #[inline]
@@ -243,6 +256,24 @@ pub struct VizGpu {
     pub shadow_bgs: [wgpu::BindGroup; 2],
     pub shadow_key: Option<ShadowCacheKey>,
     shadow_ubo_bytes: [Option<[u8; SHADOW_UBO_BYTES]>; 2],
+    /// Editor Inspection Mode (Phase 1): 1x Reversed-Z G-Buffer, dual-scale
+    /// GTAO + bilateral blur compute pipelines, 2-panel uniform slots, and a
+    /// 1x1 white dummy AO bind group for Studio Mode.
+    pub editor_bgl: wgpu::BindGroupLayout,
+    pub gtao_bgl: wgpu::BindGroupLayout,
+    pub gtao_blur_bgl: wgpu::BindGroupLayout,
+    pub gbuffer_plate_pipeline: wgpu::RenderPipeline,
+    pub gbuffer_swept_pipeline: wgpu::RenderPipeline,
+    pub gtao_pipeline: wgpu::ComputePipeline,
+    pub gtao_blur_pipeline: wgpu::ComputePipeline,
+    pub editor_ubo: wgpu::Buffer,
+    editor_ubo_bytes: Option<[u8; EDITOR_UBO_BYTES]>,
+    pub gtao_ubos: [wgpu::Buffer; 2],
+    pub blur_h_ubos: [wgpu::Buffer; 2],
+    pub blur_v_ubos: [wgpu::Buffer; 2],
+    pub gtao_sampler: wgpu::Sampler,
+    pub editor_dummy_bg: wgpu::BindGroup,
+    pub editor_targets: Option<EditorTargets>,
     /// When true, frames draw only the v2 plate (no tubes, no bg triangle).
     pub v2: bool,
     /// Orbit camera state, shared by the wgpu viewport so the JS side can drive
@@ -750,11 +781,12 @@ pub struct AaTargets {
     pub depth: wgpu::TextureView,
 }
 
-/// (re)create the MSAA color + depth views for `w`x`h`, or `None` when
-/// `samples <= 1` (direct render, no resolve).
-pub fn create_aa_targets(
+/// (re)create the MSAA color + depth views for `w`x`h` using `depth_format`,
+/// or `None` when `samples <= 1` (direct render, no resolve).
+pub fn create_aa_targets_with_depth(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
+    depth_format: wgpu::TextureFormat,
     w: u32,
     h: u32,
     samples: u32,
@@ -790,12 +822,24 @@ pub fn create_aa_targets(
             mip_level_count: 1,
             sample_count: samples,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth24Plus,
+            format: depth_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         })
         .create_view(&wgpu::TextureViewDescriptor::default());
     Some(AaTargets { color, depth })
+}
+
+/// (re)create the MSAA color + `Depth24Plus` depth views for `w`x`h` (v1 path),
+/// or `None` when `samples <= 1`.
+pub fn create_aa_targets(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    w: u32,
+    h: u32,
+    samples: u32,
+) -> Option<AaTargets> {
+    create_aa_targets_with_depth(device, format, wgpu::TextureFormat::Depth24Plus, w, h, samples)
 }
 
 /// Pack a [`tessera_render::TubeMesh`] into shader `TubeVertex`es.
@@ -993,6 +1037,94 @@ pub fn init(
         make_recv_bg("shadow-recv-bg-0", &shadow_ubos[0]),
         make_recv_bg("shadow-recv-bg-1", &shadow_ubos[1]),
     ];
+    let editor_bgl = tessera_render::v2::create_editor_bgl(&device);
+    let gtao_bgl = tessera_render::v2::create_gtao_bgl(&device);
+    let gtao_blur_bgl = tessera_render::v2::create_gtao_blur_bgl(&device);
+    let gbuffer_plate_pipeline =
+        tessera_render::v2::create_gbuffer_plate_pipeline(&device, &tube_bgl);
+    let gbuffer_swept_pipeline =
+        tessera_render::v2::create_gbuffer_swept_pipeline(&device, &tube_bgl);
+    let gtao_pipeline = tessera_render::v2::create_gtao_pipeline(&device, &gtao_bgl);
+    let gtao_blur_pipeline = tessera_render::v2::create_gtao_blur_pipeline(&device, &gtao_blur_bgl);
+    let init_editor = tessera_render::v2::EditorParams::new(false);
+    let mut init_editor_bytes = [0u8; EDITOR_UBO_BYTES];
+    init_editor_bytes.copy_from_slice(bytemuck::bytes_of(&init_editor));
+    let editor_ubo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("editor-ubo"),
+        contents: &init_editor_bytes,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+    let make_zero_ubo = |label: &str, size: usize| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: size as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let gtao_sz = std::mem::size_of::<tessera_render::v2::GtaoUniforms>();
+    let blur_sz = std::mem::size_of::<tessera_render::v2::BlurUniforms>();
+    let gtao_ubos = [
+        make_zero_ubo("gtao-ubo-0", gtao_sz),
+        make_zero_ubo("gtao-ubo-1", gtao_sz),
+    ];
+    let blur_h_ubos = [
+        make_zero_ubo("gtao-blur-h-ubo-0", blur_sz),
+        make_zero_ubo("gtao-blur-h-ubo-1", blur_sz),
+    ];
+    let blur_v_ubos = [
+        make_zero_ubo("gtao-blur-v-ubo-0", blur_sz),
+        make_zero_ubo("gtao-blur-v-ubo-1", blur_sz),
+    ];
+    let gtao_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("gtao-linear-sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+        ..Default::default()
+    });
+    let dummy_ao_view = device
+        .create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: Some("gtao-dummy-1x1"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &[255, 255, 0, 255],
+        )
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    let editor_dummy_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("editor-dummy-bg"),
+        layout: &editor_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: editor_ubo.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&dummy_ao_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&gtao_sampler),
+            },
+        ],
+    });
     let bead_pipeline = tessera_render::v2::create_bead_pipeline(
         &device,
         format,
@@ -1005,6 +1137,7 @@ pub fn init(
         cfg.msaa_count(),
         &tube_bgl,
         &shadow_bgl,
+        &editor_bgl,
     );
     let plate_pipeline = tessera_render::v2::create_plate_pipeline(
         &device,
@@ -1012,6 +1145,7 @@ pub fn init(
         cfg.msaa_count(),
         &tube_bgl,
         &shadow_bgl,
+        &editor_bgl,
     );
     let plate_axes_pipeline = tessera_render::v2::create_plate_axes_pipeline(
         &device,
@@ -1064,6 +1198,21 @@ pub fn init(
         shadow_bgs,
         shadow_key: None,
         shadow_ubo_bytes: [Some(init_shadow_bytes), Some(init_shadow_bytes)],
+        editor_bgl,
+        gtao_bgl,
+        gtao_blur_bgl,
+        gbuffer_plate_pipeline,
+        gbuffer_swept_pipeline,
+        gtao_pipeline,
+        gtao_blur_pipeline,
+        editor_ubo,
+        editor_ubo_bytes: Some(init_editor_bytes),
+        gtao_ubos,
+        blur_h_ubos,
+        blur_v_ubos,
+        gtao_sampler,
+        editor_dummy_bg,
+        editor_targets: None,
         v2: false,
         camera,
         samples: cfg.msaa_count(),
@@ -1118,6 +1267,14 @@ pub fn make_globals(p: &Panel) -> tessera_render::Globals {
     }
 }
 
+/// Same as [`make_globals`] with `view_proj` replaced by the v2 Reversed-Z
+/// matrix (`Panel.view_proj` stays standard 0..1 for `pick` / v1).
+pub fn make_v2_globals(p: &Panel, view_proj_rz: [[f32; 4]; 4]) -> tessera_render::Globals {
+    let mut g = make_globals(p);
+    g.view_proj = view_proj_rz;
+    g
+}
+
 /// CLAIM-1154 display constants: sidebar Feature Visibility Filter +
 /// Volumetric card, ported from the retired v1 checkbox set
 /// (`viewer/main.js` pre-CLAIM-1140) to GPU state.
@@ -1134,7 +1291,8 @@ impl Panel {
     pub const RENDER_DROOP: u32 = 1 << 1; // Squish & Droop: mid-span sag
     pub const RENDER_WAVE: u32 = 1 << 2; // Wave overhang stabilizer ribs
     pub const RENDER_LINES: u32 = 1 << 3; // Volumetric off: line preview
-    /// Sidebar checkbox defaults: tubes + smooth + droop on, wave/lines off.
+    pub const RENDER_EDITOR: u32 = 1 << 4; // Editor Inspection Mode (CAD + GTAO)
+    /// Sidebar checkbox defaults: tubes + smooth + droop on, wave/lines/editor off.
     pub const RENDER_FLAGS_DEFAULT: u32 = Self::RENDER_SMOOTH | Self::RENDER_DROOP;
 }
 
@@ -1759,7 +1917,8 @@ fn begin_v2_color_pass<'a>(
     label: &'static str,
 ) -> wgpu::RenderPass<'a> {
     let (color_load, depth_load) = match clear_color {
-        Some(c) => (wgpu::LoadOp::Clear(c), wgpu::LoadOp::Clear(1.0)),
+        // V2 main passes use Reversed-Z (near = 1.0, far = 0.0, compare Greater).
+        Some(c) => (wgpu::LoadOp::Clear(c), wgpu::LoadOp::Clear(0.0)),
         None => (wgpu::LoadOp::Load, wgpu::LoadOp::Load),
     };
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1854,11 +2013,226 @@ fn prepare_panel_shadow(
     }
 }
 
+fn ensure_editor_targets(g: &mut VizGpu, tw: u32, th: u32) {
+    if g.editor_targets.as_ref().is_some_and(|t| t.size == (tw, th)) {
+        return;
+    }
+    let extent = wgpu::Extent3d {
+        width: tw,
+        height: th,
+        depth_or_array_layers: 1,
+    };
+    let make_tex = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
+        g.device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    };
+    let depth_1x = make_tex(
+        "gbuffer-depth-1x",
+        tessera_render::v2::V2_DEPTH_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let normal_1x = make_tex(
+        "gbuffer-normal-1x",
+        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let ao_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+    let gtao_raw = make_tex("gtao-raw", wgpu::TextureFormat::Rgba8Unorm, ao_usage);
+    let gtao_tmp = make_tex("gtao-tmp", wgpu::TextureFormat::Rgba8Unorm, ao_usage);
+    let gtao_out = make_tex("gtao-out", wgpu::TextureFormat::Rgba8Unorm, ao_usage);
+    let make_gtao_bg = |label: &str, ubo: &wgpu::Buffer| {
+        g.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &g.gtao_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ubo.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth_1x) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&normal_1x) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&gtao_raw) },
+            ],
+        })
+    };
+    let make_blur_bg = |label: &str, ubo: &wgpu::Buffer, src: &wgpu::TextureView, dst: &wgpu::TextureView| {
+        g.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &g.gtao_blur_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ubo.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&depth_1x) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&normal_1x) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(dst) },
+            ],
+        })
+    };
+    let gtao_bgs = [
+        make_gtao_bg("gtao-bg-0", &g.gtao_ubos[0]),
+        make_gtao_bg("gtao-bg-1", &g.gtao_ubos[1]),
+    ];
+    let blur_h_bgs = [
+        make_blur_bg("gtao-blur-h-bg-0", &g.blur_h_ubos[0], &gtao_raw, &gtao_tmp),
+        make_blur_bg("gtao-blur-h-bg-1", &g.blur_h_ubos[1], &gtao_raw, &gtao_tmp),
+    ];
+    let blur_v_bgs = [
+        make_blur_bg("gtao-blur-v-bg-0", &g.blur_v_ubos[0], &gtao_tmp, &gtao_out),
+        make_blur_bg("gtao-blur-v-bg-1", &g.blur_v_ubos[1], &gtao_tmp, &gtao_out),
+    ];
+    let editor_recv_bg = g.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("editor-recv-bg"),
+        layout: &g.editor_bgl,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: g.editor_ubo.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&gtao_out) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&g.gtao_sampler) },
+        ],
+    });
+    g.editor_targets = Some(EditorTargets {
+        size: (tw, th),
+        depth_1x,
+        normal_1x,
+        gtao_bgs,
+        blur_h_bgs,
+        blur_v_bgs,
+        editor_recv_bg,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_editor_gtao(
+    g: &mut VizGpu,
+    encoder: &mut wgpu::CommandEncoder,
+    tw: u32,
+    th: u32,
+    panels: &[PanelDraw],
+    swept_bufs: &[Vec<SweptDraw>],
+    globals_bgs: &[wgpu::BindGroup],
+) {
+    ensure_editor_targets(g, tw, th);
+    let mut dispatches: Vec<(usize, u32, u32)> = Vec::with_capacity(panels.len());
+    for (i, p) in panels.iter().enumerate() {
+        let (x, y, w, h) = p.viewport;
+        if w < 1.0 || h < 1.0 {
+            continue;
+        }
+        let slot = i.min(1);
+        let m = g.camera.v2_matrices(w / h.max(1.0));
+        let vp_min_x = ((x - 0.5).ceil() as i32).clamp(0, tw as i32 - 1);
+        let vp_min_y = ((y - 0.5).ceil() as i32).clamp(0, th as i32 - 1);
+        let vp_end_x = ((x + w - 0.5).ceil() as i32).clamp(vp_min_x + 1, tw as i32);
+        let vp_end_y = ((y + h - 0.5).ceil() as i32).clamp(vp_min_y + 1, th as i32);
+        let dx = ((vp_end_x - vp_min_x) as u32).div_ceil(8);
+        let dy = ((vp_end_y - vp_min_y) as u32).div_ceil(8);
+        let gtao_u = tessera_render::v2::GtaoUniforms {
+            proj: m.proj,
+            inv_proj: m.inv_proj,
+            view: m.view,
+            vp_rect: [x, y, w, h],
+            radii: [1.0 / w.max(1.0), 1.0 / h.max(1.0), 0.55, 18.0],
+            depth_params: [m.near, m.far, 0.65, 0.0],
+            flags: [0, 0, 0, 0],
+        };
+        let vp_bounds = [vp_min_x, vp_min_y, vp_end_x - 1, vp_end_y - 1];
+        let blur_h = tessera_render::v2::BlurUniforms {
+            vp_bounds,
+            direction: [1, 0],
+            near_mm: m.near,
+            far_mm: m.far,
+        };
+        let blur_v = tessera_render::v2::BlurUniforms {
+            vp_bounds,
+            direction: [0, 1],
+            near_mm: m.near,
+            far_mm: m.far,
+        };
+        g.queue.write_buffer(&g.gtao_ubos[slot], 0, bytemuck::bytes_of(&gtao_u));
+        g.queue.write_buffer(&g.blur_h_ubos[slot], 0, bytemuck::bytes_of(&blur_h));
+        g.queue.write_buffer(&g.blur_v_ubos[slot], 0, bytemuck::bytes_of(&blur_v));
+        dispatches.push((slot, dx, dy));
+    }
+    let et = g.editor_targets.as_ref().expect("editor targets initialized");
+    {
+        let mut gb = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("layer-viz-gbuffer-1x"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &et.normal_1x,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 1.0, a: 0.0 }),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &et.depth_1x,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        for (i, p) in panels.iter().enumerate() {
+            let (x, y, w, h) = p.viewport;
+            if w < 1.0 || h < 1.0 {
+                continue;
+            }
+            let sx = ((x - 0.5).ceil() as i32).clamp(0, tw as i32 - 1) as u32;
+            let sy = ((y - 0.5).ceil() as i32).clamp(0, th as i32 - 1) as u32;
+            let sx_end = ((x + w - 0.5).ceil() as i32).clamp(sx as i32 + 1, tw as i32) as u32;
+            let sy_end = ((y + h - 0.5).ceil() as i32).clamp(sy as i32 + 1, th as i32) as u32;
+            gb.set_viewport(x, y, w, h, 0.0, 1.0);
+            gb.set_scissor_rect(sx, sy, sx_end - sx, sy_end - sy);
+            gb.set_pipeline(&g.gbuffer_plate_pipeline);
+            gb.set_bind_group(0, &globals_bgs[i], &[]);
+            gb.set_vertex_buffer(0, g.plate_vb.slice(..));
+            gb.set_index_buffer(g.plate_ib.slice(..), wgpu::IndexFormat::Uint32);
+            gb.draw_indexed(0..g.plate_count, 0, 0..1);
+            let draws = swept_bufs.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            if p.instance_count > 0 && !draws.is_empty() && (p.render_flags & Panel::RENDER_LINES) == 0 {
+                gb.set_pipeline(&g.gbuffer_swept_pipeline);
+                gb.set_bind_group(0, &globals_bgs[i], &[]);
+                draw_swept_list(&mut gb, draws);
+            }
+        }
+    }
+    let run_compute = |encoder: &mut wgpu::CommandEncoder,
+                       label: &str,
+                       pipeline: &wgpu::ComputePipeline,
+                       bgs: &[wgpu::BindGroup; 2]| {
+        let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: None,
+        });
+        cp.set_pipeline(pipeline);
+        for &(slot, dx, dy) in &dispatches {
+            cp.set_bind_group(0, &bgs[slot], &[]);
+            cp.dispatch_workgroups(dx, dy, 1);
+        }
+    };
+    run_compute(encoder, "layer-viz-gtao", &g.gtao_pipeline, &et.gtao_bgs);
+    run_compute(encoder, "layer-viz-gtao-blur-h", &g.gtao_blur_pipeline, &et.blur_h_bgs);
+    run_compute(encoder, "layer-viz-gtao-blur-v", &g.gtao_blur_pipeline, &et.blur_v_bgs);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn encode_v2_frame(
     g: &mut VizGpu,
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
+    target_size: (u32, u32),
     depth: Option<&wgpu::TextureView>,
     aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     panels: &[PanelDraw],
@@ -1869,11 +2243,30 @@ pub fn encode_v2_frame(
     clear: Option<[f32; 3]>,
 ) {
     debug_assert!(panels.len() <= 2, "encode_v2_frame supports at most 2 panels");
+    let (tw, th) = (target_size.0.max(1), target_size.1.max(1));
     let (color_view, resolve_target, depth_view) = match aa {
         Some((c, d)) => (c, Some(target), d),
         None => (target, None, depth.expect("1x depth view required when aa is None")),
     };
-    let clear_rgb = resolve_clear(clear, tessera_render::v2::V2_CLEAR_RGB);
+    let editor_on = panels.iter().any(|p| {
+        p.viewport.2 >= 1.0
+            && p.viewport.3 >= 1.0
+            && (p.render_flags & Panel::RENDER_EDITOR) != 0
+            && (p.render_flags & Panel::RENDER_LINES) == 0
+    });
+    let editor_u = tessera_render::v2::EditorParams::new(editor_on);
+    let mut editor_bytes = [0u8; EDITOR_UBO_BYTES];
+    editor_bytes.copy_from_slice(bytemuck::bytes_of(&editor_u));
+    if g.editor_ubo_bytes != Some(editor_bytes) {
+        g.queue.write_buffer(&g.editor_ubo, 0, &editor_bytes);
+        g.editor_ubo_bytes = Some(editor_bytes);
+    }
+    let default_clear = if editor_on {
+        tessera_render::v2::V2_EDITOR_CLEAR_RGB
+    } else {
+        tessera_render::v2::V2_CLEAR_RGB
+    };
+    let clear_rgb = resolve_clear(clear, default_clear);
     let last_active = panels
         .iter()
         .enumerate()
@@ -1891,6 +2284,10 @@ pub fn encode_v2_frame(
         return;
     };
 
+    if editor_on {
+        encode_editor_gtao(g, encoder, tw, th, panels, swept_bufs, globals_bgs);
+    }
+
     let mut cleared = false;
     for (i, p) in panels.iter().enumerate() {
         let (x, y, w, h) = p.viewport;
@@ -1899,11 +2296,18 @@ pub fn encode_v2_frame(
         }
         let ubo_slot = i.min(1);
         let draws = swept_bufs.get(i).map(Vec::as_slice).unwrap_or(&[]);
-        let spec = shadow_specs
-            .get(i)
-            .copied()
-            .unwrap_or_else(|| PanelShadowSpec::from_model(i as u8, None, 0, 0, 0));
-        prepare_panel_shadow(g, encoder, ubo_slot, p, &spec, draws);
+        if !editor_on {
+            let spec = shadow_specs
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| PanelShadowSpec::from_model(i as u8, None, 0, 0, 0));
+            prepare_panel_shadow(g, encoder, ubo_slot, p, &spec, draws);
+        }
+        let editor_bg = if editor_on {
+            &g.editor_targets.as_ref().expect("editor targets").editor_recv_bg
+        } else {
+            &g.editor_dummy_bg
+        };
 
         let is_first = !cleared;
         cleared = true;
@@ -1921,6 +2325,7 @@ pub fn encode_v2_frame(
         pass.set_pipeline(&g.plate_pipeline);
         pass.set_bind_group(0, &globals_bgs[i], &[]);
         pass.set_bind_group(1, &g.shadow_bgs[ubo_slot], &[]);
+        pass.set_bind_group(2, editor_bg, &[]);
         pass.draw_indexed(0..g.plate_count, 0, 0..1);
         // Below-plate axes (CLAIM-1153): same quad through the Front-culling
         // cross-only pass so looking up keeps the red/green center cross.
@@ -1942,6 +2347,7 @@ pub fn encode_v2_frame(
                 pass.set_pipeline(&g.swept_pipeline);
                 pass.set_bind_group(0, &globals_bgs[i], &[]);
                 pass.set_bind_group(1, &g.shadow_bgs[ubo_slot], &[]);
+                pass.set_bind_group(2, editor_bg, &[]);
                 draw_swept_list(&mut pass, draws);
             } else if let Some(pb) = inst_buf {
                 let lod = p.lod_count.min(p.instance_count);

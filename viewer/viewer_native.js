@@ -1203,11 +1203,12 @@
         volumetric: g('chk-volumetric', true),
         tube: g('chk-tube-shader', true),
         squish: g('chk-squish-droop', true),
-        wave: g('chk-wave-stabilizer', false)
+        wave: g('chk-wave-stabilizer', false),
+        editor: g('chk-editor-mode', false)
       };
       try { if (W && ready && W.viz_set_render_flags) syncHud(W.viz_set_render_flags(renderFlagsFor(st))); } catch (_) {}
     };
-    ['chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(function (id) {
+    ['chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer', 'chk-editor-mode'].forEach(function (id) {
       var el = $(id);
       if (el && !el.__nativeWired) { el.__nativeWired = true; el.addEventListener('change', applyRenderFlags); }
     });
@@ -2731,6 +2732,7 @@
     if (st.squish) f |= 2;
     if (st.wave) f |= 4;
     if (!st.volumetric) f |= 8;
+    if (st.editor) f |= 16;
     return f;
   }
   // CLAIM-1156: lockstep stamp — the server/slicer commit AND the viewer

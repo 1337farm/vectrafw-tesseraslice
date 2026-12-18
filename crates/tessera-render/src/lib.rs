@@ -117,14 +117,14 @@ pub struct Globals {
 }
 
 /// Default per-role albedo palette, indexed by `.vir` role code (0..=12):
-/// 0 unknown grey, 1 outer coral-red, 2 inner cyan-blue, 3 skin olive,
+/// 0 unknown grey, 1 outer crimson, 2 inner cyan-blue, 3 skin olive,
 /// 4 infill sage, 5 bridge rust, 6 support slate, 7 overhang amber,
 /// 8 brim clay, 9 skirt/raft sand, 10 aero teal, 11 hole purple,
 /// 12 brick rust, 13 orifice near-black, 14 reticle legacy green.
 /// Uploaded by the viewer app; `base_color` stays a global multiplier.
 pub const ROLE_COLORS_DEFAULT: [[f32; 4]; 15] = [
     [0.60, 0.62, 0.64, 1.0], // 0 unknown / neutral
-    [0.88, 0.42, 0.46, 1.0], // 1 outer wall
+    [0.75, 0.15, 0.18, 1.0], // 1 outer wall (crimson)
     [0.38, 0.68, 0.94, 1.0], // 2 inner wall
     [0.60, 0.76, 0.41, 1.0], // 3 skin / solid / ironing
     [0.72, 0.78, 0.55, 1.0], // 4 infill
@@ -539,6 +539,9 @@ mod tests {
             ("line_v2.wgsl", v2::LINE_V2_WGSL),
             ("swept_v2.wgsl", v2::SWEPT_V2_WGSL),
             ("shadow_v2.wgsl", v2::SHADOW_V2_WGSL),
+            ("gbuffer_v2.wgsl", v2::GBUFFER_V2_WGSL),
+            ("gtao_v2.wgsl", v2::GTAO_V2_WGSL),
+            ("gtao_blur_v2.wgsl", v2::GTAO_BLUR_V2_WGSL),
         ] {
             let module = naga::front::wgsl::parse_str(src)
                 .unwrap_or_else(|e| panic!("{name} parses: {e:?}"));
@@ -795,7 +798,7 @@ mod tests {
         // 8 brim clay, 9 skirt/raft sand, 10 aero teal, 11 hole purple,
         // 12 brick rust, 13 orifice near-black, 14 reticle legacy green.
         assert_eq!(ROLE_COLORS_DEFAULT[0], [0.60, 0.62, 0.64, 1.0]);
-        assert_eq!(ROLE_COLORS_DEFAULT[1], [0.88, 0.42, 0.46, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[1], [0.75, 0.15, 0.18, 1.0]);
         assert_eq!(ROLE_COLORS_DEFAULT[2], [0.38, 0.68, 0.94, 1.0]);
         assert_eq!(ROLE_COLORS_DEFAULT[3], [0.60, 0.76, 0.41, 1.0]);
         assert_eq!(ROLE_COLORS_DEFAULT[4], [0.72, 0.78, 0.55, 1.0]);

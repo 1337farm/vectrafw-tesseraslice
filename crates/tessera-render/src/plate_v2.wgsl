@@ -32,6 +32,43 @@ struct ShadowUniforms {
 @group(1) @binding(1) var shadow_map: texture_depth_2d;
 @group(1) @binding(2) var shadow_sampler: sampler_comparison;
 
+struct EditorParams {
+    sky_color: vec3<f32>,
+    ao_floor: f32,
+    ground_color: vec3<f32>,
+    cavity_strength: f32,
+    flags: vec4<u32>,
+};
+
+@group(2) @binding(0) var<uniform> u_editor: EditorParams;
+@group(2) @binding(1) var gtao_tex: texture_2d<f32>;
+@group(2) @binding(2) var gtao_sampler: sampler;
+
+fn pbr_neutral_tonemap(color_in: vec3<f32>) -> vec3<f32> {
+    let start_compression = 0.8 - 0.04;
+    let desaturation = 0.15;
+    var color = max(color_in, vec3<f32>(0.0));
+    let x = min(color.r, min(color.g, color.b));
+    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
+    color -= vec3<f32>(offset);
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak < start_compression) {
+        return color;
+    }
+    let d = 1.0 - start_compression;
+    let new_peak = 1.0 - d * d / (peak + d - start_compression);
+    color *= new_peak / peak;
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return mix(color, vec3<f32>(new_peak), g);
+}
+
+fn srgb_encode(x_in: vec3<f32>) -> vec3<f32> {
+    let x = max(x_in, vec3<f32>(0.0));
+    let lo = x * 12.92;
+    let hi = vec3<f32>(1.055) * pow(max(x, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
 fn sample_plate_shadow(world_pos: vec3<f32>) -> f32 {
     if (u_shadow.params.w < 0.5) {
         return 1.0;
@@ -104,30 +141,50 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let px = wx - 110.0;
     let py = wy - 110.0;
 
-    // Dark studio bed matching v1 background, so Tron neon grid lines pop.
-    var col = vec3<f32>(0.035, 0.043, 0.063);
-
+    // Compute all fwidth-based coverages in uniform control flow before branching.
     let minor = max(axis_cov(in.world.x / 10.0), axis_cov(in.world.y / 10.0));
     // Shift 50 mm major grid by 10 mm (centered at 110, 110 -> lines at 10, 60, 110, 160, 210).
     let major = max(axis_cov(px / 50.0), axis_cov(py / 50.0));
     let kept = minor * (1.0 - major);
+
+    let b = max(abs(px), abs(py)) - 108.2;
+    let border_cov = band_cov(b, fwidth(b));
+    let c = 0.7 - min(abs(px), abs(py));
+    let cross_cov = band_cov(c, fwidth(c));
+    let adb = abs(px) - abs(py);
+    let arm: f32 = select(0.0, 1.0, adb >= 0.0);
+
+    // Editor Inspection Mode: matte neutral slate plate (~#3A3E45 display after
+    // PBR Neutral toe) with crisp vector grid, muted X/Y cross, and dual-scale
+    // GTAO contact halo (no directional cast shadow).
+    if ((u_editor.flags.x & 1u) != 0u) {
+        let base = vec3<f32>(0.082, 0.089, 0.100);
+        var ecol = mix(base, base * 1.28, kept * 0.45);
+        ecol = mix(ecol, base * 1.70, major * 0.75);
+        ecol = mix(ecol, base * 2.05, border_cov * 0.85);
+        let ecross = mix(vec3<f32>(0.06, 0.22, 0.12), vec3<f32>(0.26, 0.07, 0.08), arm);
+        ecol = mix(ecol, ecross, cross_cov * 0.75);
+        let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
+        let ao_uv = in.clip_position.xy / ao_dims;
+        let ao_sample = textureSampleLevel(gtao_tex, gtao_sampler, ao_uv, 0.0).rg;
+        let combined_ao = clamp(ao_sample.r * ao_sample.g, u_editor.ao_floor, 1.0);
+        let linear_col = ecol * u_editor.sky_color * combined_ao;
+        return vec4<f32>(srgb_encode(pbr_neutral_tonemap(linear_col)), 1.0);
+    }
+
+    // Dark studio bed matching v1 background, so Tron neon grid lines pop.
+    var col = vec3<f32>(0.035, 0.043, 0.063);
     col = mix(col, vec3<f32>(0.08, 0.52, 0.78), kept);
     col = mix(col, vec3<f32>(0.16, 0.82, 1.00), major);
 
     // Bright Tron neon cyan-white border band inside the plate edge (signed distance, AA edge).
-    let b = max(abs(px), abs(py)) - 108.2;
-    col = mix(col, vec3<f32>(0.35, 0.92, 1.00), band_cov(b, fwidth(b)));
+    col = mix(col, vec3<f32>(0.35, 0.92, 1.00), border_cov);
     // Center cross through the bed center: X arm red (v1 X axis), Y arm
     // neon laser green (origin reads where they meet). The arm boundary is
-    // a crisp X-wins-ties step (CLAIM-1153): the old smooth band_cov blend
-    // painted a red-green gradient diamond at the center, so the middle
-    // line read red AND green. `adb >= 0` matches the Rust mirror
+    // a crisp X-wins-ties step (CLAIM-1153): `adb >= 0` matches the Rust mirror
     // `cross_is_red` (|y|<=|x|) exactly, ties included.
-    let c = 0.7 - min(abs(px), abs(py));
-    let adb = abs(px) - abs(py);
-    let arm: f32 = select(0.0, 1.0, adb >= 0.0);
     let cross_col = mix(vec3<f32>(0.05, 0.95, 0.42), vec3<f32>(0.90, 0.22, 0.28), arm);
-    col = mix(col, cross_col, band_cov(c, fwidth(c)));
+    col = mix(col, cross_col, cross_cov);
 
     // Soft cast shadow from the printed model onto the build plate
     let plate_shadow = sample_plate_shadow(in.world);

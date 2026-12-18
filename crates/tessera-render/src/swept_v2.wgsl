@@ -37,6 +37,22 @@ var shadow_map: texture_depth_2d;
 @group(1) @binding(2)
 var shadow_sampler: sampler_comparison;
 
+struct EditorParams {
+    sky_color: vec3<f32>,
+    ao_floor: f32,
+    ground_color: vec3<f32>,
+    cavity_strength: f32,
+    // .x bit 0 = Editor Inspection Mode enabled (0 = Studio/Shadow, 1 = Editor)
+    flags: vec4<u32>,
+};
+
+@group(2) @binding(0)
+var<uniform> u_editor: EditorParams;
+@group(2) @binding(1)
+var gtao_tex: texture_2d<f32>;
+@group(2) @binding(2)
+var gtao_sampler: sampler;
+
 struct SweptVertexInput {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -148,6 +164,34 @@ fn sample_shadow(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     return sum / 9.0;
 }
 
+// Khronos PBR Neutral tone mapper: preserves CAD/filament swatch hue.
+fn pbr_neutral_tonemap(color_in: vec3<f32>) -> vec3<f32> {
+    let start_compression = 0.8 - 0.04;
+    let desaturation = 0.15;
+    var color = max(color_in, vec3<f32>(0.0));
+    let x = min(color.r, min(color.g, color.b));
+    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
+    color -= vec3<f32>(offset);
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak < start_compression) {
+        return color;
+    }
+    let d = 1.0 - start_compression;
+    let new_peak = 1.0 - d * d / (peak + d - start_compression);
+    color *= new_peak / peak;
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return mix(color, vec3<f32>(new_peak), g);
+}
+
+// Piecewise linear -> sRGB display encode (matches tonemap.wgsl; guards pow
+// against zero/negative inputs for non-sRGB Rgba8Unorm swapchains).
+fn srgb_encode(x_in: vec3<f32>) -> vec3<f32> {
+    let x = max(x_in, vec3<f32>(0.0));
+    let lo = x * 12.92;
+    let hi = vec3<f32>(1.055) * pow(max(x, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
 @fragment
 fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     // Compute all screen-space derivatives in uniform control flow (before any
@@ -164,16 +208,29 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let n_rate = sqrt(max(n_var, 0.0));
     let face_cross = cross(dpdx_w, dpdy_w);
     let face_len = length(face_cross);
+    let raw_curvature = (dot(dndx, dpdx_w) + dot(dndy, dpdy_w))
+        / max(dot(dpdx_w, dpdx_w) + dot(dpdy_w, dpdy_w), 1e-5);
 
     if (in.line_type <= 21u && ((u_globals.color_mode.y >> in.line_type) & 1u) == 0u) {
         discard;
     }
+    // In Editor Mode, `plate_v2.wgsl` draws the matte slate procedural grid,
+    // border, and muted X/Y cross with GTAO contact halo; hide the redundant
+    // v1 neon bed-chrome tubes (15..=17) while keeping origin triad (18..=20)
+    // and nozzle/reticle chrome (14, 21).
+    if ((u_editor.flags.x & 1u) != 0u && in.line_type >= 15u && in.line_type <= 17u) {
+        discard;
+    }
     let albedo = role_albedo_for(in.line_type, in.heat);
 
-    // Keep UI chrome (15..=21: bed chrome, nozzle reticle, brass tip) and
-    // flat-shaded mode (Smooth toggle off) crisp and unlit.
-    if (in.line_type >= 15u || (u_globals.color_mode.z & 1u) == 0u) {
+    // Keep UI chrome (15..=21: bed chrome, nozzle reticle, brass tip) already
+    // authored in display space; flat-shaded print roles (Smooth toggle off)
+    // come from linearized tint_palette / heat_albedo so they need sRGB encode.
+    if (in.line_type >= 15u) {
         return vec4<f32>(albedo, 1.0);
+    }
+    if ((u_globals.color_mode.z & 1u) == 0u) {
+        return vec4<f32>(srgb_encode(clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
     }
 
     let nl = length(in.normal);
@@ -209,21 +266,45 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let vl = length(v_vec);
     let v = select(vec3<f32>(0.0, 0.0, 1.0), v_vec / max(vl, 1e-6), vl > 1e-6);
 
+    let ndv = max(dot(n, v), 0.0);
+
+    // Editor Inspection Mode: shadow-free omnidirectional hemisphere ambient,
+    // dual-scale GTAO (0.55 mm groove + 18 mm macro), distance- and Nyquist-
+    // filtered signed curvature, subtle view-aligned sheen, PBR Neutral -> sRGB.
+    if ((u_editor.flags.x & 1u) != 0u) {
+        let albedo_ed = mix(
+            vec3<f32>(0.04),
+            vec3<f32>(0.86),
+            clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0)),
+        );
+        let hemi = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
+        let irr = mix(u_editor.ground_color, u_editor.sky_color, hemi);
+        let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
+        let ao_uv = in.clip_position.xy / ao_dims;
+        let ao_sample = textureSampleLevel(gtao_tex, gtao_sampler, ao_uv, 0.0).rg;
+        let combined_ao = clamp(ao_sample.r * ao_sample.g, u_editor.ao_floor, 1.0);
+        let micro_fade = relief * exp(-max(vl - 80.0, 0.0) * 0.006);
+        let cavity = 1.0 + clamp(raw_curvature * 0.45, -1.0, 1.0) * micro_fade * u_editor.cavity_strength;
+        let view_sheen = pow(1.0 - ndv, 3.2) * 0.07 * combined_ao;
+        let linear_col = albedo_ed * irr * combined_ao * cavity + vec3<f32>(view_sheen);
+        return vec4<f32>(srgb_encode(pbr_neutral_tonemap(linear_col)), 1.0);
+    }
+
     // 1. Real ray-cast directional soft shadow from 2048x2048 light depth map.
     //    Bias along `macro_n` (not raw ±62 deg corner normals) so bead tops on
     //    overhangs are pushed outward instead of upward into the layer above.
     let shadow = sample_shadow(in.world_pos, macro_n);
 
-    // 2. Clean 3-point studio lighting (balanced ambient so undersides never
-    //    crush to black; real cast shadows provide natural depth & occlusion).
+    // 2. Clean 3-point studio lighting (balanced linear ambient for explicit
+    //    sRGB output so undersides stay legible without washing out shadows).
     let l_key = normalize(vec3<f32>(0.42, -0.52, 0.74));
     let ndl_key = max(dot(n, l_key), 0.0);
-    let key_light = vec3<f32>(1.04, 1.00, 0.95) * (ndl_key * shadow * 0.64);
+    let key_light = vec3<f32>(1.04, 1.00, 0.95) * (ndl_key * shadow * 0.72);
 
     //    - Soft sky-to-bed hemisphere ambient (undersides get warm-neutral bed
     //      bounce instead of turning black).
     let hemi_t = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
-    let hemi_light = mix(vec3<f32>(0.34, 0.36, 0.40), vec3<f32>(0.50, 0.53, 0.58), hemi_t);
+    let hemi_light = mix(vec3<f32>(0.14, 0.16, 0.20), vec3<f32>(0.28, 0.31, 0.36), hemi_t);
 
     //    - Subtle cool back-rim fill to keep silhouettes & gyroid waves crisp
     let l_rim = normalize(vec3<f32>(-0.62, 0.58, 0.42));
@@ -235,7 +316,6 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     //    stays masked by real shadow so occluded areas never glint).
     let h_key = normalize(l_key + v);
     let ndh = max(dot(n, h_key), 0.0);
-    let ndv = max(dot(n, v), 0.0);
     let fresnel = 0.04 + 0.20 * pow(1.0 - ndv, 4.0);
     let aa_rough = clamp(n_var * 0.9 + (1.0 - relief) * 0.65, 0.0, 1.0);
     let spec_exp = mix(42.0, 10.0, aa_rough);
@@ -244,5 +324,5 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
 
     var lit = albedo * (key_light + hemi_light + rim_light) + specular;
     lit = lit / (vec3<f32>(1.0) + max(lit - vec3<f32>(0.88), vec3<f32>(0.0)) * 0.5);
-    return vec4<f32>(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    return vec4<f32>(srgb_encode(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
 }

@@ -206,7 +206,7 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth24Plus,
+            format: tessera_render::v2::V2_DEPTH_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         })
@@ -446,10 +446,11 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
             p.render_flags = app.render_flags;
         }
         let p: &Panel = app.panels[slot].as_ref().expect("cached panel");
+        let vp_rz = app.gpu.camera.v2_matrices(vp.2 / vp.3.max(1.0)).view_proj;
         app.gpu.queue.write_buffer(
             app.globals_bufs[slot].as_ref().expect("globals buf"),
             0,
-            bytemuck::cast_slice(&[viz::make_globals(p)]),
+            bytemuck::cast_slice(&[viz::make_v2_globals(p, vp_rz)]),
         );
         panels.push(p.draw_spec());
         gbs.push(app.globals_bgs[slot].as_ref().expect("globals bg").clone());
@@ -697,10 +698,12 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         bufs.push(pb);
         swept_bufs.push(draws);
     }
+    let target_size = (app.config.width, app.config.height);
     viz::encode_v2_frame(
         &mut app.gpu,
         &mut enc,
         &view,
+        target_size,
         app.depth.as_ref(),
         aa,
         &panels,
@@ -832,7 +835,14 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     // CLAIM-1006: 4x MSAA when the surface format supports it; 1x otherwise
     // (WebGPU forbids sample_count=2). Only allocate 1x depth when aa is None.
     let samples = viz::pick_samples(&adapter, format);
-    let aa = viz::create_aa_targets(&device, format, config.width, config.height, samples);
+    let aa = viz::create_aa_targets_with_depth(
+        &device,
+        format,
+        tessera_render::v2::V2_DEPTH_FORMAT,
+        config.width,
+        config.height,
+        samples,
+    );
     let depth = if aa.is_none() {
         Some(create_depth_view(&device, config.width, config.height))
     } else {
@@ -1479,9 +1489,10 @@ pub fn viz_resize(width: u32, height: u32) -> Result<String, JsValue> {
         app.config.width = w;
         app.config.height = h;
         app.surface.configure(&app.gpu.device, &app.config);
-        app.aa = viz::create_aa_targets(
+        app.aa = viz::create_aa_targets_with_depth(
             &app.gpu.device,
             app.config.format,
+            tessera_render::v2::V2_DEPTH_FORMAT,
             w,
             h,
             app.gpu.samples,

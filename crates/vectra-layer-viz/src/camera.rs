@@ -170,6 +170,32 @@ pub fn perspective(fov_y_deg: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     ]
 }
 
+/// Reversed-Z WebGPU perspective (`fov_y_deg`, right-handed `-Z` forward):
+/// maps `-near -> 1.0` and `-far -> 0.0` for sub-millimetre depth precision
+/// across 0.1–0.2 mm sliced layer grooves on a 220+ mm build plate.
+pub fn perspective_reversed_z(fov_y_deg: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let f = 1.0 / (0.5 * fov_y_deg.to_radians()).tan();
+    let a = aspect.max(1e-6);
+    let denom = (far - near).max(1e-6);
+    [
+        [f / a, 0.0, 0.0, 0.0],
+        [0.0, f, 0.0, 0.0],
+        [0.0, 0.0, near / denom, -1.0],
+        [0.0, 0.0, far * near / denom, 0.0],
+    ]
+}
+
+/// Camera matrices for the v2 Reversed-Z render + GTAO passes.
+#[derive(Clone, Copy, Debug)]
+pub struct V2Matrices {
+    pub view: Mat4,
+    pub proj: Mat4,
+    pub inv_proj: Mat4,
+    pub view_proj: Mat4,
+    pub near: f32,
+    pub far: f32,
+}
+
 /// Orbit camera: yaw around Z, pitch above the horizon, distance from target.
 #[derive(Clone, Copy, Debug)]
 pub struct OrbitCamera {
@@ -410,9 +436,43 @@ impl OrbitCamera {
         self.far_mm = (self.dist_mm * 20.0).clamp(100.0, 60000.0);
     }
 
+    /// Right-handed world-to-view matrix (camera looks along `-Z`).
+    pub fn view_matrix(&self) -> Mat4 {
+        look_at(self.eye(), self.target, [0.0, 0.0, 1.0])
+    }
+
+    /// Near/far clip planes (mm) for the v2 Reversed-Z depth buffer.
+    pub fn v2_near_far(&self) -> (f32, f32) {
+        (0.5, (self.dist_mm * 20.0).max(2000.0))
+    }
+
+    /// View, Reversed-Z projection, inverse projection, and `proj * view`
+    /// for v2 main/G-Buffer/GTAO passes (leaves `view_proj` / `pick` untouched).
+    pub fn v2_matrices(&self, aspect: f32) -> V2Matrices {
+        const IDENTITY: Mat4 = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let (near, far) = self.v2_near_far();
+        let view = self.view_matrix();
+        let proj = perspective_reversed_z(self.fov_y_deg, aspect, near, far);
+        let inv_proj = mat4_inverse(&proj).unwrap_or(IDENTITY);
+        let view_proj = mat4_mul(&proj, &view);
+        V2Matrices {
+            view,
+            proj,
+            inv_proj,
+            view_proj,
+            near,
+            far,
+        }
+    }
+
     /// Column-major `proj * view` for [`tessera_render::Globals::view_proj`].
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let view = look_at(self.eye(), self.target, [0.0, 0.0, 1.0]);
+        let view = self.view_matrix();
         let proj = perspective(self.fov_y_deg, aspect, self.near_mm, self.far_mm);
         mat4_mul(&proj, &view)
     }
@@ -510,6 +570,46 @@ mod tests {
         let (a, b, c) = (ndc(-near * 2.0), ndc(-near * 20.0), ndc(-near * 200.0));
         assert!(a > 0.0 && c < 1.0, "interior points inside 0..1");
         assert!(a < b && b < c, "monotonic with depth");
+    }
+
+    #[test]
+    fn reversed_z_perspective_maps_near_to_1_far_to_0_and_inverts() {
+        let (near, far) = (0.5f32, 2000.0f32);
+        let p = perspective_reversed_z(42.0, 16.0 / 9.0, near, far);
+        let ndc = |z: f32| {
+            let c = mat4_transform_point(&p, [0.0, 0.0, z]);
+            assert!(c[3] > 0.0, "w must stay positive in front of the camera");
+            c[2] / c[3]
+        };
+        assert!(approx(ndc(-near), 1.0), "near plane -> 1");
+        assert!(approx(ndc(-far), 0.0), "far plane -> 0");
+        let (a, b, c) = (ndc(-near * 4.0), ndc(-50.0), ndc(-500.0));
+        assert!(a < 1.0 && c > 0.0 && a > b && b > c, "monotonically decreasing: {a} {b} {c}");
+
+        // Matches gtao_blur_v2.wgsl linear_depth_mm formula and mat4_inverse.
+        let inv = mat4_inverse(&p).expect("reversed-Z proj invertible");
+        for &z_dist in &[0.5f32, 1.2, 15.0, 155.0, 900.0, 2000.0] {
+            let r = ndc(-z_dist);
+            let lin = (near * far) / (r * (far - near) + near);
+            assert!(
+                (lin - z_dist).abs() <= 1e-3 * z_dist,
+                "linear_depth_mm({r}) = {lin}, want {z_dist}"
+            );
+            let h = mat4_transform_point(&inv, [0.25, -0.35, r]);
+            let vz = h[2] / h[3];
+            assert!((vz + z_dist).abs() <= 1e-3 * z_dist, "inv_proj z = {vz}, want -{z_dist}");
+        }
+
+        let mut cam = OrbitCamera {
+            dist_mm: 40.0,
+            ..Default::default()
+        };
+        let m = cam.v2_matrices(1.5);
+        assert_eq!((m.near, m.far), (0.5, 2000.0));
+        cam.dist_mm = 300.0;
+        let m2 = cam.v2_matrices(1.5);
+        assert_eq!((m2.near, m2.far), (0.5, 6000.0));
+        assert!(m2.view_proj.iter().flatten().all(|v| v.is_finite()));
     }
 
     #[test]

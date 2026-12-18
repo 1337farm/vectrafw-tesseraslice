@@ -4,7 +4,7 @@
 //!
 //! Usage: layer-viz-headless <file1.vir|file1.gcode> [file2] [--layer N]
 //!        [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm]
-//!        [--w 1280] [--h 720] [--no-resume] [--v2] [--sides 6]
+//!        [--w 1280] [--h 720] [--no-resume] [--v2] [--editor] [--sides 6]
 //!        [--yaw DEG] [--pitch DEG] [--dist MM]
 //!        [--heat 0..7] [--amb 25] [--noz 215]
 
@@ -63,7 +63,7 @@ fn arg(name: &str, default: &str) -> String {
 
 fn usage(program: &str) -> String {
     format!(
-        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume] [--v2] [--sides 6] [--yaw DEG] [--pitch DEG] [--dist MM] [--heat 0..7] [--amb 25] [--noz 215]\n\
+        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume] [--v2] [--editor] [--sides 6] [--yaw DEG] [--pitch DEG] [--dist MM] [--heat 0..7] [--amb 25] [--noz 215]\n\
          Renders one frame of one layer (1-2 panels) offscreen via wgpu and writes a PPM P6 image.\n\
          --heat selects the heatmap bake (0=role,1=velocity,2=thermal,3=fan,4=Z-layer,5=flow,6=healing,7=pressure); --amb/--noz tune thermal normalization.\n\
          exit codes: 0 = ok, 1 = usage/IO/lock/map error, 2 = no GPU adapter (environmental, not a bug; agent next-steps on stderr, contract in crates/vectra-layer-viz/RECOVERY.md)\n\
@@ -113,7 +113,7 @@ fn run() -> i32 {
                 skip = false;
                 continue;
             }
-            if a == "--no-resume" || a == "--v2" || a == "-h" || a == "--help" {
+            if a == "--no-resume" || a == "--v2" || a == "--editor" || a == "-h" || a == "--help" {
                 continue;
             }
             if a.starts_with("--") {
@@ -148,6 +148,7 @@ fn run() -> i32 {
     let heat = viz::HeatSpec::wire(heat_mode, amb_c, noz_c);
     // V2 visibility probe (CLAIM-1115): plate-only frame instead of tubes.
     let v2 = args.iter().any(|a| a == "--v2");
+    let editor = args.iter().any(|a| a == "--editor");
     let opt_arg = |name: &str| -> Option<String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
     };
@@ -206,7 +207,7 @@ fn run() -> i32 {
     // cannot use degrades to a plain run with a warning — persistence must
     // never fail a render.
     let intent = format!(
-        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h} v2:{v2} s{sweep_sides} y{:?} p{:?} d{:?} heat:{} amb{:08x} noz{:08x}",
+        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h} v2:{v2} ed:{editor} s{sweep_sides} y{:?} p{:?} d{:?} heat:{} amb{:08x} noz{:08x}",
         file_sig(&f1),
         f2.as_deref()
             .map(file_sig)
@@ -405,6 +406,11 @@ fn run() -> i32 {
         let v = t.create_view(&wgpu::TextureViewDescriptor::default());
         (t, v)
     };
+    let depth_fmt = if v2 {
+        tessera_render::v2::V2_DEPTH_FORMAT
+    } else {
+        wgpu::TextureFormat::Depth24Plus
+    };
     let depth = g.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth"),
         size: wgpu::Extent3d {
@@ -415,17 +421,17 @@ fn run() -> i32 {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Depth24Plus,
+        format: depth_fmt,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
     let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
     // CLAIM-1006: multisampled color + depth when the adapter allows; the
     // resolve lands in `view`, so the readback below is the AA image.
-    let aa = viz::create_aa_targets(&g.device, fmt, w, h, g.samples);
+    let aa = viz::create_aa_targets_with_depth(&g.device, fmt, depth_fmt, w, h, g.samples);
 
     let shared = m2.as_ref().map(|m| m.name == m1.name).unwrap_or(true);
-    let panels: Vec<Panel> = match &m2 {
+    let mut panels: Vec<Panel> = match &m2 {
         Some(m2) => {
             let tint1 = if shared {
                 [1.0, 1.0, 1.0]
@@ -497,6 +503,12 @@ fn run() -> i32 {
         )],
     };
 
+    if editor {
+        for p in &mut panels {
+            p.render_flags |= Panel::RENDER_EDITOR;
+        }
+    }
+
     let mut panel_bufs = Vec::new();
     let mut globals_bgs = Vec::new();
     let mut bg_bgs = Vec::new();
@@ -509,11 +521,17 @@ fn run() -> i32 {
                     usage: wgpu::BufferUsages::VERTEX,
                 }),
         );
+        let globals = if v2 {
+            let vp_rz = g.camera.v2_matrices(p.viewport.2 / p.viewport.3.max(1.0)).view_proj;
+            viz::make_v2_globals(p, vp_rz)
+        } else {
+            viz::make_globals(p)
+        };
         let ub = g
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("globals"),
-                contents: bytemuck::cast_slice(&[viz::make_globals(p)]),
+                contents: bytemuck::cast_slice(&[globals]),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
         globals_bgs.push(g.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -583,6 +601,7 @@ fn run() -> i32 {
             &mut g,
             &mut enc,
             &view,
+            (w, h),
             Some(&depth_view),
             aa_ref,
             &panel_draws,

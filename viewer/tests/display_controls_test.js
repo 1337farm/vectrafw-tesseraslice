@@ -88,6 +88,8 @@ if (renderFlagsFor) {
     renderFlagsFor({ volumetric: 0, tube: 0, squish: 0, wave: 0 }) === 8);
   check('tube off clears SMOOTH (1)',
     renderFlagsFor({ volumetric: 1, tube: 0, squish: 1, wave: 0 }) === 2);
+  check('editor on adds EDITOR (16)',
+    renderFlagsFor({ volumetric: 1, tube: 1, squish: 1, wave: 0, editor: 1 }) === 19);
 }
 
 // ---- wiring: each control reaches its wasm export ----
@@ -114,7 +116,7 @@ if (featureMaskFor) {
 ['cam-iso', 'cam-dimetric', 'cam-trimetric', 'cam-top', 'cam-front', 'cam-side'].forEach((id) => {
   check('preset map covers ' + id, new RegExp("'" + id + "': \\[").test(js));
 });
-['chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer', 'chk-nozzle-indicator'].forEach((id) => {
+['chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer', 'chk-nozzle-indicator', 'chk-editor-mode'].forEach((id) => {
   check('volumetric card listens on ' + id, js.indexOf(id) !== -1);
 });
 

@@ -53,6 +53,71 @@ pub const SWEPT_V2_WGSL: &str = include_str!("swept_v2.wgsl");
 pub const SHADOW_V2_WGSL: &str = include_str!("shadow_v2.wgsl");
 /// Shadow map resolution (2048x2048 Depth32Float).
 pub const SHADOW_MAP_SIZE: u32 = 2048;
+/// 1x Reversed-Z G-Buffer pre-pass shader for Editor Mode GTAO.
+pub const GBUFFER_V2_WGSL: &str = include_str!("gbuffer_v2.wgsl");
+/// Dual-scale horizon-based GTAO compute shader (outputs core-WebGPU rgba8unorm).
+pub const GTAO_V2_WGSL: &str = include_str!("gtao_v2.wgsl");
+/// Separable 7-tap depth + normal cross-bilateral GTAO denoiser compute shader.
+pub const GTAO_BLUR_V2_WGSL: &str = include_str!("gtao_blur_v2.wgsl");
+/// Depth format shared by all v2 main and G-Buffer passes (Reversed-Z).
+pub const V2_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Neutral dark-slate clear color (display 0..1) for Editor Inspection Mode.
+pub const V2_EDITOR_CLEAR_RGB: [f32; 3] = [0.11, 0.12, 0.14];
+
+/// Uniform block for Editor Inspection Mode (`@group(2)` in `swept_v2.wgsl`
+/// and `plate_v2.wgsl`, 48 bytes).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct EditorParams {
+    pub sky_color: [f32; 3],
+    pub ao_floor: f32,
+    pub ground_color: [f32; 3],
+    pub cavity_strength: f32,
+    /// `[enabled (bit 0), 0, 0, 0]`
+    pub flags: [u32; 4],
+}
+
+impl EditorParams {
+    /// Neutral omnidirectional Editor Mode parameters (linear RGB sky/ground,
+    /// `ao_floor = 0.38`, `cavity_strength = 0.12`).
+    pub const fn new(enabled: bool) -> Self {
+        Self {
+            sky_color: [0.89, 0.91, 0.95],
+            ao_floor: 0.38,
+            ground_color: [0.58, 0.61, 0.67],
+            cavity_strength: 0.12,
+            flags: [if enabled { 1 } else { 0 }, 0, 0, 0],
+        }
+    }
+}
+
+/// Uniform block for `cs_dual_gtao` (`gtao_v2.wgsl`, 256 bytes).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GtaoUniforms {
+    pub proj: [[f32; 4]; 4],
+    pub inv_proj: [[f32; 4]; 4],
+    pub view: [[f32; 4]; 4],
+    /// `[x0, y0, width, height]` in pixels of the active panel viewport.
+    pub vp_rect: [f32; 4],
+    /// `[1/width, 1/height, radius_micro_mm, radius_macro_mm]`
+    pub radii: [f32; 4],
+    /// `[near_mm, far_mm, falloff_start, 0.0]`
+    pub depth_params: [f32; 4],
+    /// `[frame_index, 0, 0, 0]`
+    pub flags: [u32; 4],
+}
+
+/// Uniform block for `cs_bilateral_ao` (`gtao_blur_v2.wgsl`, 32 bytes).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BlurUniforms {
+    /// Inclusive `[min_x, min_y, max_x, max_y]` bounds of the active panel viewport.
+    pub vp_bounds: [i32; 4],
+    pub direction: [i32; 2],
+    pub near_mm: f32,
+    pub far_mm: f32,
+}
 
 /// Uniform block shared by the shadow caster pass (`@group(0)`) and the
 /// shadow-receiving main passes (`@group(1)` in `swept_v2.wgsl` and `plate_v2.wgsl`).
@@ -365,6 +430,285 @@ pub fn create_shadow_pipeline(
     })
 }
 
+/// Bind group layout for Editor Mode uniform + filtered GTAO texture (`@group(2)`).
+pub fn create_editor_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("editor-recv-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+fn create_gbuffer_pipeline(
+    device: &wgpu::Device,
+    globals_bgl: &wgpu::BindGroupLayout,
+    label: &str,
+    vs_entry: &str,
+    fs_entry: &str,
+    vertex_layout: wgpu::VertexBufferLayout<'static>,
+    cull_mode: Option<wgpu::Face>,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(globals_bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("gbuffer-v2"),
+        source: wgpu::ShaderSource::Wgsl(GBUFFER_V2_WGSL.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some(vs_entry),
+            buffers: &[Some(vertex_layout)],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some(fs_entry),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba16Float,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode,
+            front_face: wgpu::FrontFace::Ccw,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: V2_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// 1x Reversed-Z G-Buffer plate pre-pass pipeline (`Rgba16Float` normal + `Depth32Float`).
+pub fn create_gbuffer_plate_pipeline(
+    device: &wgpu::Device,
+    globals_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    create_gbuffer_pipeline(
+        device,
+        globals_bgl,
+        "gbuffer-plate-v2-pipeline",
+        "vs_plate",
+        "fs_plate",
+        plate_buffer_layout(),
+        Some(wgpu::Face::Back),
+    )
+}
+
+/// 1x Reversed-Z G-Buffer swept-bead pre-pass pipeline (`Rgba16Float` normal + `Depth32Float`).
+pub fn create_gbuffer_swept_pipeline(
+    device: &wgpu::Device,
+    globals_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    create_gbuffer_pipeline(
+        device,
+        globals_bgl,
+        "gbuffer-swept-v2-pipeline",
+        "vs_swept",
+        "fs_swept",
+        swept_vertex_buffer_layout(),
+        None,
+    )
+}
+
+/// Bind group layout for `cs_dual_gtao` (`@group(0)`).
+pub fn create_gtao_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("gtao-v2-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Dual-scale horizon-based GTAO compute pipeline (`gtao_v2.wgsl`).
+pub fn create_gtao_pipeline(
+    device: &wgpu::Device,
+    gtao_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::ComputePipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("gtao-v2-layout"),
+        bind_group_layouts: &[Some(gtao_bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("gtao-v2"),
+        source: wgpu::ShaderSource::Wgsl(GTAO_V2_WGSL.into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("gtao-v2-pipeline"),
+        layout: Some(&layout),
+        module: &module,
+        entry_point: Some("cs_dual_gtao"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    })
+}
+
+/// Bind group layout for `cs_bilateral_ao` (`@group(0)`).
+pub fn create_gtao_blur_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("gtao-blur-v2-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Separable cross-bilateral GTAO denoiser compute pipeline (`gtao_blur_v2.wgsl`).
+pub fn create_gtao_blur_pipeline(
+    device: &wgpu::Device,
+    gtao_blur_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::ComputePipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("gtao-blur-v2-layout"),
+        bind_group_layouts: &[Some(gtao_blur_bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("gtao-blur-v2"),
+        source: wgpu::ShaderSource::Wgsl(GTAO_BLUR_V2_WGSL.into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("gtao-blur-v2-pipeline"),
+        layout: Some(&layout),
+        module: &module,
+        entry_point: Some("cs_bilateral_ao"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    })
+}
+
 /// One position-only vertex; world position == bed position (z = 0,
 /// Z-up world like v1 plate tubes).
 #[repr(C)]
@@ -420,10 +764,11 @@ pub fn create_plate_pipeline(
     samples: u32,
     globals_bgl: &wgpu::BindGroupLayout,
     shadow_bgl: &wgpu::BindGroupLayout,
+    editor_bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("plate-v2-layout"),
-        bind_group_layouts: &[Some(globals_bgl), Some(shadow_bgl)],
+        bind_group_layouts: &[Some(globals_bgl), Some(shadow_bgl), Some(editor_bgl)],
         immediate_size: 0,
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -462,9 +807,9 @@ pub fn create_plate_pipeline(
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
+            format: V2_DEPTH_FORMAT,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
@@ -531,9 +876,9 @@ pub fn create_plate_axes_pipeline(
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
+            format: V2_DEPTH_FORMAT,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
@@ -609,9 +954,9 @@ pub fn create_bead_pipeline(
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
+            format: V2_DEPTH_FORMAT,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
@@ -656,10 +1001,11 @@ pub fn create_swept_pipeline(
     samples: u32,
     globals_bgl: &wgpu::BindGroupLayout,
     shadow_bgl: &wgpu::BindGroupLayout,
+    editor_bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("swept-v2-layout"),
-        bind_group_layouts: &[Some(globals_bgl), Some(shadow_bgl)],
+        bind_group_layouts: &[Some(globals_bgl), Some(shadow_bgl), Some(editor_bgl)],
         immediate_size: 0,
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -695,9 +1041,9 @@ pub fn create_swept_pipeline(
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
+            format: V2_DEPTH_FORMAT,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
@@ -755,9 +1101,9 @@ pub fn create_line_pipeline(
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
+            format: V2_DEPTH_FORMAT,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
@@ -1288,5 +1634,54 @@ mod tests {
             assert_eq!(cross_is_red(x, y), want, "cross_is_red({x}, {y})");
             assert_eq!(cross_red_mix(x, y, 0.2), if want { 1.0 } else { 0.0 });
         }
+    }
+
+    #[test]
+    fn editor_mode_uniforms_and_shader_contracts() {
+        assert_eq!(std::mem::size_of::<EditorParams>(), 48);
+        assert_eq!(std::mem::size_of::<EditorParams>() % 16, 0);
+        assert_eq!(std::mem::offset_of!(EditorParams, flags), 32);
+        assert_eq!(std::mem::size_of::<GtaoUniforms>(), 256);
+        assert_eq!(std::mem::size_of::<GtaoUniforms>() % 16, 0);
+        assert_eq!(std::mem::offset_of!(GtaoUniforms, vp_rect), 192);
+        assert_eq!(std::mem::offset_of!(GtaoUniforms, flags), 240);
+        assert_eq!(std::mem::size_of::<BlurUniforms>(), 32);
+        assert_eq!(std::mem::size_of::<BlurUniforms>() % 16, 0);
+
+        let off = EditorParams::new(false);
+        let on = EditorParams::new(true);
+        assert_eq!(off.flags[0], 0);
+        assert_eq!(on.flags[0], 1);
+        assert_eq!(on.sky_color, [0.89, 0.91, 0.95]);
+        assert_eq!(on.ground_color, [0.58, 0.61, 0.67]);
+        assert_eq!(on.ao_floor, 0.38);
+        assert_eq!(on.cavity_strength, 0.12);
+
+        // Core WebGPU forbids rg16float storage textures; keep rgba8unorm everywhere.
+        for (name, src) in [
+            ("gbuffer_v2.wgsl", GBUFFER_V2_WGSL),
+            ("gtao_v2.wgsl", GTAO_V2_WGSL),
+            ("gtao_blur_v2.wgsl", GTAO_BLUR_V2_WGSL),
+            ("swept_v2.wgsl", SWEPT_V2_WGSL),
+            ("plate_v2.wgsl", PLATE_V2_WGSL),
+        ] {
+            assert!(
+                !src.contains("rg16float"),
+                "{name} must not use non-core rg16float storage format"
+            );
+        }
+
+        // Uniform-flow derivatives before discard in gbuffer_v2.wgsl.
+        let gb_disc = GBUFFER_V2_WGSL.find("discard;").expect("gbuffer discard");
+        let gb_dn = GBUFFER_V2_WGSL.find("dpdx(in.normal)").expect("gbuffer dpdx(normal)");
+        let gb_dp = GBUFFER_V2_WGSL.find("dpdx(in.world_pos)").expect("gbuffer dpdx(world_pos)");
+        assert!(gb_dn < gb_disc && gb_dp < gb_disc, "gbuffer derivatives before discard");
+
+        // Explicit sRGB encode + Khronos PBR Neutral tone mapper in both Editor receivers.
+        for (name, src) in [("swept_v2.wgsl", SWEPT_V2_WGSL), ("plate_v2.wgsl", PLATE_V2_WGSL)] {
+            assert!(src.contains("fn srgb_encode"), "{name} defines srgb_encode");
+            assert!(src.contains("fn pbr_neutral_tonemap"), "{name} defines pbr_neutral_tonemap");
+        }
+        assert!(SWEPT_V2_WGSL.contains("raw_curvature"));
     }
 }
