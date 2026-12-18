@@ -243,10 +243,12 @@ fn hash22(p: vec2<f32>) -> vec2<f32> {
 // pixel footprint exceeds the 0.32 mm cell size, eliminating far-field/grazing sparkle
 // while keeping crisp powder-coat relief up close.
 fn pei_plate_surface(xy_mm: vec2<f32>, cell_fw: f32, out_rough: ptr<function, f32>) -> vec3<f32> {
-    let fade = smoothstep(2.4, 0.28, cell_fw);
+    // Relaxed Nyquist fade keeps crisp tactile powder-coat sparkle in the foreground
+    // while smoothing gracefully toward the far glowing LED perimeter.
+    let fade = smoothstep(4.2, 0.45, cell_fw);
     let coarse = hash22(floor(xy_mm / 1.1)).x - 0.5;
     if (fade < 0.005) {
-        *out_rough = clamp(0.42 + coarse * 0.06, 0.36, 0.50);
+        *out_rough = clamp(0.40 + coarse * 0.07, 0.32, 0.48);
         return vec3<f32>(0.0, 0.0, 1.0);
     }
     let scaled = xy_mm / 0.32;
@@ -268,10 +270,10 @@ fn pei_plate_surface(xy_mm: vec2<f32>, cell_fw: f32, out_rough: ptr<function, f3
             }
         }
     }
-    let grain_r = clamp(0.28 + sqrt(min_d) * 0.20 + (min_id.x - 0.5) * 0.10, 0.24, 0.56);
-    let macro_r = clamp(0.42 + coarse * 0.06, 0.36, 0.50);
+    let grain_r = clamp(0.20 + sqrt(min_d) * 0.22 + (min_id.x - 0.5) * 0.14, 0.15, 0.52);
+    let macro_r = clamp(0.40 + coarse * 0.07, 0.32, 0.48);
     *out_rough = mix(macro_r, grain_r, fade);
-    let slope = (-min_v * 0.30 + (min_id - vec2<f32>(0.5)) * 0.10) * fade;
+    let slope = (-min_v * 0.44 + (min_id - vec2<f32>(0.5)) * 0.14) * fade;
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }
 
@@ -710,7 +712,8 @@ fn sample_direct_lights(
         if (cos_s <= 1e-4 || cos_l <= 1e-4) {
             continue;
         }
-        if (trace_scene_any(p + bias_n * 0.015, l, dist - 0.025)) {
+        let sh_bias = 0.085 + 0.075 * (1.0 - max(abs(dot(bias_n, l)), 0.0));
+        if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
             continue;
         }
         let ll = vec3<f32>(dot(l, t), dot(l, b), cos_s);
@@ -862,14 +865,13 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (dot(geo_n, n_raw) < 0.0) {
                     geo_n = -geo_n;
                 }
-                let hxy2 = n_lin.x * n_lin.x + n_lin.y * n_lin.y;
-                let horiz_n = select(
-                    geo_n,
-                    vec3<f32>(n_lin.x, n_lin.y, 0.0) * inverseSqrt(max(hxy2, 1e-12)),
-                    hxy2 > 1e-10,
-                );
-                let is_flat_cap = smoothstep(0.86, 0.96, abs(geo_n.z));
-                let macro_mix = mix(horiz_n, geo_n, is_flat_cap);
+                // Dampen per-bead ±62° Z-swing without hard-zeroing Z on overhanging
+                // curved hulls (prevents concentric wood-grain contour bands on the bow).
+                let damp_n_raw = vec3<f32>(n_lin.x, n_lin.y, n_lin.z * 0.28);
+                let dn2 = dot(damp_n_raw, damp_n_raw);
+                let wall_n = select(geo_n, damp_n_raw * inverseSqrt(max(dn2, 1e-12)), dn2 > 1e-10);
+                let is_flat_cap = smoothstep(0.82, 0.95, abs(geo_n.z));
+                let macro_mix = mix(wall_n, geo_n, is_flat_cap);
                 let macro_n = macro_mix * inverseSqrt(max(dot(macro_mix, macro_mix), 1e-12));
                 var n_grad_sq = 1e6;
                 if (g2 > 1e-12) {
@@ -887,14 +889,18 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let px_mm = (hit.t * px_tan) / max(abs(dot(geo_n, v)), 0.30);
                 let n_var = n_grad_sq * px_mm * px_mm;
                 let n_rate = sqrt(max(n_var, 0.0));
-                let relief = smoothstep(0.45, 0.16, n_rate);
+                let relief = smoothstep(0.55, 0.10, n_rate) * 0.65;
                 let n_blend = mix(macro_n, n_raw, relief);
                 n = n_blend * inverseSqrt(max(dot(n_blend, n_blend), 1e-12));
-                bias_n = macro_n;
+                // Combine macro_n and actual geometric normal so bounce/shadow offsets
+                // always clear the hit triangle even on steep curved overhangs.
+                let bn = macro_n + geo_n;
+                let bn2 = dot(bn, bn);
+                bias_n = select(geo_n, bn * inverseSqrt(max(bn2, 1e-12)), bn2 > 1e-8);
 
                 // Subtle thermal weld-seam roughness (faded past Nyquist) + Toksvig AA.
                 let base_r = pla_rough + 0.08 * pv * pv * pv * pv * relief;
-                rough = clamp(sqrt(base_r * base_r + min(n_var * 0.22, 0.35)), 0.14, 0.92);
+                rough = clamp(sqrt(base_r * base_r + min(n_var * 0.12, 0.18)), 0.14, 0.92);
                 aniso = pla_aniso;
                 let ringing = u_real.defect_a.w;
                 let under = u_real.defect_b.y;
@@ -1027,7 +1033,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let pdf_spec = (g1_v * d) / max(4.0 * vl.z, 1e-6);
             prev_pdf_bsdf = mix(ll.z / PI, pdf_spec, spec_prob);
             prev_was_sss = false;
-            ray_orig = p + bias_n * 0.015;
+            ray_orig = p + bias_n * 0.085;
             ray_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
         } else {
             let f_dielec = f_schlick(vl.z, f0);
@@ -1074,7 +1080,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                         if (dot(en, sd) < 0.0) {
                             en = -en;
                         }
-                        exit_p = sp + sd * eh.t + en * 0.015;
+                        exit_p = sp + sd * eh.t + en * 0.065;
                         exit_n = en;
                         exited = true;
                         break;
@@ -1117,7 +1123,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let pdf_spec = (g1_v * d_ggx_aniso(h, ax, ay)) / max(4.0 * vl.z, 1e-6);
                 prev_pdf_bsdf = mix(ll.z / PI, pdf_spec, spec_prob);
                 prev_was_sss = false;
-                ray_orig = p + bias_n * 0.015;
+                ray_orig = p + bias_n * 0.085;
                 ray_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
             }
         }

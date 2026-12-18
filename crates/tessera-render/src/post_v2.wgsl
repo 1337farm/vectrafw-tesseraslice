@@ -146,9 +146,9 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
 
     var acc = c_log;
     var w_sum = 1.0;
-    let inv_2sig_s2 = 1.0 / (2.0 * 1.45 * 1.45);
-    let inv_2sig_l2 = 1.0 / (2.0 * 0.15 * 0.15);
-    let inv_2sig_c2 = 1.0 / (2.0 * 0.24 * 0.24);
+    let inv_2sig_s2 = 1.0 / (2.0 * 1.15 * 1.15);
+    let inv_2sig_l2 = 1.0 / (2.0 * 0.095 * 0.095);
+    let inv_2sig_c2 = 1.0 / (2.0 * 0.20 * 0.20);
 
     for (var dy = -2; dy <= 2; dy++) {
         for (var dx = -2; dx <= 2; dx++) {

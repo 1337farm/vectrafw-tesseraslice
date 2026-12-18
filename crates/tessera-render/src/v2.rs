@@ -468,9 +468,9 @@ impl RealisticUniforms {
         Self {
             lights: [key, rim],
             bounce: [fill_card, ceil_card],
-            filament_color_rough: [0.46, 0.014, 0.021, 0.25],
-            filament_sss_ior: [1.15, 0.26, 0.18, 1.46],
-            params: [0.25, bed_z_mm, 0.14, shadow_half_extent.max(SHADOW_MIN_HALF_EXTENT_MM)],
+            filament_color_rough: [0.46, 0.014, 0.021, 0.21],
+            filament_sss_ior: [1.22, 0.26, 0.18, 1.54],
+            params: [0.34, bed_z_mm, 0.16, shadow_half_extent.max(SHADOW_MIN_HALF_EXTENT_MM)],
             scene_center_rad: [cx, cy, cz, radius_mm.max(1.0)],
             flags: [0; 4],
             defect_a: [0.0; 4],
@@ -2640,6 +2640,6 @@ mod tests {
         assert!(PATHTRACE_V2_WGSL.contains("fn eval_pei_edge_glow"));
         assert!(PATHTRACE_V2_WGSL.contains("fn tent_warp"));
         assert!(PATHTRACE_V2_WGSL.contains("macro_n"));
-        assert!(PATHTRACE_V2_WGSL.contains("smoothstep(0.45, 0.16, n_rate)"));
+        assert!(PATHTRACE_V2_WGSL.contains("smoothstep(0.55, 0.10, n_rate)"));
     }
 }

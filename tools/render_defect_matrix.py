@@ -241,7 +241,7 @@ def encode_crisp_gif(frames, durations_ms, out_gif: str, per_frame_palette: bool
         if per_frame_palette:
             vf = "split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=single:reserve_transparent=0[p];[s1][p]paletteuse=new=1:dither=none"
         else:
-            vf = "split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=full:reserve_transparent=0[p];[s1][p]paletteuse=dither=none"
+            vf = "split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff:reserve_transparent=0[p];[s1][p]paletteuse=dither=none"
 
         cmd = [
             ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
@@ -345,7 +345,8 @@ def build_pt_128_convergence(
         else:
             durations.append(45)
 
-    encode_crisp_gif(gif_frames, durations, out_gif, per_frame_palette=True)
+    # Keep GIF strictly <= 2.5 MB using compact global diff palette, and pair with 24-bit MP4
+    encode_crisp_gif(gif_frames, durations, out_gif, per_frame_palette=False)
 
     # Static 4x2 milestone strip (powers of 2 up to total_spp)
     milestones = [1, 2, 4, 8, 16, 32, 64, total_spp]
