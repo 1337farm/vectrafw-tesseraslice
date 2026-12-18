@@ -84,6 +84,114 @@ impl Panel {
     }
 }
 
+/// One indexed swept-tube mesh draw: `(vertex_buffer, index_buffer, index_count)`.
+pub type SweptDraw = (wgpu::Buffer, wgpu::Buffer, u32);
+
+/// World-space shadow bounds and geometry-revision identity for one v2 panel.
+/// Anchoring the directional shadow frustum to the model's full bounding box
+/// (not the orbit camera) keeps texel size constant across zoom/pan and lets
+/// `encode_v2_frame` skip the 2048x2048 depth pass whenever only the camera or
+/// non-shadow display state changed.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct PanelShadowSpec {
+    pub panel_slot: u8,
+    pub center: [f32; 3],
+    pub half_extent: f32,
+    pub model_gen: usize,
+    pub layer_idx: usize,
+    pub t_q: u32,
+}
+
+impl PanelShadowSpec {
+    pub fn from_model(
+        panel_slot: u8,
+        model: Option<&crate::model::Model>,
+        model_gen: usize,
+        layer_idx: usize,
+        t_q: u32,
+    ) -> Self {
+        let (center, half_extent) = model_shadow_bounds(model);
+        Self {
+            panel_slot,
+            center,
+            half_extent,
+            model_gen,
+            layer_idx,
+            t_q,
+        }
+    }
+}
+
+/// Compute camera-independent shadow frustum `(center, half_extent)` from a
+/// model's full bounding box (including `z = 0` so build-plate cast shadows
+/// stay framed and texel scale never shifts while scrubbing layers).
+pub fn model_shadow_bounds(model: Option<&crate::model::Model>) -> ([f32; 3], f32) {
+    let Some(m) = model.filter(|m| !m.layers.is_empty()) else {
+        return tessera_render::v2::SHADOW_DEFAULT_BOUNDS;
+    };
+    let mut min_z = 0.0f32;
+    let mut max_z = 0.0f32;
+    for l in &m.layers {
+        if l.z.is_finite() {
+            min_z = min_z.min(l.z);
+            max_z = max_z.max(l.z);
+        }
+    }
+    tessera_render::v2::fit_shadow_bounds(
+        [m.bbox_min[0], m.bbox_min[1], min_z],
+        [m.bbox_max[0], m.bbox_max[1], max_z.max(min_z + 0.2)],
+    )
+}
+
+/// Cache key identifying the scene geometry and frustum currently stored in
+/// `VizGpu::shadow_view`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ShadowCacheKey {
+    pub panel_slot: u8,
+    pub model_gen: usize,
+    pub layer_idx: usize,
+    pub t_q: u32,
+    pub feature_mask: u32,
+    pub draw_len: u16,
+    pub total_indices: u64,
+    pub bounds_bits: [u32; 4],
+}
+
+impl ShadowCacheKey {
+    pub fn build(spec: &PanelShadowSpec, feature_mask: u32, draw_len: usize, total_indices: u64) -> Self {
+        // Canonicalize -0.0 to +0.0 so equivalent bounds share one cache entry.
+        let canon = |v: f32| if v == 0.0 { 0.0f32.to_bits() } else { v.to_bits() };
+        Self {
+            panel_slot: spec.panel_slot,
+            model_gen: spec.model_gen,
+            layer_idx: spec.layer_idx,
+            t_q: spec.t_q,
+            feature_mask,
+            draw_len: draw_len.min(u16::MAX as usize) as u16,
+            total_indices,
+            bounds_bits: [
+                canon(spec.center[0]),
+                canon(spec.center[1]),
+                canon(spec.center[2]),
+                canon(spec.half_extent),
+            ],
+        }
+    }
+}
+
+/// Directional ray-cast shadow map size in bytes (for uniform upload dedup).
+const SHADOW_UBO_BYTES: usize = std::mem::size_of::<tessera_render::v2::ShadowUniforms>();
+
+/// Pure helper returning whether the shadow depth map must be re-rasterized.
+#[inline]
+pub fn should_rebuild_shadow(
+    shadow_enabled: bool,
+    cached: Option<ShadowCacheKey>,
+    next: ShadowCacheKey,
+) -> bool {
+    shadow_enabled && cached != Some(next)
+}
+
 pub struct VizGpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -125,11 +233,16 @@ pub struct VizGpu {
     pub plate_ib: wgpu::Buffer,
     pub plate_count: u32,
     /// Directional ray-cast shadow map (2048x2048 Depth32Float) + pipelines/bind groups.
+    /// Two 96-byte UBO slots share the single depth texture so 2-panel compare
+    /// mode can encode both panels' shadow+main passes in one command encoder
+    /// without `queue.write_buffer` clobbering panel 0's uniforms.
     pub shadow_pipeline: wgpu::RenderPipeline,
     pub shadow_view: wgpu::TextureView,
-    pub shadow_ubo: wgpu::Buffer,
-    pub shadow_pass_bg: wgpu::BindGroup,
-    pub shadow_bg: wgpu::BindGroup,
+    pub shadow_ubos: [wgpu::Buffer; 2],
+    pub shadow_pass_bgs: [wgpu::BindGroup; 2],
+    pub shadow_bgs: [wgpu::BindGroup; 2],
+    pub shadow_key: Option<ShadowCacheKey>,
+    shadow_ubo_bytes: [Option<[u8; SHADOW_UBO_BYTES]>; 2],
     /// When true, frames draw only the v2 plate (no tubes, no bg triangle).
     pub v2: bool,
     /// Orbit camera state, shared by the wgpu viewport so the JS side can drive
@@ -830,42 +943,56 @@ pub fn init(
         compare: Some(wgpu::CompareFunction::LessEqual),
         ..Default::default()
     });
-    let init_shadow = tessera_render::v2::ShadowUniforms {
-        light_view_proj: tessera_render::v2::build_light_view_proj([110.0, 110.0, 20.0], 90.0),
-        params: [1.0 / tessera_render::v2::SHADOW_MAP_SIZE as f32, 0.0012, 0.10, 0.0],
-        flags: [u32::MAX, 0, 0, 0],
+    let (def_center, def_he) = tessera_render::v2::SHADOW_DEFAULT_BOUNDS;
+    let init_shadow = tessera_render::v2::ShadowUniforms::new(def_center, def_he, u32::MAX, false);
+    let mut init_shadow_bytes = [0u8; SHADOW_UBO_BYTES];
+    init_shadow_bytes.copy_from_slice(bytemuck::bytes_of(&init_shadow));
+    let make_shadow_ubo = |label: &str| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::bytes_of(&init_shadow),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        })
     };
-    let shadow_ubo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("shadow-ubo"),
-        contents: bytemuck::bytes_of(&init_shadow),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
-    let shadow_pass_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("shadow-pass-bg"),
-        layout: &shadow_pass_bgl,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: shadow_ubo.as_entire_binding(),
-        }],
-    });
-    let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("shadow-recv-bg"),
-        layout: &shadow_bgl,
-        entries: &[
-            wgpu::BindGroupEntry {
+    let shadow_ubos = [make_shadow_ubo("shadow-ubo-0"), make_shadow_ubo("shadow-ubo-1")];
+    let make_pass_bg = |label: &str, ubo: &wgpu::Buffer| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &shadow_pass_bgl,
+            entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: shadow_ubo.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&shadow_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-            },
-        ],
-    });
+                resource: ubo.as_entire_binding(),
+            }],
+        })
+    };
+    let shadow_pass_bgs = [
+        make_pass_bg("shadow-pass-bg-0", &shadow_ubos[0]),
+        make_pass_bg("shadow-pass-bg-1", &shadow_ubos[1]),
+    ];
+    let make_recv_bg = |label: &str, ubo: &wgpu::Buffer| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &shadow_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ubo.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
+        })
+    };
+    let shadow_bgs = [
+        make_recv_bg("shadow-recv-bg-0", &shadow_ubos[0]),
+        make_recv_bg("shadow-recv-bg-1", &shadow_ubos[1]),
+    ];
     let bead_pipeline = tessera_render::v2::create_bead_pipeline(
         &device,
         format,
@@ -932,9 +1059,11 @@ pub fn init(
         plate_count: plate_indices.len() as u32,
         shadow_pipeline,
         shadow_view,
-        shadow_ubo,
-        shadow_pass_bg,
-        shadow_bg,
+        shadow_ubos,
+        shadow_pass_bgs,
+        shadow_bgs,
+        shadow_key: None,
+        shadow_ubo_bytes: [Some(init_shadow_bytes), Some(init_shadow_bytes)],
         v2: false,
         camera,
         samples: cfg.msaa_count(),
@@ -1621,44 +1750,88 @@ pub fn encode_frame(
 /// Both LOD regions draw through the flat tube mesh: lod instances carry
 /// the same segment data as hero ones, so the octagon renders them
 /// correctly (the ray-cast impostor stays a v1-only optimization).
-#[allow(clippy::too_many_arguments)]
-pub fn encode_v2_frame(
-    g: &VizGpu,
-    encoder: &mut wgpu::CommandEncoder,
-    target: &wgpu::TextureView,
-    depth: Option<&wgpu::TextureView>,
-    aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
-    panels: &[PanelDraw],
-    panel_bufs: &[wgpu::Buffer],
-    swept_bufs: &[Vec<(wgpu::Buffer, wgpu::Buffer, u32)>],
-    globals_bgs: &[wgpu::BindGroup],
-    clear: Option<[f32; 3]>,
-) {
-    // 0. Directional ray-cast shadow map pass: render visible swept beads into
-    //    the 2048x2048 Depth32Float map from the studio key light's frustum.
-    let has_swept = swept_bufs
-        .iter()
-        .any(|d| d.iter().any(|(_, _, cnt)| *cnt > 0));
-    let smooth_on = panels
-        .first()
-        .map(|p| (p.render_flags & Panel::RENDER_SMOOTH) != 0 && (p.render_flags & Panel::RENDER_LINES) == 0)
-        .unwrap_or(true);
-    let active_mask = panels.first().map(|p| p.feature_mask).unwrap_or(u32::MAX);
-    let shadow_enabled = has_swept && smooth_on;
-    let half_ext = (g.camera.dist_mm * 0.55).clamp(45.0, 145.0);
-    let shadow_u = tessera_render::v2::ShadowUniforms {
-        light_view_proj: tessera_render::v2::build_light_view_proj(g.camera.target, half_ext),
-        params: [
-            1.0 / tessera_render::v2::SHADOW_MAP_SIZE as f32,
-            0.0012,
-            0.10,
-            if shadow_enabled { 1.0 } else { 0.0 },
-        ],
-        flags: [active_mask, 0, 0, 0],
+fn begin_v2_color_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    color_view: &'a wgpu::TextureView,
+    depth_view: &'a wgpu::TextureView,
+    resolve_target: Option<&'a wgpu::TextureView>,
+    clear_color: Option<wgpu::Color>,
+    label: &'static str,
+) -> wgpu::RenderPass<'a> {
+    let (color_load, depth_load) = match clear_color {
+        Some(c) => (wgpu::LoadOp::Clear(c), wgpu::LoadOp::Clear(1.0)),
+        None => (wgpu::LoadOp::Load, wgpu::LoadOp::Load),
     };
-    g.queue
-        .write_buffer(&g.shadow_ubo, 0, bytemuck::bytes_of(&shadow_u));
-    if shadow_enabled {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: color_view,
+            resolve_target,
+            ops: wgpu::Operations {
+                load: color_load,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth_view,
+            depth_ops: Some(wgpu::Operations {
+                load: depth_load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+fn draw_swept_list<'a>(pass: &mut wgpu::RenderPass<'a>, draws: &'a [SweptDraw]) {
+    for (svb, sib, scount) in draws {
+        if *scount > 0 {
+            pass.set_vertex_buffer(0, svb.slice(..));
+            pass.set_index_buffer(sib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*scount, 0, 0..1);
+        }
+    }
+}
+
+/// Upload `ShadowUniforms` for `ubo_slot` when changed, and re-rasterize the
+/// 2048x2048 depth map only when geometry, feature mask, or bounds changed.
+fn prepare_panel_shadow(
+    g: &mut VizGpu,
+    encoder: &mut wgpu::CommandEncoder,
+    ubo_slot: usize,
+    p: &PanelDraw,
+    spec: &PanelShadowSpec,
+    draws: &[SweptDraw],
+) {
+    let mut non_empty_draws = 0usize;
+    let mut total_indices = 0u64;
+    for (_, _, cnt) in draws {
+        if *cnt > 0 {
+            non_empty_draws += 1;
+            total_indices += *cnt as u64;
+        }
+    }
+    let smooth_on = (p.render_flags & Panel::RENDER_SMOOTH) != 0
+        && (p.render_flags & Panel::RENDER_LINES) == 0;
+    let shadow_enabled = total_indices > 0 && smooth_on;
+    let shadow_u = tessera_render::v2::ShadowUniforms::new(
+        spec.center,
+        spec.half_extent,
+        p.feature_mask,
+        shadow_enabled,
+    );
+    let mut ubo_bytes = [0u8; SHADOW_UBO_BYTES];
+    ubo_bytes.copy_from_slice(bytemuck::bytes_of(&shadow_u));
+    if g.shadow_ubo_bytes[ubo_slot] != Some(ubo_bytes) {
+        g.queue.write_buffer(&g.shadow_ubos[ubo_slot], 0, &ubo_bytes);
+        g.shadow_ubo_bytes[ubo_slot] = Some(ubo_bytes);
+    }
+    let next_key = ShadowCacheKey::build(spec, p.feature_mask, non_empty_draws, total_indices);
+    if should_rebuild_shadow(shadow_enabled, g.shadow_key, next_key) {
         let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("layer-viz-shadow-pass"),
             color_attachments: &[],
@@ -1675,99 +1848,108 @@ pub fn encode_v2_frame(
             multiview_mask: None,
         });
         spass.set_pipeline(&g.shadow_pipeline);
-        spass.set_bind_group(0, &g.shadow_pass_bg, &[]);
-        if let Some(draws) = swept_bufs.first() {
-            for (svb, sib, scount) in draws {
-                if *scount > 0 {
-                    spass.set_vertex_buffer(0, svb.slice(..));
-                    spass.set_index_buffer(sib.slice(..), wgpu::IndexFormat::Uint32);
-                    spass.draw_indexed(0..*scount, 0, 0..1);
-                }
-            }
-        }
+        spass.set_bind_group(0, &g.shadow_pass_bgs[ubo_slot], &[]);
+        draw_swept_list(&mut spass, draws);
+        g.shadow_key = Some(next_key);
     }
+}
 
-    let (color_view, resolve_target, depth_view): (
-        &wgpu::TextureView,
-        Option<&wgpu::TextureView>,
-        &wgpu::TextureView,
-    ) = match aa {
+#[allow(clippy::too_many_arguments)]
+pub fn encode_v2_frame(
+    g: &mut VizGpu,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    depth: Option<&wgpu::TextureView>,
+    aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+    panels: &[PanelDraw],
+    panel_bufs: &[Option<wgpu::Buffer>],
+    swept_bufs: &[Vec<SweptDraw>],
+    shadow_specs: &[PanelShadowSpec],
+    globals_bgs: &[wgpu::BindGroup],
+    clear: Option<[f32; 3]>,
+) {
+    debug_assert!(panels.len() <= 2, "encode_v2_frame supports at most 2 panels");
+    let (color_view, resolve_target, depth_view) = match aa {
         Some((c, d)) => (c, Some(target), d),
         None => (target, None, depth.expect("1x depth view required when aa is None")),
     };
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("layer-viz-v2"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: color_view,
+    let clear_rgb = resolve_clear(clear, tessera_render::v2::V2_CLEAR_RGB);
+    let last_active = panels
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, p)| (p.viewport.2 >= 1.0 && p.viewport.3 >= 1.0).then_some(i));
+    let Some(last_active) = last_active else {
+        let _ = begin_v2_color_pass(
+            encoder,
+            color_view,
+            depth_view,
             resolve_target,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(resolve_clear(clear, tessera_render::v2::V2_CLEAR_RGB)),
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: depth_view,
-            depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(1.0),
-                store: wgpu::StoreOp::Store,
-            }),
-            stencil_ops: None,
-        }),
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    pass.set_vertex_buffer(0, g.plate_vb.slice(..));
-    pass.set_index_buffer(g.plate_ib.slice(..), wgpu::IndexFormat::Uint32);
+            Some(clear_rgb),
+            "layer-viz-v2-clear",
+        );
+        return;
+    };
+
+    let mut cleared = false;
     for (i, p) in panels.iter().enumerate() {
         let (x, y, w, h) = p.viewport;
         if w < 1.0 || h < 1.0 {
             continue;
         }
+        let ubo_slot = i.min(1);
+        let draws = swept_bufs.get(i).map(Vec::as_slice).unwrap_or(&[]);
+        let spec = shadow_specs
+            .get(i)
+            .copied()
+            .unwrap_or_else(|| PanelShadowSpec::from_model(i as u8, None, 0, 0, 0));
+        prepare_panel_shadow(g, encoder, ubo_slot, p, &spec, draws);
+
+        let is_first = !cleared;
+        cleared = true;
+        let mut pass = begin_v2_color_pass(
+            encoder,
+            color_view,
+            depth_view,
+            if i == last_active { resolve_target } else { None },
+            if is_first { Some(clear_rgb) } else { None },
+            "layer-viz-v2",
+        );
+        pass.set_vertex_buffer(0, g.plate_vb.slice(..));
+        pass.set_index_buffer(g.plate_ib.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_viewport(x, y, w, h, 0.0, 1.0);
         pass.set_pipeline(&g.plate_pipeline);
         pass.set_bind_group(0, &globals_bgs[i], &[]);
-        pass.set_bind_group(1, &g.shadow_bg, &[]);
+        pass.set_bind_group(1, &g.shadow_bgs[ubo_slot], &[]);
         pass.draw_indexed(0..g.plate_count, 0, 0..1);
-        // Below-plate axes (CLAIM-1153): same quad through the
-        // Front-culling cross-only pass, so looking up keeps the red/green
-        // center cross after the one-sided plate culls itself away. Culled
-        // to nothing from above; depth-writing painted-glass strips below.
+        // Below-plate axes (CLAIM-1153): same quad through the Front-culling
+        // cross-only pass so looking up keeps the red/green center cross.
         pass.set_pipeline(&g.plate_axes_pipeline);
         pass.set_bind_group(0, &globals_bgs[i], &[]);
         pass.draw_indexed(0..g.plate_count, 0, 0..1);
-        // Flat beads from the same instance buffer v1 draws: lod region
-        // and hero tail both through the flat pipeline + octagon mesh.
-        // CLAIM-1154 Volumetric card: LINES bit routes the panel through
-        // the line-preview pipeline instead (1px role-color centerlines,
-        // the v1 `chk-volumetric` lines look). Same instance buffer on
-        // slot 0, 2 non-indexed verts per instance; LOD split is moot for
-        // lines (no mesh), so the whole panel draws in one call.
+        // CLAIM-1154 Volumetric card: LINES bit draws 1px role-color centerlines;
+        // otherwise prefer pre-swept hulls, falling back to instanced octagons.
         if p.instance_count > 0 {
-            let lod = p.lod_count.min(p.instance_count);
+            let inst_buf = panel_bufs.get(i).and_then(Option::as_ref);
             if (p.render_flags & Panel::RENDER_LINES) != 0 {
-                pass.set_pipeline(&g.line_pipeline);
-                pass.set_bind_group(0, &globals_bgs[i], &[]);
-                pass.set_vertex_buffer(0, panel_bufs[i].slice(..));
-                pass.draw(0..2, 0..p.instance_count);
-            } else if let Some(draws) = swept_bufs.get(i).filter(|d| !d.is_empty()) {
+                if let Some(pb) = inst_buf {
+                    pass.set_pipeline(&g.line_pipeline);
+                    pass.set_bind_group(0, &globals_bgs[i], &[]);
+                    pass.set_vertex_buffer(0, pb.slice(..));
+                    pass.draw(0..2, 0..p.instance_count);
+                }
+            } else if !draws.is_empty() {
                 pass.set_pipeline(&g.swept_pipeline);
                 pass.set_bind_group(0, &globals_bgs[i], &[]);
-                pass.set_bind_group(1, &g.shadow_bg, &[]);
-                for (svb, sib, scount) in draws {
-                    if *scount > 0 {
-                        pass.set_vertex_buffer(0, svb.slice(..));
-                        pass.set_index_buffer(sib.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..*scount, 0, 0..1);
-                    }
-                }
-            } else {
+                pass.set_bind_group(1, &g.shadow_bgs[ubo_slot], &[]);
+                draw_swept_list(&mut pass, draws);
+            } else if let Some(pb) = inst_buf {
+                let lod = p.lod_count.min(p.instance_count);
                 pass.set_pipeline(&g.bead_pipeline);
                 pass.set_bind_group(0, &globals_bgs[i], &[]);
                 pass.set_vertex_buffer(0, g.tube_vb.slice(..));
                 pass.set_index_buffer(g.tube_ib.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_vertex_buffer(1, panel_bufs[i].slice(..));
+                pass.set_vertex_buffer(1, pb.slice(..));
                 if lod > 0 {
                     pass.draw_indexed(0..g.tube_count, 0, 0..lod);
                 }
@@ -3810,5 +3992,51 @@ mod tests {
         let pt = hit.unwrap();
         assert!(pt.iter().all(|v| v.is_finite()));
         assert!((pt[0] - 5.0).abs() < 1e-4 && (pt[1] - 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn shadow_cache_key_skips_unchanged_and_invalidates_on_scene_change() {
+        let m = Model {
+            name: "box.vir".into(),
+            bbox_min: [80.0, 94.5],
+            bbox_max: [140.0, 125.5],
+            layers: vec![
+                crate::model::Layer { z: 0.2, segs: vec![], t0: 0.0 },
+                crate::model::Layer { z: 48.0, segs: vec![], t0: 1.0 },
+            ],
+            total_dur: 2.0,
+        };
+        // Full-model shadow bounds stay identical regardless of layer_idx or t_q.
+        let s0 = PanelShadowSpec::from_model(0, Some(&m), 1, 10, 0);
+        let s1 = PanelShadowSpec::from_model(0, Some(&m), 1, 200, 50_000);
+        assert_eq!(s0.center, s1.center);
+        assert_eq!(s0.half_extent, s1.half_extent);
+
+        // -0.0 and +0.0 canonicalize to the same key; None/empty falls back cleanly.
+        let mut s_neg = s0;
+        s_neg.center[0] = -0.0;
+        let mut s_pos = s0;
+        s_pos.center[0] = 0.0;
+        assert_eq!(
+            ShadowCacheKey::build(&s_neg, Panel::FEATURE_MASK_ALL, 1, 100),
+            ShadowCacheKey::build(&s_pos, Panel::FEATURE_MASK_ALL, 1, 100),
+        );
+        let empty = PanelShadowSpec::from_model(0, None, 0, 0, 0);
+        assert_eq!(empty.half_extent, tessera_render::v2::SHADOW_DEFAULT_BOUNDS.1);
+
+        let k0 = ShadowCacheKey::build(&s0, Panel::FEATURE_MASK_ALL, 2, 5000);
+        assert!(should_rebuild_shadow(true, None, k0), "cold cache must build");
+        assert!(!should_rebuild_shadow(false, None, k0), "disabled shadow skips pass");
+        assert!(!should_rebuild_shadow(true, Some(k0), k0), "camera-only frame skips pass");
+
+        // Changing mask, layer, model_gen, panel_slot, or index count forces rebuild.
+        let k_mask = ShadowCacheKey::build(&s0, Panel::FEATURE_MASK_ALL ^ 2, 2, 5000);
+        let k_layer = ShadowCacheKey::build(&s1, Panel::FEATURE_MASK_ALL, 2, 5000);
+        let k_slot = ShadowCacheKey::build(&PanelShadowSpec::from_model(1, Some(&m), 1, 10, 0), Panel::FEATURE_MASK_ALL, 2, 5000);
+        let k_gen = ShadowCacheKey::build(&PanelShadowSpec::from_model(0, Some(&m), 2, 10, 0), Panel::FEATURE_MASK_ALL, 2, 5000);
+        let k_cnt = ShadowCacheKey::build(&s0, Panel::FEATURE_MASK_ALL, 2, 5006);
+        for changed in [k_mask, k_layer, k_slot, k_gen, k_cnt] {
+            assert!(should_rebuild_shadow(true, Some(k0), changed), "must rebuild on {changed:?}");
+        }
     }
 }

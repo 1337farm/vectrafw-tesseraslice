@@ -66,41 +66,186 @@ pub struct ShadowUniforms {
     pub flags: [u32; 4],
 }
 
+impl ShadowUniforms {
+    /// Build a complete `ShadowUniforms` block from world-space shadow bounds,
+    /// visibility bitmask, and enabled flag (single source of truth for init
+    /// and per-panel encoding).
+    pub fn new(center: [f32; 3], half_extent: f32, feature_mask: u32, enabled: bool) -> Self {
+        let (depth_bias_ndc, normal_bias_mm) = shadow_biases(half_extent);
+        Self {
+            light_view_proj: build_light_view_proj(center, half_extent),
+            params: [
+                1.0 / SHADOW_MAP_SIZE as f32,
+                depth_bias_ndc,
+                normal_bias_mm,
+                if enabled { 1.0 } else { 0.0 },
+            ],
+            flags: [feature_mask, 0, 0, 0],
+        }
+    }
+}
+
 /// Key sun direction in Z-up world coordinates (matches `swept_v2.wgsl`).
 pub const KEY_LIGHT_DIR: [f32; 3] = [0.42, -0.52, 0.74];
+/// Fallback bed-centered shadow frustum `(center, half_extent)` (mm) when no
+/// model is loaded or bounds are empty/non-finite.
+pub const SHADOW_DEFAULT_BOUNDS: ([f32; 3], f32) = ([110.0, 110.0, 20.0], 115.0);
+/// Minimum orthographic shadow half-extent (mm).
+pub const SHADOW_MIN_HALF_EXTENT_MM: f32 = 15.0;
+/// Maximum orthographic shadow half-extent (mm).
+pub const SHADOW_MAX_HALF_EXTENT_MM: f32 = 260.0;
+const SHADOW_DIST_MULT: f32 = 2.2;
+const SHADOW_FAR_MULT: f32 = 2.4;
+const SHADOW_NEAR_MM: f32 = 1.0;
 
-/// Build a right-handed Z-up orthographic view-projection matrix (`[0, 1]` WebGPU
-/// NDC depth) for the directional key sun centered on `center` with half-width
-/// `half_extent` mm.
-pub fn build_light_view_proj(center: [f32; 3], half_extent: f32) -> [[f32; 4]; 4] {
+#[inline]
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Orthonormal `(right, up, fwd)` basis for `KEY_LIGHT_DIR` (`fwd` points from
+/// the sun toward the scene).
+fn light_basis() -> ([f32; 3], [f32; 3], [f32; 3]) {
     let l = KEY_LIGHT_DIR;
     let len = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt().max(1e-6);
-    let fwd = [-l[0] / len, -l[1] / len, -l[2] / len]; // light-to-scene direction
+    let fwd = [-l[0] / len, -l[1] / len, -l[2] / len];
     let up_hint = [0.0f32, 0.0, 1.0];
-    // right = normalize(cross(fwd, up_hint))
     let rx = fwd[1] * up_hint[2] - fwd[2] * up_hint[1];
     let ry = fwd[2] * up_hint[0] - fwd[0] * up_hint[2];
     let rz = fwd[0] * up_hint[1] - fwd[1] * up_hint[0];
     let rlen = (rx * rx + ry * ry + rz * rz).sqrt().max(1e-6);
     let right = [rx / rlen, ry / rlen, rz / rlen];
-    // up = cross(right, fwd)
     let up = [
         right[1] * fwd[2] - right[2] * fwd[1],
         right[2] * fwd[0] - right[0] * fwd[2],
         right[0] * fwd[1] - right[1] * fwd[0],
     ];
-    let he = half_extent.max(15.0);
-    let dist = he * 2.2;
-    let eye = [
-        center[0] - fwd[0] * dist,
-        center[1] - fwd[1] * dist,
-        center[2] - fwd[2] * dist,
+    (right, up, fwd)
+}
+
+/// World-space depth span `far - near` (mm) for `build_light_view_proj`.
+#[inline]
+pub fn shadow_depth_range(half_extent: f32) -> f32 {
+    let he = if half_extent.is_finite() {
+        half_extent.max(SHADOW_MIN_HALF_EXTENT_MM)
+    } else {
+        SHADOW_MIN_HALF_EXTENT_MM
+    };
+    let far = he * SHADOW_DIST_MULT * SHADOW_FAR_MULT;
+    (far - SHADOW_NEAR_MM).max(1.0)
+}
+
+/// Compute `(depth_bias_ndc, normal_bias_mm)` from `half_extent` so biases stay
+/// constant in physical millimetres across model scales (instead of scaling
+/// linearly with frustum depth). Normal bias clears single-layer (~0.11-0.16 mm)
+/// overhang steps along the horizontal macro wall normal without detaching cast
+/// shadows from multi-millimetre overhangs.
+#[inline]
+pub fn shadow_biases(half_extent: f32) -> (f32, f32) {
+    let he = if half_extent.is_finite() {
+        half_extent.clamp(SHADOW_MIN_HALF_EXTENT_MM, SHADOW_MAX_HALF_EXTENT_MM)
+    } else {
+        90.0
+    };
+    let texel_mm = (2.0 * he) / SHADOW_MAP_SIZE as f32;
+    let depth_bias_mm = (texel_mm * 3.5).clamp(0.24, 0.55);
+    let normal_bias_mm = (texel_mm * 3.0).clamp(0.16, 0.35);
+    (depth_bias_mm / shadow_depth_range(he), normal_bias_mm)
+}
+
+/// Fit a camera-independent shadow frustum `(center, half_extent)` tightly to
+/// a world-space bounding box `[min, max]` (mm), including enough depth margin
+/// for cast shadows landing on the build plate (`z = 0`). `half_extent` is
+/// quantized upward to 0.5 mm so texel size never drifts from float noise.
+/// Falls back to a default bed-centered frustum on empty/non-finite bounds.
+pub fn fit_shadow_bounds(min: [f32; 3], max: [f32; 3]) -> ([f32; 3], f32) {
+    let valid = min.iter().chain(max.iter()).all(|v| v.is_finite())
+        && min[0] <= max[0]
+        && min[1] <= max[1]
+        && min[2] <= max[2];
+    if !valid {
+        return SHADOW_DEFAULT_BOUNDS;
+    }
+    let (right, up, fwd) = light_basis();
+    let center = [
+        0.5 * (min[0] + max[0]),
+        0.5 * (min[1] + max[1]),
+        0.5 * (min[2] + max[2]),
     ];
-    let near = 1.0f32;
-    let far = dist * 2.2;
+    let center_f = dot3(fwd, center);
+    let inv_fwd_z = 1.0 / fwd[2].abs().max(1e-3);
+    let (mut min_r, mut max_r) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut min_u, mut max_u) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut min_f, mut max_f) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut max_f_bed = f32::NEG_INFINITY;
+    for &x in &[min[0], max[0]] {
+        for &y in &[min[1], max[1]] {
+            for &z in &[min[2], max[2]] {
+                let c = [x, y, z];
+                let r = dot3(right, c);
+                let u = dot3(up, c);
+                let f = dot3(fwd, c);
+                min_r = min_r.min(r);
+                max_r = max_r.max(r);
+                min_u = min_u.min(u);
+                max_u = max_u.max(u);
+                min_f = min_f.min(f);
+                max_f = max_f.max(f);
+                max_f_bed = max_f_bed.max(f + z.max(0.0) * inv_fwd_z);
+            }
+        }
+    }
+    // `far - dist = dist * (SHADOW_FAR_MULT - 1.0) = he * 3.08`; reserve 2.5*he
+    // so shadows projected from tall towers down onto z = 0 stay inside [0, 1].
+    let span_he = 0.5 * (max_r - min_r).max(max_u - min_u).max(max_f - min_f) + 4.0;
+    let bed_he = (max_f_bed - center_f).max(0.0) / 2.5 + 2.0;
+    let raw_he = span_he
+        .max(bed_he)
+        .clamp(SHADOW_MIN_HALF_EXTENT_MM, SHADOW_MAX_HALF_EXTENT_MM);
+    let quantized_he = (raw_he * 2.0).ceil() * 0.5;
+    (center, quantized_he.min(SHADOW_MAX_HALF_EXTENT_MM))
+}
+
+/// Snap `center`'s light-plane `(right, up)` coordinates to whole shadow-map
+/// texels for a frustum of width `2 * half_extent`.
+fn snap_light_center(
+    center: [f32; 3],
+    half_extent: f32,
+    right: [f32; 3],
+    up: [f32; 3],
+    fwd: [f32; 3],
+) -> [f32; 3] {
+    let texel = (2.0 * half_extent) / SHADOW_MAP_SIZE as f32;
+    let cx_l = (dot3(right, center) / texel).round() * texel;
+    let cy_l = (dot3(up, center) / texel).round() * texel;
+    let cz_l = dot3(fwd, center);
+    [
+        right[0] * cx_l + up[0] * cy_l + fwd[0] * cz_l,
+        right[1] * cx_l + up[1] * cy_l + fwd[1] * cz_l,
+        right[2] * cx_l + up[2] * cy_l + fwd[2] * cz_l,
+    ]
+}
+
+/// Build a right-handed Z-up orthographic view-projection matrix (`[0, 1]` WebGPU
+/// NDC depth) for the directional key sun centered on `center` with half-width
+/// `half_extent` mm. The center's light-plane `(right, up)` coordinates are
+/// snapped to whole shadow-map texels to prevent sub-texel shadow swimming.
+pub fn build_light_view_proj(center: [f32; 3], half_extent: f32) -> [[f32; 4]; 4] {
+    let (right, up, fwd) = light_basis();
+    let he = if half_extent.is_finite() {
+        half_extent.max(SHADOW_MIN_HALF_EXTENT_MM)
+    } else {
+        SHADOW_MIN_HALF_EXTENT_MM
+    };
+    let snapped_center = snap_light_center(center, he, right, up, fwd);
+    let dist = he * SHADOW_DIST_MULT;
+    let eye = [
+        snapped_center[0] - fwd[0] * dist,
+        snapped_center[1] - fwd[1] * dist,
+        snapped_center[2] - fwd[2] * dist,
+    ];
     let inv_h = 1.0 / he;
-    let inv_z = 1.0 / (far - near);
-    let dot3 = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let inv_z = 1.0 / shadow_depth_range(he);
     let tx = -dot3(right, eye);
     let ty = -dot3(up, eye);
     let tz = -dot3(fwd, eye);
@@ -112,7 +257,7 @@ pub fn build_light_view_proj(center: [f32; 3], half_extent: f32) -> [[f32; 4]; 4
         [right[0] * inv_h, up[0] * inv_h, fwd[0] * inv_z, 0.0],
         [right[1] * inv_h, up[1] * inv_h, fwd[1] * inv_z, 0.0],
         [right[2] * inv_h, up[2] * inv_h, fwd[2] * inv_z, 0.0],
-        [tx * inv_h, ty * inv_h, (tz - near) * inv_z, 1.0],
+        [tx * inv_h, ty * inv_h, (tz - SHADOW_NEAR_MM) * inv_z, 1.0],
     ]
 }
 
@@ -504,7 +649,7 @@ pub fn swept_vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
 }
 
 /// Swept-tube v2 render pipeline: continuous parallel-transport swept hulls
-/// (`sweep::SweptVertex`) with back-face culling and depth test.
+/// (`sweep::SweptVertex`), double-sided (`cull_mode: None`) with depth test.
 pub fn create_swept_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,
@@ -841,6 +986,91 @@ mod tests {
         );
         assert!(super::SWEPT_V2_WGSL.contains("u_globals.color_mode.x != 0u && line_type <= 12u"));
         assert!(super::SWEPT_V2_WGSL.contains("u_globals.color_mode.y"));
+        // Nyquist normal AA + macro-normal shadow bias must stay wired in uniform flow.
+        let disc = super::SWEPT_V2_WGSL.find("discard;").expect("discard");
+        let dndx = super::SWEPT_V2_WGSL.find("dpdx(in.normal)").expect("dpdx(in.normal)");
+        let dpdx = super::SWEPT_V2_WGSL.find("dpdx(in.world_pos)").expect("dpdx(in.world_pos)");
+        assert!(dndx < disc && dpdx < disc, "derivatives must run before discard for Tint uniformity");
+        assert!(super::SWEPT_V2_WGSL.contains("sample_shadow(in.world_pos, macro_n)"));
+    }
+
+    #[test]
+    fn shadow_bounds_and_texel_snapping_are_stable() {
+        // Invalid / empty bounds fall back cleanly.
+        assert_eq!(super::fit_shadow_bounds([10.0, 0.0, 0.0], [5.0, 10.0, 10.0]), super::SHADOW_DEFAULT_BOUNDS);
+        assert_eq!(super::fit_shadow_bounds([f32::NAN, 0.0, 0.0], [10.0, 10.0, 10.0]), super::SHADOW_DEFAULT_BOUNDS);
+
+        // Benchy bbox (60x31x48 at bed center): all 8 corners and their z=0 cast shadows fit inside NDC [0,1] depth.
+        let bmin = [80.0f32, 94.5, 0.0];
+        let bmax = [140.0f32, 125.5, 48.0];
+        let (c, he) = super::fit_shadow_bounds(bmin, bmax);
+        assert!((he * 2.0 - (he * 2.0).round()).abs() < 1e-6, "half_extent must quantize to 0.5 mm: {he}");
+        assert!((40.0..=50.0).contains(&he), "benchy shadow half_extent={he}");
+        let m = super::build_light_view_proj(c, he);
+        let project = |p: [f32; 3]| -> [f32; 3] {
+            [
+                m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],
+                m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1],
+                m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+            ]
+        };
+        for &x in &[bmin[0], bmax[0]] {
+            for &y in &[bmin[1], bmax[1]] {
+                for &z in &[bmin[2], bmax[2]] {
+                    let ndc = project([x, y, z]);
+                    assert!(ndc[0].abs() < 1.0 && ndc[1].abs() < 1.0, "corner XY out of bounds: {ndc:?}");
+                    assert!(ndc[2] > 0.0 && ndc[2] < 1.0, "corner Z out of bounds: {ndc:?}");
+                    // Cast shadow onto z = 0 along KEY_LIGHT_DIR
+                    let t = z / super::KEY_LIGHT_DIR[2];
+                    let bed = [
+                        x - super::KEY_LIGHT_DIR[0] * t,
+                        y - super::KEY_LIGHT_DIR[1] * t,
+                        0.0,
+                    ];
+                    let bndc = project(bed);
+                    assert!(bndc[0].abs() < 1.0 && bndc[1].abs() < 1.0 && bndc[2] < 1.0, "bed shadow clipped: {bndc:?}");
+                }
+            }
+        }
+
+        // Sub-half-texel perturbation in the light plane snaps to the same texel grid.
+        let (right, up, fwd) = super::light_basis();
+        let texel = (2.0 * he) / super::SHADOW_MAP_SIZE as f32;
+        let grid_c = super::snap_light_center(c, he, right, up, fwd);
+        let grid_jit = [
+            grid_c[0] + right[0] * (0.2 * texel) - up[0] * (0.2 * texel),
+            grid_c[1] + right[1] * (0.2 * texel) - up[1] * (0.2 * texel),
+            grid_c[2] + right[2] * (0.2 * texel) - up[2] * (0.2 * texel),
+        ];
+        let ma = super::build_light_view_proj(grid_c, he);
+        let mb = super::build_light_view_proj(grid_jit, he);
+        for col in 0..4 {
+            for row in 0..4 {
+                assert!(
+                    (ma[col][row] - mb[col][row]).abs() < 1e-6,
+                    "sub-texel jitter shifted matrix at [{col}][{row}]: {} vs {}",
+                    ma[col][row],
+                    mb[col][row]
+                );
+            }
+        }
+
+        // Tall thin tower shadow also fits inside z in (0, 1).
+        let (tc, the) = super::fit_shadow_bounds([100.0, 100.0, 0.0], [120.0, 120.0, 220.0]);
+        let tm = super::build_light_view_proj(tc, the);
+        let t_bed = 220.0 / super::KEY_LIGHT_DIR[2];
+        let bp = [100.0 - super::KEY_LIGHT_DIR[0] * t_bed, 100.0 - super::KEY_LIGHT_DIR[1] * t_bed, 0.0];
+        let bz = tm[0][2] * bp[0] + tm[1][2] * bp[1] + tm[2][2] * bp[2] + tm[3][2];
+        assert!(bz > 0.0 && bz < 1.0, "tall tower bed shadow clipped: bz={bz}, he={the}");
+
+        // Biases remain bounded in physical millimetres across scales (including degenerate/NaN).
+        let (db_small, nb_small) = super::shadow_biases(43.0);
+        let (db_large, nb_large) = super::shadow_biases(200.0);
+        assert!(db_small * super::shadow_depth_range(43.0) >= 0.239 && db_small * super::shadow_depth_range(43.0) <= 0.551);
+        assert!(db_large * super::shadow_depth_range(200.0) <= 0.551);
+        assert!((0.16..=0.35).contains(&nb_small) && (0.16..=0.35).contains(&nb_large));
+        let (db_nan, nb_nan) = super::shadow_biases(f32::NAN);
+        assert!(db_nan.is_finite() && nb_nan.is_finite());
     }
 
     #[test]

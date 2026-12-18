@@ -38,9 +38,10 @@ fn vs_shadow(v: ShadowVertexInput) -> ShadowOut {
 
 @fragment
 fn fs_shadow(in: ShadowOut) {
-    // Only extruded print beads (roles 1..=13) cast shadows; skip travels (0/14)
-    // and UI chrome (15..=21), and respect the user's feature visibility toggles.
-    if (in.line_type == 0u || in.line_type >= 14u) {
+    // Only extruded print beads (roles 1..=12) cast shadows; skip travels (0),
+    // nozzle furniture (13 orifice, 14 reticle), and UI chrome (15..=21), and
+    // respect the user's feature visibility toggles.
+    if (in.line_type == 0u || in.line_type >= 13u) {
         discard;
     }
     if (((u_shadow.flags.x >> in.line_type) & 1u) == 0u) {

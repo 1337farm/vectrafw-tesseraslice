@@ -4,7 +4,8 @@
 //!
 //! Usage: layer-viz-headless <file1.vir|file1.gcode> [file2] [--layer N]
 //!        [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm]
-//!        [--w 1280] [--h 720] [--no-resume] [--v2]
+//!        [--w 1280] [--h 720] [--no-resume] [--v2] [--sides 6]
+//!        [--yaw DEG] [--pitch DEG] [--dist MM]
 //!        [--heat 0..7] [--amb 25] [--noz 215]
 
 use std::future::Future;
@@ -62,7 +63,7 @@ fn arg(name: &str, default: &str) -> String {
 
 fn usage(program: &str) -> String {
     format!(
-        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume] [--v2] [--heat 0..7] [--amb 25] [--noz 215]\n\
+        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume] [--v2] [--sides 6] [--yaw DEG] [--pitch DEG] [--dist MM] [--heat 0..7] [--amb 25] [--noz 215]\n\
          Renders one frame of one layer (1-2 panels) offscreen via wgpu and writes a PPM P6 image.\n\
          --heat selects the heatmap bake (0=role,1=velocity,2=thermal,3=fan,4=Z-layer,5=flow,6=healing,7=pressure); --amb/--noz tune thermal normalization.\n\
          exit codes: 0 = ok, 1 = usage/IO/lock/map error, 2 = no GPU adapter (environmental, not a bug; agent next-steps on stderr, contract in crates/vectra-layer-viz/RECOVERY.md)\n\
@@ -147,6 +148,16 @@ fn run() -> i32 {
     let heat = viz::HeatSpec::wire(heat_mode, amb_c, noz_c);
     // V2 visibility probe (CLAIM-1115): plate-only frame instead of tubes.
     let v2 = args.iter().any(|a| a == "--v2");
+    let opt_arg = |name: &str| -> Option<String> {
+        args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+    };
+    let yaw_deg: Option<f32> = opt_arg("--yaw").and_then(|s| s.parse().ok());
+    let pitch_deg: Option<f32> = opt_arg("--pitch").and_then(|s| s.parse().ok());
+    let dist_mm: Option<f32> = opt_arg("--dist").and_then(|s| s.parse().ok());
+    let sweep_sides: usize = opt_arg("--sides")
+        .and_then(|s| s.parse::<usize>().ok())
+        .map(|n| n.max(3))
+        .unwrap_or(6);
 
     let data1 = match std::fs::read(&f1) {
         Ok(d) => d,
@@ -195,13 +206,16 @@ fn run() -> i32 {
     // cannot use degrades to a plain run with a warning — persistence must
     // never fail a render.
     let intent = format!(
-        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h} v2:{v2} heat:{} amb{:08x} noz{:08x}",
+        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h} v2:{v2} s{sweep_sides} y{:?} p{:?} d{:?} heat:{} amb{:08x} noz{:08x}",
         file_sig(&f1),
         f2.as_deref()
             .map(file_sig)
             .unwrap_or_else(|| "-".to_string()),
         t_frac.to_bits(),
         bg_f.to_bits(),
+        yaw_deg.map(f32::to_bits),
+        pitch_deg.map(f32::to_bits),
+        dist_mm.map(f32::to_bits),
         heat.mode,
         amb_c.to_bits(),
         noz_c.to_bits(),
@@ -357,6 +371,19 @@ fn run() -> i32 {
         }
         if min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2] {
             g.camera_fit_to_bbox(min, max);
+        }
+        if let (Some(y), Some(p)) = (yaw_deg, pitch_deg) {
+            g.camera_set_view(y, p);
+        } else {
+            if let Some(y) = yaw_deg.filter(|v| v.is_finite()) {
+                g.camera.yaw_rad = y.to_radians();
+            }
+            if let Some(p) = pitch_deg.filter(|v| v.is_finite()) {
+                g.camera.pitch_rad = p.to_radians().clamp(-1.55, 1.55);
+            }
+        }
+        if let Some(d) = dist_mm.filter(|v| v.is_finite() && *v > 0.0) {
+            g.camera.dist_mm = d.clamp(5.0, 20000.0);
         }
     }
 
@@ -521,10 +548,19 @@ fn run() -> i32 {
     let aa_ref = aa.as_ref().map(|t| (&t.color, &t.depth));
     if v2 {
         g.set_v2(true);
-        let swept_bufs: Vec<Vec<(wgpu::Buffer, wgpu::Buffer, u32)>> = panels
+        let t_q = (t_frac.clamp(0.0, 1.0) * 100_000.0) as u32;
+        let shadow_specs: Vec<viz::PanelShadowSpec> = match &m2 {
+            Some(m2) => vec![
+                viz::PanelShadowSpec::from_model(0, Some(&m1), 1, layer_idx, t_q),
+                viz::PanelShadowSpec::from_model(1, Some(m2), 2, layer_idx, t_q),
+            ],
+            None => vec![viz::PanelShadowSpec::from_model(0, Some(&m1), 1, layer_idx, t_q)],
+        };
+        let swept_bufs: Vec<Vec<viz::SweptDraw>> = panels
             .iter()
             .map(|p| {
-                let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(&p.instances, 6);
+                let (sv, si) =
+                    tessera_render::sweep::sweep_segments_to_mesh(&p.instances, sweep_sides);
                 if si.is_empty() {
                     return Vec::new();
                 }
@@ -541,15 +577,18 @@ fn run() -> i32 {
                 vec![(vb, ib, si.len() as u32)]
             })
             .collect();
+        let opt_panel_bufs: Vec<Option<wgpu::Buffer>> =
+            panel_bufs.into_iter().map(Some).collect();
         viz::encode_v2_frame(
-            &g,
+            &mut g,
             &mut enc,
             &view,
             Some(&depth_view),
             aa_ref,
             &panel_draws,
-            &panel_bufs,
+            &opt_panel_bufs,
             &swept_bufs,
+            &shadow_specs,
             &globals_bgs,
             None,
         );

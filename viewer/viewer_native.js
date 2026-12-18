@@ -503,12 +503,11 @@
     if (!W || !ready) return;
     try {
       i = Math.max(0, Math.min(maxLayer, i | 0));
-      syncHud(W.viz_set_layer(i));
-      // Scrub path presents too (viz_set_layer + viz_set_time_frac each
-      // present): record the user-visible update so layer add/remove never
-      // reads as idle infinity on the FPS meter. renderNow records itself.
-      if (frac1 !== undefined) { syncHud(W.viz_set_time_frac(Math.max(0, Math.min(1, frac1)))); recordFrame(); }
-      else renderNow();
+      // Both Rust setters present synchronously; viz_set_layer_frac avoids a
+      // redundant intermediate render + shadow rebuild at t = 0.
+      if (frac1 !== undefined) syncHud(W.viz_set_layer_frac(i, Math.max(0, Math.min(1, frac1))));
+      else syncHud(W.viz_set_layer(i));
+      recordFrame();
     } catch (e) { TelemetryLog('warn', 'setLayer: ' + e); }
   }
 
@@ -829,7 +828,6 @@
       if (intra) intra.value = String(curIntra1000);
       setText('play-progress-display', Math.round(curIntra1000 / 10) + '%');
       setLayer(curLayer, curIntra1000 / 1000);
-      try { renderNow(); } catch (e) {}
     } else {
       maxLayer = Math.max(0, n - 1); curLayer = maxLayer; curIntra1000 = 1000;
       setSliderMax(maxLayer);
@@ -839,9 +837,7 @@
       setText('play-progress-display', '100%');
       setLayer(maxLayer, 1.0);
       if (!userMovedCamera) {
-        try { if (W.viz_camera_fit) { W.viz_camera_fit(); renderNow(); } } catch (e) {}
-      } else {
-        try { renderNow(); } catch (e) {}
+        try { if (W.viz_camera_fit) { syncHud(W.viz_camera_fit()); recordFrame(); } } catch (e) {}
       }
     }
     window.__viewerReady = { file: lastFileName, layers: n, native: NATIVE_BUILD };
@@ -1462,7 +1458,7 @@
           if (hit && hit !== 'null') {
             var c = hit.split(',');
             W.viz_camera_set_target(parseFloat(c[0]), parseFloat(c[1]), parseFloat(c[2]));
-            renderNow();
+            recordFrame();
           }
         } catch (_) {}
       }
@@ -2125,7 +2121,7 @@
     try {
       W.viz_resize(s.w, s.h);
       lastSentW = s.w; lastSentH = s.h;
-      renderNow();
+      recordFrame();
     } catch (err) {
       try { TelemetryLog('error', 'viz_resize failed: ' + ((err && err.message) || err)); } catch (_) {}
     }

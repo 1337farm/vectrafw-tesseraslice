@@ -34,7 +34,7 @@ struct CachedSlot {
 }
 
 struct SuffixSweptCache {
-    key: (usize, usize, u32, u32, (u8, u32, u32)),
+    key: (usize, usize, u32, (u8, u32, u32)),
     vb: wgpu::Buffer,
     vb_cap_bytes: usize,
     ib: wgpu::Buffer,
@@ -77,12 +77,13 @@ struct App {
     model_swept: [Option<ModelSweptCache>; 2],
     swept_cache: [Option<SuffixSweptCache>; 2],
     panels: [Option<Panel>; 2],
+    /// Lazily uploaded per-slot instance vertex buffer (only needed for the
+    /// 1px line-preview or octagon fallback when swept buffers aren't drawn).
     inst_bufs: [Option<wgpu::Buffer>; 2],
     inst_caps: [usize; 2],
+    inst_dirty_from: [usize; 2],
     globals_bufs: [Option<wgpu::Buffer>; 2],
     globals_bgs: [Option<wgpu::BindGroup>; 2],
-    bgc_bufs: [Option<wgpu::Buffer>; 2],
-    bg_bgs: [Option<wgpu::BindGroup>; 2],
     /// Phone-probe clear override (`?clear=`): replaces the pipeline clear
     /// color in `render` so present vs content faults discriminate by eye.
     /// `None` (default) keeps each pipeline's own clear.
@@ -142,17 +143,17 @@ fn park_active_slot(app: &mut App, slot: usize) {
 }
 
 thread_local! {
-    static APP: RefCell<Option<App>> = RefCell::new(None);
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     /// CLAIM-1128: chunked `.vir` load state. `bytes` is an owned copy of
     /// the fetched container; parsed layers are appended directly onto
     /// `app.models[slot]` so chunked loading stays O(N) instead of O(N^2).
-    static PENDING_VIR: RefCell<Option<PendingVir>> = RefCell::new(None);
+    static PENDING_VIR: RefCell<Option<PendingVir>> = const { RefCell::new(None) };
     /// CLAIM-1136: streaming `.vir` load state. `bytes` is the download so
     /// far; `next` counts prefix-parsed layers, `total` is known once the
     /// offset table lands, `prev_z_mm` is the running elevation for bead
     /// widths. Parsed layers append straight onto the model (O(N) total).
-    static PENDING_STREAM: RefCell<Option<PendingStream>> = RefCell::new(None);
-    static NEXT_GEN: std::cell::Cell<u32> = std::cell::Cell::new(1);
+    static PENDING_STREAM: RefCell<Option<PendingStream>> = const { RefCell::new(None) };
+    static NEXT_GEN: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
 }
 
 struct PendingVir {
@@ -292,38 +293,52 @@ fn ensure_slot_uniforms(app: &mut App, slot: usize) {
         app.globals_bufs[slot] = Some(ub);
         app.globals_bgs[slot] = Some(gb);
     }
-    if app.bg_bgs[slot].is_none() {
-        let cb = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("bgc"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg"),
-            layout: &app.gpu.bg_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: cb.as_entire_binding(),
-            }],
-        });
-        app.bgc_bufs[slot] = Some(cb);
-        app.bg_bgs[slot] = Some(bb);
-    }
 }
 
-fn build_panels(
-    app: &mut App,
-) -> (
-    Vec<PanelDraw>,
-    Vec<wgpu::Buffer>,
-    Vec<wgpu::BindGroup>,
-    Vec<wgpu::BindGroup>,
-) {
+/// Ensure `app.inst_bufs[slot]` holds `instances`, uploading only the dirty
+/// tail when the existing buffer fits. Called lazily only for line-preview or
+/// octagon-fallback frames so swept-tube playback skips unused ~10 MB uploads.
+fn sync_inst_buf(
+    gpu: &VizGpu,
+    inst_buf: &mut Option<wgpu::Buffer>,
+    inst_cap: &mut usize,
+    dirty_from: &mut usize,
+    instances: &[tessera_render::ToolpathSegmentInstance],
+) -> Option<wgpu::Buffer> {
+    let need = instances.len();
+    if need == 0 {
+        *dirty_from = usize::MAX;
+        return None;
+    }
+    let stride = std::mem::size_of::<tessera_render::ToolpathSegmentInstance>();
+    let fits = inst_buf.is_some() && *inst_cap >= need;
+    if !fits {
+        let cap = need.max(64).next_power_of_two();
+        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("panel-inst"),
+            size: (cap * stride) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue
+            .write_buffer(&buf, 0, bytemuck::cast_slice(instances));
+        *inst_buf = Some(buf);
+        *inst_cap = cap;
+    } else if *dirty_from < need {
+        let start = *dirty_from;
+        gpu.queue.write_buffer(
+            inst_buf.as_ref().expect("inst buf"),
+            (start * stride) as u64,
+            bytemuck::cast_slice(&instances[start..]),
+        );
+    }
+    *dirty_from = usize::MAX;
+    inst_buf.clone()
+}
+
+fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
     let mut panels = Vec::new();
-    let mut bufs = Vec::new();
     let mut gbs = Vec::new();
-    let mut bbs = Vec::new();
     let empty = crate::model::Model::default();
     for slot in 0..2 {
         let vp = match slot_viewport(app, slot) {
@@ -414,42 +429,8 @@ fn build_panels(
             // no instance rebuild; `make_globals` re-uploads below).
             p.feature_mask = app.feature_mask;
             p.render_flags = app.render_flags;
-            let need = p.instances.len();
-            let stride = std::mem::size_of::<tessera_render::ToolpathSegmentInstance>();
-            let fits =
-                app.inst_bufs[slot].is_some() && app.inst_caps[slot] >= need && need > 0;
-            if !fits {
-                let cap = need.max(64).next_power_of_two();
-                let buf = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("panel-inst"),
-                    size: (cap * stride) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                app.gpu
-                    .queue
-                    .write_buffer(&buf, 0, bytemuck::cast_slice(&p.instances));
-                app.inst_bufs[slot] = Some(buf);
-                app.inst_caps[slot] = cap;
-            } else if prefix_dirty_from == 0 {
-                app.gpu.queue.write_buffer(
-                    app.inst_bufs[slot].as_ref().expect("inst buf"),
-                    0,
-                    bytemuck::cast_slice(&p.instances),
-                );
-            } else if prefix_dirty_from < p.instances.len() {
-                app.gpu.queue.write_buffer(
-                    app.inst_bufs[slot].as_ref().expect("inst buf"),
-                    (prefix_dirty_from * stride) as u64,
-                    bytemuck::cast_slice(&p.instances[prefix_dirty_from..]),
-                );
-            } else {
-                app.gpu.queue.write_buffer(
-                    app.inst_bufs[slot].as_ref().expect("inst buf"),
-                    (prefix_len * stride) as u64,
-                    bytemuck::cast_slice(&p.instances[prefix_len..]),
-                );
-            }
+            let dirty_start = if prefix_rebuilt { prefix_dirty_from } else { prefix_len };
+            app.inst_dirty_from[slot] = app.inst_dirty_from[slot].min(dirty_start);
             app.prefix_dirty_from[slot] = usize::MAX;
             app.panels[slot] = Some(p);
             app.content_keys[slot] = Some(content_key);
@@ -470,17 +451,10 @@ fn build_panels(
             0,
             bytemuck::cast_slice(&[viz::make_globals(p)]),
         );
-        app.gpu.queue.write_buffer(
-            app.bgc_bufs[slot].as_ref().expect("bgc buf"),
-            0,
-            bytemuck::cast_slice(&[p.bg]),
-        );
         panels.push(p.draw_spec());
-        bufs.push(app.inst_bufs[slot].as_ref().expect("inst buf").clone());
         gbs.push(app.globals_bgs[slot].as_ref().expect("globals bg").clone());
-        bbs.push(app.bg_bgs[slot].as_ref().expect("bg bg").clone());
     }
-    (panels, bufs, gbs, bbs)
+    (panels, gbs)
 }
 
 fn render(app: &mut App) -> Result<(), JsValue> {
@@ -505,7 +479,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
     let view = frame
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
-    let (panels, bufs, gbs, _bbs) = build_panels(app);
+    let (panels, gbs) = build_panels(app);
     if panels.is_empty() {
         return Ok(());
     }
@@ -515,20 +489,40 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
     let aa = app.aa.as_ref().map(|t| (&t.color, &t.depth));
     let heat_key = (
-        app.heat.mode as u8,
+        app.heat.mode,
         app.heat.amb_c.to_bits(),
         app.heat.noz_c.to_bits(),
     );
-    let mut swept_bufs: Vec<Vec<(wgpu::Buffer, wgpu::Buffer, u32)>> =
-        Vec::with_capacity(panels.len());
+    let mut bufs: Vec<Option<wgpu::Buffer>> = Vec::with_capacity(panels.len());
+    let mut swept_bufs: Vec<Vec<viz::SweptDraw>> = Vec::with_capacity(panels.len());
+    let mut shadow_specs: Vec<viz::PanelShadowSpec> = Vec::with_capacity(panels.len());
+    let t_q = (app.t_frac.clamp(0.0, 1.0) * 100_000.0) as u32;
     for slot in 0..2 {
+        if slot_viewport(app, slot).is_none() {
+            continue;
+        }
         let Some(p) = app.panels[slot].as_ref() else {
             continue;
         };
         if swept_bufs.len() >= panels.len() {
             break;
         }
+        shadow_specs.push(viz::PanelShadowSpec::from_model(
+            slot as u8,
+            app.models[slot].as_ref(),
+            app.model_gen,
+            app.layer_idx,
+            t_q,
+        ));
         if (p.render_flags & Panel::RENDER_LINES) != 0 {
+            let pb = sync_inst_buf(
+                &app.gpu,
+                &mut app.inst_bufs[slot],
+                &mut app.inst_caps[slot],
+                &mut app.inst_dirty_from[slot],
+                &p.instances,
+            );
+            bufs.push(pb);
             swept_bufs.push(Vec::new());
             continue;
         }
@@ -625,8 +619,9 @@ fn render(app: &mut App) -> Result<(), JsValue> {
             0
         };
         let suffix = &p.instances[start..];
-        let t_q = (app.t_frac.clamp(0.0, 1.0) * 100_000.0) as u32;
-        let suffix_key = (app.model_gen, app.layer_idx, t_q, p.render_flags, heat_key);
+        // `sweep_segments_to_mesh` does not read `render_flags` (smooth is
+        // uniform-only in `swept_v2.wgsl`), so toggling Smooth keeps the cache.
+        let suffix_key = (app.model_gen, app.layer_idx, t_q, heat_key);
         let hit = match &app.swept_cache[slot] {
             Some(c) if c.key == suffix_key => Some((c.idx_cnt, c.vb.clone(), c.ib.clone())),
             _ => None,
@@ -688,10 +683,22 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                 }
             }
         }
+        let pb = if draws.is_empty() {
+            sync_inst_buf(
+                &app.gpu,
+                &mut app.inst_bufs[slot],
+                &mut app.inst_caps[slot],
+                &mut app.inst_dirty_from[slot],
+                &p.instances,
+            )
+        } else {
+            None
+        };
+        bufs.push(pb);
         swept_bufs.push(draws);
     }
     viz::encode_v2_frame(
-        &app.gpu,
+        &mut app.gpu,
         &mut enc,
         &view,
         app.depth.as_ref(),
@@ -699,6 +706,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         &panels,
         &bufs,
         &swept_bufs,
+        &shadow_specs,
         &gbs,
         app.clear_override,
     );
@@ -859,10 +867,9 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             panels: [None, None],
             inst_bufs: [None, None],
             inst_caps: [0, 0],
+            inst_dirty_from: [0, 0],
             globals_bufs: [None, None],
             globals_bgs: [None, None],
-            bgc_bufs: [None, None],
-            bg_bgs: [None, None],
             clear_override: None,
             slot_lru: Vec::with_capacity(SLOT_LRU_MAX),
             active_slot_key: [None, None],
@@ -1325,16 +1332,24 @@ pub fn viz_set_renderer_v2(on: bool) -> Result<String, JsValue> {
     })
 }
 
+/// Jump to layer `i` and intra-layer fraction `f` (`0..=1`, non-finite -> `0`)
+/// in a single render + shadow-map update (avoids the double rebuild when a
+/// layer slider or load updates both at once).
 #[wasm_bindgen]
-pub fn viz_set_layer(i: u32) -> Result<String, JsValue> {
+pub fn viz_set_layer_frac(i: u32, f: f32) -> Result<String, JsValue> {
     APP.with(|c| {
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
         app.layer_idx = i as usize;
-        app.t_frac = 0.0;
+        app.t_frac = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
         render(app)?;
         Ok(hud(app))
     })
+}
+
+#[wasm_bindgen]
+pub fn viz_set_layer(i: u32) -> Result<String, JsValue> {
+    viz_set_layer_frac(i, 0.0)
 }
 
 #[wasm_bindgen]
