@@ -233,7 +233,7 @@ pub fn build_flat_bvh(
     let mut nodes = Vec::with_capacity((tri_count / leaf_cap.max(1)) * 2 + 2);
     nodes.push(BvhNode::default());
 
-    const BINS: usize = 8;
+    const BINS: usize = 12;
     const MAX_DEPTH: u32 = 30;
     // Iterative work stack: (node_idx, start, len, depth).
     let mut stack: Vec<(usize, usize, usize, u32)> = Vec::with_capacity(64);
@@ -264,69 +264,78 @@ pub fn build_flat_bvh(
         }
 
         let extent = [cmax[0] - cmin[0], cmax[1] - cmin[1], cmax[2] - cmin[2]];
-        let mut axis = 0usize;
-        if extent[1] > extent[axis] {
-            axis = 1;
-        }
-        if extent[2] > extent[axis] {
-            axis = 2;
-        }
 
         let mut mid = len / 2;
-        if extent[axis] > 1e-6 && depth < MAX_DEPTH - 2 {
-            let mut bin_min = [[f32::INFINITY; 3]; BINS];
-            let mut bin_max = [[f32::NEG_INFINITY; 3]; BINS];
-            let mut bin_cnt = [0u32; BINS];
-            let scale = (BINS as f32) / extent[axis];
-            let origin = cmin[axis];
-            for r in slice.iter() {
-                let b = (((r.centroid[axis] - origin) * scale) as usize).min(BINS - 1);
-                bin_cnt[b] += 1;
-                grow_aabb(&mut bin_min[b], &mut bin_max[b], r.bmin, r.bmax);
-            }
-            let mut left_area = [0.0f32; BINS - 1];
-            let mut left_cnt = [0u32; BINS - 1];
-            let (mut lmin, mut lmax) = empty_aabb();
-            let mut lsum = 0u32;
-            for i in 0..BINS - 1 {
-                lsum += bin_cnt[i];
-                if bin_cnt[i] > 0 {
-                    grow_aabb(&mut lmin, &mut lmax, bin_min[i], bin_max[i]);
-                }
-                left_cnt[i] = lsum;
-                left_area[i] = if lsum > 0 { half_area(lmin, lmax) } else { 0.0 };
-            }
-            let (mut rmin, mut rmax) = empty_aabb();
-            let mut rsum = 0u32;
+        if depth < MAX_DEPTH - 2 {
+            // Full 3-axis binned SAH: evaluates X, Y, and Z splits and picks the
+            // globally lowest-cost partition. For layered 3D prints (flat Z-slabs +
+            // curved XY walls), evaluating all 3 axes significantly tightens child
+            // AABBs and reduces GPU ray-box + ray-triangle intersection counts.
             let mut best_cost = f32::INFINITY;
-            let mut best_bin = BINS / 2;
-            for i in (1..BINS).rev() {
-                rsum += bin_cnt[i];
-                if bin_cnt[i] > 0 {
-                    grow_aabb(&mut rmin, &mut rmax, bin_min[i], bin_max[i]);
+            let mut best_axis = 0usize;
+            let mut best_split_pos = 0.0f32;
+            let mut found_split = false;
+
+            for axis in 0..3usize {
+                if extent[axis] <= 1e-6 {
+                    continue;
                 }
-                let lc = left_cnt[i - 1];
-                if lc > 0 && rsum > 0 {
-                    let cost = left_area[i - 1] * (lc as f32) + half_area(rmin, rmax) * (rsum as f32);
-                    if cost < best_cost {
-                        best_cost = cost;
-                        best_bin = i;
+                let mut bin_min = [[f32::INFINITY; 3]; BINS];
+                let mut bin_max = [[f32::NEG_INFINITY; 3]; BINS];
+                let mut bin_cnt = [0u32; BINS];
+                let scale = (BINS as f32) / extent[axis];
+                let origin = cmin[axis];
+                for r in slice.iter() {
+                    let b = (((r.centroid[axis] - origin) * scale) as usize).min(BINS - 1);
+                    bin_cnt[b] += 1;
+                    grow_aabb(&mut bin_min[b], &mut bin_max[b], r.bmin, r.bmax);
+                }
+                let mut left_area = [0.0f32; BINS - 1];
+                let mut left_cnt = [0u32; BINS - 1];
+                let (mut lmin, mut lmax) = empty_aabb();
+                let mut lsum = 0u32;
+                for i in 0..BINS - 1 {
+                    lsum += bin_cnt[i];
+                    if bin_cnt[i] > 0 {
+                        grow_aabb(&mut lmin, &mut lmax, bin_min[i], bin_max[i]);
+                    }
+                    left_cnt[i] = lsum;
+                    left_area[i] = if lsum > 0 { half_area(lmin, lmax) } else { 0.0 };
+                }
+                let (mut rmin, mut rmax) = empty_aabb();
+                let mut rsum = 0u32;
+                for i in (1..BINS).rev() {
+                    rsum += bin_cnt[i];
+                    if bin_cnt[i] > 0 {
+                        grow_aabb(&mut rmin, &mut rmax, bin_min[i], bin_max[i]);
+                    }
+                    let lc = left_cnt[i - 1];
+                    if lc > 0 && rsum > 0 {
+                        let cost = left_area[i - 1] * (lc as f32) + half_area(rmin, rmax) * (rsum as f32);
+                        if cost < best_cost {
+                            best_cost = cost;
+                            best_axis = axis;
+                            best_split_pos = origin + (i as f32) / scale;
+                            found_split = true;
+                        }
                     }
                 }
             }
-            let split_pos = origin + (best_bin as f32) / scale;
-            let mut i = 0usize;
-            let mut j = len;
-            while i < j {
-                if slice[i].centroid[axis] < split_pos {
-                    i += 1;
-                } else {
-                    j -= 1;
-                    slice.swap(i, j);
+
+            if found_split {
+                let mut i = 0usize;
+                let mut j = len;
+                while i < j {
+                    if slice[i].centroid[best_axis] < best_split_pos {
+                        i += 1;
+                    } else {
+                        j -= 1;
+                        slice.swap(i, j);
+                    }
                 }
-            }
-            if i > 0 && i < len {
-                mid = i;
+                if i > 0 && i < len {
+                    mid = i;
+                }
             }
         }
 

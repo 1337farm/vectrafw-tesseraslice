@@ -423,8 +423,19 @@ fn run() -> i32 {
                 }
             }
         }
+        // Apply FOV *before* camera_fit_to_bbox so `dist_mm` is computed for the
+        // actual lens FOV (e.g. 28° Realistic macro lens) and never clips the top
+        // or bottom of the model.
+        if let Some(fv) = fov_deg {
+            g.camera_set_fov(fv);
+        } else if realistic {
+            g.camera_set_fov(tessera_render::v2::REALISTIC_DEFAULT_FOV_DEG);
+        }
         if min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2] {
             g.camera_fit_to_bbox(min, max);
+            // Add a small vertical breathing margin (~12%) so pitched 3/4 views
+            // show the full height (keel to smokestack) plus surrounding PEI plate.
+            g.camera.dist_mm = (g.camera.dist_mm * 1.12).clamp(5.0, 20000.0);
         }
         if let (Some(y), Some(p)) = (yaw_deg, pitch_deg) {
             g.camera_set_view(y, p);
@@ -438,11 +449,6 @@ fn run() -> i32 {
         }
         if let Some(d) = dist_mm.filter(|v| v.is_finite() && *v > 0.0) {
             g.camera.dist_mm = d.clamp(5.0, 20000.0);
-        }
-        if let Some(fv) = fov_deg {
-            g.camera_set_fov(fv);
-        } else if realistic {
-            g.camera_set_fov(tessera_render::v2::REALISTIC_DEFAULT_FOV_DEG);
         }
     }
 

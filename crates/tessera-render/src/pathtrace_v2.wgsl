@@ -238,7 +238,17 @@ fn hash22(p: vec2<f32>) -> vec2<f32> {
     return fract((q.xx + q.yz) * q.zy);
 }
 
-fn pei_plate_surface(xy_mm: vec2<f32>, out_rough: ptr<function, f32>) -> vec3<f32> {
+// Distance-filtered procedural Voronoi for powder-coated textured PEI plate (0.32 mm grain).
+// Analytically fades sub-pixel grain slope into broadened Toksvig roughness when the
+// pixel footprint exceeds the 0.32 mm cell size, eliminating far-field/grazing sparkle
+// while keeping crisp powder-coat relief up close.
+fn pei_plate_surface(xy_mm: vec2<f32>, cell_fw: f32, out_rough: ptr<function, f32>) -> vec3<f32> {
+    let fade = smoothstep(2.4, 0.28, cell_fw);
+    let coarse = hash22(floor(xy_mm / 1.1)).x - 0.5;
+    if (fade < 0.005) {
+        *out_rough = clamp(0.42 + coarse * 0.06, 0.36, 0.50);
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
     let scaled = xy_mm / 0.32;
     let ip = floor(scaled);
     let fp = fract(scaled);
@@ -258,8 +268,10 @@ fn pei_plate_surface(xy_mm: vec2<f32>, out_rough: ptr<function, f32>) -> vec3<f3
             }
         }
     }
-    *out_rough = clamp(0.28 + sqrt(min_d) * 0.20 + (min_id.x - 0.5) * 0.10, 0.24, 0.56);
-    let slope = -min_v * 0.30 + (min_id - vec2<f32>(0.5)) * 0.10;
+    let grain_r = clamp(0.28 + sqrt(min_d) * 0.20 + (min_id.x - 0.5) * 0.10, 0.24, 0.56);
+    let macro_r = clamp(0.42 + coarse * 0.06, 0.36, 0.50);
+    *out_rough = mix(macro_r, grain_r, fade);
+    let slope = (-min_v * 0.30 + (min_id - vec2<f32>(0.5)) * 0.10) * fade;
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }
 
@@ -334,6 +346,34 @@ fn intersect_tri(orig: vec3<f32>, dir: vec3<f32>, tri_idx: u32, t_max: f32, out_
         return t;
     }
     return INF_T;
+}
+
+// Lightweight boolean shadow-ray triangle test (avoids barycentric writes).
+fn intersect_tri_any(orig: vec3<f32>, dir: vec3<f32>, tri_idx: u32, t_max: f32) -> bool {
+    let i0 = indices[tri_idx * 3u + 0u];
+    let i1 = indices[tri_idx * 3u + 1u];
+    let i2 = indices[tri_idx * 3u + 2u];
+    let p0 = vec3<f32>(verts[i0].px, verts[i0].py, verts[i0].pz);
+    let e1 = vec3<f32>(verts[i1].px, verts[i1].py, verts[i1].pz) - p0;
+    let e2 = vec3<f32>(verts[i2].px, verts[i2].py, verts[i2].pz) - p0;
+    let h = cross(dir, e2);
+    let a = dot(e1, h);
+    if (abs(a) < 1e-8) {
+        return false;
+    }
+    let f = 1.0 / a;
+    let s = orig - p0;
+    let u = f * dot(s, h);
+    if (u < 0.0 || u > 1.0) {
+        return false;
+    }
+    let q = cross(s, e1);
+    let v = f * dot(dir, q);
+    if (v < 0.0 || u + v > 1.0) {
+        return false;
+    }
+    let t = f * dot(e2, q);
+    return t > 1e-4 && t < t_max;
 }
 
 fn intersect_quad(orig: vec3<f32>, dir: vec3<f32>, q: AreaQuadLight, t_max: f32) -> f32 {
@@ -479,6 +519,81 @@ fn trace_scene(orig: vec3<f32>, dir: vec3<f32>, t_max: f32, is_primary: bool, an
     return best;
 }
 
+// Fast boolean BVH occlusion traversal for NEE shadow rays: skips near/far
+// child sorting and stack_t bookkeeping, returning immediately on first hit.
+fn trace_mesh_any(orig: vec3<f32>, dir: vec3<f32>, t_max: f32) -> bool {
+    if (pt.flags.x == 0u) {
+        return false;
+    }
+    let inv_d = safe_inv_dir(dir);
+    let orig_inv = orig * inv_d;
+    let root = bvh_nodes[0u];
+    if (intersect_aabb(orig_inv, inv_d, vec3<f32>(root.min_x, root.min_y, root.min_z), vec3<f32>(root.max_x, root.max_y, root.max_z), t_max) >= t_max) {
+        return false;
+    }
+    var stack: array<u32, 32>;
+    var sp = 0u;
+    var node_idx = 0u;
+    loop {
+        let node = bvh_nodes[node_idx];
+        let cnt = node.count_and_right & 0xFFu;
+        var need_pop = false;
+        if (cnt > 0u) {
+            let first = node.left_or_first;
+            for (var i = 0u; i < cnt; i++) {
+                if (intersect_tri_any(orig, dir, first + i, t_max)) {
+                    return true;
+                }
+            }
+            need_pop = true;
+        } else {
+            let li = node.left_or_first;
+            let ri = node.count_and_right >> 8u;
+            let nl = bvh_nodes[li];
+            let nr = bvh_nodes[ri];
+            let hl = intersect_aabb(orig_inv, inv_d, vec3<f32>(nl.min_x, nl.min_y, nl.min_z), vec3<f32>(nl.max_x, nl.max_y, nl.max_z), t_max) < t_max;
+            let hr = intersect_aabb(orig_inv, inv_d, vec3<f32>(nr.min_x, nr.min_y, nr.min_z), vec3<f32>(nr.max_x, nr.max_y, nr.max_z), t_max) < t_max;
+            if (hl && hr) {
+                if (sp < 32u) {
+                    stack[sp] = ri;
+                    sp += 1u;
+                }
+                node_idx = li;
+            } else if (hl || hr) {
+                node_idx = select(ri, li, hl);
+            } else {
+                need_pop = true;
+            }
+        }
+        if (need_pop) {
+            if (sp == 0u) {
+                break;
+            }
+            sp -= 1u;
+            node_idx = stack[sp];
+        }
+    }
+    return false;
+}
+
+fn trace_scene_any(orig: vec3<f32>, dir: vec3<f32>, t_max: f32) -> bool {
+    if (abs(dir.z) > 1e-6) {
+        let tp = (u_real.params.y - orig.z) / dir.z;
+        if (tp > 1e-4 && tp < t_max) {
+            let hp = orig.xy + dir.xy * tp;
+            if (hp.x >= 0.0 && hp.x <= 220.0 && hp.y >= 0.0 && hp.y <= 220.0) {
+                return true;
+            }
+        }
+    }
+    for (var b = 0u; b < 2u; b++) {
+        if (intersect_quad(orig, dir, u_real.bounce[b], t_max) < t_max) {
+            return true;
+        }
+    }
+    return trace_mesh_any(orig, dir, t_max);
+}
+
 // ============================================================================
 // GGX VNDF + Cosine BSDF (Isotropic/Anisotropic-matched, Firefly-Free)
 // ============================================================================
@@ -566,6 +681,10 @@ fn sample_direct_lights(
     f0: f32,
     spec_prob: f32,
     single_light: bool,
+    use_qmc: bool,
+    px_f: vec2<f32>,
+    spp: u32,
+    firefly_cap: f32,
     rng: ptr<function, u32>,
 ) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
@@ -575,8 +694,12 @@ fn sample_direct_lights(
     let l_weight = select(1.0, 2.0, single_light);
     for (var li = l_start; li < l_end; li++) {
         let q = u_real.lights[li];
-        let rx = rand01(rng) * 2.0 - 1.0;
-        let ry = rand01(rng) * 2.0 - 1.0;
+        var uv_l = vec2<f32>(rand01(rng), rand01(rng));
+        if (use_qmc) {
+            uv_l = r2_sample(px_f, spp, 23.7 + f32(li) * 17.6);
+        }
+        let rx = uv_l.x * 2.0 - 1.0;
+        let ry = uv_l.y * 2.0 - 1.0;
         let lpt = q.pos_hw.xyz + q.u_hh.xyz * (rx * q.pos_hw.w) + q.v_area.xyz * (ry * q.u_hh.w);
         let to_l = lpt - p;
         let dist2 = dot(to_l, to_l);
@@ -587,8 +710,7 @@ fn sample_direct_lights(
         if (cos_s <= 1e-4 || cos_l <= 1e-4) {
             continue;
         }
-        let sh = trace_scene(p + bias_n * 0.015, l, dist - 0.025, false, true);
-        if (sh.kind != 0u) {
+        if (trace_scene_any(p + bias_n * 0.015, l, dist - 0.025)) {
             continue;
         }
         let ll = vec3<f32>(dot(l, t), dot(l, b), cos_s);
@@ -596,7 +718,7 @@ fn sample_direct_lights(
         let brdf_cos = eval_bsdf_pdf(vl, ll, albedo, ax, ay, f0, spec_prob, &pdf_bsdf);
         let pdf_light = dist2 / max(cos_l * q.v_area.w, 1e-5);
         let w = power_mis(pdf_light, pdf_bsdf);
-        sum += min((q.emission.xyz * brdf_cos * (w * l_weight)) / pdf_light, vec3<f32>(12.0));
+        sum += min((q.emission.xyz * brdf_cos * (w * l_weight)) / pdf_light, vec3<f32>(firefly_cap));
     }
     return sum;
 }
@@ -716,6 +838,14 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // Ooze blob / steam-pop zit / Z-seam scar.
                 rough = mix(0.18, 0.58, moisture);
                 aniso = 0.0;
+            } else if (!is_primary) {
+                // Indirect bounce fast path: skip dual-basis triangle normal-gradient
+                // math and procedural defect micro-relief (invisible past bounce 0),
+                // and apply path-space roughness regularization to suppress glossy fireflies.
+                n = n_raw;
+                bias_n = n_raw;
+                rough = clamp(max(pla_rough, 0.28), 0.28, 0.92);
+                aniso = 0.0;
             } else {
                 // Analytic Nyquist bead-normal AA (mirrors commit 724f97d in
                 // `swept_v2.wgsl` and `realistic_v2.wgsl`): 4-sided swept beads
@@ -757,7 +887,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let px_mm = (hit.t * px_tan) / max(abs(dot(geo_n, v)), 0.30);
                 let n_var = n_grad_sq * px_mm * px_mm;
                 let n_rate = sqrt(max(n_var, 0.0));
-                let relief = select(0.0, smoothstep(0.45, 0.16, n_rate), is_primary);
+                let relief = smoothstep(0.45, 0.16, n_rate);
                 let n_blend = mix(macro_n, n_raw, relief);
                 n = n_blend * inverseSqrt(max(dot(n_blend, n_blend), 1e-12));
                 bias_n = macro_n;
@@ -811,14 +941,23 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
         } else if (hit.kind == 2u) {
-            n = pei_plate_surface(p.xy, &rough);
+            let px_tan_p = select(0.001, pt.cam_up_pad.w, pt.cam_up_pad.w > 0.0);
+            let px_mm_p = (hit.t * px_tan_p) / max(abs(v.z), 0.25);
+            if (is_primary) {
+                n = pei_plate_surface(p.xy, px_mm_p / 0.32, &rough);
+            } else {
+                // Indirect bounces skip 9-tap Voronoi and use macro PEI roughness.
+                n = vec3<f32>(0.0, 0.0, 1.0);
+                rough = 0.42;
+            }
             bias_n = vec3<f32>(0.0, 0.0, 1.0);
             let edge_d = min(min(p.x, 220.0 - p.x), min(p.y, 220.0 - p.y));
             let edge_fade = smoothstep(0.0, 2.2, edge_d);
             let macro_var = 0.94 + 0.06 * sin(p.x * 0.07) * cos(p.y * 0.06);
             albedo = vec3<f32>(0.022, 0.023, 0.026) * macro_var * mix(0.45, 1.0, edge_fade);
             ior = 1.66;
-            radiance += throughput * eval_pei_edge_glow(p.xy, 0.22, rough) * select(0.45, 1.0, is_primary);
+            let glow_fw = select(0.35, max(px_mm_p * 0.85, 0.14), is_primary);
+            radiance += throughput * eval_pei_edge_glow(p.xy, glow_fw, rough) * select(0.45, 1.0, is_primary);
         } else {
             let bc = u_real.bounce[hit.kind - 3u];
             n = bc.n_pad.xyz;
@@ -847,12 +986,22 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         let spec_prob = clamp(f_schlick(vl.z, f0) * 2.0 + 0.12, 0.12, 0.90);
 
         // Next-Event Estimation (both lights on first 2 bounces, 1 stochastic light deeper).
-        radiance += throughput * sample_direct_lights(p, n, bias_n, t_vec, b_vec, vl, albedo, ax, ay, f0, spec_prob, bounce >= 2u, &rng);
+        let firefly_cap = select(8.0, 12.0, is_primary);
+        radiance += throughput * sample_direct_lights(
+            p, n, bias_n, t_vec, b_vec, vl, albedo, ax, ay, f0, spec_prob,
+            bounce >= 2u, is_primary, px_f, spp, firefly_cap, &rng,
+        );
 
         // Indirect bounce sampling: GGX VNDF specular vs diffuse / Random-Walk SSS.
+        // Use Cranley-Patterson R2 QMC on bounce 0 for faster low-SPP convergence.
         let choice = rand01(&rng);
-        let u1 = rand01(&rng);
-        let u2 = rand01(&rng);
+        var u1 = rand01(&rng);
+        var u2 = rand01(&rng);
+        if (is_primary) {
+            let qmc_bsdf = r2_sample(px_f, spp, 59.1);
+            u1 = qmc_bsdf.x;
+            u2 = qmc_bsdf.y;
+        }
         if (choice < spec_prob) {
             let hl = sample_ggx_vndf(vl, ax, ay, u1, u2);
             let ll = reflect(-vl, hl);
@@ -875,8 +1024,9 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
             let f_dielec = f_schlick(vl.z, f0);
             let diff_weight = (1.0 - f_dielec) / (1.0 - spec_prob);
-            // Compact Volumetric Random-Walk SSS inside printed filament beads.
-            if (hit.kind == 1u && rand01(&rng) < 0.30) {
+            // Compact Volumetric Random-Walk SSS inside printed filament beads
+            // (active on bounces 0..1 where subsurface ruby glow is visible).
+            if (hit.kind == 1u && bounce <= 1u && rand01(&rng) < 0.30) {
                 let sss_origin = p - bias_n * 0.025;
                 let in_l = sample_cosine_hemi(u1, u2);
                 var sp = sss_origin;
@@ -890,7 +1040,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 var exited = false;
                 var exit_p = p;
                 var exit_n = n;
-                for (var step = 0u; step < 5u; step++) {
+                for (var step = 0u; step < 4u; step++) {
                     let dist = -log(max(1.0 - rand01(&rng), 1e-5)) / st_hero;
                     let eh = trace_mesh(sp, sd, dist, false);
                     if (eh.kind == 1u) {
@@ -943,7 +1093,8 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 make_basis(exit_n, t_vec, &et, &eb);
                 let sss_vl = vec3<f32>(0.0, 0.0, 1.0);
                 radiance += throughput * sample_direct_lights(
-                    exit_p, exit_n, exit_n, et, eb, sss_vl, vec3<f32>(1.0), 0.5, 0.5, 0.0, 0.0, true, &rng,
+                    exit_p, exit_n, exit_n, et, eb, sss_vl, vec3<f32>(1.0), 0.5, 0.5, 0.0, 0.0,
+                    true, false, px_f, spp, 6.0, &rng,
                 );
                 let out_l = sample_cosine_hemi(rand01(&rng), rand01(&rng));
                 ray_orig = exit_p;
@@ -963,9 +1114,13 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
 
-        // Russian Roulette from bounce 2 onward.
+        // Early zero-throughput cutoff + Russian Roulette from bounce 2 onward.
+        let max_tp = max(throughput.r, max(throughput.g, throughput.b));
+        if (max_tp < 1e-3) {
+            break;
+        }
         if (bounce >= 2u) {
-            let p_surv = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
+            let p_surv = clamp(max_tp, 0.05, 0.95);
             if (rand01(&rng) > p_surv) {
                 break;
             }

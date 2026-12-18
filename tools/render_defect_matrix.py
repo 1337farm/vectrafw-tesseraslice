@@ -278,9 +278,13 @@ def build_pt_128_convergence(
         frame = Image.new("RGB", (pw, ph + bar_h), (16, 18, 24))
         draw = ImageDraw.Draw(frame)
         draw.rectangle([0, 0, pw, bar_h], fill=(20, 24, 34))
-        hud = f"msaa=4x · PT {s}/{total_spp}"
-        draw.rounded_rectangle([10, 8, 186, 30], radius=5, fill=(24, 198, 120))
-        draw.text((18, 11), hud, fill=(10, 14, 20), font=font_label)
+        hud = f"PT {s}/{total_spp}"
+        hb = draw.textbbox((0, 0), hud, font=font_label)
+        pill_w = (hb[2] - hb[0]) + 18
+        draw.rounded_rectangle([10, 8, 10 + pill_w, 30], radius=5, fill=(24, 198, 120))
+        draw.text((19, 11), hud, fill=(10, 14, 20), font=font_label)
+        meta = f"{pw}×{ph} · QMC · Denoised"
+        draw.text((10 + pill_w + 10, 13), meta, fill=(182, 194, 214), font=font_sub)
         pct = f"{100.0 * s / total_spp:5.1f}%"
         tb = draw.textbbox((0, 0), pct, font=font_sub)
         draw.text((pw - (tb[2] - tb[0]) - 12, 13), pct, fill=(138, 224, 178), font=font_sub)

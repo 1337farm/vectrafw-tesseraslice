@@ -108,6 +108,69 @@ fn dither_lsb(px: u32, py: u32) -> f32 {
     return (f32(h >> 8u) / 16777216.0 - 0.5) / 255.0;
 }
 
+// Edge-preserving HDR firefly suppression + 5x5 log-space bilateral denoiser
+// for progressive path-traced frames. Eliminates residual Monte Carlo grain
+// in dark crevices and DoF bokeh while keeping bead layer lines, specular
+// highlights, and the PEI cyan LED perimeter razor-sharp.
+fn pt_luma(c: vec3<f32>) -> f32 {
+    return max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
+}
+
+fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f32> {
+    var center = max(textureLoad(pt_tex, px, 0).rgb, vec3<f32>(0.0));
+    let c_lum = pt_luma(center);
+
+    // Stage 1: 3x3 RGB-channel & luminance outlier/firefly clamp (catches both
+    // bright white spikes and isolated chromatic bounce fireflies on the PEI plate).
+    var nb_max_rgb = vec3<f32>(0.0);
+    var nb_sum = vec3<f32>(0.0);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            let s = max(textureLoad(pt_tex, clamp(px + vec2<i32>(dx, dy), vp_min, vp_max), 0).rgb, vec3<f32>(0.0));
+            nb_max_rgb = max(nb_max_rgb, s);
+            nb_sum += s;
+        }
+    }
+    let nb_avg = nb_sum * 0.125;
+    // Clamp per-channel spikes that jump far above both neighbor max and local mean.
+    let rgb_cap = max(nb_max_rgb * 1.35, nb_avg * 2.1) + vec3<f32>(0.035);
+    center = min(center, rgb_cap);
+
+    // Stage 2: 5x5 edge-preserving bilateral filter in perceptual log2(1 + HDR) space.
+    let c_log = log2(vec3<f32>(1.0) + center);
+    let c_ll = pt_luma(c_log);
+    let c_chr = c_log / max(c_ll + 0.06, 0.06);
+
+    var acc = c_log;
+    var w_sum = 1.0;
+    let inv_2sig_s2 = 1.0 / (2.0 * 1.45 * 1.45);
+    let inv_2sig_l2 = 1.0 / (2.0 * 0.15 * 0.15);
+    let inv_2sig_c2 = 1.0 / (2.0 * 0.24 * 0.24);
+
+    for (var dy = -2; dy <= 2; dy++) {
+        for (var dx = -2; dx <= 2; dx++) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            let r2 = f32(dx * dx + dy * dy);
+            let spx = clamp(px + vec2<i32>(dx, dy), vp_min, vp_max);
+            let s_raw = max(textureLoad(pt_tex, spx, 0).rgb, vec3<f32>(0.0));
+            let s_log = log2(vec3<f32>(1.0) + s_raw);
+            let s_ll = pt_luma(s_log);
+            let s_chr = s_log / max(s_ll + 0.05, 0.05);
+            let dl = s_ll - c_ll;
+            let dc = s_chr - c_chr;
+            let w = exp(-r2 * inv_2sig_s2 - (dl * dl) * inv_2sig_l2 - dot(dc, dc) * inv_2sig_c2);
+            acc += s_log * w;
+            w_sum += w;
+        }
+    }
+    return max(exp2(acc / w_sum) - vec3<f32>(1.0), vec3<f32>(0.0));
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let vp_min = post.vp_bounds.xy;
@@ -133,7 +196,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let c11 = textureLoad(hdr_tex, p1, 0).rgb;
         hdr = mix(mix(c00, c10, fr.x), mix(c01, c11, fr.x), fr.y);
     } else if (post.depth_params.w > 0.5) {
-        hdr = textureLoad(pt_tex, px, 0).rgb;
+        hdr = denoise_pt_hdr(px, vp_min, vp_max);
     } else {
         let center_col = textureLoad(hdr_tex, px, 0).rgb;
         if (post.dof_params.w > 0.25 && post.dof_params.y > 0.0) {
