@@ -136,8 +136,9 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
         }
     }
     let nb_avg = nb_sum * 0.125;
-    // Clamp per-channel spikes that jump far above both neighbor max and local mean.
-    let rgb_cap = max(nb_max_rgb * 1.35, nb_avg * 2.1) + vec3<f32>(0.035);
+    // Clamp only extreme Monte Carlo firefly outliers so crisp 1-2px powder-coated
+    // PEI metallic specular glints survive intact.
+    let rgb_cap = max(nb_max_rgb * 2.4, nb_avg * 4.2) + vec3<f32>(0.14);
     center = min(center, rgb_cap);
 
     // Stage 2: 5x5 edge-preserving bilateral filter in perceptual log2(1 + HDR) space.
@@ -149,10 +150,10 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
     var w_sum = 1.0;
     // Shadow-adaptive bilateral sigmas: razor-tight on bright illuminated layer lines
     // and metallic PEI glints, smoothly broader in dark interior-hull shadows.
-    let dark_t = 1.0 - smoothstep(0.06, 0.28, c_ll);
-    let sig_s = mix(1.05, 1.55, dark_t);
-    let sig_l = mix(0.078, 0.165, dark_t);
-    let sig_c = mix(0.18, 0.30, dark_t);
+    let dark_t = 1.0 - smoothstep(0.04, 0.22, c_ll);
+    let sig_s = mix(0.95, 1.45, dark_t);
+    let sig_l = mix(0.060, 0.145, dark_t);
+    let sig_c = mix(0.16, 0.28, dark_t);
     let inv_2sig_s2 = 1.0 / (2.0 * sig_s * sig_s);
     let inv_2sig_l2 = 1.0 / (2.0 * sig_l * sig_l);
     let inv_2sig_c2 = 1.0 / (2.0 * sig_c * sig_c);

@@ -255,60 +255,120 @@ fn hash22(p: vec2<f32>) -> vec2<f32> {
     return fract((q.xx + q.yz) * q.zy);
 }
 
-// Distance-filtered procedural Voronoi for powder-coated textured PEI plate (0.32 mm grain).
-// Analytically fades sub-pixel grain slope into broadened Toksvig roughness when the
-// pixel footprint exceeds the 0.32 mm cell size, eliminating far-field/grazing sparkle
-// while keeping crisp powder-coat relief up close.
-fn pei_plate_surface(xy_mm: vec2<f32>, cell_fw: f32, out_rough: ptr<function, f32>) -> vec3<f32> {
-    // Relaxed Nyquist fade keeps crisp tactile powder-coat sparkle in the foreground
-    // while smoothing gracefully toward the far glowing LED perimeter.
-    let fade = smoothstep(4.2, 0.45, cell_fw);
-    let coarse = hash22(floor(xy_mm / 1.1)).x - 0.5;
-    if (fade < 0.005) {
-        *out_rough = clamp(0.40 + coarse * 0.07, 0.32, 0.48);
-        return vec3<f32>(0.0, 0.0, 1.0);
-    }
-    let scaled = xy_mm / 0.32;
-    let ip = floor(scaled);
-    let fp = fract(scaled);
-    var min_d = 8.0;
-    var min_v = vec2<f32>(0.0);
-    var min_id = vec2<f32>(0.0);
+// Two-scale powder-coated textured PEI surface:
+// 1. Primary 0.92 mm organic pebble domes (F1/F2 Voronoi) giving real tactile
+//    orange-peel relief, glossy curved pebble crests (catching bright silver-white
+//    studio softbox highlights), and darker matte valleys.
+// 2. Rotated 0.38 mm secondary micro-grit facets for fine metallic sparkle in
+//    the foreground, analytically Nyquist-filtered into macro roughness at distance.
+fn voronoi_pei_layer(p: vec2<f32>, out_v: ptr<function, vec2<f32>>, out_id: ptr<function, vec2<f32>>, out_edge: ptr<function, f32>) -> f32 {
+    let ip = floor(p);
+    let fp = fract(p);
+    var d1 = 8.0;
+    var d2 = 8.0;
+    var v1 = vec2<f32>(0.0);
+    var id1 = vec2<f32>(0.0);
     for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
             let nb = vec2<f32>(f32(i), f32(j));
             let jit = hash22(ip + nb);
             let diff = nb + jit - fp;
             let d = dot(diff, diff);
-            if (d < min_d) {
-                min_d = d;
-                min_v = diff;
-                min_id = jit;
+            if (d < d1) {
+                d2 = d1;
+                d1 = d;
+                v1 = diff;
+                id1 = jit;
+            } else if (d < d2) {
+                d2 = d;
             }
         }
     }
-    // Dual-scale powder-coat pebble facets: steep micro-facets catch crisp
-    // silvery-white glints in the foreground while darker valley grit stays matte.
-    let glint = smoothstep(0.62, 0.96, min_id.y);
-    let grain_r = clamp(mix(0.26, 0.09, glint) + sqrt(min_d) * 0.20 + (min_id.x - 0.5) * 0.10, 0.08, 0.52);
-    let macro_r = clamp(0.38 + coarse * 0.07, 0.30, 0.46);
-    *out_rough = mix(macro_r, grain_r, fade);
-    let slope = (-min_v * 0.68 + (min_id - vec2<f32>(0.5)) * 0.24) * fade;
+    let r1 = sqrt(d1);
+    let r2 = sqrt(d2);
+    *out_v = v1;
+    *out_id = id1;
+    *out_edge = max(r2 - r1, 0.0);
+    return r1;
+}
+
+fn pei_plate_surface(
+    xy_mm: vec2<f32>,
+    px_mm: f32,
+    out_rough: ptr<function, f32>,
+    out_ao: ptr<function, f32>,
+    out_ior: ptr<function, f32>,
+) -> vec3<f32> {
+    // Primary powder-coat grit: 0.62 mm organic droplets (crisp foreground sparkle,
+    // melting smoothly into velvety dark charcoal toward the far LED corner).
+    let fw1 = px_mm / 0.62;
+    let fade1 = smoothstep(2.4, 0.38, fw1);
+    let coarse = hash22(floor(xy_mm / 2.2)).x - 0.5;
+    if (fade1 < 0.005) {
+        *out_rough = clamp(0.34 + coarse * 0.05, 0.28, 0.40);
+        *out_ao = 1.0;
+        *out_ior = 1.68;
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    // Subtle organic domain warp breaks up Voronoi regularity so droplets look baked-on.
+    let warp = vec2<f32>(
+        sin(xy_mm.y * 1.9 + xy_mm.x * 0.7),
+        cos(xy_mm.x * 2.1 - xy_mm.y * 0.8),
+    ) * 0.08;
+    var v1 = vec2<f32>(0.0);
+    var id1 = vec2<f32>(0.0);
+    var edge1 = 0.0;
+    let r1 = voronoi_pei_layer((xy_mm + warp) / 0.62, &v1, &id1, &edge1);
+
+    // Secondary micro-flake grit: 0.26 mm rotated 37 deg for crisp metallic-silver pinpoints.
+    let fw2 = px_mm / 0.26;
+    let fade2 = smoothstep(2.2, 0.32, fw2);
+    var slope2 = vec2<f32>(0.0);
+    var glint2 = 0.0;
+    if (fade2 > 0.01) {
+        let rot = vec2<f32>(xy_mm.x * 0.7986 - xy_mm.y * 0.6018, xy_mm.x * 0.6018 + xy_mm.y * 0.7986);
+        var v2 = vec2<f32>(0.0);
+        var id2 = vec2<f32>(0.0);
+        var edge2 = 0.0;
+        let _r2 = voronoi_pei_layer(rot / 0.26 + vec2<f32>(19.3, 7.1), &v2, &id2, &edge2);
+        let unrot_v2 = vec2<f32>(v2.x * 0.7986 + v2.y * 0.6018, -v2.x * 0.6018 + v2.y * 0.7986);
+        slope2 = (-unrot_v2 * 0.62 + (id2 - vec2<f32>(0.5)) * 0.34) * fade2;
+        glint2 = smoothstep(0.54, 0.94, id2.y) * fade2;
+    }
+
+    // Crisp rounded droplet domes + per-flake tilt for bright white-silver glints
+    // juxtaposed directly against deep jet-black valleys.
+    let dome_slope = (-v1 * 1.05 + (id1 - vec2<f32>(0.5)) * 0.42) * fade1;
+    let slope = dome_slope + slope2;
+
+    // Deep dark valley micro-AO between powder-coat droplets.
+    let valley = smoothstep(0.02, 0.26, edge1);
+    *out_ao = mix(1.0, 0.24 + 0.76 * valley, fade1);
+
+    // Metallic-flake pigment in powder-coated PEI boosts Fresnel specular on glinting
+    // crests (IOR up to 2.25, roughness 0.065) while valleys stay dark matte (0.42).
+    let crest_glint = max(smoothstep(0.48, 0.92, id1.y) * smoothstep(0.48, 0.08, r1), glint2 * 0.92);
+    let grain_r = clamp(mix(0.24 + (1.0 - valley) * 0.20, 0.065, crest_glint) + (id1.x - 0.5) * 0.07, 0.06, 0.46);
+    let macro_r = clamp(0.34 + coarse * 0.05, 0.28, 0.40);
+    *out_rough = mix(macro_r, grain_r, fade1);
+    *out_ior = mix(1.68, mix(1.74, 2.28, crest_glint), fade1);
+
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }
 
-// Recessed Tron-like cyan LED perimeter edge glow (matches `realistic_v2.wgsl`).
+// Recessed Tron-like cyan LED perimeter edge glow: crisp narrow diffuser line
+// with tight cyan halo so the dark charcoal PEI bed stays deep and high-contrast.
 fn eval_pei_edge_glow(xy_mm: vec2<f32>, edge_fw: f32, rough: f32) -> vec3<f32> {
     let edge_d = min(min(xy_mm.x, 220.0 - xy_mm.x), min(xy_mm.y, 220.0 - xy_mm.y));
     let fw = max(edge_fw, 0.14);
-    let core = smoothstep(2.0 + fw, 2.0 - fw, edge_d) * smoothstep(0.05, 0.45 + fw * 0.5, edge_d);
-    let d_in = max(edge_d - 1.2, 0.0);
-    let tight = exp(-d_in * 0.52);
-    let wide = exp(-d_in * 0.09) * (0.82 + 0.36 * (1.0 - rough));
-    let rim = exp(-max(edge_d, 0.0) * 1.4);
-    return vec3<f32>(0.18, 1.35, 1.95) * core
-        + vec3<f32>(0.022, 0.28, 0.46) * max(tight, rim * 0.6)
-        + vec3<f32>(0.005, 0.068, 0.125) * wide;
+    let core = smoothstep(1.55 + fw, 1.55 - fw, edge_d) * smoothstep(0.04, 0.35 + fw * 0.5, edge_d);
+    let d_in = max(edge_d - 1.1, 0.0);
+    let tight = exp(-d_in * 1.05);
+    let wide = exp(-d_in * 0.22) * (0.75 + 0.35 * (1.0 - rough));
+    let rim = exp(-max(edge_d, 0.0) * 1.8);
+    return vec3<f32>(0.42, 1.55, 2.05) * core
+        + vec3<f32>(0.025, 0.26, 0.44) * max(tight, rim * 0.5)
+        + vec3<f32>(0.002, 0.020, 0.038) * wide;
 }
 
 // ============================================================================
@@ -1235,19 +1295,21 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else if (hit.kind == 2u) {
             let px_tan_p = select(0.001, pt.cam_up_pad.w, pt.cam_up_pad.w > 0.0);
             let px_mm_p = (hit.t * px_tan_p) / max(abs(v.z), 0.25);
+            var pei_ao = 1.0;
+            var pei_ior = 1.68;
             if (is_primary) {
-                n = pei_plate_surface(p.xy, px_mm_p / 0.32, &rough);
+                n = pei_plate_surface(p.xy, px_mm_p, &rough, &pei_ao, &pei_ior);
             } else {
-                // Indirect bounces skip 9-tap Voronoi and use macro PEI roughness.
+                // Indirect bounces skip Voronoi and use macro PEI roughness.
                 n = vec3<f32>(0.0, 0.0, 1.0);
-                rough = 0.42;
+                rough = 0.36;
             }
             bias_n = vec3<f32>(0.0, 0.0, 1.0);
             let edge_d = min(min(p.x, 220.0 - p.x), min(p.y, 220.0 - p.y));
-            let edge_fade = smoothstep(0.0, 2.2, edge_d);
+            let edge_fade = smoothstep(0.0, 1.8, edge_d);
             let macro_var = 0.94 + 0.06 * sin(p.x * 0.07) * cos(p.y * 0.06);
-            albedo = vec3<f32>(0.011, 0.012, 0.014) * macro_var * mix(0.40, 1.0, edge_fade);
-            ior = 1.66;
+            albedo = vec3<f32>(0.007, 0.0075, 0.0088) * pei_ao * macro_var * mix(0.35, 1.0, edge_fade);
+            ior = pei_ior;
             let glow_fw = select(0.35, max(px_mm_p * 0.85, 0.14), is_primary);
             radiance += throughput * eval_pei_edge_glow(p.xy, glow_fw, rough) * select(0.45, 1.0, is_primary);
         } else {
