@@ -239,10 +239,14 @@ def build_suite_slideshow_gif(
 
     durations = [frame_ms] * len(frames)
     durations[-1] = int(frame_ms * 1.6)
-    frames[0].save(
+    q_frames = [
+        f.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+        for f in frames
+    ]
+    q_frames[0].save(
         out_gif,
         save_all=True,
-        append_images=frames[1:],
+        append_images=q_frames[1:],
         duration=durations,
         loop=0,
         optimize=True,
@@ -299,10 +303,14 @@ def build_pt_128_convergence(
         else:
             durations.append(45)
 
-    gif_frames[0].save(
+    q_frames = [
+        f.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+        for f in gif_frames
+    ]
+    q_frames[0].save(
         out_gif,
         save_all=True,
-        append_images=gif_frames[1:],
+        append_images=q_frames[1:],
         duration=durations,
         loop=0,
         optimize=True,

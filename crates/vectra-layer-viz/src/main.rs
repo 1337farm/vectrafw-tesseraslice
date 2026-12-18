@@ -116,6 +116,7 @@ fn run() -> i32 {
             }
             if a == "--no-resume"
                 || a == "--v2"
+                || a == "--fit-all"
                 || a == "--editor"
                 || a == "--realistic"
                 || a == "--keep-helpers"
@@ -161,6 +162,7 @@ fn run() -> i32 {
     let hide_helpers = args.iter().any(|a| a == "--hide-helpers")
         && !args.iter().any(|a| a == "--keep-helpers");
     let v2 = args.iter().any(|a| a == "--v2") || realistic;
+    let focus_model = !args.iter().any(|a| a == "--fit-all");
     let editor = !realistic && args.iter().any(|a| a == "--editor");
     let opt_arg = |name: &str| -> Option<String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
@@ -390,17 +392,35 @@ fn run() -> i32 {
     {
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
-        for m in std::iter::once(&m1).chain(m2.as_ref()) {
-            if m.layers.is_empty() {
-                continue;
+        if focus_model {
+            for m in std::iter::once(&m1).chain(m2.as_ref()) {
+                for l in &m.layers {
+                    for seg in &l.segs {
+                        if seg.extrude && seg.role >= 1 && seg.role <= 12 && seg.role != 8 && seg.role != 9 {
+                            min[0] = min[0].min(seg.a[0]).min(seg.b[0]);
+                            min[1] = min[1].min(seg.a[1]).min(seg.b[1]);
+                            max[0] = max[0].max(seg.a[0]).max(seg.b[0]);
+                            max[1] = max[1].max(seg.a[1]).max(seg.b[1]);
+                            min[2] = min[2].min(l.z);
+                            max[2] = max[2].max(l.z);
+                        }
+                    }
+                }
             }
-            min[0] = min[0].min(m.bbox_min[0]);
-            min[1] = min[1].min(m.bbox_min[1]);
-            max[0] = max[0].max(m.bbox_max[0]);
-            max[1] = max[1].max(m.bbox_max[1]);
-            for l in &m.layers {
-                min[2] = min[2].min(l.z);
-                max[2] = max[2].max(l.z);
+        }
+        if !(min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2]) {
+            for m in std::iter::once(&m1).chain(m2.as_ref()) {
+                if m.layers.is_empty() {
+                    continue;
+                }
+                min[0] = min[0].min(m.bbox_min[0]);
+                min[1] = min[1].min(m.bbox_min[1]);
+                max[0] = max[0].max(m.bbox_max[0]);
+                max[1] = max[1].max(m.bbox_max[1]);
+                for l in &m.layers {
+                    min[2] = min[2].min(l.z);
+                    max[2] = max[2].max(l.z);
+                }
             }
         }
         if min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2] {
