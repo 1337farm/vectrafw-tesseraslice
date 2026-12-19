@@ -1408,13 +1408,16 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let under_bias = select(0.75, 1.22, n_raw.z < 0.0);
                 let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.52 * wall_factor * relief_b, 0.0, 0.58);
                 // Physical downward-facing underside hull occlusion near the dark PEI bed.
-                let under_ao = mix(1.0, 0.68, smoothstep(-0.08, -0.72, macro_n_b.z));
+                let z_above_bed = max(p.z - u_real.params.y, 0.0);
+                let down_t = smoothstep(-0.05, -0.68, macro_n_b.z);
+                let bed_prox = mix(0.72, 1.0, smoothstep(0.0, 10.0, z_above_bed));
+                let under_ao = mix(1.0, 0.62 * bed_prox, down_t);
                 // Subtle real-world per-layer extrusion micro-variation (±1.2% albedo,
                 // ±0.8% roughness) so stacked layers read cleanly like a dialed-in CoreXY print.
-                let layer_id = floor(max(p.z - u_real.params.y, 0.0) / bead_h);
+                let layer_id = floor(z_above_bed / bead_h);
                 let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
                 // Vivid lipstick-crimson PLA headroom (matches #D2222A printed PLA under studio key).
-                albedo = vec3<f32>(albedo.r * 1.44, albedo.g * 1.08, albedo.b * 1.22)
+                albedo = vec3<f32>(albedo.r * 1.36, albedo.g * 1.08, albedo.b * 1.22)
                     * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief_b);
                 spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.72) * mix(1.0, under_ao, 0.50));
 
