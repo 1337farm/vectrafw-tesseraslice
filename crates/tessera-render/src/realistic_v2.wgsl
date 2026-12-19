@@ -702,7 +702,7 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
     let r_occ = sr * 0.59;
     let model_occ = clamp((r_occ * r_occ) / (d_m * d_m) * (0.45 + 0.55 * cos_m), 0.0, 0.72);
     let solid_ao = 1.0 - model_occ;
-    let amb_ao = ao * solid_ao;
+    let amb_ao = mix(min(ao, solid_ao), ao * solid_ao, 0.08);
 
     var col = vec3<f32>(0.0);
     // Quad 0: Studio Key Softbox (wide 16-tap PCSS shadow map; lit PEI keeps 0.76 AO floor under overhangs)
@@ -718,9 +718,9 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
 
     // 1-bounce colored GI / specular reflection from the lit print strictly in the tight
     // contact collar right around the print base (restores warm crimson bounce under bow).
-    let contact_collar = smoothstep(0.90, 0.32, ao) * smoothstep(sr * 0.96, sr * 0.42, d_m);
-    let print_bounce = u_real.filament_color_rough.xyz * (contact_collar * 0.42 * (0.20 + 0.80 * sh));
-    col += print_bounce * (vec3<f32>(0.45) + spec_fc * 1.9 + spec_fs * 1.5);
+    let contact_collar = smoothstep(0.90, 0.28, ao) * smoothstep(sr * 0.94, sr * 0.40, d_m);
+    let print_bounce = u_real.filament_color_rough.xyz * (contact_collar * 0.58 * (0.60 + 0.40 * sh));
+    col += print_bounce * (vec3<f32>(0.54) + spec_fc * 2.2 + spec_fs * 1.7);
 
     // Passive Bounce Cards (occluded by print hemisphere solid_ao)
     for (var b = 0u; b < 2u; b++) {
@@ -1055,11 +1055,11 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // when already lit, while preserving real cast shadows (e.g. cabin onto rear deck box).
     sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao));
     let roof_cap = smoothstep(0.62, 0.90, max(n_raw.z, geo_n.z));
-    let spec_fs = spec_f * spec_tint * (0.58 * mix(0.28, 1.0, smoothstep(0.18, 0.86, ao)) * mix(1.0, 1.12, roof_cap));
+    let spec_fs = spec_f * spec_tint * (0.48 * mix(0.22, 1.0, smoothstep(0.18, 0.85, ao)) * mix(1.0, 1.38, roof_cap));
     let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
-    let softbox_ao = mix(0.28, 1.0, smoothstep(0.18, 0.86, ao));
+    let softbox_ao = mix(0.16, 1.0, smoothstep(0.18, 0.84, ao));
     let key_vis = mix(0.03 * ao, softbox_ao, sh);
-    col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.15) + spec_fs * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
+    col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 0.89) + spec_fs * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
 
     // Quad 1: Warm 4600K Backlight Rim Strip (tight Benchy 16-tap PCSS rim shadow map) + backlit SSS glow.
     let r_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.lights[1], true);
@@ -1074,13 +1074,13 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let to_rim = norm_safe(u_real.lights[1].pos_hw.xyz - in.world_pos);
     let back_scatter = pow(clamp(dot(v, -to_rim), 0.0, 1.0), 2.8);
     let r_sss = sss_tint * exp(-max(rim_thick * 0.40, 0.65) / max(sss_rad, vec3<f32>(0.1))) * (r_res.z * 0.095 + back_scatter * 0.018) * sss_boost;
-    let rim_vis = mix(0.03 * ao, softbox_ao, sh_rim) * mix(0.88, 1.10, roof_cap * sh_rim);
-    col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 1.08) + spec_fs * r_res.x) * rim_vis + r_sss * mix(0.25, 1.0, ao));
+    let rim_vis = mix(0.03 * ao, softbox_ao, sh_rim) * mix(0.88, 1.12, roof_cap * sh_rim);
+    col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 1.32) + spec_fs * r_res.x) * rim_vis + r_sss * mix(0.25, 1.0, ao));
     // Top-surface SSS wrap glow (weighted by sh * sh_rim so shadowed decks stay shadowed)
     // + 2nd-bounce warm GI inside recessed cabin/doorway cavities (excluded on downward overhangs).
-    let top_sss = roof_cap * (0.95 * kd * albedo * (u_real.lights[0].emission.xyz * (0.052 * sh) + u_real.lights[1].emission.xyz * (0.035 * sh_rim)));
-    let cavity_gi = smoothstep(0.82, 0.24, ao) * (1.0 - top_up) * (1.0 - down_t) * smoothstep(13.0, 22.0, z_above_bed);
-    col += top_sss + (albedo * vec3<f32>(0.34, 0.34, 0.34) + vec3<f32>(0.058, 0.042, 0.036)) * cavity_gi;
+    let top_sss = roof_cap * (0.95 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
+    let cavity_gi = smoothstep(0.76, 0.22, ao) * (1.0 - top_up) * (1.0 - down_t) * smoothstep(15.0, 23.0, z_above_bed);
+    col += top_sss + (albedo * vec3<f32>(0.34, 0.34, 0.34) + vec3<f32>(0.058, 0.044, 0.038)) * cavity_gi;
 
     // Passive Studio Bounce Cards (reflected radiance ~9% of card albedo, occluded on overhangs).
     let overhang_env = mix(1.0, 0.22, down_t);

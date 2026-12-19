@@ -1110,7 +1110,8 @@
        (generated three.js bundle, tube_shader.js, main.js, wgpu_bridge.js)
        was deleted; see CLAIM-1140. -->
   <script src="./shots_copy.js" defer></script>
-  <script src="./viewer_native.js?v=1123" defer></script>
+  <script src="./compare_lab.js?v=1124" defer></script>
+  <script src="./viewer_native.js?v=1124" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are
@@ -1491,6 +1492,7 @@
           <div class="btn-group" id="shading-mode-toggle" role="group" aria-label="Shading Mode" style="margin-bottom:8px;">
             <button type="button" class="btn-mini active" id="btn-mode-cad" aria-pressed="true" title="Interactive Slicer view with layer role colors, travel lines, nozzle, and studio PEI shading">Slicer</button>
             <button type="button" class="btn-mini" id="btn-mode-render" aria-pressed="false" title="Photorealistic single-color Deep Satin Crimson PLA (including brim, skirt, and supports) with studio softboxes, DoF, and progressive path tracing (hides travels and nozzle)">Photo</button>
+            <button type="button" class="btn-mini" id="btn-open-compare-lab" title="Open live Renderer Compare Lab: Split-Screen Wipe, 3-Way Triptych, 3x Diff Heatmap, and Objective 16-Zone Metrics (PT vs Photo vs Slicer)">Compare</button>
           </div>
           <div class="toggle-grid">
             <label class="toggle-chip">
@@ -1748,5 +1750,108 @@
        it never shifts header controls and stays clickable above the canvas. -->
   <div id="shot-toast" role="status" style="display:none"></div>
 
+
+  <!-- Renderer Parity & Visual Compare Lab Modal (Subjective + Objective) -->
+  <style>
+    #compare-lab-modal {
+      position: fixed; inset: 0; z-index: 9500;
+      display: none; flex-direction: column;
+      background: rgba(9, 13, 20, 0.96); backdrop-filter: blur(8px);
+      color: #e6eef8; font-family: system-ui, -apple-system, sans-serif;
+    }
+    #compare-lab-modal.open { display: flex; }
+    .clab-header {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+      padding: 10px 16px; background: #121926; border-bottom: 1px solid #28354a;
+    }
+    .clab-title { font-weight: 700; font-size: 14px; letter-spacing: 0.02em; color: #f4f8ff; margin-right: 6px; }
+    .clab-tabs { display: flex; gap: 4px; }
+    .clab-btn {
+      background: #1b2536; color: #c7d6ea; border: 1px solid #30415c;
+      border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .clab-btn:hover { background: #243249; color: #fff; }
+    .clab-btn.active { background: #00a8cc; border-color: #2ce6ff; color: #06131c; }
+    .clab-btn.primary { background: #2667ff; border-color: #5c90ff; color: #fff; }
+    .clab-select {
+      background: #161f2e; color: #dce8f8; border: 1px solid #30415c;
+      border-radius: 6px; padding: 4px 8px; font-size: 12px;
+    }
+    .clab-progress { height: 3px; background: #182232; width: 100%; }
+    #clab-progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #00c6ff, #3ce87a); transition: width 0.12s; }
+    .clab-body {
+      flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 330px; gap: 12px;
+      padding: 12px 16px; overflow: hidden;
+    }
+    @media (max-width: 980px) { .clab-body { grid-template-columns: 1fr; overflow-y: auto; } }
+    .clab-stage-wrap {
+      display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+      background: #0b0f17; border: 1px solid #222e42; border-radius: 8px; padding: 10px; overflow: auto;
+    }
+    #clab-stage-canvas { max-width: 100%; height: auto; border-radius: 4px; cursor: ew-resize; }
+    .clab-side {
+      display: flex; flex-direction: column; gap: 10px;
+      background: #111824; border: 1px solid #222e42; border-radius: 8px; padding: 10px; overflow-y: auto;
+    }
+    #clab-metrics-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .clab-kpi {
+      background: #172030; border: 1px solid #26344a; border-radius: 6px;
+      padding: 6px 8px; display: flex; flex-direction: column; gap: 2px;
+    }
+    .clab-kpi-lbl { font-size: 10px; color: #8da4bf; text-transform: uppercase; letter-spacing: 0.04em; }
+    .clab-kpi-val { font-size: 14px; font-weight: 700; color: #eef5ff; font-variant-numeric: tabular-nums; }
+    .clab-table { width: 100%; border-collapse: collapse; font-size: 11px; font-variant-numeric: tabular-nums; }
+    .clab-table th { text-align: right; color: #8da4bf; font-weight: 600; padding: 4px 3px; border-bottom: 1px solid #26344a; }
+    .clab-table th:first-child, .clab-table td:first-child { text-align: left; }
+    .clab-table td { text-align: right; padding: 3px; border-bottom: 1px solid #1a2434; color: #cfdceb; }
+  </style>
+  <div id="compare-lab-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Renderer Parity & Visual Compare Lab">
+    <div class="clab-header">
+      <span class="clab-title">Renderer Compare Lab</span>
+      <div class="clab-tabs">
+        <button type="button" class="clab-btn active" data-clab-tab="wipe">Split Wipe</button>
+        <button type="button" class="clab-btn" data-clab-tab="triptych">3-Way Triptych</button>
+        <button type="button" class="clab-btn" data-clab-tab="diff">Objective Diff &amp; Heatmap</button>
+      </div>
+      <select id="clab-pair-select" class="clab-select" title="Choose pair to compare">
+        <option value="pt_vs_photo">PT Target vs 60 FPS Photo</option>
+        <option value="pt_vs_slicer">PT Target vs 60 FPS Slicer</option>
+        <option value="photo_vs_slicer">60 FPS Photo vs 60 FPS Slicer</option>
+      </select>
+      <select id="clab-spp-select" class="clab-select" title="Path-traced reference samples">
+        <option value="16">PT 16 SPP (Fast)</option>
+        <option value="32" selected>PT 32 SPP (Balanced)</option>
+        <option value="64">PT 64 SPP (High)</option>
+      </select>
+      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:#b8c9de;cursor:pointer;">
+        <input type="checkbox" id="clab-chk-zones" checked> 16-Zone Grid
+      </label>
+      <div id="clab-wipe-wrap" style="display:flex;align-items:center;gap:6px;font-size:12px;color:#b8c9de;">
+        <span>Wipe</span>
+        <input type="range" id="clab-wipe-slider" min="5" max="95" value="50" style="width:110px;">
+      </div>
+      <div style="margin-left:auto;display:flex;gap:6px;align-items:center;">
+        <span id="clab-status" style="font-size:11px;color:#8ee0ff;max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Ready</span>
+        <button type="button" class="clab-btn primary" id="clab-btn-recapture">Re-Capture</button>
+        <button type="button" class="clab-btn" id="clab-btn-export">Export PNG</button>
+        <button type="button" class="clab-btn" id="clab-btn-close">Close</button>
+      </div>
+    </div>
+    <div class="clab-progress"><div id="clab-progress-bar"></div></div>
+    <div class="clab-body">
+      <div class="clab-stage-wrap">
+        <canvas id="clab-stage-canvas"></canvas>
+      </div>
+      <div class="clab-side">
+        <div style="font-size:12px;font-weight:700;color:#dce9f8;">Objective Parity Metrics</div>
+        <div id="clab-metrics-summary"></div>
+        <div style="font-size:11px;font-weight:600;color:#9bb4d0;margin-top:4px;">4&times;4 Spatial Zone Breakdown (Green &le;5, Yellow 5..12, Red &gt;12)</div>
+        <table class="clab-table">
+          <thead><tr><th>Zone</th><th>Ref</th><th>Test</th><th>dL</th><th>dR</th><th>dG</th><th>dB</th></tr></thead>
+          <tbody id="clab-zone-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

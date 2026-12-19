@@ -1530,6 +1530,30 @@
     var cadBtn = $('btn-mode-cad'), rndBtn = $('btn-mode-render');
     if (cadBtn && !cadBtn.__nativeWired) { cadBtn.__nativeWired = true; cadBtn.addEventListener('click', function () { setShadingMode('cad'); }); }
     if (rndBtn && !rndBtn.__nativeWired) { rndBtn.__nativeWired = true; rndBtn.addEventListener('click', function () { setShadingMode('render'); }); }
+    var cmpBtn = $('btn-open-compare-lab');
+    if (cmpBtn && !cmpBtn.__nativeWired && typeof window !== 'undefined' && window.CompareLab && window.CompareLab.mountCompareLab) {
+      cmpBtn.__nativeWired = true;
+      var compareLab = window.CompareLab.mountCompareLab({
+        getCanvas: function () { return $('webgl-canvas'); },
+        getMode: function () { return isRenderMode() ? 'render' : 'cad'; },
+        setMode: function (m) { setShadingMode(m); },
+        renderNow: function () {
+          try { if (W && ready) { syncHud(W.viz_render_now()); recordFrame(); } } catch (_) {}
+        },
+        stepPt: function () {
+          try {
+            if (!W || !ready || !W.viz_pt_step) return null;
+            var res = JSON.parse(W.viz_pt_step());
+            if (res.presented && res.hud) { syncHud(res.hud); recordFrame(); }
+            return res;
+          } catch (_) { return null; }
+        },
+        cancelPt: function () { cancelPtSettle(); }
+      });
+      if (compareLab) {
+        cmpBtn.addEventListener('click', function () { compareLab.open(); });
+      }
+    }
     ['chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(function (id) {
       var el = $(id);
       if (el && !el.__nativeWired) { el.__nativeWired = true; el.addEventListener('change', applyRenderFlags); }

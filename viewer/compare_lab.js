@@ -1,0 +1,602 @@
+/* TesseraSlice Renderer Parity & Visual Compare Lab
+ *
+ * Self-contained browser + Node module for objective and subjective comparison
+ * between:
+ *   1. Path-Traced Ground Truth (PT, progressive SPP)
+ *   2. 60 FPS Photo View (Tier 2A realistic_v2.wgsl)
+ *   3. 60 FPS Slicer View (swept_v2.wgsl + shared PEI soft shadows)
+ *
+ * Provides:
+ *   - Objective metrics: Full-Frame Luma MAE, Signed Bias, RMSE, PSNR (dB),
+ *     95th-percentile |dL|, RGB channel drift, 4x4 spatial zone grid with
+ *     Green (<=5) / Yellow (5..12) / Red (>12) badges, and 3x Signed Diff Heatmap.
+ *   - Subjective views: Interactive Split-Screen Curtain Wipe, 3-Way Side-by-Side
+ *     Triptych, and 1-click PNG export with bold top view headers.
+ */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.CompareLab = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  function computeLuma(r, g, b) {
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function badgeForDelta(absDl) {
+    if (absDl <= 5.0) return 'green';
+    if (absDl <= 12.0) return 'yellow';
+    return 'red';
+  }
+
+  /**
+   * Compare two same-sized RGBA Uint8ClampedArray / Uint8Array buffers.
+   * Returns objective metrics, 4x4 (or custom grid) spatial zone breakdown,
+   * and a 3x amplified signed diff heatmap RGBA buffer.
+   */
+  function compareImageBuffers(refRgba, testRgba, width, height, opts) {
+    opts = opts || {};
+    var gridCols = opts.gridCols || 4;
+    var gridRows = opts.gridRows || 4;
+    var heatmapGain = opts.heatmapGain || 3.0;
+    var nPx = width * height;
+    if (!refRgba || !testRgba || nPx <= 0 || refRgba.length < nPx * 4 || testRgba.length < nPx * 4) {
+      throw new Error('compareImageBuffers: invalid RGBA buffers or dimensions');
+    }
+
+    var heatmap = new Uint8ClampedArray(nPx * 4);
+    var absHist = new Uint32Array(256);
+    var sumAbsL = 0;
+    var sumSignedL = 0;
+    var sumSqL = 0;
+    var sumDR = 0;
+    var sumDG = 0;
+    var sumDB = 0;
+
+    // Precompute per-pixel luma arrays for fast zone aggregation
+    var refLuma = new Float32Array(nPx);
+    var testLuma = new Float32Array(nPx);
+
+    for (var i = 0; i < nPx; i++) {
+      var o = i * 4;
+      var rr = refRgba[o], rg = refRgba[o + 1], rb = refRgba[o + 2];
+      var tr = testRgba[o], tg = testRgba[o + 1], tb = testRgba[o + 2];
+      var rl = computeLuma(rr, rg, rb);
+      var tl = computeLuma(tr, tg, tb);
+      refLuma[i] = rl;
+      testLuma[i] = tl;
+
+      var dl = tl - rl;
+      var adl = Math.abs(dl);
+      sumAbsL += adl;
+      sumSignedL += dl;
+      sumSqL += dl * dl;
+      sumDR += (tr - rr);
+      sumDG += (tg - rg);
+      sumDB += (tb - rb);
+
+      var bin = Math.min(255, Math.floor(adl + 0.5));
+      absHist[bin]++;
+
+      // 3x amplified signed heatmap: Red/Orange = test brighter, Cyan/Blue = test darker
+      var scaled = dl * heatmapGain;
+      var pos = scaled > 0 ? Math.min(255, scaled) : 0;
+      var neg = scaled < 0 ? Math.min(255, -scaled) : 0;
+      heatmap[o] = pos;
+      heatmap[o + 1] = Math.min(255, pos * 0.45 + neg * 0.55);
+      heatmap[o + 2] = neg;
+      heatmap[o + 3] = 255;
+    }
+
+    var fullMae = sumAbsL / nPx;
+    var signedBias = sumSignedL / nPx;
+    var rmse = Math.sqrt(sumSqL / nPx);
+    var psnrDb = rmse > 1e-6 ? 20.0 * Math.log10(255.0 / rmse) : 99.9;
+
+    // 95th percentile |dL|
+    var p95Target = Math.ceil(nPx * 0.95);
+    var acc = 0;
+    var p95AbsDl = 0;
+    for (var b = 0; b < 256; b++) {
+      acc += absHist[b];
+      if (acc >= p95Target) {
+        p95AbsDl = b;
+        break;
+      }
+    }
+
+    // Spatial zone grid
+    var zones = [];
+    var green = 0, yellow = 0, red = 0;
+    var zoneAbsSum = 0;
+    for (var gy = 0; gy < gridRows; gy++) {
+      var y0 = Math.floor((gy * height) / gridRows);
+      var y1 = Math.floor(((gy + 1) * height) / gridRows);
+      for (var gx = 0; gx < gridCols; gx++) {
+        var x0 = Math.floor((gx * width) / gridCols);
+        var x1 = Math.floor(((gx + 1) * width) / gridCols);
+        var cnt = 0;
+        var zRef = 0, zTest = 0, zDR = 0, zDG = 0, zDB = 0;
+        for (var y = y0; y < y1; y++) {
+          var rowOff = y * width;
+          for (var x = x0; x < x1; x++) {
+            var idx = rowOff + x;
+            var o4 = idx * 4;
+            zRef += refLuma[idx];
+            zTest += testLuma[idx];
+            zDR += testRgba[o4] - refRgba[o4];
+            zDG += testRgba[o4 + 1] - refRgba[o4 + 1];
+            zDB += testRgba[o4 + 2] - refRgba[o4 + 2];
+            cnt++;
+          }
+        }
+        var inv = cnt > 0 ? 1 / cnt : 0;
+        var rMean = zRef * inv;
+        var tMean = zTest * inv;
+        var zDl = tMean - rMean;
+        var badge = badgeForDelta(Math.abs(zDl));
+        if (badge === 'green') green++;
+        else if (badge === 'yellow') yellow++;
+        else red++;
+        zoneAbsSum += Math.abs(zDl);
+        zones.push({
+          id: 'Z' + (gy * gridCols + gx + 1),
+          row: gy,
+          col: gx,
+          x0: x0,
+          y0: y0,
+          x1: x1,
+          y1: y1,
+          refLuma: rMean,
+          testLuma: tMean,
+          dL: zDl,
+          dR: zDR * inv,
+          dG: zDG * inv,
+          dB: zDB * inv,
+          badge: badge
+        });
+      }
+    }
+
+    return {
+      width: width,
+      height: height,
+      fullMae: fullMae,
+      signedBias: signedBias,
+      rmse: rmse,
+      psnrDb: psnrDb,
+      p95AbsDl: p95AbsDl,
+      dR: sumDR / nPx,
+      dG: sumDG / nPx,
+      dB: sumDB / nPx,
+      zoneMeanAbsDl: zones.length ? zoneAbsSum / zones.length : 0,
+      greenCount: green,
+      yellowCount: yellow,
+      redCount: red,
+      zones: zones,
+      heatmapRgba: heatmap
+    };
+  }
+
+  function badgeColor(badge) {
+    if (badge === 'green') return '#3ce87a';
+    if (badge === 'yellow') return '#facd41';
+    return '#ff5864';
+  }
+
+  function fmtSigned(v, digits) {
+    digits = digits == null ? 2 : digits;
+    return (v >= 0 ? '+' : '') + v.toFixed(digits);
+  }
+
+  /**
+   * Mount interactive Renderer Compare Lab modal inside the TesseraSlice viewer.
+   * hooks = {
+   *   getCanvas: () => HTMLCanvasElement,
+   *   getMode: () => 'cad' | 'render',
+   *   setMode: (mode) => void,
+   *   renderNow: () => void,
+   *   stepPt: () => { active, presented, spp, hud } | null,
+   *   cancelPt: () => void
+   * }
+   */
+  function mountCompareLab(hooks) {
+    if (typeof document === 'undefined') return null;
+    var modal = document.getElementById('compare-lab-modal');
+    if (!modal) return null;
+
+    var state = {
+      open: false,
+      capturing: false,
+      cancelled: false,
+      prevMode: 'cad',
+      targetSpp: 32,
+      tab: 'wipe',        // 'wipe' | 'triptych' | 'diff'
+      pair: 'pt_vs_photo', // 'pt_vs_photo' | 'pt_vs_slicer' | 'photo_vs_slicer'
+      wipePos: 0.5,
+      showZones: true,
+      frames: {
+        pt: null,     // { canvas, rgba, w, h, ms, spp, label }
+        photo: null,
+        slicer: null
+      },
+      metrics: {}
+    };
+
+    var elStatus = document.getElementById('clab-status');
+    var elProgress = document.getElementById('clab-progress-bar');
+    var elStage = document.getElementById('clab-stage-canvas');
+    var elSummary = document.getElementById('clab-metrics-summary');
+    var elTable = document.getElementById('clab-zone-tbody');
+    var elSpp = document.getElementById('clab-spp-select');
+    var elPair = document.getElementById('clab-pair-select');
+    var elWipe = document.getElementById('clab-wipe-slider');
+    var elWipeWrap = document.getElementById('clab-wipe-wrap');
+    var elZonesChk = document.getElementById('clab-chk-zones');
+
+    function setStatus(txt, pct) {
+      if (elStatus) elStatus.textContent = txt;
+      if (elProgress && pct != null) elProgress.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    }
+
+    function grabCanvasFrame(label, ms, spp) {
+      var src = hooks.getCanvas();
+      if (!src || !src.width || !src.height) return null;
+      var w = src.width;
+      var h = src.height;
+      // Cap internal compare resolution to 960px wide so CPU diff runs in <12ms
+      var scale = w > 960 ? 960 / w : 1;
+      var cw = Math.max(1, Math.round(w * scale));
+      var ch = Math.max(1, Math.round(h * scale));
+      var c = document.createElement('canvas');
+      c.width = cw;
+      c.height = ch;
+      var ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(src, 0, 0, cw, ch);
+      var imgData = ctx.getImageData(0, 0, cw, ch);
+      return {
+        canvas: c,
+        rgba: imgData.data,
+        w: cw,
+        h: ch,
+        ms: ms,
+        spp: spp || 0,
+        label: label
+      };
+    }
+
+    function activePairFrames() {
+      if (state.pair === 'pt_vs_slicer') return [state.frames.pt, state.frames.slicer, 'pt_vs_slicer'];
+      if (state.pair === 'photo_vs_slicer') return [state.frames.photo, state.frames.slicer, 'photo_vs_slicer'];
+      return [state.frames.pt, state.frames.photo, 'pt_vs_photo'];
+    }
+
+    function ensureMetrics(key, a, b) {
+      if (!a || !b) return null;
+      if (!state.metrics[key]) {
+        state.metrics[key] = compareImageBuffers(a.rgba, b.rgba, a.w, a.h, { gridCols: 4, gridRows: 4, heatmapGain: 3.0 });
+      }
+      return state.metrics[key];
+    }
+
+    function drawBanner(ctx, x, y, w, h, title, sub, accent) {
+      ctx.fillStyle = '#141b26';
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = accent;
+      ctx.fillRect(x, y, w, 4);
+      ctx.strokeStyle = '#33445c';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, y + h - 0.5);
+      ctx.lineTo(x + w, y + h - 0.5);
+      ctx.stroke();
+      ctx.fillStyle = '#f2f7ff';
+      ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+      ctx.fillText(title, x + 12, y + 20);
+      ctx.fillStyle = '#9bb4d0';
+      ctx.font = '500 11px system-ui, -apple-system, sans-serif';
+      ctx.fillText(sub, x + 12, y + 36);
+    }
+
+    function drawZonesOverlay(ctx, ox, oy, m) {
+      if (!state.showZones || !m) return;
+      ctx.save();
+      ctx.font = '700 11px ui-monospace, SFMono-Regular, monospace';
+      for (var i = 0; i < m.zones.length; i++) {
+        var z = m.zones[i];
+        var col = badgeColor(z.badge);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(ox + z.x0 + 1, oy + z.y0 + 1, z.x1 - z.x0 - 2, z.y1 - z.y0 - 2);
+        var txt = z.id + ' ' + fmtSigned(z.dL, 1);
+        var tw = ctx.measureText(txt).width + 8;
+        ctx.fillStyle = 'rgba(10, 15, 22, 0.82)';
+        ctx.fillRect(ox + z.x0 + 3, oy + z.y0 + 3, tw, 15);
+        ctx.fillStyle = col;
+        ctx.fillText(txt, ox + z.x0 + 7, oy + z.y0 + 14);
+      }
+      ctx.restore();
+    }
+
+    function renderMetricsPanel(m, a, b) {
+      if (!elSummary || !elTable) return;
+      if (!m || !a || !b) {
+        elSummary.innerHTML = '<div style="color:#8fa4bd;">Capture views to compute objective metrics.</div>';
+        elTable.innerHTML = '';
+        return;
+      }
+      var maeBadge = badgeForDelta(m.zoneMeanAbsDl);
+      elSummary.innerHTML =
+        '<div class="clab-kpi"><span class="clab-kpi-lbl">16-Zone Mean |dL|</span><span class="clab-kpi-val" style="color:' + badgeColor(maeBadge) + '">' + m.zoneMeanAbsDl.toFixed(2) + '</span></div>' +
+        '<div class="clab-kpi"><span class="clab-kpi-lbl">Full-Frame MAE</span><span class="clab-kpi-val">' + m.fullMae.toFixed(2) + '</span></div>' +
+        '<div class="clab-kpi"><span class="clab-kpi-lbl">Signed Bias</span><span class="clab-kpi-val">' + fmtSigned(m.signedBias, 2) + '</span></div>' +
+        '<div class="clab-kpi"><span class="clab-kpi-lbl">PSNR</span><span class="clab-kpi-val">' + m.psnrDb.toFixed(1) + ' dB</span></div>' +
+        '<div class="clab-kpi"><span class="clab-kpi-lbl">Zones Pass/Warn/Fail</span><span class="clab-kpi-val"><span style="color:#3ce87a">' + m.greenCount + '</span> / <span style="color:#facd41">' + m.yellowCount + '</span> / <span style="color:#ff5864">' + m.redCount + '</span></span></div>' +
+        '<div class="clab-kpi"><span class="clab-kpi-lbl">Frame Time (A vs B)</span><span class="clab-kpi-val">' + a.ms.toFixed(0) + ' ms vs ' + b.ms.toFixed(1) + ' ms</span></div>';
+
+      var html = '';
+      for (var i = 0; i < m.zones.length; i++) {
+        var z = m.zones[i];
+        var c = badgeColor(z.badge);
+        html += '<tr>' +
+          '<td style="color:' + c + ';font-weight:700">' + z.id + '</td>' +
+          '<td>' + z.refLuma.toFixed(1) + '</td>' +
+          '<td>' + z.testLuma.toFixed(1) + '</td>' +
+          '<td style="color:' + c + ';font-weight:700">' + fmtSigned(z.dL, 2) + '</td>' +
+          '<td>' + fmtSigned(z.dR, 1) + '</td>' +
+          '<td>' + fmtSigned(z.dG, 1) + '</td>' +
+          '<td>' + fmtSigned(z.dB, 1) + '</td>' +
+          '</tr>';
+      }
+      elTable.innerHTML = html;
+    }
+
+    function renderStage() {
+      if (!elStage) return;
+      var pairInfo = activePairFrames();
+      var fa = pairInfo[0], fb = pairInfo[1], key = pairInfo[2];
+      var m = ensureMetrics(key, fa, fb);
+      renderMetricsPanel(m, fa, fb);
+
+      if (elWipeWrap) elWipeWrap.style.display = state.tab === 'wipe' ? 'flex' : 'none';
+      if (!fa || !fb) return;
+
+      var ctx = elStage.getContext('2d');
+      var hdr = 44;
+
+      if (state.tab === 'wipe') {
+        var w = fa.w, h = fa.h;
+        elStage.width = w;
+        elStage.height = h + hdr;
+        var splitX = Math.round(w * state.wipePos);
+        drawBanner(ctx, 0, 0, Math.max(splitX, 1), hdr, 'LEFT: ' + fa.label, fa.ms.toFixed(0) + ' ms' + (fa.spp ? ' (' + fa.spp + ' SPP)' : ''), '#5ab0ff');
+        drawBanner(ctx, splitX, 0, Math.max(w - splitX, 1), hdr, 'RIGHT: ' + fb.label, fb.ms.toFixed(1) + ' ms  |  Zone |dL|=' + (m ? m.zoneMeanAbsDl.toFixed(2) : '-'), '#3ce87a');
+
+        ctx.drawImage(fa.canvas, 0, hdr);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(splitX, hdr, w - splitX, h);
+        ctx.clip();
+        ctx.drawImage(fb.canvas, 0, hdr);
+        ctx.restore();
+
+        // Crisp draggable divider line
+        ctx.strokeStyle = '#00e5ff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(splitX + 0.5, 0);
+        ctx.lineTo(splitX + 0.5, h + hdr);
+        ctx.stroke();
+      } else if (state.tab === 'triptych') {
+        var f1 = state.frames.pt, f2 = state.frames.photo, f3 = state.frames.slicer;
+        if (!f1 || !f2 || !f3) return;
+        var tw = f1.w, th = f1.h;
+        elStage.width = tw * 3;
+        elStage.height = th + hdr;
+        var mPh = ensureMetrics('pt_vs_photo', f1, f2);
+        var mSl = ensureMetrics('pt_vs_slicer', f1, f3);
+        drawBanner(ctx, 0, 0, tw, hdr, 'VIEW 1: PATH-TRACED TARGET (' + f1.spp + ' SPP)', f1.ms.toFixed(0) + ' ms ground truth', '#5ab0ff');
+        drawBanner(ctx, tw, 0, tw, hdr, 'VIEW 2: 60 FPS PHOTO VIEW', f2.ms.toFixed(1) + ' ms  |  Zone |dL|=' + mPh.zoneMeanAbsDl.toFixed(2) + '  |  ' + mPh.greenCount + '/16 Green', '#3ce87a');
+        drawBanner(ctx, tw * 2, 0, tw, hdr, 'VIEW 3: 60 FPS SLICER VIEW', f3.ms.toFixed(1) + ' ms  |  Role Colors + Shared PEI Shadows (MAE ' + mSl.fullMae.toFixed(1) + ')', '#6ec8ff');
+        ctx.drawImage(f1.canvas, 0, hdr);
+        ctx.drawImage(f2.canvas, tw, hdr);
+        ctx.drawImage(f3.canvas, tw * 2, hdr);
+      } else {
+        // 'diff': 3-panel objective view (A: Reference | B: Candidate + Zones | C: 3x Heatmap)
+        var dw = fa.w, dh = fa.h;
+        elStage.width = dw * 2;
+        elStage.height = (dh + hdr) * 2;
+        ctx.fillStyle = '#0e121a';
+        ctx.fillRect(0, 0, elStage.width, elStage.height);
+
+        drawBanner(ctx, 0, 0, dw, hdr, 'A. REFERENCE: ' + fa.label, fa.ms.toFixed(0) + ' ms' + (fa.spp ? ' (' + fa.spp + ' SPP)' : ''), '#5ab0ff');
+        ctx.drawImage(fa.canvas, 0, hdr);
+
+        drawBanner(ctx, dw, 0, dw, hdr, 'B. CANDIDATE: ' + fb.label, 'Zone Mean |dL|=' + m.zoneMeanAbsDl.toFixed(2) + '  |  ' + m.greenCount + '/16 Green, ' + m.redCount + ' Red', '#3ce87a');
+        ctx.drawImage(fb.canvas, dw, hdr);
+        drawZonesOverlay(ctx, dw, hdr, m);
+
+        drawBanner(ctx, 0, dh + hdr, dw, hdr, 'C. 3x AMPLIFIED SIGNED DIFF HEATMAP', 'Red/Orange = Candidate Brighter  |  Cyan/Blue = Candidate Darker', '#faaf3c');
+        var hmCanvas = document.createElement('canvas');
+        hmCanvas.width = dw;
+        hmCanvas.height = dh;
+        var hctx = hmCanvas.getContext('2d');
+        hctx.putImageData(new ImageData(m.heatmapRgba, dw, dh), 0, 0);
+        ctx.drawImage(hmCanvas, 0, dh + hdr * 2);
+        drawZonesOverlay(ctx, 0, dh + hdr * 2, m);
+
+        drawBanner(ctx, dw, dh + hdr, dw, hdr, 'D. LIVE 60 FPS SLICER VIEW (PARALLEL CHECK)', state.frames.slicer ? (state.frames.slicer.ms.toFixed(1) + ' ms  |  Shared PEI + Dual Shadows') : '', '#6ec8ff');
+        if (state.frames.slicer) {
+          ctx.drawImage(state.frames.slicer.canvas, dw, dh + hdr * 2);
+        }
+      }
+    }
+
+    function nextFrame() {
+      return new Promise(function (resolve) {
+        requestAnimationFrame(function () { resolve(); });
+      });
+    }
+
+    async function runCapture() {
+      if (state.capturing) return;
+      state.capturing = true;
+      state.cancelled = false;
+      state.metrics = {};
+      state.targetSpp = elSpp ? Number(elSpp.value) || 32 : 32;
+      hooks.cancelPt();
+
+      try {
+        setStatus('Capturing 60 FPS Slicer view...', 10);
+        hooks.setMode('cad');
+        var t0 = performance.now();
+        hooks.renderNow();
+        var slMs = performance.now() - t0;
+        await nextFrame();
+        if (state.cancelled) return;
+        state.frames.slicer = grabCanvasFrame('60 FPS SLICER', slMs, 0);
+
+        setStatus('Capturing 60 FPS Photo view...', 25);
+        hooks.setMode('render');
+        hooks.cancelPt();
+        var t1 = performance.now();
+        hooks.renderNow();
+        var phMs = performance.now() - t1;
+        await nextFrame();
+        if (state.cancelled) return;
+        state.frames.photo = grabCanvasFrame('60 FPS PHOTO', phMs, 0);
+
+        // Step progressive PT to target SPP
+        var ptStart = performance.now();
+        var spp = 0;
+        var guard = 0;
+        var maxSteps = state.targetSpp * 8 + 32;
+        while (!state.cancelled && spp < state.targetSpp && guard < maxSteps) {
+          guard++;
+          var res = hooks.stepPt();
+          if (!res) break;
+          if (typeof res.spp === 'number') spp = res.spp;
+          else if (res.presented) spp++;
+          var pct = 25 + Math.round((Math.min(spp, state.targetSpp) / state.targetSpp) * 72);
+          setStatus('Path-tracing ground truth: ' + spp + ' / ' + state.targetSpp + ' SPP...', pct);
+          await nextFrame();
+          if (!res.active) break;
+        }
+        if (state.cancelled) return;
+        var ptMs = performance.now() - ptStart;
+        state.frames.pt = grabCanvasFrame('PATH-TRACED (' + spp + ' SPP)', ptMs, spp);
+        setStatus('Ready — PT ' + spp + ' SPP (' + Math.round(ptMs) + ' ms) vs Photo (' + phMs.toFixed(1) + ' ms) vs Slicer (' + slMs.toFixed(1) + ' ms)', 100);
+        renderStage();
+      } catch (err) {
+        setStatus('Capture failed: ' + String((err && err.message) || err), 0);
+      } finally {
+        state.capturing = false;
+      }
+    }
+
+    function open() {
+      state.prevMode = hooks.getMode();
+      state.open = true;
+      modal.classList.add('open');
+      modal.setAttribute('aria-hidden', 'false');
+      runCapture();
+    }
+
+    function close() {
+      state.cancelled = true;
+      state.open = false;
+      hooks.cancelPt();
+      modal.classList.remove('open');
+      modal.setAttribute('aria-hidden', 'true');
+      hooks.setMode(state.prevMode);
+      hooks.renderNow();
+    }
+
+    // Wire UI controls
+    var btnClose = document.getElementById('clab-btn-close');
+    if (btnClose) btnClose.addEventListener('click', close);
+    var btnRecap = document.getElementById('clab-btn-recapture');
+    if (btnRecap) btnRecap.addEventListener('click', runCapture);
+    var btnExport = document.getElementById('clab-btn-export');
+    if (btnExport) {
+      btnExport.addEventListener('click', function () {
+        if (!elStage || !elStage.width) return;
+        var a = document.createElement('a');
+        a.download = 'tessera-compare-' + state.tab + '-' + state.pair + '.png';
+        a.href = elStage.toDataURL('image/png');
+        a.click();
+      });
+    }
+    if (elPair) {
+      elPair.addEventListener('change', function () {
+        state.pair = elPair.value;
+        renderStage();
+      });
+    }
+    if (elWipe) {
+      elWipe.addEventListener('input', function () {
+        state.wipePos = Math.max(0.05, Math.min(0.95, Number(elWipe.value) / 100));
+        renderStage();
+      });
+    }
+    if (elZonesChk) {
+      elZonesChk.addEventListener('change', function () {
+        state.showZones = !!elZonesChk.checked;
+        renderStage();
+      });
+    }
+    // Interactive canvas drag for split-screen wipe
+    if (elStage) {
+      var dragging = false;
+      var updateWipeFromPointer = function (ev) {
+        if (state.tab !== 'wipe') return;
+        var rect = elStage.getBoundingClientRect();
+        if (!rect.width) return;
+        var t = Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / rect.width));
+        state.wipePos = t;
+        if (elWipe) elWipe.value = String(Math.round(t * 100));
+        renderStage();
+      };
+      elStage.addEventListener('pointerdown', function (ev) {
+        if (state.tab !== 'wipe') return;
+        dragging = true;
+        updateWipeFromPointer(ev);
+      });
+      window.addEventListener('pointermove', function (ev) {
+        if (dragging) updateWipeFromPointer(ev);
+      });
+      window.addEventListener('pointerup', function () { dragging = false; });
+    }
+
+    var tabBtns = modal.querySelectorAll('[data-clab-tab]');
+    for (var i = 0; i < tabBtns.length; i++) {
+      (function (btn) {
+        btn.addEventListener('click', function () {
+          state.tab = btn.getAttribute('data-clab-tab') || 'wipe';
+          for (var j = 0; j < tabBtns.length; j++) {
+            tabBtns[j].classList.toggle('active', tabBtns[j] === btn);
+          }
+          renderStage();
+        });
+      })(tabBtns[i]);
+    }
+
+    window.addEventListener('keydown', function (ev) {
+      if (state.open && ev.key === 'Escape') close();
+    });
+
+    return { open: open, close: close, runCapture: runCapture };
+  }
+
+  return {
+    computeLuma: computeLuma,
+    badgeForDelta: badgeForDelta,
+    compareImageBuffers: compareImageBuffers,
+    mountCompareLab: mountCompareLab
+  };
+});
