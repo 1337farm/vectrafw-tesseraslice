@@ -412,8 +412,8 @@ fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: ve
         return vec2<f32>(1.0, 100.0);
     }
     let print_w = 1.0 - soft_scale;
-    let n_bias = u_rim_shadow.params.z * (1.0 + (0.45 + 4.6 * slope_t) * print_w);
-    let ray_bias = (1.15 + 3.10 * slope_t * slope_t + 1.40 * slope_t * slope_t * slope_t + 0.95 * slope_t) * print_w;
+    let n_bias = u_rim_shadow.params.z * (1.0 + (0.45 + 2.8 * slope_t) * print_w);
+    let ray_bias = (0.65 + 1.25 * slope_t) * print_w;
     let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
     let clip = u_rim_shadow.light_view_proj * vec4<f32>(biased, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
@@ -1001,8 +1001,15 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // eliminates horizontal XY normal striations on curved bows/hawseholes AND restores
     // luminous upward-facing gunwale/chimney/roof top rims at zero extra cost.
     let depth_n_raw = ao_s.gba * 2.0 - vec3<f32>(1.0);
-    let depth_n_len = length(depth_n_raw);
-    let depth_n = select(wall_n, depth_n_raw / max(depth_n_len, 1e-6), depth_n_len > 0.15);
+    // On vertical/overhanging perimeter walls (!is_horiz_role), stacked FDM beads
+    // average out steep vertical depth ramps (like the 1mm port-hole collar or
+    // gunwale lip) rather than acting like a smooth 45-90 deg glossy clay dome.
+    // Compressing depth_n.z by 0.42 on perimeter walls eliminates the bright/dark
+    // concentric bullseye halo around the port hole while keeping bow shading silky.
+    let dn_z_damp = select(0.16, 1.0, is_horiz_role);
+    let depth_n_damped = vec3<f32>(depth_n_raw.x, depth_n_raw.y, depth_n_raw.z * dn_z_damp);
+    let depth_n_len = length(depth_n_damped);
+    let depth_n = select(wall_n, depth_n_damped / max(depth_n_len, 1e-6), depth_n_len > 0.15);
     let wall_macro_n = mix(depth_n, wall_n, bead_resolve);
     let is_flat_cap = select(
         smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,

@@ -41,6 +41,7 @@ fn cs_bilateral_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let center_z = near_far / max(center_rev_z * far_minus_near + near, 1e-6);
     let cn_sample = textureLoad(normal_tex, px, 0);
     let center_is_plate = cn_sample.w < 0.5;
+    let center_is_cap = (!center_is_plate) && (cn_sample.z > 0.65);
 
     var sum_ao = textureLoad(in_ao, px, 0);
     let center_mn_raw = sum_ao.gba * 2.0 - vec3<f32>(1.0);
@@ -65,6 +66,9 @@ fn cs_bilateral_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             let sn_sample = textureLoad(normal_tex, spx, 0);
             if ((sn_sample.w < 0.5) != center_is_plate) {
+                continue;
+            }
+            if (!center_is_plate && (sn_sample.z > 0.65) != center_is_cap) {
                 continue;
             }
             let sample_z = near_far / max(s_rev_z * far_minus_near + near, 1e-6);

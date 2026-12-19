@@ -151,6 +151,40 @@ fn render_and_check_mode(
         dark_px <= max_porthole_dark_px,
         "[{mode_name}] Port-hole has {dark_px} pitch-black (<30) pixels (max {max_porthole_dark_px}); min_r={min_r}"
     );
+
+    // 5. Port-hole concentric bullseye halo regression check:
+    //    Measures the radial overshoot of the outer collar ring (r = 15..17 px)
+    //    above the surrounding bow hull (r = 19..22 px) around port-hole center
+    //    (518, 458) with 1.18x horizontal aspect. The PT v30 reference has a
+    //    gentle collar rise of ~30 sRGB; a bloated bullseye halo spikes to >55.
+    let mut ring_sum = 0.0f64;
+    let mut ring_cnt = 0usize;
+    let mut hull_sum = 0.0f64;
+    let mut hull_cnt = 0usize;
+    for y in 425..495 {
+        let row = y * w * 3;
+        let dy = y as f64 - 458.0;
+        for x in 480..560 {
+            let dx = (x as f64 - 518.0) / 1.18;
+            let r = (dx * dx + dy * dy).sqrt();
+            let v = rgb[row + x * 3] as f64;
+            if (15.0..=17.0).contains(&r) {
+                ring_sum += v;
+                ring_cnt += 1;
+            } else if (19.0..=22.0).contains(&r) {
+                hull_sum += v;
+                hull_cnt += 1;
+            }
+        }
+    }
+    let collar_overshoot = (ring_sum / ring_cnt.max(1) as f64) - (hull_sum / hull_cnt.max(1) as f64);
+    eprintln!(
+        "[{mode_name}] PortHole bullseye-halo check: collar_overshoot={collar_overshoot:+.1} sRGB (max +38.0)"
+    );
+    assert!(
+        collar_overshoot <= 38.0,
+        "[{mode_name}] Port-hole has a concentric bullseye halo: outer collar (r=15..17) overshoots hull (r=19..22) by {collar_overshoot:+.1} sRGB (max +38.0)"
+    );
 }
 
 #[test]

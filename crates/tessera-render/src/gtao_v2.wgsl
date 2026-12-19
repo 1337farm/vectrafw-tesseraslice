@@ -324,6 +324,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         let half_minus_orig = vec2<f32>(0.5) - vp_origin;
         let dz_max = max(-origin_vs.z * 0.032, 2.4);
         let step_lim = max(-origin_vs.z * 0.015, 1.00);
+        let center_is_cap = n_sample.z > 0.65;
 
         var sxx = 0.0;
         var sxy = 0.0;
@@ -351,6 +352,11 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let spx = clamp(px + dir * k, vp_min, vp_max);
                 let sd = textureLoad(depth_tex, spx, 0);
                 if (sd <= 0.0) {
+                    ray_alive = false;
+                    continue;
+                }
+                let sn = textureLoad(world_normal_tex, spx, 0);
+                if (sn.w < 0.5 || (sn.z > 0.65) != center_is_cap) {
                     ray_alive = false;
                     continue;
                 }
