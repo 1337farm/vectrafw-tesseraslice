@@ -3823,12 +3823,20 @@ pub fn encode_v2_frame(
         }
         let ubo_slot = i.min(1);
         let draws = swept_bufs.get(i).map(Vec::as_slice).unwrap_or(&[]);
-        if !editor_on {
+        {
             let spec = shadow_specs
                 .get(i)
                 .copied()
-                .unwrap_or_else(|| PanelShadowSpec::from_model(i as u8, None, 0, 0, 0));
-            if prepare_panel_shadow(g, encoder, ubo_slot, p, &spec, draws, false, record_ts) {
+                .unwrap_or_else(|| {
+                    if editor_on {
+                        PanelShadowSpec::from_model_dir(
+                            i as u8, None, 0, 0, 0, tessera_render::v2::REALISTIC_KEY_LIGHT_DIR,
+                        )
+                    } else {
+                        PanelShadowSpec::from_model(i as u8, None, 0, 0, 0)
+                    }
+                });
+            if prepare_panel_shadow(g, encoder, ubo_slot, p, &spec, draws, editor_on, record_ts) {
                 g.last_shadow_rebuilt = true;
                 pass_mask |= crate::pacing::PASS_SHADOW;
             }

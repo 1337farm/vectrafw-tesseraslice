@@ -317,26 +317,74 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
 
     let ndv = max(dot(n_eff, v), 0.0);
 
-    // Editor Inspection Mode: shadow-free omnidirectional hemisphere ambient,
-    // dual-scale GTAO (0.55 mm groove + 18 mm macro), distance- and Nyquist-
-    // filtered signed curvature, subtle view-aligned sheen, PBR Neutral -> sRGB.
+    // Slicer View (formerly CAD/Editor): photorealistic studio key/rim lighting,
+    // dual-scale GTAO, soft cast shadow, satin PLA specular, and 25% AgX Punchy
+    // tone mapping matching Photo view identically — differing only in layer role
+    // colors, travel lines, and nozzle.
     if ((u_editor.flags.x & 1u) != 0u) {
-        let albedo_ed = mix(
-            vec3<f32>(0.04),
-            vec3<f32>(0.86),
-            clamp(def_albedo, vec3<f32>(0.0), vec3<f32>(1.0)),
-        );
-        let hemi = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
-        let irr = mix(u_editor.ground_color, u_editor.sky_color, hemi);
         let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
         let ao_uv = in.clip_position.xy / ao_dims;
         let ao_sample = textureSampleLevel(gtao_tex, gtao_sampler, ao_uv, 0.0).rg;
-        let combined_ao = clamp(ao_sample.r * ao_sample.g * def_ao, u_editor.ao_floor, 1.0);
+        let combined_ao = clamp(ao_sample.r * ao_sample.g * def_ao, 0.14, 1.0);
+        let sh_ed = sample_shadow(in.world_pos, macro_n);
+
+        // Inter-layer weld seam micro-AO + downward hull occlusion (mirrors Photo view)
+        let wall_f = clamp(1.0 - abs(macro_n.z) * 0.9, 0.0, 1.0);
+        let pv_e = clamp(abs(n_raw.z), 0.0, 1.0);
+        let seam_ao = 1.0 - clamp(pv_e * pv_e * pv_e * select(0.75, 1.22, n_raw.z < 0.0) * 0.36 * wall_f * relief, 0.0, 0.48);
+        let down_t = smoothstep(0.05, -0.50, macro_n.z);
+        let under_ao = mix(1.0, 0.28, down_t);
         let micro_fade = relief * exp(-max(vl - 80.0, 0.0) * 0.006);
-        let cavity = 1.0 + clamp(raw_curvature * 0.45, -1.0, 1.0) * micro_fade * u_editor.cavity_strength;
-        let view_sheen = pow(1.0 - ndv, 3.2) * 0.07 * combined_ao;
-        let linear_col = albedo_ed * irr * combined_ao * cavity + vec3<f32>(view_sheen);
-        return vec4<f32>(srgb_encode(pbr_neutral_tonemap(linear_col)), 1.0);
+        let cavity = 1.0 + clamp(raw_curvature * 0.28, -0.5, 0.5) * micro_fade * u_editor.cavity_strength;
+
+        let albedo_s = clamp(def_albedo, vec3<f32>(0.02), vec3<f32>(0.95)) * seam_ao * under_ao;
+
+        // Studio Key [-112, -200, 278] + Warm Rim [+135, +175, 248] + Fill/Ceil bounce
+        let lk = normalize(vec3<f32>(-112.0, -200.0, 278.0));
+        let lr = normalize(vec3<f32>(135.0, 175.0, 248.0));
+        let lf = normalize(vec3<f32>(220.0, -120.0, 145.0));
+        let ndl_k = max(dot(n_eff, lk), 0.0);
+        let ndl_r = max(dot(n_eff, lr), 0.0);
+        let ndl_f = max(dot(n_eff, lf), 0.0);
+
+        let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.10 * combined_ao, 1.0, sh_ed) * 1.45);
+        let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * mix(0.22, 1.0, combined_ao) * 0.82);
+        let fill_irr = vec3<f32>(0.55, 0.57, 0.62) * (ndl_f * 0.28 * combined_ao);
+        let hemi = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
+        let amb_irr = mix(vec3<f32>(0.08, 0.10, 0.13), vec3<f32>(0.26, 0.30, 0.36), hemi) * combined_ao;
+
+        // Satin PLA dielectric specular (IOR 1.49 -> F0=0.039) with Toksvig AA
+        let hk = normalize(lk + v);
+        let hr = normalize(lr + v);
+        let f0_ed = 0.039 + 0.22 * pow(1.0 - ndv, 4.5);
+        let aa_r = clamp(max(n_var * 0.85 + (1.0 - relief) * 0.55, (def_rough - 0.16) * 1.1), 0.0, 1.0);
+        let s_exp = mix(48.0, 12.0, aa_r);
+        let s_gain = mix(0.95, 0.28, aa_r) * mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50);
+        let spec_k = vec3<f32>(1.00, 0.97, 0.94) * (pow(max(dot(n_eff, hk), 0.0), s_exp) * sh_ed * s_gain * f0_ed * 3.2);
+        let spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * mix(0.22, 1.0, combined_ao) * s_gain * f0_ed * 1.8);
+
+        let linear_col = albedo_s * (key_irr + rim_irr + fill_irr + amb_irr) * cavity + spec_k + spec_r;
+        // 25% AgX Punchy tone mapping (matches Photo view identically)
+        let agx_mat = mat3x3<f32>(
+            vec3<f32>(0.9606198, 0.0105820, 0.0105939),
+            vec3<f32>(0.0196084, 0.9696172, 0.0196084),
+            vec3<f32>(0.0198060, 0.0197915, 0.9697857),
+        );
+        let agx_inv = mat3x3<f32>(
+            vec3<f32>( 1.0414519, -0.0111384, -0.0111516),
+            vec3<f32>(-0.0206395,  1.0319814, -0.0206405),
+            vec3<f32>(-0.0208484, -0.0208334,  1.0318046),
+        );
+        var val = agx_mat * max(linear_col, vec3<f32>(1e-6));
+        val = clamp((log2(val) - (-12.47393)) / (2.95 - (-12.47393)), vec3<f32>(0.0), vec3<f32>(1.0));
+        let x2 = val * val;
+        let x4 = x2 * x2;
+        val = 15.5 * x4 * x2 - 40.14 * x4 * val + 31.96 * x4 - 6.868 * x2 * val + 0.4298 * x2 + 0.1191 * val - 0.00232;
+        val = pow(clamp(val, vec3<f32>(1e-6), vec3<f32>(1.0)), vec3<f32>(1.23));
+        let luma = dot(val, vec3<f32>(0.2126, 0.7152, 0.0722));
+        val = clamp(vec3<f32>(luma) + 1.10 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
+        let mapped = clamp(agx_inv * pow(max(val, vec3<f32>(1e-6)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(srgb_encode(mapped), 1.0);
     }
 
     // 1. Real ray-cast directional soft shadow from 2048x2048 light depth map.

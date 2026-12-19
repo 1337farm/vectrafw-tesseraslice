@@ -104,7 +104,7 @@ pub const LTC_LUT_SIZE: u32 = 32;
 /// HDR offscreen render format for Tier 2A Realistic Preview.
 pub const V2_HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Grazing Key Softbox direction in Z-up world space (Realistic Mode shadow map).
-pub const REALISTIC_KEY_LIGHT_DIR: [f32; 3] = [-190.0, -210.0, 255.0];
+pub const REALISTIC_KEY_LIGHT_DIR: [f32; 3] = [-112.0, -200.0, 278.0];
 /// Default photographic lens vertical FOV (deg) in Realistic Mode (vs 42 deg CAD).
 pub const REALISTIC_DEFAULT_FOV_DEG: f32 = 30.0;
 /// Default thin-lens aperture f-stop in Realistic Mode.

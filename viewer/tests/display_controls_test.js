@@ -124,9 +124,9 @@ if (featureMaskFor) {
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const cadIdx = html.indexOf('id="btn-mode-cad"');
 const rndIdx = html.indexOf('id="btn-mode-render"');
-check('CAD button precedes Render button in DOM', cadIdx !== -1 && rndIdx !== -1 && cadIdx < rndIdx);
-check('CAD button is active on boot', /class="btn-mini active"\s+id="btn-mode-cad"/.test(html));
-check('Render button is inactive on boot', /class="btn-mini"\s+id="btn-mode-render"/.test(html));
+check('Slicer button precedes Photo button in DOM', cadIdx !== -1 && rndIdx !== -1 && cadIdx < rndIdx);
+check('Slicer button is active on boot', /class="btn-mini active"\s+id="btn-mode-cad"[^>]*>Slicer<\/button>/.test(html));
+check('Photo button is inactive on boot', /class="btn-mini"\s+id="btn-mode-render"[^>]*>Photo<\/button>/.test(html));
 check('legacy mode checkboxes removed from markup', !html.includes('chk-editor-mode') && !html.includes('chk-realistic-mode'));
 
 check('FOV slider wired to viz_set_fov', /rng-camera-fov[\s\S]{0,250}W\.viz_set_fov/.test(js));

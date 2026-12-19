@@ -244,7 +244,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                     // Slight HDR specular bokeh highlight lift.
                     let scol = textureLoad(hdr_tex, spx, 0).rgb;
                     let lum = max(dot(scol, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
-                    let bw = w * (1.0 + min(lum * 0.25, 0.75));
+                    let bw = w * (1.0 + min(lum * 0.08, 0.22));
                     sum_c += scol * bw;
                     sum_w += bw;
                 }

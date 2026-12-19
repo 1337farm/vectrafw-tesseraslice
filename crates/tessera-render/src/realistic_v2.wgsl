@@ -117,14 +117,7 @@ fn eval_studio_env(dir: vec3<f32>) -> vec3<f32> {
         cos3p = c3 * 0.8253356 - s3 * 0.5646425;
     }
     col *= 0.72 + 0.28 * cos3p * cos(d.z * 4.5);
-    // Soft passive fill reflection lobe (+X, -Y) & overhead ceiling bounce card (matches Tier 2B).
-    let fd = max(dot(d, vec3<f32>(0.8178763, -0.3191712, 0.4787568)), 0.0);
-    let fd2 = fd * fd;
-    col += vec3<f32>(0.95, 0.98, 1.05) * (fd2 * fd2);
-    let uz = max(d.z, 0.0);
-    let uz2 = uz * uz;
-    col += vec3<f32>(0.85, 0.87, 0.92) * (uz2 * uz2 * uz2);
-    return col * (u_real.params.z * 1.35);
+    return col * u_real.params.z;
 }
 
 // Heitz 2016 scalar Z component of spherical polygon edge irradiance (only `v_sum.z` is used).
@@ -386,55 +379,124 @@ fn hash22(p: vec2<f32>) -> vec2<f32> {
     return fract((q.xx + q.yz) * q.zy);
 }
 
-fn pei_plate_surface(xy_mm: vec2<f32>, cell_fw: f32, out_rough: ptr<function, f32>) -> vec3<f32> {
-    let fade = smoothstep(2.4, 0.28, cell_fw);
-    let coarse = hash22(floor(xy_mm / 1.1)).x - 0.5;
-    if (fade < 0.005) {
-        *out_rough = clamp(0.42 + coarse * 0.08, 0.34, 0.52);
-        return vec3<f32>(0.0, 0.0, 1.0);
-    }
-    let scaled = xy_mm / 0.32;
-    let ip = floor(scaled);
-    let fp = fract(scaled);
-    var min_d = 8.0;
-    var min_v = vec2<f32>(0.0);
-    var min_id = vec2<f32>(0.0);
+fn voronoi_pei_layer(p: vec2<f32>, out_v: ptr<function, vec2<f32>>, out_id: ptr<function, vec2<f32>>, out_edge: ptr<function, f32>) -> f32 {
+    let ip = floor(p);
+    let fp = fract(p);
+    var d1 = 8.0;
+    var d2 = 8.0;
+    var v1 = vec2<f32>(0.0);
+    var id1 = vec2<f32>(0.0);
     for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
             let nb = vec2<f32>(f32(i), f32(j));
-            let cell = ip + nb;
-            let jit = hash22(cell);
+            let jit = hash22(ip + nb);
             let diff = nb + jit - fp;
             let d = dot(diff, diff);
-            if (d < min_d) {
-                min_d = d;
-                min_v = diff;
-                min_id = jit;
+            if (d < d1) {
+                d2 = d1;
+                d1 = d;
+                v1 = diff;
+                id1 = jit;
+            } else if (d < d2) {
+                d2 = d;
             }
         }
     }
-    let flake_r = clamp(0.28 + sqrt(min_d) * 0.20 + (min_id.x - 0.5) * 0.12, 0.24, 0.56);
-    *out_rough = mix(0.42 + coarse * 0.08, flake_r, fade);
-    let slope = (-min_v * 0.32 + (min_id - vec2<f32>(0.5)) * 0.12) * fade;
+    let r1 = sqrt(d1);
+    let r2 = sqrt(d2);
+    *out_v = v1;
+    *out_id = id1;
+    *out_edge = max(r2 - r1, 0.0);
+    return r1;
+}
+
+fn pei_value_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash22(i).x;
+    let b = hash22(i + vec2<f32>(1.0, 0.0)).x;
+    let c = hash22(i + vec2<f32>(0.0, 1.0)).x;
+    let d = hash22(i + vec2<f32>(1.0, 1.0)).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn pei_chunk_variance(xy_mm: vec2<f32>) -> vec2<f32> {
+    let rot = vec2<f32>(xy_mm.x * 0.8192 - xy_mm.y * 0.5736, xy_mm.x * 0.5736 + xy_mm.y * 0.8192);
+    let n1 = pei_value_noise(xy_mm / 4.8 + vec2<f32>(3.1, 8.7));
+    let n2 = pei_value_noise(rot / 10.5 + vec2<f32>(17.4, 2.9));
+    return vec2<f32>(n1 * 0.62 + n2 * 0.38 - 0.5, n2 - 0.5);
+}
+
+fn pei_plate_surface(
+    xy_mm: vec2<f32>,
+    px_mm: f32,
+    out_rough: ptr<function, f32>,
+    out_ao: ptr<function, f32>,
+    out_ior: ptr<function, f32>,
+) -> vec3<f32> {
+    let fw1 = px_mm / 0.88;
+    let fade1 = smoothstep(2.4, 0.32, fw1);
+    let coarse = hash22(floor(xy_mm / 2.4)).x - 0.5;
+    if (fade1 < 0.005) {
+        *out_rough = clamp(0.26 + coarse * 0.05, 0.20, 0.34);
+        *out_ao = 1.0;
+        *out_ior = 1.92;
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let warp = vec2<f32>(
+        sin(xy_mm.y * 1.65 + xy_mm.x * 0.65),
+        cos(xy_mm.x * 1.75 - xy_mm.y * 0.70),
+    ) * 0.11;
+    var v1 = vec2<f32>(0.0);
+    var id1 = vec2<f32>(0.0);
+    var edge1 = 0.0;
+    let r1 = voronoi_pei_layer((xy_mm + warp) / 0.88, &v1, &id1, &edge1);
+
+    let fw2 = px_mm / 0.34;
+    let fade2 = smoothstep(2.2, 0.28, fw2);
+    var slope2 = vec2<f32>(0.0);
+    var glint2 = 0.0;
+    if (fade2 > 0.01) {
+        let rot = vec2<f32>(xy_mm.x * 0.7986 - xy_mm.y * 0.6018, xy_mm.x * 0.6018 + xy_mm.y * 0.7986);
+        var v2 = vec2<f32>(0.0);
+        var id2 = vec2<f32>(0.0);
+        var edge2 = 0.0;
+        let _r2 = voronoi_pei_layer(rot / 0.34 + vec2<f32>(19.3, 7.1), &v2, &id2, &edge2);
+        let unrot_v2 = vec2<f32>(v2.x * 0.7986 + v2.y * 0.6018, -v2.x * 0.6018 + v2.y * 0.7986);
+        slope2 = (-unrot_v2 * 0.52 + (id2 - vec2<f32>(0.5)) * 0.26) * fade2;
+        glint2 = smoothstep(0.52, 0.92, id2.y) * fade2;
+    }
+
+    let chunk = pei_chunk_variance(xy_mm);
+    let chunk_bump = 1.0 + chunk.x * 0.09;
+    let dome_slope = (-v1 * 0.64 + (id1 - vec2<f32>(0.5)) * 0.24) * fade1 * chunk_bump;
+    let slope = dome_slope + slope2 * (1.0 + chunk.y * 0.08);
+
+    let valley = smoothstep(0.02, 0.28, edge1);
+    *out_ao = mix(1.0, 0.28 + 0.72 * valley, fade1);
+
+    let crest_glint = max(smoothstep(0.44, 0.88, id1.y) * smoothstep(0.52, 0.06, r1), glint2 * 0.94);
+    let grain_r = clamp(mix(0.13 + (1.0 - valley) * 0.15, 0.032, crest_glint) + (id1.x - 0.5) * 0.045, 0.030, 0.34);
+    let macro_r = clamp(0.19 + coarse * 0.04, 0.14, 0.27);
+    *out_rough = mix(macro_r, grain_r, fade1);
+    *out_ior = mix(1.94, mix(1.92, 2.48, crest_glint), fade1);
+
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }
 
-// Recessed Tron-like cyan LED perimeter edge glow (no interior grid lines;
-// mirrors `pathtrace_v2.wgsl` so CAD, Tier 2A, and Tier 2B share one plate).
+// Recessed Tron-like cyan LED perimeter edge glow (mirrors locked `pathtrace_v2.wgsl`).
 fn eval_pei_edge_glow(xy_mm: vec2<f32>, edge_fw: f32, rough: f32) -> vec3<f32> {
     let edge_d = min(min(xy_mm.x, 220.0 - xy_mm.x), min(xy_mm.y, 220.0 - xy_mm.y));
-    let d_in = max(edge_d - 1.2, 0.0);
-    let wide = exp(-d_in * 0.09) * (0.82 + 0.36 * (1.0 - rough));
-    if (edge_d > 30.0) {
-        return vec3<f32>(0.005, 0.068, 0.125) * wide;
-    }
     let fw = max(edge_fw, 0.14);
-    let core = smoothstep(2.0 + fw, 2.0 - fw, edge_d) * smoothstep(0.05, 0.45 + fw * 0.5, edge_d);
-    let tight = exp(-d_in * 0.52);
-    let rim = exp(-max(edge_d, 0.0) * 1.4);
-    return vec3<f32>(0.18, 1.35, 1.95) * core
-        + vec3<f32>(0.022, 0.28, 0.46) * max(tight, rim * 0.6)
-        + vec3<f32>(0.005, 0.068, 0.125) * wide;
+    let core = smoothstep(1.18 + fw, 1.18 - fw, edge_d) * smoothstep(0.04, 0.30 + fw * 0.5, edge_d);
+    let d_in = max(edge_d - 0.85, 0.0);
+    let tight = exp(-d_in * 1.45);
+    let wide = exp(-d_in * 0.28) * (0.65 + 0.30 * (1.0 - rough));
+    let rim = exp(-max(edge_d, 0.0) * 2.1);
+    return vec3<f32>(0.30, 1.35, 1.85) * core
+        + vec3<f32>(0.018, 0.20, 0.36) * max(tight, rim * 0.45)
+        + vec3<f32>(0.0015, 0.016, 0.030) * wide;
 }
 
 // ============================================================================
@@ -488,19 +550,35 @@ fn vs_plate(@location(0) pos: vec3<f32>) -> PlateOut {
     return out;
 }
 
-fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, cell_fw: f32, edge_fw: f32, use_shadow: bool) -> vec3<f32> {
-    var rough = 0.44;
-    let n = pei_plate_surface(world.xy, cell_fw, &rough);
+fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32, use_shadow: bool) -> vec3<f32> {
+    var rough = 0.22;
+    var pei_ao = 1.0;
+    var pei_ior = 1.92;
+    let n = pei_plate_surface(world.xy, px_mm, &rough, &pei_ao, &pei_ior);
     let v_vec = u_globals.camera_pos - world;
     let v = v_vec / max(length(v_vec), 1e-6);
     let ndv = max(dot(n, v), 0.0);
 
-    // Dark charcoal-graphite powder-coated PEI sheet with faint chamfer edge (no grid).
+    // Locked PEI v10 dual-layer physical BSDF:
+    //   Lobe 1: Bumped translucent yellowish-amber PEI dielectric coat.
+    //   Lobe 2: Flat-ish silver spring-steel sheet seen through Beer-Lambert amber coat.
+    //   Lobe 3: Deep warm-amber internal PEI scatter.
     let edge_d = min(min(world.x, 220.0 - world.x), min(world.y, 220.0 - world.y));
-    let edge_fade = smoothstep(0.0, 2.2, edge_d);
-    let macro_var = 0.94 + 0.06 * sin(world.x * 0.07) * cos(world.y * 0.06);
-    let base_col = vec3<f32>(0.022, 0.023, 0.026) * macro_var * mix(0.45, 1.0, edge_fade);
-    let f0 = vec3<f32>(0.062); // PEI clearcoat IOR 1.66
+    let edge_fade = smoothstep(0.0, 1.8, edge_d);
+    let chunk_v = pei_chunk_variance(world.xy);
+    let chunk_scale = 1.0 + chunk_v.x * 0.08;
+    let macro_var = (0.96 + 0.04 * sin(world.x * 0.07) * cos(world.y * 0.06)) * chunk_scale;
+    let base_col = vec3<f32>(0.0155, 0.0134, 0.0092) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
+
+    let f0_coat = pow((pei_ior - 1.0) / (pei_ior + 1.0), 2.0);
+    let f0_c = vec3<f32>(f0_coat);
+    let coat_tint = vec3<f32>(1.05, 1.01, 0.89);
+
+    let cos_path = max(abs(v.z), 0.25);
+    let coat_thick = 1.0 + chunk_v.y * 0.09;
+    let pei_amber_trans = exp(-vec3<f32>(0.31, 0.48, 1.00) * ((0.38 + 0.28 / cos_path) * coat_thick));
+    let silver_steel = vec3<f32>(0.88, 0.90, 0.93);
+    let steel_tint = silver_steel * pei_amber_trans * (0.22 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
 
     let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
     let ao_s = textureSampleLevel(gtao_tex, lin_sampler, frag_xy / ao_dims, 0.0).rg;
@@ -510,52 +588,94 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, cell_fw: f32, edge_fw: f
         sh = sample_pcss_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false).x;
     }
 
-    var t1: vec4<f32>;
-    var t2: vec2<f32>;
-    ltc_lookup(rough, ndv, &t1, &t2);
-    let basis = ltc_basis(n, v);
-    let spec_f = f0 * t2.x + (vec3<f32>(1.0) - f0) * t2.y;
-    let kd = vec3<f32>(1.0) - spec_f;
+    // Single-sample raster Toksvig AA for PEI coat roughness (eliminates distant bokeh polka-dots).
+    let rough_rt = clamp(sqrt(rough * rough + min(px_mm * px_mm * 0.16, 0.085)), 0.11, 0.48);
+
+    // Lobe 1 (top bumped PEI coat) LTC lookup
+    var t1_c: vec4<f32>;
+    var t2_c: vec2<f32>;
+    ltc_lookup(rough_rt, ndv, &t1_c, &t2_c);
+    let basis_c = ltc_basis(n, v);
+    let far_spec_fade = mix(1.0, 0.72, smoothstep(0.16, 0.42, px_mm));
+    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * (0.58 * far_spec_fade);
+    let trans_top = max(1.0 - (f0_coat + (1.0 - f0_coat) * pow(1.0 - ndv, 5.0)), 0.05);
+
+    // Lobe 2 (underneath silver spring-steel sheet) LTC lookup
+    let n_steel = normalize(vec3<f32>(n.x * 0.30, n.y * 0.30, 1.0));
+    let ndv_s = max(dot(n_steel, v), 0.0);
+    var t1_s: vec4<f32>;
+    var t2_s: vec2<f32>;
+    ltc_lookup(0.32, ndv_s, &t1_s, &t2_s);
+    let basis_s = ltc_basis(n_steel, v);
+    let f0_s = vec3<f32>(0.64);
+    let spec_fs = (f0_s * t2_s.x + (vec3<f32>(1.0) - f0_s) * t2_s.y) * (trans_top * steel_tint) * 0.53;
+
+    // Fast distance-bounded softbox shadow from Rim Backlight Strip (quad 1) + contact AO under print.
+    let sc = u_real.scene_center_rad.xyz;
+    let sr = max(u_real.scene_center_rad.w, 1.0);
+    let to_rim_p = norm_safe(u_real.lights[1].pos_hw.xyz - world);
+    let oc = world - vec3<f32>(sc.x, sc.y, u_real.params.y + sr * 0.34);
+    let inv_r = vec3<f32>(1.0 / (sr * 0.48), 1.0 / (sr * 0.48), 1.0 / (sr * 0.38));
+    let ocs = oc * inv_r;
+    let ds = to_rim_p * inv_r;
+    let t_cl = max(-dot(ocs, ds) / max(dot(ds, ds), 1e-6), 0.0);
+    let d_ell = length(ocs + ds * t_cl);
+    let d_xy_mm = length(world.xy - sc.xy);
+    // Tight soft penumbra right under the print hull; foreground-left PEI stays luminous.
+    let softbox_fade = smoothstep(sr * 0.90, sr * 0.34, d_xy_mm);
+    let rim_cast = mix(1.0, smoothstep(0.55, 1.18, d_ell), softbox_fade);
+    let contact_ao = mix(0.46, 1.0, smoothstep(sr * 0.24, sr * 0.82, d_xy_mm));
+    let eff_ao = ao * contact_ao;
 
     var col = vec3<f32>(0.0);
-    // Quad 0: Grazing Key Softbox (shadowed by PCSS in Render mode; symmetric GTAO in CAD).
-    let k_res = ltc_eval_quad_triple(world, basis, t1, u_real.lights[0], false);
-    col += u_real.lights[0].emission.xyz * (kd * base_col * k_res.y + spec_f * k_res.x) * sh * mix(0.35, 1.0, ao);
+    // Quad 0: Studio Key Softbox (PCSS shadowed)
+    let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
+    let ks = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[0], false);
+    col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks.x) * sh * mix(0.35, 1.0, eff_ao);
 
-    // Quad 1: Backlight Rim Strip (softly occluded by macro AO near the print).
-    let r_res = ltc_eval_quad_triple(world, basis, t1, u_real.lights[1], false);
-    col += u_real.lights[1].emission.xyz * (kd * base_col * r_res.y + spec_f * r_res.x) * mix(0.20, 1.0, ao);
+    // Quad 1: Warm Backlight Rim Strip (tight hull shadow + PCSS key-shadow attenuation on right)
+    let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
+    let rs = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[1], false);
+    let rim_sh = mix(0.34, 1.0, eff_ao) * mix(0.54, 1.0, rim_cast);
+    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs.x) * rim_sh;
 
-    // Ambient studio enclosure IBL (`eval_studio_env(vec3(0, 0, 1))` precomputed).
-    let refl = reflect(-v, n);
-    let env_spec = mix(eval_studio_env(refl), eval_studio_env(n), rough * rough * 0.85);
-    let env_diff = vec3<f32>(1.208702, 1.297406, 1.458490) * (u_real.params.z * 1.35);
-    let spec_occ = clamp(pow(ndv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.15, 1.0);
-    col += kd * base_col * env_diff * ao + spec_f * env_spec * spec_occ;
+    // Passive Bounce Cards (reflected radiance ~9% of card albedo in studio)
+    for (var b = 0u; b < 2u; b++) {
+        let bc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.bounce[b], false);
+        let bs = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.bounce[b], false);
+        col += u_real.bounce[b].emission.xyz * (0.09 * mix(0.22, 1.0, eff_ao)) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs.x);
+    }
 
-    // Recessed Tron-like cyan LED perimeter edge glow (slightly softened by contact AO).
+    // Studio environment IBL
+    let refl_c = reflect(-v, n);
+    let refl_s = reflect(-v, n_steel);
+    let env_c = mix(eval_studio_env(refl_c), eval_studio_env(n), rough_rt * rough_rt * 0.85);
+    let env_s = mix(eval_studio_env(refl_s), eval_studio_env(n_steel), 0.12);
+    let env_diff = eval_studio_env(n);
+    let spec_occ = clamp(pow(ndv + eff_ao, exp2(-16.0 * rough_rt - 1.0)) - 1.0 + eff_ao, 0.12, 1.0);
+    col += trans_top * base_col * env_diff * eff_ao + (spec_fc * env_c + spec_fs * env_s) * spec_occ;
+
+    // Recessed Tron-like cyan LED perimeter edge glow
     col += eval_pei_edge_glow(world.xy, edge_fw, rough) * mix(0.45, 1.0, ao);
     return max(col, vec3<f32>(0.0));
 }
 
 @fragment
 fn fs_plate(in: PlateOut) -> @location(0) vec4<f32> {
-    let fw_xy = fwidth(in.world.xy / 0.32);
-    let cell_fw = max(fw_xy.x, fw_xy.y);
+    let px_mm = max(length(dpdx(in.world.xy)), length(dpdy(in.world.xy)));
     let edge_d = min(min(in.world.x, 220.0 - in.world.x), min(in.world.y, 220.0 - in.world.y));
-    let edge_fw = fwidth(edge_d);
-    return vec4<f32>(eval_pei_plate(in.world, in.clip_position.xy, cell_fw, edge_fw, true), 1.0);
+    let edge_fw = max(fwidth(edge_d), 0.14);
+    return vec4<f32>(eval_pei_plate(in.world, in.clip_position.xy, px_mm, edge_fw, true), 1.0);
 }
 
 @fragment
 fn fs_plate_display(in: PlateOut) -> @location(0) vec4<f32> {
-    let fw_xy = fwidth(in.world.xy / 0.32);
-    let cell_fw = max(fw_xy.x, fw_xy.y);
+    let px_mm = max(length(dpdx(in.world.xy)), length(dpdy(in.world.xy)));
     let edge_d = min(min(in.world.x, 220.0 - in.world.x), min(in.world.y, 220.0 - in.world.y));
-    let edge_fw = fwidth(edge_d);
+    let edge_fw = max(fwidth(edge_d), 0.14);
     let ndc = in.clip_xyw.xy / max(abs(in.clip_xyw.z), 1e-6);
     let puv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let hdr = eval_pei_plate(in.world, in.clip_position.xy, cell_fw, edge_fw, false);
+    let hdr = eval_pei_plate(in.world, in.clip_position.xy, px_mm, edge_fw, true);
     return encode_display(hdr, puv, in.clip_position.xy);
 }
 
@@ -728,9 +848,24 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     }
     let ndv = max(dot(n, v), 0.0);
 
-    // Exact uniform single-spool Deep Satin Crimson PLA across all printed roles.
-    var albedo = u_real.filament_color_rough.xyz;
-    var base_rough = u_real.filament_color_rough.w;
+    // Exact uniform single-spool Deep Satin Crimson PLA across all printed roles (matches PT v30).
+    let z_above_bed = max(in.world_pos.z - u_real.params.y, 0.0);
+    let top_face = smoothstep(0.28, 0.72, max(n_raw.z, geo_n.z));
+    let wall_factor = clamp(1.0 - abs(macro_v.z) * 0.9, 0.0, 1.0) * (1.0 - top_face * 0.85);
+    let pv_b = clamp(abs(n_raw.z), 0.0, 1.0);
+    let groove_pow = pv_b * pv_b * pv_b;
+    let under_bias = select(0.75, 1.22, n_raw.z < 0.0);
+    let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.40 * wall_factor * relief, 0.0, 0.52);
+    let down_t = smoothstep(0.05, -0.50, macro_v.z);
+    let bed_prox = mix(0.42, 1.0, smoothstep(0.0, 14.0, z_above_bed));
+    let under_ao = mix(1.0, 0.18 * bed_prox, down_t);
+    let layer_id = floor(z_above_bed / 0.20);
+    let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
+    let raw_pla = u_real.filament_color_rough.xyz;
+    var albedo = vec3<f32>(raw_pla.r * 1.31, raw_pla.g * 1.21, raw_pla.b * 1.21)
+        * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief);
+    let spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
+    var base_rough = u_real.filament_color_rough.w + 0.085 * groove_pow * relief + layer_jit * 0.016 * relief;
     let sss_rad = u_real.filament_sss_ior.xyz;
     let ior = u_real.filament_sss_ior.w;
     let f0_s = pow((ior - 1.0) / (ior + 1.0), 2.0);
@@ -801,7 +936,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     }
 
     // Toksvig-style roughness widening prevents distant layer-line specular aliasing.
-    let rough = clamp(sqrt(base_rough * base_rough + min(n_var * 0.22, 0.35)), 0.12, 0.92);
+    let rough = clamp(sqrt(base_rough * base_rough + min(n_var * 0.10, 0.14)), 0.12, 0.92);
     // Subtle vertical extrusion-streak anisotropy (slightly tighter vertically along bead layers).
     let rough_aniso = clamp(rough * (1.0 - 0.18 * u_real.params.x * relief), 0.10, 0.92);
 
@@ -824,32 +959,49 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // Quad 0: Grazing Key Softbox (skip 24-tap PCSS when strictly backfacing the key).
     let k_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.lights[0], true);
     let key_front = k_res.x + k_res.y > 1e-6;
+    let top_up = smoothstep(0.32, 0.78, n_raw.z);
+    let sh_bias_n = norm_safe(mix(macro_v, vec3<f32>(0.0, 0.0, 1.0), top_up));
     var sh = 0.0;
     var thickness_mm = 100.0;
     if (key_front || k_res.z > 1e-6) {
-        let sh_info = sample_pcss_shadow(in.world_pos, macro_v, in.clip_position.xy, !key_front);
+        let sh_info = sample_pcss_shadow(in.world_pos + vec3<f32>(0.0, 0.0, 0.24 * top_up), sh_bias_n, in.clip_position.xy, !key_front);
         sh = sh_info.x;
         thickness_mm = sh_info.y;
     }
+    // Upward-facing top-infill ridges should not self-shadow harshly against adjacent 0.2mm beads.
+    sh = mix(sh, max(sh, 0.82), top_up * smoothstep(0.55, 0.90, ao));
+    let spec_fs = spec_f * spec_tint;
     let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.075 * sss_boost);
-    let key_vis = mix(0.06 * ao, 1.0, sh);
-    col += u_real.lights[0].emission.xyz * ((kd * albedo * k_res.y + spec_f * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
+    let key_vis = mix(0.12 * ao, 1.0, sh);
+    col += u_real.lights[0].emission.xyz * ((kd * albedo * k_res.y + spec_fs * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
 
     // Quad 1: Warm 4600K Backlight Rim Strip + backlit thin-wall ruby SSS glow.
     let r_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.lights[1], true);
     let to_rim = norm_safe(u_real.lights[1].pos_hw.xyz - in.world_pos);
     let back_scatter = pow(clamp(dot(v, -to_rim), 0.0, 1.0), 2.8);
     let r_sss = sss_tint * exp(-0.90 / max(sss_rad, vec3<f32>(0.1))) * (r_res.z * 0.11 + back_scatter * 0.02) * sss_boost;
-    let rim_vis = mix(0.20, 1.0, ao);
-    col += u_real.lights[1].emission.xyz * (kd * albedo * r_res.y + spec_f * r_res.x + r_sss) * rim_vis;
+    let roof_cap = smoothstep(0.62, 0.90, max(n_raw.z, geo_n.z));
+    let rim_vis = mix(0.14, 1.0, ao) * mix(0.46, 1.28, roof_cap);
+    col += u_real.lights[1].emission.xyz * (kd * albedo * r_res.y + spec_fs * r_res.x + r_sss) * rim_vis;
+    // Top-surface SSS wrap glow (models PT random-walk transmission across 0.2mm roof infill beads)
+    // + subtle 2nd-bounce crimson GI inside recessed cabin/doorway cavities.
+    let top_sss = roof_cap * sh * (0.68 * kd * albedo * (u_real.lights[0].emission.xyz * 0.034 + u_real.lights[1].emission.xyz * 0.022));
+    let cavity_gi = smoothstep(0.88, 0.32, ao) * (1.0 - top_up) * smoothstep(2.0, 12.0, z_above_bed);
+    col += top_sss + albedo * albedo * vec3<f32>(0.34, 0.14, 0.14) * cavity_gi;
 
-    // Virtual enclosure bounce fill & studio IBL (reuse `env_diff`, matches Tier 2B).
+    // Passive Studio Bounce Cards (reflected radiance ~9% of card albedo).
+    for (var b = 0u; b < 2u; b++) {
+        let b_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.bounce[b], false);
+        col += u_real.bounce[b].emission.xyz * (0.09 * mix(0.25, 1.0, ao)) * (kd * albedo * b_res.y + spec_fs * b_res.x);
+    }
+
+    // Virtual enclosure bounce fill & studio IBL (matches Tier 2B).
     let refl = reflect(-v, n);
     let env_diff = eval_studio_env(n);
     let env_spec = mix(eval_studio_env(refl), env_diff, rough * rough * 0.78);
-    let multi_bounce_ao = ao / (vec3<f32>(1.0) - albedo * 0.55 * (1.0 - ao));
+    let multi_bounce_ao = ao / (vec3<f32>(1.0) - clamp(albedo, vec3<f32>(0.0), vec3<f32>(0.92)) * 0.55 * (1.0 - ao));
     let spec_occ = clamp(pow(ndv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.12, 1.0);
-    col += kd * albedo * env_diff * multi_bounce_ao + spec_f * env_spec * spec_occ;
+    col += kd * albedo * env_diff * multi_bounce_ao + spec_fs * env_spec * spec_occ;
 
     return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
 }
@@ -859,26 +1011,26 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
 // when toggling between CAD and Render).
 fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
     let agx_mat = mat3x3<f32>(
-        vec3<f32>(0.842479062253094,  0.0423282422610123, 0.0423756549057051),
-        vec3<f32>(0.0784335999999992, 0.878468636469772,  0.0784336),
-        vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104),
+        vec3<f32>(0.9606198, 0.0105820, 0.0105939),
+        vec3<f32>(0.0196084, 0.9696172, 0.0196084),
+        vec3<f32>(0.0198060, 0.0197915, 0.9697857),
     );
     let agx_inv = mat3x3<f32>(
-        vec3<f32>( 1.19687900512017,  -0.0528968517574562, -0.0529716355144438),
-        vec3<f32>(-0.0980208811401368, 1.15190312990417,   -0.0980434501171241),
-        vec3<f32>(-0.0990297440797205,-0.0989611768448433,  1.15107367264116),
+        vec3<f32>( 1.0414519, -0.0111384, -0.0111516),
+        vec3<f32>(-0.0206395,  1.0319814, -0.0206405),
+        vec3<f32>(-0.0208484, -0.0208334,  1.0318046),
     );
     let min_ev = -12.47393;
-    let max_ev = 4.026069;
+    let max_ev = 2.95;
     var val = agx_mat * max(linear_in, vec3<f32>(1e-6));
     val = clamp((log2(val) - min_ev) / (max_ev - min_ev), vec3<f32>(0.0), vec3<f32>(1.0));
     let x2 = val * val;
     let x4 = x2 * x2;
     val = 15.5 * x4 * x2 - 40.14 * x4 * val + 31.96 * x4 - 6.868 * x2 * val + 0.4298 * x2 + 0.1191 * val - 0.00232;
     val = clamp(val, vec3<f32>(0.0), vec3<f32>(1.0));
-    val = pow(max(val, vec3<f32>(1e-6)), vec3<f32>(1.06));
+    val = pow(max(val, vec3<f32>(1e-6)), vec3<f32>(1.23));
     let luma = dot(val, vec3<f32>(0.2126, 0.7152, 0.0722));
-    val = clamp(vec3<f32>(luma) + 1.05 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
+    val = clamp(vec3<f32>(luma) + 1.10 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
     return clamp(agx_inv * pow(max(val, vec3<f32>(1e-6)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
