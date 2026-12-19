@@ -1492,7 +1492,7 @@
           <div class="btn-group" id="shading-mode-toggle" role="group" aria-label="Shading Mode" style="margin-bottom:8px;">
             <button type="button" class="btn-mini active" id="btn-mode-cad" aria-pressed="true" title="Interactive Slicer view with layer role colors, travel lines, nozzle, and studio PEI shading">Slicer</button>
             <button type="button" class="btn-mini" id="btn-mode-render" aria-pressed="false" title="Photorealistic single-color Deep Satin Crimson PLA (including brim, skirt, and supports) with studio softboxes, DoF, and progressive path tracing (hides travels and nozzle)">Photo</button>
-            <button type="button" class="btn-mini" id="btn-open-compare-lab" title="Open live Renderer Compare Lab: Split-Screen Wipe, 3-Way Triptych, 3x Diff Heatmap, and Objective 16-Zone Metrics (PT vs Photo vs Slicer)">Compare</button>
+            <button type="button" class="btn-mini" id="btn-open-compare-lab" title="Open live Renderer Compare Lab: Split-Screen Wipe, 3-Way Triptych (Slicer / CAD | Fast Photo | Render Photo), 3x Diff Heatmap, and Objective 16-Zone Metrics">Compare</button>
           </div>
           <div class="toggle-grid">
             <label class="toggle-chip">
@@ -1814,9 +1814,9 @@
         <button type="button" class="clab-btn" data-clab-tab="diff">Objective Diff &amp; Heatmap</button>
       </div>
       <select id="clab-pair-select" class="clab-select" title="Choose pair to compare">
-        <option value="pt_vs_photo">PT Target vs 60 FPS Photo</option>
-        <option value="pt_vs_slicer">PT Target vs 60 FPS Slicer</option>
-        <option value="photo_vs_slicer">60 FPS Photo vs 60 FPS Slicer</option>
+        <option value="pt_vs_photo">Render Photo (PT) vs Fast Photo (60 FPS)</option>
+        <option value="pt_vs_slicer">Render Photo (PT) vs Slicer / CAD (60 FPS)</option>
+        <option value="photo_vs_slicer">Fast Photo (60 FPS) vs Slicer / CAD (60 FPS)</option>
       </select>
       <select id="clab-spp-select" class="clab-select" title="Path-traced reference samples">
         <option value="16">PT 16 SPP (Fast)</option>

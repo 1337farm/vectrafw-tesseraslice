@@ -2,9 +2,9 @@
  *
  * Self-contained browser + Node module for objective and subjective comparison
  * between:
- *   1. Path-Traced Ground Truth (PT, progressive SPP)
- *   2. 60 FPS Photo View (Tier 2A realistic_v2.wgsl)
- *   3. 60 FPS Slicer View (swept_v2.wgsl + shared PEI soft shadows)
+ *   1. Slicer / CAD View (60 FPS, swept_v2.wgsl + shared PEI soft shadows)
+ *   2. Fast Photo View (60 FPS, Tier 2A realistic_v2.wgsl)
+ *   3. Render Photo (Path-Traced Ground Truth, progressive SPP)
  *
  * Provides:
  *   - Objective metrics: Full-Frame Luma MAE, Signed Bias, RMSE, PSNR (dB),
@@ -393,19 +393,19 @@
         ctx.lineTo(splitX + 0.5, h + hdr);
         ctx.stroke();
       } else if (state.tab === 'triptych') {
-        var f1 = state.frames.pt, f2 = state.frames.photo, f3 = state.frames.slicer;
-        if (!f1 || !f2 || !f3) return;
-        var tw = f1.w, th = f1.h;
+        var fSl = state.frames.slicer, fPh = state.frames.photo, fPt = state.frames.pt;
+        if (!fSl || !fPh || !fPt) return;
+        var tw = fPt.w, th = fPt.h;
         elStage.width = tw * 3;
         elStage.height = th + hdr;
-        var mPh = ensureMetrics('pt_vs_photo', f1, f2);
-        var mSl = ensureMetrics('pt_vs_slicer', f1, f3);
-        drawBanner(ctx, 0, 0, tw, hdr, 'VIEW 1: PATH-TRACED TARGET (' + f1.spp + ' SPP)', f1.ms.toFixed(0) + ' ms ground truth', '#5ab0ff');
-        drawBanner(ctx, tw, 0, tw, hdr, 'VIEW 2: 60 FPS PHOTO VIEW', f2.ms.toFixed(1) + ' ms  |  Zone |dL|=' + mPh.zoneMeanAbsDl.toFixed(2) + '  |  ' + mPh.greenCount + '/16 Green', '#3ce87a');
-        drawBanner(ctx, tw * 2, 0, tw, hdr, 'VIEW 3: 60 FPS SLICER VIEW', f3.ms.toFixed(1) + ' ms  |  Role Colors + Shared PEI Shadows (MAE ' + mSl.fullMae.toFixed(1) + ')', '#6ec8ff');
-        ctx.drawImage(f1.canvas, 0, hdr);
-        ctx.drawImage(f2.canvas, tw, hdr);
-        ctx.drawImage(f3.canvas, tw * 2, hdr);
+        var mPh = ensureMetrics('pt_vs_photo', fPt, fPh);
+        var mSl = ensureMetrics('pt_vs_slicer', fPt, fSl);
+        drawBanner(ctx, 0, 0, tw, hdr, 'VIEW 1: SLICER / CAD (60 FPS)', fSl.ms.toFixed(1) + ' ms  |  Role Colors + Shared PEI Shadows (MAE ' + mSl.fullMae.toFixed(1) + ')', '#6ec8ff');
+        drawBanner(ctx, tw, 0, tw, hdr, 'VIEW 2: FAST PHOTO (60 FPS)', fPh.ms.toFixed(1) + ' ms  |  Zone |dL|=' + mPh.zoneMeanAbsDl.toFixed(2) + '  |  ' + mPh.greenCount + '/16 Green', '#3ce87a');
+        drawBanner(ctx, tw * 2, 0, tw, hdr, 'VIEW 3: RENDER PHOTO (' + fPt.spp + ' SPP)', fPt.ms.toFixed(0) + ' ms path-traced target', '#5ab0ff');
+        ctx.drawImage(fSl.canvas, 0, hdr);
+        ctx.drawImage(fPh.canvas, tw, hdr);
+        ctx.drawImage(fPt.canvas, tw * 2, hdr);
       } else {
         // 'diff': 3-panel objective view (A: Reference | B: Candidate + Zones | C: 3x Heatmap)
         var dw = fa.w, dh = fa.h;
@@ -459,7 +459,7 @@
         var slMs = performance.now() - t0;
         await nextFrame();
         if (state.cancelled) return;
-        state.frames.slicer = grabCanvasFrame('60 FPS SLICER', slMs, 0);
+        state.frames.slicer = grabCanvasFrame('SLICER / CAD (60 FPS)', slMs, 0);
 
         setStatus('Capturing 60 FPS Photo view...', 25);
         hooks.setMode('render');
@@ -469,7 +469,7 @@
         var phMs = performance.now() - t1;
         await nextFrame();
         if (state.cancelled) return;
-        state.frames.photo = grabCanvasFrame('60 FPS PHOTO', phMs, 0);
+        state.frames.photo = grabCanvasFrame('FAST PHOTO (60 FPS)', phMs, 0);
 
         // Step progressive PT to target SPP
         var ptStart = performance.now();
@@ -489,8 +489,8 @@
         }
         if (state.cancelled) return;
         var ptMs = performance.now() - ptStart;
-        state.frames.pt = grabCanvasFrame('PATH-TRACED (' + spp + ' SPP)', ptMs, spp);
-        setStatus('Ready — PT ' + spp + ' SPP (' + Math.round(ptMs) + ' ms) vs Photo (' + phMs.toFixed(1) + ' ms) vs Slicer (' + slMs.toFixed(1) + ' ms)', 100);
+        state.frames.pt = grabCanvasFrame('RENDER PHOTO (' + spp + ' SPP)', ptMs, spp);
+        setStatus('Ready — Slicer (' + slMs.toFixed(1) + ' ms) | Fast Photo (' + phMs.toFixed(1) + ' ms) | Render Photo ' + spp + ' SPP (' + Math.round(ptMs) + ' ms)', 100);
         renderStage();
       } catch (err) {
         setStatus('Capture failed: ' + String((err && err.message) || err), 0);
@@ -593,7 +593,10 @@
     return { open: open, close: close, runCapture: runCapture };
   }
 
+  var TRIPTYCH_ORDER = ['slicer', 'photo', 'pt'];
+
   return {
+    TRIPTYCH_ORDER: TRIPTYCH_ORDER,
     computeLuma: computeLuma,
     badgeForDelta: badgeForDelta,
     compareImageBuffers: compareImageBuffers,

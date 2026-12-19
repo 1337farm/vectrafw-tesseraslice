@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('assert');
-const { computeLuma, badgeForDelta, compareImageBuffers } = require('../compare_lab.js');
+const { TRIPTYCH_ORDER, computeLuma, badgeForDelta, compareImageBuffers } = require('../compare_lab.js');
 
 // 1. Identical images -> 0 MAE, 0 bias, all 16 zones green
 {
@@ -59,5 +59,7 @@ assert.strictEqual(badgeForDelta(4.9), 'green');
 assert.strictEqual(badgeForDelta(8.5), 'yellow');
 assert.strictEqual(badgeForDelta(12.1), 'red');
 assert.ok(Math.abs(computeLuma(255, 255, 255) - 255) < 1e-4);
+
+assert.deepStrictEqual(TRIPTYCH_ORDER, ['slicer', 'photo', 'pt']);
 
 console.log('compare_lab_test: all assertions passed');
