@@ -385,14 +385,14 @@ fn pei_plate_surface(
 fn eval_pei_edge_glow(xy_mm: vec2<f32>, edge_fw: f32, rough: f32) -> vec3<f32> {
     let edge_d = min(min(xy_mm.x, 220.0 - xy_mm.x), min(xy_mm.y, 220.0 - xy_mm.y));
     let fw = max(edge_fw, 0.14);
-    let core = smoothstep(1.55 + fw, 1.55 - fw, edge_d) * smoothstep(0.04, 0.35 + fw * 0.5, edge_d);
-    let d_in = max(edge_d - 1.1, 0.0);
-    let tight = exp(-d_in * 1.05);
-    let wide = exp(-d_in * 0.22) * (0.75 + 0.35 * (1.0 - rough));
-    let rim = exp(-max(edge_d, 0.0) * 1.8);
-    return vec3<f32>(0.42, 1.55, 2.05) * core
-        + vec3<f32>(0.025, 0.26, 0.44) * max(tight, rim * 0.5)
-        + vec3<f32>(0.002, 0.020, 0.038) * wide;
+    let core = smoothstep(1.18 + fw, 1.18 - fw, edge_d) * smoothstep(0.04, 0.30 + fw * 0.5, edge_d);
+    let d_in = max(edge_d - 0.85, 0.0);
+    let tight = exp(-d_in * 1.45);
+    let wide = exp(-d_in * 0.28) * (0.65 + 0.30 * (1.0 - rough));
+    let rim = exp(-max(edge_d, 0.0) * 2.1);
+    return vec3<f32>(0.30, 1.35, 1.85) * core
+        + vec3<f32>(0.018, 0.20, 0.36) * max(tight, rim * 0.45)
+        + vec3<f32>(0.0015, 0.016, 0.030) * wide;
 }
 
 // ============================================================================
@@ -1417,7 +1417,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let layer_id = floor(z_above_bed / bead_h);
                 let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
                 // Vivid lipstick-crimson PLA headroom (matches #D2222A printed PLA under studio key).
-                albedo = vec3<f32>(albedo.r * 1.31, albedo.g * 1.06, albedo.b * 1.06)
+                albedo = vec3<f32>(albedo.r * 1.32, albedo.g * 1.15, albedo.b * 1.18)
                     * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief_b);
                 spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
 

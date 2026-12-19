@@ -92,7 +92,7 @@ fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
     // saturation without salmon washout while keeping specular highlights silky).
     val = pow(max(val, vec3<f32>(1e-6)), vec3<f32>(1.23));
     let luma = dot(val, vec3<f32>(0.2126, 0.7152, 0.0722));
-    val = clamp(vec3<f32>(luma) + 1.14 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
+    val = clamp(vec3<f32>(luma) + 1.10 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
     return clamp(agx_inv * pow(max(val, vec3<f32>(1e-6)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
