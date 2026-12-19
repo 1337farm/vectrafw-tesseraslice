@@ -688,11 +688,37 @@ fn vs_plate(@location(0) pos: vec3<f32>) -> PlateOut {
     return out;
 }
 
-fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32, use_shadow: bool) -> vec3<f32> {
-    var rough = 0.22;
-    var pei_ao = 1.0;
-    var pei_ior = 1.92;
-    let n = pei_plate_surface(world.xy, px_mm, &rough, &pei_ao, &pei_ior);
+fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32, use_shadow: bool) -> vec3<f32> {
+    // 2x2 Rotated-Grid Supersampling (RGSS) over the pixel footprint on the PEI bed:
+    // eliminates 1x Voronoi sparkle aliasing and computes exact sub-pixel normal variance
+    // (Toksvig roughness widening) to match path-traced multi-sample PEI micro-texture.
+    let rgss = array<vec2<f32>, 4>(
+        vec2<f32>(-0.375, -0.125),
+        vec2<f32>( 0.125, -0.375),
+        vec2<f32>( 0.375,  0.125),
+        vec2<f32>(-0.125,  0.375),
+    );
+    var n_sum = vec3<f32>(0.0);
+    var rough_sum = 0.0;
+    var ao_sum = 0.0;
+    var ior_sum = 0.0;
+    for (var s = 0u; s < 4u; s++) {
+        var r_s = 0.22;
+        var ao_s_pei = 1.0;
+        var ior_s = 1.92;
+        let p_xy = world.xy + dpdx_xy * rgss[s].x + dpdy_xy * rgss[s].y;
+        n_sum += pei_plate_surface(p_xy, px_mm, &r_s, &ao_s_pei, &ior_s);
+        rough_sum += r_s;
+        ao_sum += ao_s_pei;
+        ior_sum += ior_s;
+    }
+    let avg_n_raw = n_sum * 0.25;
+    let avg_n_len = clamp(length(avg_n_raw), 0.15, 1.0);
+    let n = avg_n_raw / avg_n_len;
+    let rough = rough_sum * 0.25;
+    let pei_ao = ao_sum * 0.25;
+    let pei_ior = ior_sum * 0.25;
+    let toksvig_var = clamp((1.0 - avg_n_len) / max(avg_n_len, 0.25), 0.0, 0.22);
     let v_vec = u_globals.camera_pos - world;
     let v = v_vec / max(length(v_vec), 1e-6);
     let ndv = max(dot(n, v), 0.0);
@@ -728,8 +754,8 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
         sh_rim = sample_pcss_rim_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false, 1.0, 0.0, vec3<f32>(0.0, 0.0, 1.0)).x;
     }
 
-    // Single-sample raster Toksvig AA for PEI coat roughness (eliminates distant bokeh polka-dots).
-    let rough_rt = clamp(sqrt(rough * rough + min(px_mm * px_mm * 0.16, 0.085)), 0.11, 0.48);
+    // Exact 2x2 RGSS Toksvig AA + mild footprint floor for PEI coat roughness.
+    let rough_rt = clamp(sqrt(rough * rough + toksvig_var * 0.28 + min(px_mm * px_mm * 0.05, 0.038)), 0.11, 0.48);
 
     // Lobe 1 (top bumped PEI coat) LTC lookup
     var t1_c: vec4<f32>;
@@ -737,7 +763,7 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
     ltc_lookup(rough_rt, ndv, &t1_c, &t2_c);
     let basis_c = ltc_basis(n, v);
     let far_spec_fade = mix(1.0, 0.57, smoothstep(0.12, 0.36, px_mm));
-    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * (0.74 * far_spec_fade);
+    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * (0.79 * far_spec_fade);
     let trans_top = max(1.0 - (f0_coat + (1.0 - f0_coat) * pow(1.0 - ndv, 5.0)), 0.05);
 
     // Lobe 2 (underneath silver spring-steel sheet) LTC lookup
@@ -800,6 +826,15 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
     let spec_occ = clamp(pow(ndv + amb_ao, exp2(-16.0 * rough_rt - 1.0)) - 1.0 + amb_ao, 0.10, 1.0);
     col += trans_top * base_col * env_diff * amb_ao + (spec_fc * env_c + spec_fs * env_s) * spec_occ;
 
+    // Physical print-to-PEI color bounce: the studio-lit filament hull radiates
+    // warm secondary diffuse & glossy reflection onto the adjacent PEI surface
+    // (especially visible in the cast shadow beside the hull, matching PT v30).
+    let raw_fil = u_real.filament_color_rough.xyz;
+    let fil_bounce = vec3<f32>(raw_fil.r * 1.44, raw_fil.g * 1.41, raw_fil.b * 1.41);
+    let shadow_boost = mix(0.55, 1.35, 1.0 - sh);
+    let print_bounce_w = model_occ * shadow_boost * pei_ao * mix(0.18, 1.0, ao) * mix(0.45, 1.0, edge_fade);
+    col += fil_bounce * (spec_fc * 0.42 + spec_fs * 0.55 + base_col * 3.8) * print_bounce_w;
+
     // Recessed Tron-like cyan LED perimeter edge glow
     col += eval_pei_edge_glow(world.xy, edge_fw, rough) * mix(0.45, 1.0, ao);
     return max(col, vec3<f32>(0.0));
@@ -807,20 +842,24 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
 
 @fragment
 fn fs_plate(in: PlateOut) -> @location(0) vec4<f32> {
-    let px_mm = max(length(dpdx(in.world.xy)), length(dpdy(in.world.xy)));
+    let dpdx_xy = dpdx(in.world.xy);
+    let dpdy_xy = dpdy(in.world.xy);
+    let px_mm = max(length(dpdx_xy), length(dpdy_xy));
     let edge_d = min(min(in.world.x, 220.0 - in.world.x), min(in.world.y, 220.0 - in.world.y));
     let edge_fw = max(fwidth(edge_d), 0.14);
-    return vec4<f32>(eval_pei_plate(in.world, in.clip_position.xy, px_mm, edge_fw, true), 1.0);
+    return vec4<f32>(eval_pei_plate(in.world, dpdx_xy, dpdy_xy, in.clip_position.xy, px_mm, edge_fw, true), 1.0);
 }
 
 @fragment
 fn fs_plate_display(in: PlateOut) -> @location(0) vec4<f32> {
-    let px_mm = max(length(dpdx(in.world.xy)), length(dpdy(in.world.xy)));
+    let dpdx_xy = dpdx(in.world.xy);
+    let dpdy_xy = dpdy(in.world.xy);
+    let px_mm = max(length(dpdx_xy), length(dpdy_xy));
     let edge_d = min(min(in.world.x, 220.0 - in.world.x), min(in.world.y, 220.0 - in.world.y));
     let edge_fw = max(fwidth(edge_d), 0.14);
     let ndc = in.clip_xyw.xy / max(abs(in.clip_xyw.z), 1e-6);
     let puv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let hdr = eval_pei_plate(in.world, in.clip_position.xy, px_mm, edge_fw, true) * 1.21;
+    let hdr = eval_pei_plate(in.world, dpdx_xy, dpdy_xy, in.clip_position.xy, px_mm, edge_fw, true) * 1.21;
     return encode_display(hdr, puv, in.clip_position.xy);
 }
 
@@ -1006,19 +1045,26 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // gunwale lip) rather than acting like a smooth 45-90 deg glossy clay dome.
     // Compressing depth_n.z by 0.42 on perimeter walls eliminates the bright/dark
     // concentric bullseye halo around the port hole while keeping bow shading silky.
-    let dn_z_damp = select(0.16, 1.0, is_horiz_role);
+    // True macroscopic upward-facing perimeter top caps (gunwale top, chimney rim,
+    // roof edge) have BOTH upward geo_n.z > 0.72 AND upward macro depth_n_raw.z > 0.52.
+    // Exempt them from dn_z_damp = 0.16 so top rims recover full overhead studio light
+    // while vertical walls & the port-hole collar (depth_n_raw.z < 0.45) stay damped.
+    let is_top_cap = !is_horiz_role && geo_n.z > 0.80 && depth_n_raw.z > 0.68;
+    let dn_z_damp = select(0.16, 1.0, is_horiz_role || is_top_cap);
     let depth_n_damped = vec3<f32>(depth_n_raw.x, depth_n_raw.y, depth_n_raw.z * dn_z_damp);
     let depth_n_len = length(depth_n_damped);
     let depth_n = select(wall_n, depth_n_damped / max(depth_n_len, 1e-6), depth_n_len > 0.15);
     let wall_macro_n = mix(depth_n, wall_n, bead_resolve);
+    let top_cap_blend = smoothstep(0.80, 0.94, geo_n.z) * smoothstep(0.68, 0.84, depth_n_raw.z);
     let is_flat_cap = select(
-        smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,
+        max(smoothstep(0.92, 0.98, geo_n.z) * bead_resolve, top_cap_blend * 0.62),
         smoothstep(0.55, 0.85, geo_n.z),
         is_horiz_role,
     );
     let macro_mix = mix(wall_macro_n, geo_n, is_flat_cap);
     let macro_n = macro_mix / max(length(macro_mix), 1e-6);
-    let top_infill_relief = select(0.0, smoothstep(2.2, 0.35, n_rate) * 0.46, is_horiz_role && geo_n.z > 0.70);
+    // Pixel-footprint bounded 45-deg top-infill relief (recovers crisp gunwale/roof/deck hatch).
+    let top_infill_relief = select(0.0, smoothstep(0.58, 0.16, px_mm_n) * 0.54, is_horiz_role && geo_n.z > 0.70);
     let relief = max(min(smoothstep(0.45, 0.14, n_rate), mix(bead_resolve, 1.0, is_flat_cap)), top_infill_relief);
     let n_blend = mix(macro_n, n_raw, relief);
     var n = n_blend / max(length(n_blend), 1e-6);
@@ -1039,7 +1085,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let pv_b = clamp(abs(n_raw.z), 0.0, 1.0);
     let groove_pow = pv_b * pv_b * pv_b;
     let under_bias = select(0.75, 1.22, n_raw.z < 0.0);
-    let top_groove_ao = select(0.0, (1.0 - clamp(abs(n_raw.z), 0.0, 1.0)) * 0.24 * top_infill_relief, is_horiz_role && geo_n.z > 0.70);
+    let top_groove_ao = select(0.0, (1.0 - clamp(abs(n_raw.z), 0.0, 1.0)) * 0.30 * top_infill_relief, is_horiz_role && geo_n.z > 0.70);
     let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.34 * wall_factor * relief + top_groove_ao, 0.0, 0.42);
     // Smooth macro-slope underside occlusion: gentle contact darkening only right at the bed,
     // never crushing overhangs (port hole, under-gunwale lip, lower bow) to black.
@@ -1047,11 +1093,15 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let under_ao = mix(1.0, mix(0.74, 0.90, smoothstep(0.0, 6.0, z_above_bed)), down_t);
     let layer_id = floor(z_above_bed / 0.20);
     let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
+    // Subtle non-periodic per-layer flow/gloss grain on upright cabin/chimney walls (z > 15mm,
+    // zero periodic Moire, leaves curved bow hull & port hole 100% silky).
+    let upright_grain = smoothstep(0.26, 0.10, abs(macro_v.z)) * smoothstep(16.0, 21.0, z_above_bed);
+    let jit_w = max(relief, upright_grain * 1.35);
     let raw_pla = u_real.filament_color_rough.xyz;
     var albedo = vec3<f32>(raw_pla.r * 1.44, raw_pla.g * 1.41, raw_pla.b * 1.41)
-        * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief);
+        * seam_ao * under_ao * (1.0 + layer_jit * 0.032 * jit_w);
     let spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
-    var base_rough = u_real.filament_color_rough.w + 0.085 * groove_pow * relief + layer_jit * 0.016 * relief;
+    var base_rough = u_real.filament_color_rough.w + 0.085 * groove_pow * relief + layer_jit * 0.030 * jit_w;
     let sss_rad = u_real.filament_sss_ior.xyz;
     let ior = u_real.filament_sss_ior.w;
     let f0_s = pow((ior - 1.0) / (ior + 1.0), 2.0);
@@ -1175,22 +1225,24 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let deck_occ = mix(1.0, 0.28, recessed_deck);
     sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao) * (1.0 - recessed_deck));
     let roof_cap = smoothstep(0.72, 0.94, macro_v.z) * (1.0 - recessed_deck);
-    let spec_fs = spec_f * spec_tint * (0.92 * mix(0.22, 1.0, smoothstep(0.18, 0.85, ao)) * mix(1.0, 0.34, roof_cap) * deck_occ);
+    let high_roof = roof_cap * smoothstep(24.0, 32.0, z_above_bed);
+    let roof_tone = mix(1.0, 0.87, high_roof);
+    let spec_fs = spec_f * spec_tint * (0.92 * mix(0.22, 1.0, smoothstep(0.18, 0.85, ao)) * mix(1.0, 0.32, roof_cap) * deck_occ);
     let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
     let softbox_ao = mix(0.16, 1.0, smoothstep(0.18, 0.84, ao));
     let sh_floor = mix(0.03, 0.22, smoothstep(0.32, 0.78, ao)) * ao;
-    let key_vis = mix(sh_floor, softbox_ao, sh) * deck_occ;
+    let key_vis = mix(sh_floor, softbox_ao, sh) * deck_occ * roof_tone;
     col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.48) + spec_fs * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
 
     // Quad 1: Warm 4600K Backlight Rim Strip + backlit SSS glow.
     let to_rim = norm_safe(u_real.lights[1].pos_hw.xyz - in.world_pos);
     let back_scatter = pow(clamp(dot(v, -to_rim), 0.0, 1.0), 2.8);
     let r_sss = sss_tint * exp(-max(rim_thick * 0.40, 0.65) / max(sss_rad, vec3<f32>(0.1))) * (r_res.z * 0.095 + back_scatter * 0.018) * sss_boost;
-    let rim_vis = mix(sh_floor, softbox_ao, sh_rim) * mix(0.88, 1.12, roof_cap * sh_rim) * deck_occ;
+    let rim_vis = mix(sh_floor, softbox_ao, sh_rim) * mix(0.88, 1.04, roof_cap * sh_rim) * deck_occ * roof_tone;
     col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 1.88) + spec_fs * r_res.x) * rim_vis + r_sss * mix(0.25, 1.0, ao));
     // Top-surface SSS wrap glow (weighted by sh * sh_rim so shadowed decks stay shadowed)
     // + 2nd-bounce warm GI inside recessed cabin/doorway cavities (excluded on downward overhangs).
-    let top_sss = roof_cap * (0.06 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
+    let top_sss = roof_cap * (1.0 - high_roof * 0.55) * (0.06 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
     let direct_vis = max(sh, sh_rim);
     let cabin_h = smoothstep(16.0, 22.0, z_above_bed);
     let cavity_gi = smoothstep(0.76, 0.22, ao) * (1.0 - top_up) * (1.0 - down_t) * smoothstep(15.0, 23.0, z_above_bed) * mix(0.18, 1.0, direct_vis);

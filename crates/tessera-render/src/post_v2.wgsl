@@ -225,17 +225,78 @@ fn fxaa_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>, c_m: vec3<f32>)
     let edge_v = abs(lnw + lsw - 2.0 * lw) + 2.0 * abs(ln + ls - 2.0 * lm) + abs(lne + lse - 2.0 * le);
     let is_horiz = edge_h >= edge_v;
 
-    // Pick the steeper normal side of the edge for sub-pixel edge blend.
+    // Pick the steeper normal side of the edge for FXAA 3.11 edge-span search.
     let g_pos = select(abs(le - lm), abs(ls - lm), is_horiz);
     let g_neg = select(abs(lw - lm), abs(ln - lm), is_horiz);
+    let step_pos = g_pos >= g_neg;
     let edge_nb = select(
-        select(c_w, c_e, g_pos >= g_neg),
-        select(c_n, c_s, g_pos >= g_neg),
+        select(c_w, c_e, step_pos),
+        select(c_n, c_s, step_pos),
         is_horiz,
     );
+    let l_nb = select(
+        select(lw, le, step_pos),
+        select(ln, ls, step_pos),
+        is_horiz,
+    );
+    let l_edge = 0.5 * (lm + l_nb);
+    let grad_scaled = max(g_pos, g_neg) * 0.25;
+    let n_step = select(
+        vec2<i32>(select(-1, 1, step_pos), 0),
+        vec2<i32>(0, select(-1, 1, step_pos)),
+        is_horiz,
+    );
+    let t_step = select(vec2<i32>(0, 1), vec2<i32>(1, 0), is_horiz);
+
+    // Search along the edge tangent in both directions (1, 2, 4, 8 px) to find
+    // stair-step endpoints for smooth diagonal silhouette & rim anti-aliasing.
+    let offsets = array<i32, 4>(1, 2, 4, 8);
+    var dist_p = 8.0;
+    var end_p_luma = 0.0;
+    var done_p = false;
+    var dist_n = 8.0;
+    var end_n_luma = 0.0;
+    var done_n = false;
+    for (var s = 0; s < 4; s++) {
+        let off = offsets[s];
+        if (!done_p) {
+            let p_a = clamp(px + t_step * off, vp_min, vp_max);
+            let p_b = clamp(p_a + n_step, vp_min, vp_max);
+            let la = fxaa_luma(textureLoad(hdr_tex, p_a, 0).rgb);
+            let lb = fxaa_luma(textureLoad(hdr_tex, p_b, 0).rgb);
+            let d_luma = 0.5 * (la + lb) - l_edge;
+            if (abs(d_luma) >= grad_scaled) {
+                dist_p = f32(off);
+                end_p_luma = d_luma;
+                done_p = true;
+            }
+        }
+        if (!done_n) {
+            let n_a = clamp(px - t_step * off, vp_min, vp_max);
+            let n_b = clamp(n_a + n_step, vp_min, vp_max);
+            let la = fxaa_luma(textureLoad(hdr_tex, n_a, 0).rgb);
+            let lb = fxaa_luma(textureLoad(hdr_tex, n_b, 0).rgb);
+            let d_luma = 0.5 * (la + lb) - l_edge;
+            if (abs(d_luma) >= grad_scaled) {
+                dist_n = f32(off);
+                end_n_luma = d_luma;
+                done_n = true;
+            }
+        }
+    }
+
+    let is_center_smaller = lm < l_edge;
+    let closest_is_p = dist_p < dist_n;
+    let closer_d = min(dist_p, dist_n);
+    let closer_end = select(end_n_luma, end_p_luma, closest_is_p);
+    let good_span = (closer_end < 0.0) != is_center_smaller;
+    let span_len = max(dist_p + dist_n, 1.0);
+    let edge_blend = select(0.0, clamp(0.5 - closer_d / span_len, 0.0, 0.5), good_span) * 0.82;
+
     let l_avg = (2.0 * (ln + ls + lw + le) + (lnw + lne + lsw + lse)) / 12.0;
     let subpix = clamp(abs(l_avg - lm) / max(range, 1e-4), 0.0, 1.0);
-    let blend = subpix * subpix * (3.0 - 2.0 * subpix) * 0.36;
+    let subpix_blend = subpix * subpix * (3.0 - 2.0 * subpix) * 0.34;
+    let blend = max(subpix_blend, edge_blend);
     return mix(c_m, edge_nb, blend);
 }
 

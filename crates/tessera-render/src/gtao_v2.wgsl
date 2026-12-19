@@ -405,7 +405,64 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
-    let combined_ao = clamp(micro_ao * macro_ao, 0.0, 1.0);
+    // Short-range Screen-Space Contact Shadow (6-step depth ray march toward the
+    // studio Key Softbox direction): grounds the print keel-to-PEI contact seam
+    // and deepens tight cabin/deck recesses where 2048px PCSS shadow bias leaks,
+    // while using a >2.5-layer bias on filament so curved bow beads never self-shadow.
+    let key_dir_ws = normalize(vec3<f32>(-112.0, -200.0, 278.0));
+    var key_dir_vs = (gtao.view * vec4<f32>(key_dir_ws, 0.0)).xyz;
+    key_dir_vs = key_dir_vs / max(length(key_dir_vs), 1e-6);
+    var contact_vis = 1.0;
+    let ndl_key = dot(normal_vs, key_dir_vs);
+    if (ndl_key > 0.05) {
+        let is_plate = mat_w < 0.5;
+        let cs_max_mm = select(7.5, 6.5, is_plate);
+        let cs_bias_mm = select(0.58, 0.22, is_plate);
+        let cs_thick_mm = select(5.0, 6.0, is_plate);
+        let cs_strength = select(0.28, 0.44, is_plate);
+        let cs_steps = 6u;
+        let inv_cs = 1.0 / f32(cs_steps);
+        let half_minus_orig_cs = vec2<f32>(0.5) - vp_origin;
+        var hit_occ = 0.0;
+        for (var c = 0u; c < cs_steps; c++) {
+            let frac = (f32(c) + 0.35 + noise.y * 0.55) * inv_cs;
+            let ray_vs = biased_origin + key_dir_vs * (frac * cs_max_mm);
+            if (ray_vs.z >= -near) {
+                break;
+            }
+            let clip_p = gtao.proj * vec4<f32>(ray_vs, 1.0);
+            if (clip_p.w <= 1e-5) {
+                break;
+            }
+            let ndc_p = clip_p.xy / clip_p.w;
+            let px_f = vp_origin + vec2<f32>(ndc_p.x * 0.5 + 0.5, 0.5 - ndc_p.y * 0.5) * gtao.vp_rect.zw;
+            let spx = vec2<i32>(floor(px_f));
+            if (spx.x < vp_min.x || spx.x > vp_max.x || spx.y < vp_min.y || spx.y > vp_max.y) {
+                break;
+            }
+            if (spx.x == px.x && spx.y == px.y) {
+                continue;
+            }
+            let sd = textureLoad(depth_tex, spx, 0);
+            if (sd <= 0.0) {
+                continue;
+            }
+            let sp_vs = reconstruct_vs_fast(
+                vec2<f32>(spx) + half_minus_orig_cs,
+                sd, near, near_far, far_minus_near, xy_scale, xy_base,
+            );
+            // In right-handed view space (-Z forward), closer occluder has larger sp_vs.z.
+            let dz = sp_vs.z - ray_vs.z;
+            if (dz > cs_bias_mm && dz < cs_thick_mm) {
+                let w_step = (1.0 - frac * 0.65) * smoothstep(cs_bias_mm, cs_bias_mm + 0.45, dz)
+                    * (1.0 - smoothstep(cs_thick_mm * 0.65, cs_thick_mm, dz));
+                hit_occ = max(hit_occ, w_step);
+            }
+        }
+        contact_vis = 1.0 - hit_occ * cs_strength;
+    }
+
+    let combined_ao = clamp(micro_ao * macro_ao * contact_vis, 0.0, 1.0);
     let mn_enc = clamp(macro_world_n * 0.5 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
     textureStore(out_raw_ao, px, vec4<f32>(combined_ao, mn_enc.x, mn_enc.y, mn_enc.z));
 }
