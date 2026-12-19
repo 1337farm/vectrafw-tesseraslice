@@ -47,6 +47,7 @@ struct SweptOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) world_pos: vec3<f32>,
+    @location(2) @interpolate(flat) line_type: u32,
 };
 
 fn layer_shift_xy(z_mm: f32, bed_z_mm: f32, amount: f32) -> vec2<f32> {
@@ -74,6 +75,7 @@ fn vs_swept(v: SweptVertexInput) -> SweptOut {
         out.clip_position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         out.normal = vec3<f32>(0.0, 0.0, 1.0);
         out.world_pos = vec3<f32>(0.0);
+        out.line_type = 0u;
         return out;
     }
     var wp = v.pos;
@@ -85,6 +87,7 @@ fn vs_swept(v: SweptVertexInput) -> SweptOut {
     out.clip_position = u_globals.view_proj * vec4<f32>(wp, 1.0);
     out.normal = v.normal;
     out.world_pos = wp;
+    out.line_type = v.line_type;
     return out;
 }
 
@@ -98,20 +101,36 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let face_cross = cross(dpdx_w, dpdy_w);
     let face_len = length(face_cross);
 
+    let px_mm = max(length(dpdx_w), length(dpdy_w));
     let nl = length(in.normal);
     let n_raw = select(vec3<f32>(0.0, 0.0, 1.0), in.normal / max(nl, 1e-6), nl > 1e-6);
     let geo_raw = select(n_raw, face_cross / max(face_len, 1e-12), face_len > 1e-12);
     let geo_n = select(-geo_raw, geo_raw, dot(geo_raw, n_raw) >= 0.0);
-    let hxy_len = length(in.normal.xy);
-    let horiz_n = select(
-        geo_n,
-        vec3<f32>(in.normal.x, in.normal.y, 0.0) / max(hxy_len, 1e-6),
-        hxy_len > 1e-5,
+    // Pixel-scale Nyquist bead AA: when a 0.20 mm layer is sub-pixel/near-Nyquist,
+    // eliminate ±62° vertical Z-sawtooth on curved walls/overhangs while preserving
+    // true horizontal top/bottom caps and close-up layer relief.
+    let bead_resolve = smoothstep(0.15, 0.04, px_mm);
+    // Zero-singularity Nyquist wall normal: at normal distance (bead_resolve ~ 0),
+    // project strictly onto the smooth horizontal XY perimeter normal and orient
+    // toward the camera so exposed inner bead-top slivers never flip backwards or
+    // snap to (0,0,+1) on curved overhanging bows.
+    let z_damp = mix(0.0, 0.25, bead_resolve);
+    let damp_n_raw = vec3<f32>(in.normal.x, in.normal.y, in.normal.z * z_damp);
+    let dn_len = length(damp_n_raw);
+    let v_cam = u_globals.camera_pos - in.world_pos;
+    var wall_n = select(geo_n, damp_n_raw / max(dn_len, 1e-6), dn_len > 0.08);
+    if (dot(wall_n, v_cam) < 0.0) {
+        wall_n = -wall_n;
+    }
+    let is_horiz_role = in.line_type == 3u || in.line_type == 4u || in.line_type == 5u || in.line_type == 8u || in.line_type == 9u;
+    let is_flat_cap = select(
+        smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,
+        smoothstep(0.55, 0.85, geo_n.z),
+        is_horiz_role,
     );
-    let is_flat_cap = smoothstep(0.86, 0.96, abs(geo_n.z));
-    let macro_mix = mix(horiz_n, geo_n, is_flat_cap);
+    let macro_mix = mix(wall_n, geo_n, is_flat_cap);
     let macro_n = macro_mix / max(length(macro_mix), 1e-6);
-    let relief = smoothstep(0.45, 0.16, n_rate);
+    let relief = min(smoothstep(0.45, 0.14, n_rate), mix(bead_resolve, 1.0, is_flat_cap));
     let n_blend = mix(macro_n, n_raw, relief);
     let n = n_blend / max(length(n_blend), 1e-6);
 

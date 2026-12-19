@@ -172,18 +172,20 @@ fn role_albedo_for(line_type: u32, heat: vec3<f32>) -> vec3<f32> {
 // 9-tap hardware-PCF soft shadow lookup in the directional key-light depth map.
 // Uses textureSampleCompareLevel so it is legal in non-uniform control flow
 // (after feature-mask discard). Returns 1.0 when lit, 0.0 when fully shadowed.
-fn sample_shadow(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+fn sample_shadow(world_pos: vec3<f32>, n: vec3<f32>, slope_t: f32, light_dir: vec3<f32>) -> f32 {
     if (u_shadow.params.w < 0.5) {
         return 1.0;
     }
-    let biased_pos = world_pos + n * u_shadow.params.z;
+    let n_bias = u_shadow.params.z * (1.15 + 2.8 * slope_t);
+    let ray_bias = 0.60 + 1.25 * slope_t;
+    let biased_pos = world_pos + n * n_bias + light_dir * ray_bias;
     let clip = u_shadow.light_view_proj * vec4<f32>(biased_pos, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
         return 1.0;
     }
-    let cmp_z = ndc.z - u_shadow.params.y;
+    let cmp_z = ndc.z - u_shadow.params.y * (1.0 + 2.4 * slope_t);
     let r = u_shadow.params.x * 1.65;
     var sum = 0.0;
     sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
@@ -275,16 +277,30 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     // and n_rate = 0.16 is ~11 px/layer (full rounded-bead relief).
     let geo_raw = select(n_raw, face_cross / max(face_len, 1e-12), face_len > 1e-12);
     let geo_n = select(-geo_raw, geo_raw, dot(geo_raw, n_raw) >= 0.0);
-    let hxy_len = length(in.normal.xy);
-    let horiz_n = select(
-        geo_n,
-        vec3<f32>(in.normal.x, in.normal.y, 0.0) / max(hxy_len, 1e-6),
-        hxy_len > 1e-5,
+    // Pixel-scale Nyquist bead AA: eliminates ±62° vertical Z-sawtooth & concentric
+    // Moiré rings on curved overhanging bows while keeping flat caps & close-up relief.
+    let bead_resolve = smoothstep(0.15, 0.04, px_mm);
+    // Zero-singularity Nyquist wall normal: at normal distance (bead_resolve ~ 0),
+    // project strictly onto the smooth horizontal XY perimeter normal and orient
+    // toward the camera so exposed inner bead-top slivers never flip backwards or
+    // snap to (0,0,+1) on curved overhanging bows.
+    let z_damp = mix(0.0, 0.25, bead_resolve);
+    let damp_n_raw = vec3<f32>(in.normal.x, in.normal.y, in.normal.z * z_damp);
+    let dn_len = length(damp_n_raw);
+    let v_cam = u_globals.camera_pos - in.world_pos;
+    var wall_n = select(geo_n, damp_n_raw / max(dn_len, 1e-6), dn_len > 0.08);
+    if (dot(wall_n, v_cam) < 0.0) {
+        wall_n = -wall_n;
+    }
+    let is_horiz_role = in.line_type == 3u || in.line_type == 4u || in.line_type == 5u || in.line_type == 8u || in.line_type == 9u;
+    let is_flat_cap = select(
+        smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,
+        smoothstep(0.55, 0.85, geo_n.z),
+        is_horiz_role,
     );
-    let is_flat_cap = smoothstep(0.86, 0.96, abs(geo_n.z));
-    let macro_mix = mix(horiz_n, geo_n, is_flat_cap);
+    let macro_mix = mix(wall_n, geo_n, is_flat_cap);
     let macro_n = macro_mix / max(length(macro_mix), 1e-6);
-    let relief = smoothstep(0.45, 0.16, n_rate);
+    let relief = min(smoothstep(0.45, 0.14, n_rate), mix(bead_resolve, 1.0, is_flat_cap));
     let n_blend = mix(macro_n, n_raw, relief);
     let n = n_blend / max(length(n_blend), 1e-6);
 
@@ -330,37 +346,43 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
         let ao_uv = in.clip_position.xy / ao_dims;
         let ao_sample = textureSampleLevel(gtao_tex, gtao_sampler, ao_uv, 0.0).rg;
         let combined_ao = clamp(ao_sample.r * ao_sample.g * def_ao, 0.14, 1.0);
-        let sh_ed = sample_shadow(in.world_pos, macro_n);
+        // Studio Key & Rim directions hoisted for slope-scaled overhang shadow bias.
+        let lk = normalize(vec3<f32>(-112.0, -200.0, 278.0));
+        let lr = normalize(vec3<f32>(135.0, 175.0, 248.0));
+        let lf = normalize(vec3<f32>(220.0, -120.0, 145.0));
+        let slope_k_ed = 1.0 - clamp(dot(macro_n, lk), 0.0, 1.0);
+        let slope_r_ed = 1.0 - clamp(dot(macro_n, lr), 0.0, 1.0);
+        let sh_ed = sample_shadow(in.world_pos, macro_n, slope_k_ed, lk);
 
-        // Inter-layer weld seam micro-AO + downward hull occlusion (mirrors Photo v14)
-        let top_face = smoothstep(0.28, 0.72, max(n_raw.z, geo_n.z));
+        // Inter-layer weld seam micro-AO + smooth macro-slope underside occlusion (uses damped
+        // macro_n.z, never raw per-bead n_eff.z, eliminating concentric black bow rings).
+        let top_face = smoothstep(0.35, 0.78, macro_n.z);
         let wall_f = clamp(1.0 - abs(macro_n.z) * 0.9, 0.0, 1.0) * (1.0 - top_face * 0.85);
         let pv_e = clamp(abs(n_raw.z), 0.0, 1.0);
-        let seam_ao = 1.0 - clamp(pv_e * pv_e * pv_e * select(0.75, 1.22, n_raw.z < 0.0) * 0.38 * wall_f * relief, 0.0, 0.50);
+        let seam_ao = 1.0 - clamp(pv_e * pv_e * pv_e * select(0.75, 1.22, n_raw.z < 0.0) * 0.32 * wall_f * relief, 0.0, 0.40);
         let z_above = max(in.world_pos.z, 0.0);
-        let down_t = smoothstep(0.06, -0.45, n_eff.z) * (1.0 - smoothstep(2.0, 14.0, z_above));
-        let under_ao = mix(1.0, 0.24, down_t);
-        let overhang_env = mix(1.0, 0.30, down_t);
+        let down_t = smoothstep(-0.04, -0.26, macro_n.z) * (1.0 - smoothstep(2.5, 15.0, z_above));
+        let under_ao = mix(1.0, 0.30, down_t);
+        let overhang_env = mix(1.0, 0.34, down_t);
         let micro_fade = relief * exp(-max(vl - 80.0, 0.0) * 0.006);
         let cavity = 1.0 + clamp(raw_curvature * 0.28, -0.5, 0.5) * micro_fade * u_editor.cavity_strength;
 
         let albedo_s = clamp(def_albedo, vec3<f32>(0.02), vec3<f32>(0.95)) * seam_ao * under_ao;
 
-        // Studio Key [-112, -200, 278] + Warm Rim [+135, +175, 248] + Fill/Ceil bounce
-        let lk = normalize(vec3<f32>(-112.0, -200.0, 278.0));
-        let lr = normalize(vec3<f32>(135.0, 175.0, 248.0));
-        let lf = normalize(vec3<f32>(220.0, -120.0, 145.0));
+        // Studio Key/Rim/Fill directions hoisted above for slope-scaled shadow bias
         let ndl_k = max(dot(n_eff, lk), 0.0);
         let ndl_r = max(dot(n_eff, lr), 0.0);
         let ndl_f = max(dot(n_eff, lf), 0.0);
 
         var sh_rim_ed = 1.0;
         if (u_rim_shadow.params.w > 0.5) {
-            let rclip = u_rim_shadow.light_view_proj * vec4<f32>(in.world_pos + macro_n * u_rim_shadow.params.z, 1.0);
+            let rn_bias = u_rim_shadow.params.z * (1.15 + 2.8 * slope_r_ed);
+            let rray_bias = 0.65 + 1.30 * slope_r_ed;
+            let rclip = u_rim_shadow.light_view_proj * vec4<f32>(in.world_pos + macro_n * rn_bias + lr * rray_bias, 1.0);
             let rndc = rclip.xyz / max(rclip.w, 1e-6);
             let ruv = vec2<f32>(rndc.x * 0.5 + 0.5, 0.5 - rndc.y * 0.5);
             if (ruv.x >= 0.0 && ruv.x <= 1.0 && ruv.y >= 0.0 && ruv.y <= 1.0 && rndc.z > 0.0 && rndc.z < 1.0) {
-                let rz = rndc.z - u_rim_shadow.params.y;
+                let rz = rndc.z - u_rim_shadow.params.y * (1.0 + 2.4 * slope_r_ed);
                 let rt = u_rim_shadow.params.x * 2.2;
                 let rd = rt * 0.7071;
                 var rsum = textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv, rz);
@@ -375,12 +397,12 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
                 sh_rim_ed = rsum / 9.0;
             }
         }
-        let geo_top_ed = smoothstep(0.62, 0.90, geo_n.z);
+        let geo_top_ed = smoothstep(0.55, 0.88, macro_n.z);
         let rim_shad_ed = 1.0 - smoothstep(0.15, 0.58, sh_rim_ed);
         let recessed_deck_ed = geo_top_ed * rim_shad_ed * smoothstep(0.94, 0.44, combined_ao) * (1.0 - smoothstep(20.0, 30.0, z_above));
         let deck_occ_ed = mix(1.0, 0.38, recessed_deck_ed);
         let softbox_ao_ed = mix(0.20, 1.0, smoothstep(0.18, 0.84, combined_ao));
-        let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.04 * combined_ao, softbox_ao_ed, sh_ed) * 1.34 * deck_occ_ed);
+        let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.04 * combined_ao, softbox_ao_ed, sh_ed) * 1.44 * deck_occ_ed);
         let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * mix(0.04 * combined_ao, softbox_ao_ed, sh_rim_ed) * 1.06 * deck_occ_ed);
         let fill_irr = vec3<f32>(0.55, 0.57, 0.62) * (ndl_f * 0.28 * combined_ao * overhang_env);
         let hemi = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
@@ -423,11 +445,11 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     // 1. Real ray-cast directional soft shadow from 2048x2048 light depth map.
     //    Bias along `macro_n` (not raw ±62 deg corner normals) so bead tops on
     //    overhangs are pushed outward instead of upward into the layer above.
-    let shadow = sample_shadow(in.world_pos, macro_n);
+    let l_key = normalize(vec3<f32>(0.42, -0.52, 0.74));
+    let shadow = sample_shadow(in.world_pos, macro_n, 1.0 - clamp(dot(macro_n, l_key), 0.0, 1.0), l_key);
 
     // 2. Clean 3-point studio lighting (balanced linear ambient for explicit
     //    sRGB output so undersides stay legible without washing out shadows).
-    let l_key = normalize(vec3<f32>(0.42, -0.52, 0.74));
     let ndl_key = max(dot(n_eff, l_key), 0.0);
     let key_light = vec3<f32>(1.04, 1.00, 0.95) * (ndl_key * shadow * 0.72);
 

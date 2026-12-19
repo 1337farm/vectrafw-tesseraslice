@@ -81,6 +81,7 @@ fn trace_horizon_scale(
     screen_radius_px: f32,
     radial_jitter: f32,
     steps_per_side: u32,
+    min_occ_mm: f32,
 ) -> f32 {
     let falloff_end = world_radius_mm * 1.15;
     let falloff_inv = 1.0 / max(world_radius_mm * (1.15 - gtao.depth_params.z), 1e-4);
@@ -104,7 +105,8 @@ fn trace_horizon_scale(
             if (len2 > 1e-8 && len2 < max_len2) {
                 let inv_len = inverseSqrt(len2);
                 let len1 = len2 * inv_len;
-                let fall1 = clamp((falloff_end - len1) * falloff_inv, 0.0, 1.0);
+                let near1 = select(1.0, smoothstep(min_occ_mm * 0.4, min_occ_mm, len1), min_occ_mm > 0.0);
+                let fall1 = clamp((falloff_end - len1) * falloff_inv, 0.0, 1.0) * near1;
                 let cos_h1 = dot(delta1, view_dir_vs) * inv_len;
                 h_pos = max(h_pos, mix(-1.0, cos_h1, fall1));
             }
@@ -118,7 +120,8 @@ fn trace_horizon_scale(
             if (len2 > 1e-8 && len2 < max_len2) {
                 let inv_len = inverseSqrt(len2);
                 let len2s = len2 * inv_len;
-                let fall2 = clamp((falloff_end - len2s) * falloff_inv, 0.0, 1.0);
+                let near2 = select(1.0, smoothstep(min_occ_mm * 0.4, min_occ_mm, len2s), min_occ_mm > 0.0);
+                let fall2 = clamp((falloff_end - len2s) * falloff_inv, 0.0, 1.0) * near2;
                 let cos_h2 = dot(delta2, view_dir_vs) * inv_len;
                 h_neg = max(h_neg, mix(-1.0, cos_h2, fall2));
             }
@@ -283,12 +286,14 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         let n_ang = sign_n * acos(cos_norm);
         let cos_n = cos(n_ang);
         let sin_n = sin(n_ang);
+        let is_filament = mat_w >= 0.5;
+        let macro_min_occ = select(0.0, 0.65, is_filament);
         if (do_micro) {
             vis_micro += trace_horizon_scale(
                 biased_origin, view_dir_vs, px_center_f, vp_origin, vp_min, vp_max,
                 near, near_far, far_minus_near, xy_scale, xy_base,
                 slice_dir, proj_normal_len, n_ang, cos_n, sin_n,
-                gtao.radii.z, micro_sr, noise.y, micro_steps,
+                gtao.radii.z, micro_sr, noise.y, micro_steps, 0.0,
             );
         }
         if (do_macro) {
@@ -296,12 +301,16 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
                 biased_origin, view_dir_vs, px_center_f, vp_origin, vp_min, vp_max,
                 near, near_far, far_minus_near, xy_scale, xy_base,
                 slice_dir, proj_normal_len, n_ang, cos_n, sin_n,
-                gtao.radii.w, macro_sr, noise.y, macro_steps,
+                gtao.radii.w, macro_sr, noise.y, macro_steps, macro_min_occ,
             );
         }
     }
     let inv_slices = 1.0 / slice_f;
-    let micro_ao = clamp(vis_micro * inv_slices, 0.0, 1.0);
+    let raw_micro_ao = clamp(vis_micro * inv_slices, 0.0, 1.0);
+    // Fade sub-pixel 0.55 mm microAO on filament when layers are below Nyquist (mat_w ~ 1.0)
+    // so 1x depth stair-stepping on curved overhanging bows never creates black Moire rings.
+    let micro_fade = select(1.0, smoothstep(1.02, 1.45, mat_w), mat_w >= 0.5);
+    let micro_ao = mix(1.0, raw_micro_ao, micro_fade);
     let macro_ao = clamp(vis_macro * inv_slices, 0.0, 1.0);
     textureStore(out_raw_ao, px, vec4<f32>(micro_ao, macro_ao, 0.0, 1.0));
 }

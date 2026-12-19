@@ -2262,7 +2262,15 @@ mod tests {
         assert!(!super::SWEPT_V2_WGSL.contains("discard;"));
         assert!(super::SWEPT_V2_WGSL.contains("dpdx(in.normal)"));
         assert!(super::SWEPT_V2_WGSL.contains("dpdx(in.world_pos)"));
-        assert!(super::SWEPT_V2_WGSL.contains("sample_shadow(in.world_pos, macro_n)"));
+        assert!(super::SWEPT_V2_WGSL.contains("sample_shadow(in.world_pos, macro_n,"));
+        // Anti-ring regression guards: Nyquist wall normal + role-aware flat-cap + GTAO near-fade.
+        assert!(super::SWEPT_V2_WGSL.contains("let bead_resolve = smoothstep("));
+        assert!(super::SWEPT_V2_WGSL.contains("let is_horiz_role ="));
+        assert!(super::REALISTIC_V2_WGSL.contains("let bead_resolve = smoothstep("));
+        assert!(super::REALISTIC_V2_WGSL.contains("let is_horiz_role ="));
+        assert!(super::GBUFFER_V2_WGSL.contains("let bead_resolve = smoothstep("));
+        assert!(super::GTAO_V2_WGSL.contains("let macro_min_occ ="));
+        assert!(super::GTAO_V2_WGSL.contains("let micro_fade ="));
     }
 
     #[test]

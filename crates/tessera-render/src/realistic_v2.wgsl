@@ -301,18 +301,21 @@ fn ltc_lookup(roughness: f32, ndotv: f32, out_t1: ptr<function, vec4<f32>>, out_
 // 16-tap rotated Vogel-disk PCSS soft shadow aligned with the Grazing Key Softbox.
 // Uses incremental 2x2 golden-angle rotation (zero trig inside loops) and a 1-tap
 // thickness-only fast path when `depth_only` is true (surfaces backfacing the key).
-fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f32>, depth_only: bool, soft_scale: f32) -> vec2<f32> {
+fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f32>, depth_only: bool, soft_scale: f32, slope_t: f32, light_dir: vec3<f32>) -> vec2<f32> {
     if (u_shadow.params.w < 0.5) {
         return vec2<f32>(1.0, 100.0);
     }
-    let biased = world_pos + bias_n * u_shadow.params.z;
+    let print_w = 1.0 - soft_scale;
+    let n_bias = u_shadow.params.z * (1.15 + 2.8 * slope_t * print_w);
+    let ray_bias = (0.60 + 1.25 * slope_t) * print_w;
+    let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
     let clip = u_shadow.light_view_proj * vec4<f32>(biased, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
         return vec2<f32>(1.0, 100.0);
     }
-    let cmp_z = ndc.z - u_shadow.params.y;
+    let cmp_z = ndc.z - u_shadow.params.y * (1.0 + 2.4 * slope_t * print_w);
     let dims = vec2<f32>(textureDimensions(shadow_map));
     let max_px = vec2<i32>(dims) - vec2<i32>(1);
     let half_ext = max(u_real.params.w, 15.0);
@@ -339,7 +342,7 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     const SG: f32 =  0.67549029; // sin(golden_angle)
 
     // 1. Blocker search (8 taps over softbox angular footprint).
-    let search_mm = mix(3.2, 12.0, soft_scale);
+    let search_mm = mix(1.4, 12.0, soft_scale);
     let search_uv = clamp(search_mm / (2.0 * half_ext), u_shadow.params.x * 2.5, u_shadow.params.x * 48.0);
     var blocker_sum = 0.0;
     var blockers = 0.0;
@@ -378,18 +381,21 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
 }
 
 // 16-tap rotated Vogel-disk PCSS soft shadow aligned with the Studio Rim Backlight Strip.
-fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f32>, depth_only: bool, soft_scale: f32) -> vec2<f32> {
+fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f32>, depth_only: bool, soft_scale: f32, slope_t: f32, light_dir: vec3<f32>) -> vec2<f32> {
     if (u_rim_shadow.params.w < 0.5) {
         return vec2<f32>(1.0, 100.0);
     }
-    let biased = world_pos + bias_n * u_rim_shadow.params.z;
+    let print_w = 1.0 - soft_scale;
+    let n_bias = u_rim_shadow.params.z * (1.15 + 2.8 * slope_t * print_w);
+    let ray_bias = (0.65 + 1.30 * slope_t) * print_w;
+    let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
     let clip = u_rim_shadow.light_view_proj * vec4<f32>(biased, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
         return vec2<f32>(1.0, 100.0);
     }
-    let cmp_z = ndc.z - u_rim_shadow.params.y;
+    let cmp_z = ndc.z - u_rim_shadow.params.y * (1.0 + 2.4 * slope_t * print_w);
     let dims = vec2<f32>(textureDimensions(rim_shadow_map));
     let max_px = vec2<i32>(dims) - vec2<i32>(1);
     let half_ext = max(u_real.params.w, 15.0);
@@ -415,7 +421,7 @@ fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: ve
     const SG: f32 =  0.67549029;
 
     // 1. Blocker search (8 taps over large 150x160mm rim softbox angular footprint).
-    let search_mm = mix(4.2, 20.0, soft_scale);
+    let search_mm = mix(1.8, 20.0, soft_scale);
     let search_uv = clamp(search_mm / (2.0 * half_ext), u_rim_shadow.params.x * 3.0, u_rim_shadow.params.x * 76.0);
     var blocker_sum = 0.0;
     var blockers = 0.0;
@@ -666,8 +672,8 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
     var sh = 1.0;
     var sh_rim = 1.0;
     if (use_shadow) {
-        sh = sample_pcss_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false, 1.0).x;
-        sh_rim = sample_pcss_rim_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false, 1.0).x;
+        sh = sample_pcss_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false, 1.0, 0.0, vec3<f32>(0.0, 0.0, 1.0)).x;
+        sh_rim = sample_pcss_rim_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false, 1.0, 0.0, vec3<f32>(0.0, 0.0, 1.0)).x;
     }
 
     // Single-sample raster Toksvig AA for PEI coat roughness (eliminates distant bokeh polka-dots).
@@ -909,20 +915,35 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let is_string = in.line_type == 22u;
     let is_blob = in.line_type == 23u;
 
+    let px_mm_n = max(length(dpdx_w), length(dpdy_w));
     let nl = length(in.normal);
     let n_raw = select(vec3<f32>(0.0, 0.0, 1.0), in.normal / max(nl, 1e-6), nl > 1e-6);
     let geo_raw = select(n_raw, face_cross / max(face_len, 1e-12), face_len > 1e-12);
     let geo_n = select(-geo_raw, geo_raw, dot(geo_raw, n_raw) >= 0.0);
-    let hxy_len = length(in.normal.xy);
-    let horiz_n = select(
-        geo_n,
-        vec3<f32>(in.normal.x, in.normal.y, 0.0) / max(hxy_len, 1e-6),
-        hxy_len > 1e-5,
+    // Pixel-scale Nyquist bead AA: eliminates ±62° vertical Z-sawtooth & concentric
+    // Moiré rings on curved overhanging bows while keeping flat caps & close-up relief.
+    let bead_resolve = smoothstep(0.15, 0.04, px_mm_n);
+    // Zero-singularity Nyquist wall normal: at normal distance (bead_resolve ~ 0),
+    // project strictly onto the smooth horizontal XY perimeter normal and orient
+    // toward the camera so exposed inner bead-top slivers never flip backwards or
+    // snap to (0,0,+1) on curved overhanging bows.
+    let z_damp = mix(0.0, 0.25, bead_resolve);
+    let damp_n_raw = vec3<f32>(in.normal.x, in.normal.y, in.normal.z * z_damp);
+    let dn_len = length(damp_n_raw);
+    let v_cam = u_globals.camera_pos - in.world_pos;
+    var wall_n = select(geo_n, damp_n_raw / max(dn_len, 1e-6), dn_len > 0.08);
+    if (dot(wall_n, v_cam) < 0.0) {
+        wall_n = -wall_n;
+    }
+    let is_horiz_role = in.line_type == 3u || in.line_type == 4u || in.line_type == 5u || in.line_type == 8u || in.line_type == 9u;
+    let is_flat_cap = select(
+        smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,
+        smoothstep(0.55, 0.85, geo_n.z),
+        is_horiz_role,
     );
-    let is_flat_cap = smoothstep(0.86, 0.96, abs(geo_n.z));
-    let macro_mix = mix(horiz_n, geo_n, is_flat_cap);
+    let macro_mix = mix(wall_n, geo_n, is_flat_cap);
     let macro_n = macro_mix / max(length(macro_mix), 1e-6);
-    let relief = smoothstep(0.45, 0.16, n_rate);
+    let relief = min(smoothstep(0.45, 0.14, n_rate), mix(bead_resolve, 1.0, is_flat_cap));
     let n_blend = mix(macro_n, n_raw, relief);
     var n = n_blend / max(length(n_blend), 1e-6);
 
@@ -937,19 +958,21 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
 
     // Exact uniform single-spool Deep Satin Crimson PLA across all printed roles (matches PT v30).
     let z_above_bed = max(in.world_pos.z - u_real.params.y, 0.0);
-    let top_face = smoothstep(0.28, 0.72, max(n_raw.z, geo_n.z));
+    let top_face = smoothstep(0.35, 0.78, macro_v.z);
     let wall_factor = clamp(1.0 - abs(macro_v.z) * 0.9, 0.0, 1.0) * (1.0 - top_face * 0.85);
     let pv_b = clamp(abs(n_raw.z), 0.0, 1.0);
     let groove_pow = pv_b * pv_b * pv_b;
     let under_bias = select(0.75, 1.22, n_raw.z < 0.0);
-    let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.40 * wall_factor * relief, 0.0, 0.52);
-    let down_t = smoothstep(0.06, -0.45, n.z) * (1.0 - smoothstep(2.0, 14.0, z_above_bed));
-    let bed_prox = mix(0.28, 1.0, smoothstep(0.0, 11.0, z_above_bed));
-    let under_ao = mix(1.0, 0.18 * bed_prox, down_t);
+    let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.34 * wall_factor * relief, 0.0, 0.42);
+    // Smooth macro-slope underside occlusion (uses damped macro_v.z, never raw per-bead n.z,
+    // so curved overhanging bows shade smoothly with zero black concentric layer rings).
+    let down_t = smoothstep(-0.04, -0.26, macro_v.z) * (1.0 - smoothstep(2.5, 15.0, z_above_bed));
+    let bed_prox = mix(0.32, 1.0, smoothstep(0.0, 12.0, z_above_bed));
+    let under_ao = mix(1.0, 0.24 * bed_prox, down_t);
     let layer_id = floor(z_above_bed / 0.20);
     let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
     let raw_pla = u_real.filament_color_rough.xyz;
-    var albedo = vec3<f32>(raw_pla.r * 1.31, raw_pla.g * 1.21, raw_pla.b * 1.21)
+    var albedo = vec3<f32>(raw_pla.r * 1.44, raw_pla.g * 1.33, raw_pla.b * 1.33)
         * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief);
     let spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
     var base_rough = u_real.filament_color_rough.w + 0.085 * groove_pow * relief + layer_jit * 0.016 * relief;
@@ -1046,12 +1069,16 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // Quad 0: Grazing Key Softbox (skip 24-tap PCSS when strictly backfacing the key).
     let k_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.lights[0], true);
     let key_front = k_res.x + k_res.y > 1e-6;
-    let top_up = smoothstep(0.32, 0.78, n_raw.z);
+    let top_up = smoothstep(0.65, 0.92, macro_v.z);
     let sh_bias_n = norm_safe(mix(macro_v, vec3<f32>(0.0, 0.0, 1.0), top_up));
+    let to_key_dir = norm_safe(u_real.lights[0].pos_hw.xyz - in.world_pos);
+    let to_rim_dir = norm_safe(u_real.lights[1].pos_hw.xyz - in.world_pos);
+    let slope_k = 1.0 - clamp(dot(macro_v, to_key_dir), 0.0, 1.0);
+    let slope_r = 1.0 - clamp(dot(macro_v, to_rim_dir), 0.0, 1.0);
     var sh = 0.0;
     var thickness_mm = 100.0;
     if (key_front || k_res.z > 1e-6) {
-        let sh_info = sample_pcss_shadow(in.world_pos + vec3<f32>(0.0, 0.0, 0.24 * top_up), sh_bias_n, in.clip_position.xy, !key_front, 0.18);
+        let sh_info = sample_pcss_shadow(in.world_pos + vec3<f32>(0.0, 0.0, 0.24 * top_up), sh_bias_n, in.clip_position.xy, !key_front, 0.18, slope_k, to_key_dir);
         sh = sh_info.x;
         thickness_mm = sh_info.y;
     }
@@ -1064,31 +1091,31 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     var sh_rim = 0.0;
     var rim_thick = 100.0;
     if (rim_front || r_res.z > 1e-6) {
-        let rsh_info = sample_pcss_rim_shadow(in.world_pos + vec3<f32>(0.0, 0.0, 0.36 * top_up), sh_bias_n, in.clip_position.xy, !rim_front, 0.18);
+        let rsh_info = sample_pcss_rim_shadow(in.world_pos + vec3<f32>(0.0, 0.0, 0.36 * top_up), sh_bias_n, in.clip_position.xy, !rim_front, 0.18, slope_r, to_rim_dir);
         sh_rim = rsh_info.x;
         rim_thick = rsh_info.y;
     }
-    let geo_top = smoothstep(0.62, 0.90, geo_n.z);
+    let geo_top = smoothstep(0.55, 0.88, macro_v.z);
     let rim_shad = 1.0 - smoothstep(0.15, 0.58, sh_rim);
     let recessed_deck = geo_top * rim_shad * smoothstep(0.94, 0.44, ao) * (1.0 - smoothstep(20.0, 30.0, z_above_bed));
     let deck_occ = mix(1.0, 0.28, recessed_deck);
     sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao) * (1.0 - recessed_deck));
-    let roof_cap = smoothstep(0.62, 0.90, max(n_raw.z, geo_n.z)) * (1.0 - recessed_deck);
+    let roof_cap = smoothstep(0.72, 0.94, macro_v.z) * (1.0 - recessed_deck);
     let spec_fs = spec_f * spec_tint * (0.48 * mix(0.22, 1.0, smoothstep(0.18, 0.85, ao)) * mix(1.0, 1.38, roof_cap) * deck_occ);
     let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
     let softbox_ao = mix(0.16, 1.0, smoothstep(0.18, 0.84, ao));
     let key_vis = mix(0.03 * ao, softbox_ao, sh) * deck_occ;
-    col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 0.92) + spec_fs * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
+    col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.48) + spec_fs * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
 
     // Quad 1: Warm 4600K Backlight Rim Strip + backlit SSS glow.
     let to_rim = norm_safe(u_real.lights[1].pos_hw.xyz - in.world_pos);
     let back_scatter = pow(clamp(dot(v, -to_rim), 0.0, 1.0), 2.8);
     let r_sss = sss_tint * exp(-max(rim_thick * 0.40, 0.65) / max(sss_rad, vec3<f32>(0.1))) * (r_res.z * 0.095 + back_scatter * 0.018) * sss_boost;
     let rim_vis = mix(0.03 * ao, softbox_ao, sh_rim) * mix(0.88, 1.12, roof_cap * sh_rim) * deck_occ;
-    col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 1.38) + spec_fs * r_res.x) * rim_vis + r_sss * mix(0.25, 1.0, ao));
+    col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 1.88) + spec_fs * r_res.x) * rim_vis + r_sss * mix(0.25, 1.0, ao));
     // Top-surface SSS wrap glow (weighted by sh * sh_rim so shadowed decks stay shadowed)
     // + 2nd-bounce warm GI inside recessed cabin/doorway cavities (excluded on downward overhangs).
-    let top_sss = roof_cap * (0.95 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
+    let top_sss = roof_cap * (0.72 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
     let cavity_gi = smoothstep(0.76, 0.22, ao) * (1.0 - top_up) * (1.0 - down_t) * smoothstep(15.0, 23.0, z_above_bed);
     col += top_sss + (albedo * vec3<f32>(0.34, 0.34, 0.34) + vec3<f32>(0.058, 0.044, 0.038)) * cavity_gi;
 
@@ -1101,7 +1128,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
 
     // Virtual enclosure bounce fill & studio IBL (attenuated on downward overhangs facing shadowed PEI).
     let refl = reflect(-v, n);
-    let env_diff = eval_studio_env(n) * overhang_env;
+    let env_diff = eval_studio_env(n) * (overhang_env * 1.46);
     let env_spec = mix(eval_studio_env(refl), env_diff, rough * rough * 0.78) * overhang_env;
     let multi_bounce_ao = ao / (vec3<f32>(1.0) - clamp(albedo, vec3<f32>(0.0), vec3<f32>(0.92)) * 0.55 * (1.0 - ao));
     let spec_occ = clamp(pow(ndv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.12, 1.0) * deck_occ;
