@@ -1193,11 +1193,11 @@ fn eval_pla_dual_bsdf_pdf(
     let g1v1 = 1.0 / (1.0 + lv1);
     let g2_1 = 1.0 / (1.0 + lv1 + ll1);
     let f1 = f_schlick(vdh, f0_1);
-    let spec1 = ((d1 * g2_1 * f1) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.62 * spec_ao);
+    let spec1 = ((d1 * g2_1 * f1) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.72 * spec_ao);
     let pdf1 = (g1v1 * d1) / max(4.0 * vl.z, 1e-6);
 
     // Lobe 2: broad velvety satin body sheen (attenuated by skin transmission)
-    let trans1 = 1.0 - 0.62 * f1;
+    let trans1 = 1.0 - 0.72 * f1;
     let d2 = d_ggx_aniso(h, ax2, ay2);
     let lv2 = lambda_ggx(vl, ax2, ay2);
     let ll2 = lambda_ggx(ll, ax2, ay2);
@@ -1406,18 +1406,18 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let wall_factor = clamp(1.0 - abs(macro_n_b.z) * 0.9, 0.0, 1.0);
                 let groove_pow = pv * pv * pv;
                 let under_bias = select(0.75, 1.22, n_raw.z < 0.0);
-                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.52 * wall_factor * relief_b, 0.0, 0.58);
+                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.58 * wall_factor * relief_b, 0.0, 0.64);
                 // Physical downward-facing underside hull occlusion near the dark PEI bed.
                 let z_above_bed = max(p.z - u_real.params.y, 0.0);
-                let down_t = smoothstep(-0.05, -0.68, macro_n_b.z);
-                let bed_prox = mix(0.72, 1.0, smoothstep(0.0, 10.0, z_above_bed));
-                let under_ao = mix(1.0, 0.62 * bed_prox, down_t);
+                let down_t = smoothstep(-0.02, -0.62, macro_n_b.z);
+                let bed_prox = mix(0.58, 1.0, smoothstep(0.0, 14.0, z_above_bed));
+                let under_ao = mix(1.0, 0.46 * bed_prox, down_t);
                 // Subtle real-world per-layer extrusion micro-variation (±1.2% albedo,
                 // ±0.8% roughness) so stacked layers read cleanly like a dialed-in CoreXY print.
                 let layer_id = floor(z_above_bed / bead_h);
                 let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
                 // Vivid lipstick-crimson PLA headroom (matches #D2222A printed PLA under studio key).
-                albedo = vec3<f32>(albedo.r * 1.36, albedo.g * 1.08, albedo.b * 1.22)
+                albedo = vec3<f32>(albedo.r * 1.42, albedo.g * 1.04, albedo.b * 1.12)
                     * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief_b);
                 spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
 
@@ -1754,7 +1754,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Dual-lobe dielectric PLA path (frozen glossy anisotropic skin + broad satin bulk)
         let is_pla_dual = (hit.kind == 1u && is_primary);
         let pla_spec_ao = spec_tint.x;
-        let r_skin = clamp(rough * 0.49, 0.085, 0.24);
+        let r_skin = clamp(rough * 0.42, 0.072, 0.20);
         let a_skin = max(r_skin * r_skin, 0.006);
         let asp_skin = sqrt(1.0 - 0.85 * clamp(aniso * 1.45, 0.0, 0.72));
         let ax1 = a_skin / asp_skin;
