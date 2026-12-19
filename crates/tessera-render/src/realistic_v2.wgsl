@@ -995,12 +995,23 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let fallback_n = select(v_xy, geo_n, is_horiz_role);
     let wall_n_mix = mix(wall_n, fallback_n, cap_zero);
     wall_n = wall_n_mix / max(length(wall_n_mix), 1e-6);
+    let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
+    let ao_s = textureSampleLevel(gtao_tex, lin_sampler, in.clip_position.xy / ao_dims, 0.0).rgb;
+    // Bilateral-filtered macroscopic world N.z from ±2px depth reconstruction:
+    // restores true upward-facing gunwale/chimney/roof top rims while keeping curved
+    // overhanging bow walls 100% immune to sub-pixel 0.20 mm bead-cap oscillation.
+    let macro_depth_z = clamp(ao_s.b * 2.0 - 1.0, -0.96, 0.96);
+    let wall_xy_s = sqrt(max(1.0 - macro_depth_z * macro_depth_z, 0.0));
+    let wall_horiz_len = length(wall_n.xy);
+    let wall_horiz = select(v_xy.xy, wall_n.xy / max(wall_horiz_len, 1e-6), wall_horiz_len > 1e-4);
+    let wall_macro_raw = vec3<f32>(wall_horiz.x * wall_xy_s, wall_horiz.y * wall_xy_s, macro_depth_z);
+    let wall_macro_n = mix(wall_macro_raw, wall_n, bead_resolve);
     let is_flat_cap = select(
         smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,
         smoothstep(0.55, 0.85, geo_n.z),
         is_horiz_role,
     );
-    let macro_mix = mix(wall_n, geo_n, is_flat_cap);
+    let macro_mix = mix(wall_macro_n, geo_n, is_flat_cap);
     let macro_n = macro_mix / max(length(macro_mix), 1e-6);
     let relief = min(smoothstep(0.45, 0.14, n_rate), mix(bead_resolve, 1.0, is_flat_cap));
     let n_blend = mix(macro_n, n_raw, relief);
@@ -1025,13 +1036,13 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.34 * wall_factor * relief, 0.0, 0.42);
     // Smooth macro-slope underside occlusion (uses damped macro_v.z, never raw per-bead n.z,
     // so curved overhanging bows shade smoothly with zero black concentric layer rings).
-    let down_t = smoothstep(-0.04, -0.26, macro_v.z) * (1.0 - smoothstep(2.5, 15.0, z_above_bed));
+    let down_t = smoothstep(-0.22, -0.52, macro_v.z) * (1.0 - smoothstep(2.5, 14.0, z_above_bed));
     let bed_prox = mix(0.32, 1.0, smoothstep(0.0, 12.0, z_above_bed));
-    let under_ao = mix(1.0, 0.24 * bed_prox, down_t);
+    let under_ao = mix(1.0, 0.68 * mix(0.65, 1.0, smoothstep(0.0, 12.0, z_above_bed)), down_t);
     let layer_id = floor(z_above_bed / 0.20);
     let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
     let raw_pla = u_real.filament_color_rough.xyz;
-    var albedo = vec3<f32>(raw_pla.r * 1.44, raw_pla.g * 1.33, raw_pla.b * 1.33)
+    var albedo = vec3<f32>(raw_pla.r * 1.44, raw_pla.g * 1.41, raw_pla.b * 1.41)
         * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief);
     let spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
     var base_rough = u_real.filament_color_rough.w + 0.085 * groove_pow * relief + layer_jit * 0.016 * relief;
@@ -1105,12 +1116,10 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     }
 
     // Toksvig-style roughness widening prevents distant layer-line specular aliasing.
-    let rough = clamp(sqrt(base_rough * base_rough + min(n_var * 0.10, 0.14)), 0.12, 0.92);
+    let rough = clamp(sqrt(base_rough * base_rough + min(n_var * 0.055, 0.11) * (1.0 - relief)), 0.12, 0.92);
     // Subtle vertical extrusion-streak anisotropy (slightly tighter vertically along bead layers).
     let rough_aniso = clamp(rough * 1.08, 0.18, 0.92);
 
-    let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
-    let ao_s = textureSampleLevel(gtao_tex, lin_sampler, in.clip_position.xy / ao_dims, 0.0).rg;
     var ao = clamp(ao_s.r * ao_s.g * ao_mul, 0.14, 1.0);
     if (is_string) {
         ao = max(ao, 0.72);
@@ -1160,7 +1169,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let deck_occ = mix(1.0, 0.28, recessed_deck);
     sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao) * (1.0 - recessed_deck));
     let roof_cap = smoothstep(0.72, 0.94, macro_v.z) * (1.0 - recessed_deck);
-    let spec_fs = spec_f * spec_tint * (0.48 * mix(0.22, 1.0, smoothstep(0.18, 0.85, ao)) * mix(1.0, 1.38, roof_cap) * deck_occ);
+    let spec_fs = spec_f * spec_tint * (0.92 * mix(0.22, 1.0, smoothstep(0.18, 0.85, ao)) * mix(1.0, 0.34, roof_cap) * deck_occ);
     let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
     let softbox_ao = mix(0.16, 1.0, smoothstep(0.18, 0.84, ao));
     let key_vis = mix(0.03 * ao, softbox_ao, sh) * deck_occ;
@@ -1174,12 +1183,13 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 1.88) + spec_fs * r_res.x) * rim_vis + r_sss * mix(0.25, 1.0, ao));
     // Top-surface SSS wrap glow (weighted by sh * sh_rim so shadowed decks stay shadowed)
     // + 2nd-bounce warm GI inside recessed cabin/doorway cavities (excluded on downward overhangs).
-    let top_sss = roof_cap * (0.72 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
-    let cavity_gi = smoothstep(0.76, 0.22, ao) * (1.0 - top_up) * (1.0 - down_t) * smoothstep(15.0, 23.0, z_above_bed);
+    let top_sss = roof_cap * (0.06 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
+    let direct_vis = max(sh, sh_rim);
+    let cavity_gi = smoothstep(0.76, 0.22, ao) * (1.0 - top_up) * (1.0 - down_t) * smoothstep(15.0, 23.0, z_above_bed) * mix(0.18, 1.0, direct_vis);
     col += top_sss + (albedo * vec3<f32>(0.34, 0.34, 0.34) + vec3<f32>(0.058, 0.044, 0.038)) * cavity_gi;
 
     // Passive Studio Bounce Cards (reflected radiance ~9% of card albedo, occluded on overhangs).
-    let overhang_env = mix(1.0, 0.22, down_t);
+    let overhang_env = mix(1.0, 0.62, down_t);
     for (var b = 0u; b < 2u; b++) {
         let b_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.bounce[b], false);
         col += u_real.bounce[b].emission.xyz * (0.09 * mix(0.25, 1.0, ao) * overhang_env) * (kd * albedo * b_res.y + spec_fs * b_res.x);
@@ -1187,8 +1197,9 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
 
     // Virtual enclosure bounce fill & studio IBL (attenuated on downward overhangs facing shadowed PEI).
     let refl = reflect(-v, n);
-    let env_diff = eval_studio_env(n) * (overhang_env * 1.46);
-    let env_spec = mix(eval_studio_env(refl), env_diff, rough * rough * 0.78) * overhang_env;
+    let cavity_env = mix(0.32, 1.0, clamp(smoothstep(0.05, 0.50, direct_vis) * 0.68 + smoothstep(0.28, 0.78, ao) * 0.32, 0.0, 1.0));
+    let env_diff = eval_studio_env(n) * (overhang_env * cavity_env * 1.42);
+    let env_spec = mix(eval_studio_env(refl), env_diff, rough * rough * 0.78) * (overhang_env * cavity_env);
     let multi_bounce_ao = ao / (vec3<f32>(1.0) - clamp(albedo, vec3<f32>(0.0), vec3<f32>(0.92)) * 0.55 * (1.0 - ao));
     let spec_occ = clamp(pow(ndv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.12, 1.0) * deck_occ;
     col += kd * albedo * env_diff * multi_bounce_ao * mix(1.0, 0.55, recessed_deck) + spec_fs * env_spec * spec_occ;

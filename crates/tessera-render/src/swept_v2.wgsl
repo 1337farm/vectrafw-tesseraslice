@@ -300,12 +300,24 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let fallback_n = select(v_xy, geo_n, is_horiz_role);
     let wall_n_mix = mix(wall_n, fallback_n, cap_zero);
     wall_n = wall_n_mix / max(length(wall_n_mix), 1e-6);
+    var ao_rgb_n = vec3<f32>(1.0, 1.0, 0.5);
+    var wall_macro_n = wall_n;
+    if ((u_editor.flags.x & 1u) != 0u) {
+        let ao_dims_n = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
+        ao_rgb_n = textureSampleLevel(gtao_tex, gtao_sampler, in.clip_position.xy / ao_dims_n, 0.0).rgb;
+        let macro_depth_z = clamp(ao_rgb_n.b * 2.0 - 1.0, -0.96, 0.96);
+        let wall_xy_s = sqrt(max(1.0 - macro_depth_z * macro_depth_z, 0.0));
+        let wall_horiz_len = length(wall_n.xy);
+        let wall_horiz = select(v_xy.xy, wall_n.xy / max(wall_horiz_len, 1e-6), wall_horiz_len > 1e-4);
+        let wall_macro_raw = vec3<f32>(wall_horiz.x * wall_xy_s, wall_horiz.y * wall_xy_s, macro_depth_z);
+        wall_macro_n = mix(wall_macro_raw, wall_n, bead_resolve);
+    }
     let is_flat_cap = select(
         smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,
         smoothstep(0.55, 0.85, geo_n.z),
         is_horiz_role,
     );
-    let macro_mix = mix(wall_n, geo_n, is_flat_cap);
+    let macro_mix = mix(wall_macro_n, geo_n, is_flat_cap);
     let macro_n = macro_mix / max(length(macro_mix), 1e-6);
     let relief = min(smoothstep(0.45, 0.14, n_rate), mix(bead_resolve, 1.0, is_flat_cap));
     let n_blend = mix(macro_n, n_raw, relief);
@@ -349,10 +361,7 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     // tone mapping matching Photo view identically — differing only in layer role
     // colors, travel lines, and nozzle.
     if ((u_editor.flags.x & 1u) != 0u) {
-        let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
-        let ao_uv = in.clip_position.xy / ao_dims;
-        let ao_sample = textureSampleLevel(gtao_tex, gtao_sampler, ao_uv, 0.0).rg;
-        let combined_ao = clamp(ao_sample.r * ao_sample.g * def_ao, 0.14, 1.0);
+        let combined_ao = clamp(ao_rgb_n.r * ao_rgb_n.g * def_ao, 0.14, 1.0);
         // Studio Key & Rim directions hoisted for slope-scaled overhang shadow bias.
         let lk = normalize(vec3<f32>(-112.0, -200.0, 278.0));
         let lr = normalize(vec3<f32>(135.0, 175.0, 248.0));

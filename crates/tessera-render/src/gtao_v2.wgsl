@@ -154,7 +154,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let rev_z = textureLoad(depth_tex, px, 0);
     if (rev_z <= 0.0) {
-        textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.0, 1.0));
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.5, 1.0));
         return;
     }
 
@@ -173,7 +173,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let origin_vs = reconstruct_vs_fast(px_center_f - vp_origin, rev_z, near, near_far, far_minus_near, xy_scale, xy_base);
     let view_len = length(origin_vs);
     if (view_len < 1e-5) {
-        textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.0, 1.0));
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.5, 1.0));
         return;
     }
     let view_dir_vs = -origin_vs / view_len;
@@ -254,7 +254,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let do_micro = micro_sr >= 1.6;
     let do_macro = macro_sr >= 1.6;
     if (!do_micro && !do_macro) {
-        textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.0, 1.0));
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.5, 1.0));
         return;
     }
 
@@ -312,5 +312,49 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let micro_fade = select(1.0, smoothstep(1.02, 1.45, mat_w), mat_w >= 0.5);
     let micro_ao = mix(1.0, raw_micro_ao, micro_fade);
     let macro_ao = clamp(vis_macro * inv_slices, 0.0, 1.0);
-    textureStore(out_raw_ao, px, vec4<f32>(micro_ao, macro_ao, 0.0, 1.0));
+
+    // Reconstruct macroscopic world-space N.z across ±2 px (~0.6-0.8 mm = 3-4 print layers)
+    // with depth-discontinuity edge-stopping so silhouettes never bleed. Stored in channel B
+    // and cross-bilateral denoised by gtao_blur_v2.wgsl for 100% ring-free walls & bright top rims.
+    var macro_world_z = select(world_n.z, 1.0, mat_w < 0.5);
+    if (mat_w >= 0.5) {
+        let dz_lim = max(-origin_vs.z * 0.018, 0.90);
+        let half_minus_orig = vec2<f32>(0.5) - vp_origin;
+        let pxl = clamp(px + vec2<i32>(-2, 0), vp_min, vp_max);
+        let pxr = clamp(px + vec2<i32>( 2, 0), vp_min, vp_max);
+        let pxu = clamp(px + vec2<i32>(0, -2), vp_min, vp_max);
+        let pxd = clamp(px + vec2<i32>(0,  2), vp_min, vp_max);
+        let dl = textureLoad(depth_tex, pxl, 0);
+        let dr = textureLoad(depth_tex, pxr, 0);
+        let du = textureLoad(depth_tex, pxu, 0);
+        let dd = textureLoad(depth_tex, pxd, 0);
+        let pl = reconstruct_vs_fast(vec2<f32>(pxl) + half_minus_orig, max(dl, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
+        let pr = reconstruct_vs_fast(vec2<f32>(pxr) + half_minus_orig, max(dr, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
+        let pu = reconstruct_vs_fast(vec2<f32>(pxu) + half_minus_orig, max(du, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
+        let pd = reconstruct_vs_fast(vec2<f32>(pxd) + half_minus_orig, max(dd, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
+        let ok_l = dl > 0.0 && abs(pl.z - origin_vs.z) < dz_lim;
+        let ok_r = dr > 0.0 && abs(pr.z - origin_vs.z) < dz_lim;
+        let ok_u = du > 0.0 && abs(pu.z - origin_vs.z) < dz_lim;
+        let ok_d = dd > 0.0 && abs(pd.z - origin_vs.z) < dz_lim;
+        var tx = vec3<f32>(0.0);
+        if (ok_l && ok_r) { tx = pr - pl; }
+        else if (ok_r) { tx = pr - origin_vs; }
+        else if (ok_l) { tx = origin_vs - pl; }
+        var ty = vec3<f32>(0.0);
+        if (ok_u && ok_d) { ty = pd - pu; }
+        else if (ok_d) { ty = pd - origin_vs; }
+        else if (ok_u) { ty = origin_vs - pu; }
+        let mn_raw = cross(tx, ty);
+        let mn_len = length(mn_raw);
+        if (mn_len > 1e-6) {
+            var mn_vs = mn_raw / mn_len;
+            if (dot(mn_vs, view_dir_vs) < 0.0) {
+                mn_vs = -mn_vs;
+            }
+            // view[2].xyz is world +Z in view space, so dot(mn_vs, view[2].xyz) == mn_ws.z.
+            macro_world_z = clamp(dot(mn_vs, gtao.view[2].xyz), -1.0, 1.0);
+        }
+    }
+    let macro_z_enc = clamp(macro_world_z * 0.5 + 0.5, 0.0, 1.0);
+    textureStore(out_raw_ao, px, vec4<f32>(micro_ao, macro_ao, macro_z_enc, 1.0));
 }
