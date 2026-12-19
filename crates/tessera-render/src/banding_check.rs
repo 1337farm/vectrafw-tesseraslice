@@ -917,6 +917,51 @@ pub fn measure_edge_firmness(
     }
 }
 
+
+/// Measures the concentric bullseye-halo overshoot of a raised circular collar
+/// around `(cx, cy)` (with horizontal aspect `aspect_x`): returns
+/// `mean_R(r in collar_r) - mean_R(r in hull_r)` in sRGB units.
+///
+/// A bloated depth-normal or rim-shadow bullseye ring spikes this value > +50,
+/// whereas a clean physical rim stays close to the path-traced reference (~+30).
+pub fn measure_radial_collar_overshoot(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    cx: f64,
+    cy: f64,
+    aspect_x: f64,
+    collar_r: (f64, f64),
+    hull_r: (f64, f64),
+) -> f32 {
+    let max_r = collar_r.1.max(hull_r.1);
+    let y0 = (cy - max_r - 2.0).floor().max(0.0) as usize;
+    let y1 = ((cy + max_r + 2.0).ceil() as usize).min(height);
+    let x0 = (cx - max_r * aspect_x - 2.0).floor().max(0.0) as usize;
+    let x1 = ((cx + max_r * aspect_x + 2.0).ceil() as usize).min(width);
+    let mut ring_sum = 0.0f64;
+    let mut ring_cnt = 0usize;
+    let mut hull_sum = 0.0f64;
+    let mut hull_cnt = 0usize;
+    for y in y0..y1 {
+        let row = y * width * 3;
+        let dy = y as f64 - cy;
+        for x in x0..x1 {
+            let dx = (x as f64 - cx) / aspect_x;
+            let r = (dx * dx + dy * dy).sqrt();
+            let v = rgb[row + x * 3] as f64;
+            if r >= collar_r.0 && r <= collar_r.1 {
+                ring_sum += v;
+                ring_cnt += 1;
+            } else if r >= hull_r.0 && r <= hull_r.1 {
+                hull_sum += v;
+                hull_cnt += 1;
+            }
+        }
+    }
+    ((ring_sum / ring_cnt.max(1) as f64) - (hull_sum / hull_cnt.max(1) as f64)) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1095,4 +1140,28 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn bullseye_detector_catches_concentric_halo_and_passes_clean_rim() {
+        let (w, h) = (96, 96);
+        let (cx, cy, ax) = (48.0, 48.0, 1.18);
+        let mut clean = vec![0u8; w * h * 3];
+        let mut bullseye = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let r = (((x as f64 - cx) / ax).powi(2) + (y as f64 - cy).powi(2)).sqrt();
+                let base = 115.0f64;
+                let gentle = base + 22.0 * (-((r - 16.0) / 1.8).powi(2)).exp();
+                let halo = base + 68.0 * (-((r - 16.0) / 2.2).powi(2)).exp()
+                    - 18.0 * (-((r - 20.5) / 1.5).powi(2)).exp();
+                let idx = (y * w + x) * 3;
+                clean[idx] = gentle.clamp(0.0, 255.0) as u8;
+                bullseye[idx] = halo.clamp(0.0, 255.0) as u8;
+            }
+        }
+        let clean_over = measure_radial_collar_overshoot(&clean, w, h, cx, cy, ax, (15.0, 17.0), (19.0, 22.0));
+        let halo_over = measure_radial_collar_overshoot(&bullseye, w, h, cx, cy, ax, (15.0, 17.0), (19.0, 22.0));
+        assert!(clean_over < 30.0, "clean rim should stay low, got {clean_over}");
+        assert!(halo_over > 50.0, "synthetic bullseye halo must trip detector, got {halo_over}");
+    }
 }

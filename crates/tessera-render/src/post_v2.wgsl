@@ -235,8 +235,44 @@ fn fxaa_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>, c_m: vec3<f32>)
     );
     let l_avg = (2.0 * (ln + ls + lw + le) + (lnw + lne + lsw + lse)) / 12.0;
     let subpix = clamp(abs(l_avg - lm) / max(range, 1e-4), 0.0, 1.0);
-    let blend = subpix * subpix * (3.0 - 2.0 * subpix) * 0.55;
+    let blend = subpix * subpix * (3.0 - 2.0 * subpix) * 0.36;
     return mix(c_m, edge_nb, blend);
+}
+
+// Full-resolution 2-px depth curvature edge definition for Tier 2A (Fast Photo):
+// crisply defines the 1-2 px concave outer groove & convex crest of raised rims
+// (like the Benchy port-hole collar) while staying strictly 0 on smooth curved
+// hulls and depth silhouettes (zero bow banding, zero bullseye halo).
+fn depth_rim_definition(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> f32 {
+    let cz = linear_depth_mm(textureLoad(depth_tex, px, 0));
+    if (cz >= post.depth_params.y * 0.99) {
+        return 1.0;
+    }
+    let max_step = max(cz * 0.014, 1.15);
+    let dirs = array<vec2<i32>, 4>(
+        vec2<i32>(2, 0),
+        vec2<i32>(0, 2),
+        vec2<i32>(2, 2),
+        vec2<i32>(2, -2),
+    );
+    var max_conc = 0.0;
+    var max_conv = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let d = dirs[i];
+        let zp = linear_depth_mm(textureLoad(depth_tex, clamp(px + d, vp_min, vp_max), 0));
+        let zn = linear_depth_mm(textureLoad(depth_tex, clamp(px - d, vp_min, vp_max), 0));
+        if (abs(zp - cz) < max_step && abs(zn - cz) < max_step) {
+            let avg_z = 0.5 * (zp + zn);
+            // Smaller linear_depth_mm = closer to camera:
+            // concave crease: center is farther (larger cz) than neighbor average.
+            max_conc = max(max_conc, cz - avg_z);
+            // convex crest: center is closer (smaller cz) than neighbor average.
+            max_conv = max(max_conv, avg_z - cz);
+        }
+    }
+    let crease = smoothstep(0.14, 0.42, max_conc) * 0.28;
+    let crest = smoothstep(0.16, 0.46, max_conv) * 0.12;
+    return clamp(1.0 - crease + crest, 0.68, 1.14);
 }
 
 @fragment
@@ -304,10 +340,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 }
                 hdr = sum_c / sum_w;
             } else {
-                hdr = fxaa_hdr(px, vp_min, vp_max, center_col);
+                hdr = fxaa_hdr(px, vp_min, vp_max, center_col) * depth_rim_definition(px, vp_min, vp_max);
             }
         } else {
-            hdr = fxaa_hdr(px, vp_min, vp_max, center_col);
+            hdr = fxaa_hdr(px, vp_min, vp_max, center_col) * depth_rim_definition(px, vp_min, vp_max);
         }
     }
 

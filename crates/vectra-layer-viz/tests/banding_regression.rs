@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use tessera_render::banding_check::{
-    check_all_banding_rules, check_all_ripple_blob_rules, measure_edge_firmness, parse_ppm_p6,
+    check_all_banding_rules, check_all_ripple_blob_rules, measure_edge_firmness, measure_radial_collar_overshoot, parse_ppm_p6,
     BandingRule, RippleBlobRule, BENCHY_FAST_PHOTO_BLOB_RULES, BENCHY_FAST_PHOTO_RULES,
     BENCHY_PORTHOLE_RIM_ROI, BENCHY_SLICER_CAD_BLOB_RULES, BENCHY_SLICER_CAD_RULES,
 };
@@ -157,27 +157,16 @@ fn render_and_check_mode(
     //    above the surrounding bow hull (r = 19..22 px) around port-hole center
     //    (518, 458) with 1.18x horizontal aspect. The PT v30 reference has a
     //    gentle collar rise of ~30 sRGB; a bloated bullseye halo spikes to >55.
-    let mut ring_sum = 0.0f64;
-    let mut ring_cnt = 0usize;
-    let mut hull_sum = 0.0f64;
-    let mut hull_cnt = 0usize;
-    for y in 425..495 {
-        let row = y * w * 3;
-        let dy = y as f64 - 458.0;
-        for x in 480..560 {
-            let dx = (x as f64 - 518.0) / 1.18;
-            let r = (dx * dx + dy * dy).sqrt();
-            let v = rgb[row + x * 3] as f64;
-            if (15.0..=17.0).contains(&r) {
-                ring_sum += v;
-                ring_cnt += 1;
-            } else if (19.0..=22.0).contains(&r) {
-                hull_sum += v;
-                hull_cnt += 1;
-            }
-        }
-    }
-    let collar_overshoot = (ring_sum / ring_cnt.max(1) as f64) - (hull_sum / hull_cnt.max(1) as f64);
+    let collar_overshoot = measure_radial_collar_overshoot(
+        &rgb,
+        w,
+        h,
+        518.0,
+        458.0,
+        1.18,
+        (15.0, 17.0),
+        (19.0, 22.0),
+    );
     eprintln!(
         "[{mode_name}] PortHole bullseye-halo check: collar_overshoot={collar_overshoot:+.1} sRGB (max +38.0)"
     );
