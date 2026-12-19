@@ -185,6 +185,60 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
     return max(exp2(acc / w_sum) - vec3<f32>(1.0), vec3<f32>(0.0));
 }
 
+
+// Perceptual-space FXAA edge anti-aliasing for 1x Tier 2A (Fast Photo) in-focus
+// pixels: smooths 1-px stair-stepping on port-hole rims, gunwale edges, and bow
+// silhouettes without blurring smooth interior shading or PEI texture.
+fn fxaa_luma(c: vec3<f32>) -> f32 {
+    let lg = sqrt(max(c, vec3<f32>(0.0)) / (vec3<f32>(1.0) + max(c, vec3<f32>(0.0))));
+    return max(max(lg.r, lg.g), lg.b) * 0.65 + dot(lg, vec3<f32>(0.299, 0.587, 0.114)) * 0.35;
+}
+
+fn fxaa_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>, c_m: vec3<f32>) -> vec3<f32> {
+    let c_n  = textureLoad(hdr_tex, clamp(px + vec2<i32>( 0, -1), vp_min, vp_max), 0).rgb;
+    let c_s  = textureLoad(hdr_tex, clamp(px + vec2<i32>( 0,  1), vp_min, vp_max), 0).rgb;
+    let c_w  = textureLoad(hdr_tex, clamp(px + vec2<i32>(-1,  0), vp_min, vp_max), 0).rgb;
+    let c_e  = textureLoad(hdr_tex, clamp(px + vec2<i32>( 1,  0), vp_min, vp_max), 0).rgb;
+    let c_nw = textureLoad(hdr_tex, clamp(px + vec2<i32>(-1, -1), vp_min, vp_max), 0).rgb;
+    let c_ne = textureLoad(hdr_tex, clamp(px + vec2<i32>( 1, -1), vp_min, vp_max), 0).rgb;
+    let c_sw = textureLoad(hdr_tex, clamp(px + vec2<i32>(-1,  1), vp_min, vp_max), 0).rgb;
+    let c_se = textureLoad(hdr_tex, clamp(px + vec2<i32>( 1,  1), vp_min, vp_max), 0).rgb;
+
+    let lm  = fxaa_luma(c_m);
+    let ln  = fxaa_luma(c_n);
+    let ls  = fxaa_luma(c_s);
+    let lw  = fxaa_luma(c_w);
+    let le  = fxaa_luma(c_e);
+    let lnw = fxaa_luma(c_nw);
+    let lne = fxaa_luma(c_ne);
+    let lsw = fxaa_luma(c_sw);
+    let lse = fxaa_luma(c_se);
+
+    let lmin = min(lm, min(min(ln, ls), min(lw, le)));
+    let lmax = max(lm, max(max(ln, ls), max(lw, le)));
+    let range = lmax - lmin;
+    if (range < max(0.035, lmax * 0.11)) {
+        return c_m;
+    }
+
+    let edge_h = abs(lnw + lne - 2.0 * ln) + 2.0 * abs(lw + le - 2.0 * lm) + abs(lsw + lse - 2.0 * ls);
+    let edge_v = abs(lnw + lsw - 2.0 * lw) + 2.0 * abs(ln + ls - 2.0 * lm) + abs(lne + lse - 2.0 * le);
+    let is_horiz = edge_h >= edge_v;
+
+    // Pick the steeper normal side of the edge for sub-pixel edge blend.
+    let g_pos = select(abs(le - lm), abs(ls - lm), is_horiz);
+    let g_neg = select(abs(lw - lm), abs(ln - lm), is_horiz);
+    let edge_nb = select(
+        select(c_w, c_e, g_pos >= g_neg),
+        select(c_n, c_s, g_pos >= g_neg),
+        is_horiz,
+    );
+    let l_avg = (2.0 * (ln + ls + lw + le) + (lnw + lne + lsw + lse)) / 12.0;
+    let subpix = clamp(abs(l_avg - lm) / max(range, 1e-4), 0.0, 1.0);
+    let blend = subpix * subpix * (3.0 - 2.0 * subpix) * 0.55;
+    return mix(c_m, edge_nb, blend);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let vp_min = post.vp_bounds.xy;
@@ -250,10 +304,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 }
                 hdr = sum_c / sum_w;
             } else {
-                hdr = center_col;
+                hdr = fxaa_hdr(px, vp_min, vp_max, center_col);
             }
         } else {
-            hdr = center_col;
+            hdr = fxaa_hdr(px, vp_min, vp_max, center_col);
         }
     }
 

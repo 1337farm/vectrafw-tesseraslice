@@ -34,6 +34,7 @@ fn render_and_check_mode(
     quad_rules: &[BandingRule],
     blob_rules: &[RippleBlobRule],
     rim_grad_p95_range: (f32, f32),
+    max_porthole_dark_px: usize,
 ) {
     let bin = env!("CARGO_BIN_EXE_layer-viz-headless");
     let fixture = repo_root().join("tests/fixtures/3d_benchy_prusa_no_skirt.gcode");
@@ -128,6 +129,28 @@ fn render_and_check_mode(
         max_rim,
         rim.grad_p95
     );
+
+    // 4. Port-hole dark-crater regression check (catches pitch-black overhang/recess
+    //    crushing inside the hawsehole; PT v30 reference has 0 pixels with R < 30).
+    let mut dark_px = 0usize;
+    let mut min_r = 255u8;
+    for y in 440..478 {
+        let row = y * w * 3;
+        for x in 495..542 {
+            let r = rgb[row + x * 3];
+            if r < min_r {
+                min_r = r;
+            }
+            if r < 30 {
+                dark_px += 1;
+            }
+        }
+    }
+    eprintln!("[{mode_name}] PortHole dark-crater check: min_r={min_r} dark(<30)={dark_px}px (max {max_porthole_dark_px}px)");
+    assert!(
+        dark_px <= max_porthole_dark_px,
+        "[{mode_name}] Port-hole has {dark_px} pitch-black (<30) pixels (max {max_porthole_dark_px}); min_r={min_r}"
+    );
 }
 
 #[test]
@@ -137,7 +160,8 @@ fn fast_photo_benchy_bow_has_no_banding() {
         "--realistic",
         BENCHY_FAST_PHOTO_RULES,
         BENCHY_FAST_PHOTO_BLOB_RULES,
-        (78.0, 100.0),
+        (45.0, 72.0),
+        5,
     );
 }
 
@@ -149,5 +173,6 @@ fn slicer_cad_benchy_bow_has_no_banding() {
         BENCHY_SLICER_CAD_RULES,
         BENCHY_SLICER_CAD_BLOB_RULES,
         (50.0, 70.0),
+        12,
     );
 }

@@ -1011,7 +1011,8 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     );
     let macro_mix = mix(wall_macro_n, geo_n, is_flat_cap);
     let macro_n = macro_mix / max(length(macro_mix), 1e-6);
-    let relief = min(smoothstep(0.45, 0.14, n_rate), mix(bead_resolve, 1.0, is_flat_cap));
+    let top_infill_relief = select(0.0, smoothstep(2.2, 0.35, n_rate) * 0.46, is_horiz_role && geo_n.z > 0.70);
+    let relief = max(min(smoothstep(0.45, 0.14, n_rate), mix(bead_resolve, 1.0, is_flat_cap)), top_infill_relief);
     let n_blend = mix(macro_n, n_raw, relief);
     var n = n_blend / max(length(n_blend), 1e-6);
 
@@ -1031,12 +1032,12 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let pv_b = clamp(abs(n_raw.z), 0.0, 1.0);
     let groove_pow = pv_b * pv_b * pv_b;
     let under_bias = select(0.75, 1.22, n_raw.z < 0.0);
-    let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.34 * wall_factor * relief, 0.0, 0.42);
-    // Smooth macro-slope underside occlusion (uses damped macro_v.z, never raw per-bead n.z,
-    // so curved overhanging bows shade smoothly with zero black concentric layer rings).
-    let down_t = smoothstep(-0.22, -0.52, macro_v.z) * (1.0 - smoothstep(2.5, 14.0, z_above_bed));
-    let bed_prox = mix(0.32, 1.0, smoothstep(0.0, 12.0, z_above_bed));
-    let under_ao = mix(1.0, 0.68 * mix(0.65, 1.0, smoothstep(0.0, 12.0, z_above_bed)), down_t);
+    let top_groove_ao = select(0.0, (1.0 - clamp(abs(n_raw.z), 0.0, 1.0)) * 0.24 * top_infill_relief, is_horiz_role && geo_n.z > 0.70);
+    let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.34 * wall_factor * relief + top_groove_ao, 0.0, 0.42);
+    // Smooth macro-slope underside occlusion: gentle contact darkening only right at the bed,
+    // never crushing overhangs (port hole, under-gunwale lip, lower bow) to black.
+    let down_t = smoothstep(-0.22, -0.62, macro_v.z) * (1.0 - smoothstep(2.0, 12.0, z_above_bed));
+    let under_ao = mix(1.0, mix(0.74, 0.90, smoothstep(0.0, 6.0, z_above_bed)), down_t);
     let layer_id = floor(z_above_bed / 0.20);
     let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
     let raw_pla = u_real.filament_color_rough.xyz;
@@ -1184,21 +1185,36 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // + 2nd-bounce warm GI inside recessed cabin/doorway cavities (excluded on downward overhangs).
     let top_sss = roof_cap * (0.06 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
     let direct_vis = max(sh, sh_rim);
+    let cabin_h = smoothstep(16.0, 22.0, z_above_bed);
     let cavity_gi = smoothstep(0.76, 0.22, ao) * (1.0 - top_up) * (1.0 - down_t) * smoothstep(15.0, 23.0, z_above_bed) * mix(0.18, 1.0, direct_vis);
-    col += top_sss + (albedo * vec3<f32>(0.34, 0.34, 0.34) + vec3<f32>(0.058, 0.044, 0.038)) * cavity_gi;
+    // Warm 2nd-bounce crimson PLA inter-reflection inside small hull openings (port hole),
+    // under-gunwale lips, and downward-facing hull overhangs (z = 2..18mm) + physical
+    // upward bounce from the studio-lit PEI build plate so shadowed overhangs stay warm
+    // deep crimson (matching PT v30) instead of crushing to pitch black.
+    let shadow_t = 1.0 - smoothstep(0.05, 0.55, direct_vis);
+    let down_face = smoothstep(0.05, -0.55, macro_v.z);
+    let hull_recess_gi = (shadow_t * smoothstep(0.90, 0.28, ao) + down_face * 0.45)
+        * (1.0 - cabin_h) * smoothstep(2.0, 6.0, z_above_bed);
+    let pei_up_bounce = down_face * smoothstep(0.8, 4.5, z_above_bed) * (1.0 - smoothstep(16.0, 28.0, z_above_bed)) * mix(0.42, 1.0, ao);
+    col += top_sss
+        + (albedo * vec3<f32>(0.34, 0.34, 0.34) + vec3<f32>(0.058, 0.044, 0.038)) * cavity_gi
+        + kd * albedo * (vec3<f32>(0.18, 0.14, 0.12) * hull_recess_gi + vec3<f32>(0.17, 0.15, 0.14) * pei_up_bounce);
 
-    // Passive Studio Bounce Cards (reflected radiance ~9% of card albedo, occluded on overhangs).
-    let overhang_env = mix(1.0, 0.62, down_t);
+    // Passive Studio Bounce Cards (reflected radiance ~9% of card albedo).
+    let overhang_env = mix(1.0, 0.80, down_t);
     for (var b = 0u; b < 2u; b++) {
         let b_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.bounce[b], false);
-        col += u_real.bounce[b].emission.xyz * (0.09 * mix(0.25, 1.0, ao) * overhang_env) * (kd * albedo * b_res.y + spec_fs * b_res.x);
+        col += u_real.bounce[b].emission.xyz * (0.09 * mix(0.30, 1.0, ao) * overhang_env) * (kd * albedo * b_res.y + spec_fs * b_res.x);
     }
 
-    // Virtual enclosure bounce fill & studio IBL (attenuated on downward overhangs facing shadowed PEI).
+    // Virtual enclosure bounce fill & studio IBL (with warm PEI floor bounce on downward normals).
     let refl = reflect(-v, n);
     let is_cavity = (1.0 - smoothstep(0.05, 0.50, direct_vis)) * smoothstep(0.68, 0.25, ao);
-    let cavity_env = mix(1.0, 0.32, is_cavity);
-    let env_diff = eval_studio_env(n) * (overhang_env * cavity_env * 1.42);
+    // Deep cabin window cavities (z > 18mm) crush IBL to 0.32; small hull recesses like
+    // the port hole & gunwale lip (z < 18mm) retain warm 2nd-bounce red PLA inter-reflection.
+    let cavity_env = mix(1.0, mix(0.76, 0.32, cabin_h), is_cavity);
+    let env_n = mix(eval_studio_env(n), max(eval_studio_env(n), vec3<f32>(0.11, 0.10, 0.10) * u_real.params.z), down_face * (1.0 - cabin_h));
+    let env_diff = env_n * (overhang_env * cavity_env * 1.42);
     let env_spec = mix(eval_studio_env(refl), env_diff, rough * rough * 0.78) * (overhang_env * cavity_env);
     let multi_bounce_ao = ao / (vec3<f32>(1.0) - clamp(albedo, vec3<f32>(0.0), vec3<f32>(0.92)) * 0.55 * (1.0 - ao));
     let spec_occ = clamp(pow(ndv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.12, 1.0) * deck_occ;

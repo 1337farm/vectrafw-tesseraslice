@@ -323,7 +323,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         // on noisy per-bead normal_tex.xy) so macro_world_n is 100% speckle-free and ripple-free.
         let half_minus_orig = vec2<f32>(0.5) - vp_origin;
         let dz_max = max(-origin_vs.z * 0.032, 2.4);
-        let step_lim = max(-origin_vs.z * 0.012, 0.80);
+        let step_lim = max(-origin_vs.z * 0.015, 1.00);
 
         var sxx = 0.0;
         var sxy = 0.0;

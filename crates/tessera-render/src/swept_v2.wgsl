@@ -375,9 +375,9 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
         let pv_e = clamp(abs(n_raw.z), 0.0, 1.0);
         let seam_ao = 1.0 - clamp(pv_e * pv_e * pv_e * select(0.75, 1.22, n_raw.z < 0.0) * 0.32 * wall_f * relief, 0.0, 0.40);
         let z_above = max(in.world_pos.z, 0.0);
-        let down_t = smoothstep(-0.04, -0.26, macro_n.z) * (1.0 - smoothstep(2.5, 15.0, z_above));
-        let under_ao = mix(1.0, 0.30, down_t);
-        let overhang_env = mix(1.0, 0.34, down_t);
+        let down_t = smoothstep(-0.18, -0.58, macro_n.z) * (1.0 - smoothstep(2.0, 14.0, z_above));
+        let under_ao = mix(1.0, 0.76, down_t);
+        let overhang_env = mix(1.0, 0.84, down_t);
         let micro_fade = relief * exp(-max(vl - 80.0, 0.0) * 0.006);
         let cavity = 1.0 + clamp(raw_curvature * 0.28, -0.5, 0.5) * micro_fade * u_editor.cavity_strength;
 
@@ -420,7 +420,8 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
         let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * mix(0.04 * combined_ao, softbox_ao_ed, sh_rim_ed) * 1.06 * deck_occ_ed);
         let fill_irr = vec3<f32>(0.55, 0.57, 0.62) * (ndl_f * 0.28 * combined_ao * overhang_env);
         let hemi = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
-        let amb_irr = mix(vec3<f32>(0.07, 0.09, 0.12), vec3<f32>(0.26, 0.30, 0.36), hemi) * combined_ao * overhang_env;
+        let down_face_ed = smoothstep(0.05, -0.55, macro_n.z) * smoothstep(1.5, 5.5, z_above) * (1.0 - smoothstep(16.0, 24.0, z_above));
+        let amb_irr = (mix(vec3<f32>(0.13, 0.14, 0.16), vec3<f32>(0.26, 0.30, 0.36), hemi) + vec3<f32>(0.14, 0.13, 0.12) * down_face_ed) * combined_ao * overhang_env;
 
         // Satin PLA dielectric specular (IOR 1.49 -> F0=0.039) with Toksvig AA
         let hk = normalize(lk + v);
