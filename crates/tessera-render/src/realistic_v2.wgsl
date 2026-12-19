@@ -716,17 +716,18 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
     let sh_rim_soft = mix(0.03, 1.0, sh_rim);
     col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs.x) * sh_rim_soft * mix(0.42, 1.0, ao) * 0.64;
 
-    // 1-bounce colored GI / specular reflection from the lit print strictly in the tight
-    // contact collar right around the print base (restores warm crimson bounce under bow).
-    let contact_collar = smoothstep(0.90, 0.28, ao) * smoothstep(sr * 0.94, sr * 0.40, d_m);
-    let print_bounce = u_real.filament_color_rough.xyz * (contact_collar * 0.58 * (0.60 + 0.40 * sh));
-    col += print_bounce * (vec3<f32>(0.54) + spec_fc * 2.2 + spec_fs * 1.7);
+    // 1-bounce warm studio + crimson GI reflection strictly in the tight contact collar
+    // under curved overhangs (lifts Bow-PEI in R/G/B without washing out wide PEI shadows).
+    let contact_collar = smoothstep(0.84, 0.22, ao) * smoothstep(sr * 0.86, sr * 0.36, d_m);
+    let bounce_tint = mix(u_real.filament_color_rough.xyz, vec3<f32>(0.96, 0.82, 0.64), 0.58);
+    let print_bounce = bounce_tint * (contact_collar * 0.68 * (0.66 + 0.34 * sh));
+    col += print_bounce * (vec3<f32>(0.58) + spec_fc * 2.4 + spec_fs * 1.9);
 
     // Passive Bounce Cards (occluded by print hemisphere solid_ao)
     for (var b = 0u; b < 2u; b++) {
         let bc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.bounce[b], false);
         let bs = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.bounce[b], false);
-        col += u_real.bounce[b].emission.xyz * (0.09 * mix(0.20, 1.0, amb_ao)) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs.x);
+        col += u_real.bounce[b].emission.xyz * (0.09 * mix(0.28, 1.0, amb_ao)) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs.x);
     }
 
     // Studio environment IBL (occluded by print hemisphere solid_ao so sky doesn't wash out soft shadows)
@@ -1053,15 +1054,8 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     }
     // Upward-facing top-infill ridges should not self-shadow against adjacent 0.2mm beads
     // when already lit, while preserving real cast shadows (e.g. cabin onto rear deck box).
-    sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao));
-    let roof_cap = smoothstep(0.62, 0.90, max(n_raw.z, geo_n.z));
-    let spec_fs = spec_f * spec_tint * (0.48 * mix(0.22, 1.0, smoothstep(0.18, 0.85, ao)) * mix(1.0, 1.38, roof_cap));
-    let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
-    let softbox_ao = mix(0.16, 1.0, smoothstep(0.18, 0.84, ao));
-    let key_vis = mix(0.03 * ao, softbox_ao, sh);
-    col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 0.89) + spec_fs * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
-
-    // Quad 1: Warm 4600K Backlight Rim Strip (tight Benchy 16-tap PCSS rim shadow map) + backlit SSS glow.
+    // Quad 1 shadow lookup first so recessed_deck detects rim-shadowed cavities (e.g. rear deck box behind cabin)
+    // without touching rim-lit front hull/well surfaces.
     let r_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.lights[1], true);
     let rim_front = r_res.x + r_res.y > 1e-6;
     var sh_rim = 0.0;
@@ -1071,11 +1065,24 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
         sh_rim = rsh_info.x;
         rim_thick = rsh_info.y;
     }
+    let geo_top = smoothstep(0.65, 0.92, geo_n.z);
+    let rim_shad = 1.0 - smoothstep(0.15, 0.55, sh_rim);
+    let recessed_deck = geo_top * rim_shad * smoothstep(0.88, 0.34, ao) * (1.0 - smoothstep(22.0, 32.0, z_above_bed));
+    let deck_occ = mix(1.0, 0.36, recessed_deck);
+    sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao) * (1.0 - recessed_deck));
+    let roof_cap = smoothstep(0.62, 0.90, max(n_raw.z, geo_n.z)) * (1.0 - recessed_deck);
+    let spec_fs = spec_f * spec_tint * (0.48 * mix(0.22, 1.0, smoothstep(0.18, 0.85, ao)) * mix(1.0, 1.38, roof_cap) * deck_occ);
+    let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
+    let softbox_ao = mix(0.16, 1.0, smoothstep(0.18, 0.84, ao));
+    let key_vis = mix(0.03 * ao, softbox_ao, sh) * deck_occ;
+    col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 0.92) + spec_fs * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
+
+    // Quad 1: Warm 4600K Backlight Rim Strip + backlit SSS glow.
     let to_rim = norm_safe(u_real.lights[1].pos_hw.xyz - in.world_pos);
     let back_scatter = pow(clamp(dot(v, -to_rim), 0.0, 1.0), 2.8);
     let r_sss = sss_tint * exp(-max(rim_thick * 0.40, 0.65) / max(sss_rad, vec3<f32>(0.1))) * (r_res.z * 0.095 + back_scatter * 0.018) * sss_boost;
-    let rim_vis = mix(0.03 * ao, softbox_ao, sh_rim) * mix(0.88, 1.12, roof_cap * sh_rim);
-    col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 1.32) + spec_fs * r_res.x) * rim_vis + r_sss * mix(0.25, 1.0, ao));
+    let rim_vis = mix(0.03 * ao, softbox_ao, sh_rim) * mix(0.88, 1.12, roof_cap * sh_rim) * deck_occ;
+    col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 1.38) + spec_fs * r_res.x) * rim_vis + r_sss * mix(0.25, 1.0, ao));
     // Top-surface SSS wrap glow (weighted by sh * sh_rim so shadowed decks stay shadowed)
     // + 2nd-bounce warm GI inside recessed cabin/doorway cavities (excluded on downward overhangs).
     let top_sss = roof_cap * (0.95 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
@@ -1094,7 +1101,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let env_diff = eval_studio_env(n) * overhang_env;
     let env_spec = mix(eval_studio_env(refl), env_diff, rough * rough * 0.78) * overhang_env;
     let multi_bounce_ao = ao / (vec3<f32>(1.0) - clamp(albedo, vec3<f32>(0.0), vec3<f32>(0.92)) * 0.55 * (1.0 - ao));
-    let spec_occ = clamp(pow(ndv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.12, 1.0);
+    let spec_occ = clamp(pow(ndv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.12, 1.0) * deck_occ;
     col += kd * albedo * env_diff * multi_bounce_ao + spec_fs * env_spec * spec_occ;
 
     return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);

@@ -354,8 +354,6 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
         let ndl_r = max(dot(n_eff, lr), 0.0);
         let ndl_f = max(dot(n_eff, lf), 0.0);
 
-        let softbox_ao_ed = mix(0.20, 1.0, smoothstep(0.18, 0.84, combined_ao));
-        let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.04 * combined_ao, softbox_ao_ed, sh_ed) * 1.32);
         var sh_rim_ed = 1.0;
         if (u_rim_shadow.params.w > 0.5) {
             let rclip = u_rim_shadow.light_view_proj * vec4<f32>(in.world_pos + macro_n * u_rim_shadow.params.z, 1.0);
@@ -377,7 +375,13 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
                 sh_rim_ed = rsum / 9.0;
             }
         }
-        let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * mix(0.04 * combined_ao, softbox_ao_ed, sh_rim_ed) * 1.02);
+        let geo_top_ed = smoothstep(0.65, 0.92, geo_n.z);
+        let rim_shad_ed = 1.0 - smoothstep(0.15, 0.55, sh_rim_ed);
+        let recessed_deck_ed = geo_top_ed * rim_shad_ed * smoothstep(0.88, 0.34, combined_ao) * (1.0 - smoothstep(22.0, 32.0, z_above));
+        let deck_occ_ed = mix(1.0, 0.44, recessed_deck_ed);
+        let softbox_ao_ed = mix(0.20, 1.0, smoothstep(0.18, 0.84, combined_ao));
+        let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.04 * combined_ao, softbox_ao_ed, sh_ed) * 1.34 * deck_occ_ed);
+        let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * mix(0.04 * combined_ao, softbox_ao_ed, sh_rim_ed) * 1.06 * deck_occ_ed);
         let fill_irr = vec3<f32>(0.55, 0.57, 0.62) * (ndl_f * 0.28 * combined_ao * overhang_env);
         let hemi = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
         let amb_irr = mix(vec3<f32>(0.07, 0.09, 0.12), vec3<f32>(0.26, 0.30, 0.36), hemi) * combined_ao * overhang_env;
