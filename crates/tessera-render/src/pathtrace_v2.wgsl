@@ -1462,7 +1462,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let cos_path = max(abs(v.z), 0.25);
             let pei_amber_trans = exp(-vec3<f32>(0.34, 0.52, 0.96) * (0.38 + 0.28 / cos_path));
             let silver_steel = vec3<f32>(0.88, 0.90, 0.93);
-            spec_tint = silver_steel * pei_amber_trans * (0.38 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
+            spec_tint = silver_steel * pei_amber_trans * (0.21 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
             let glow_fw = select(0.35, max(px_mm_p * 0.85, 0.14), is_primary);
             radiance += throughput * eval_pei_edge_glow(p.xy, glow_fw, rough) * select(0.45, 1.0, is_primary);
         } else {
@@ -1497,14 +1497,14 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (hit.kind == 2u) {
             // Underneath silver spring-steel sheet is macroscopically flat; passing through
             // the thin bumped PEI layer gently refracts/scatters the steel reflection.
-            let n_steel = normalize(vec3<f32>(n.x * 0.24, n.y * 0.24, 1.0));
+            let n_steel = normalize(vec3<f32>(n.x * 0.30, n.y * 0.30, 1.0));
             var t_steel = vec3<f32>(0.0);
             var b_steel = vec3<f32>(0.0);
             make_basis(n_steel, vec3<f32>(1.0, 0.0, 0.0), &t_steel, &b_steel);
             let a_coat = alpha;
-            let a_steel = 0.068; // rough_steel ~ 0.26 (softly scattered boat reflection through PEI)
-            let p_coat = 0.46;
-            let p_steel = 0.40;
+            let a_steel = 0.095; // rough_steel ~ 0.31 (subtle, softly scattered boat reflection through PEI)
+            let p_coat = 0.52;
+            let p_steel = 0.34;
             let p_diff = 1.0 - p_coat - p_steel;
 
             radiance += throughput * sample_direct_lights_pei(
