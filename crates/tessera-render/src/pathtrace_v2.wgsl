@@ -1249,7 +1249,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let px_mm = (hit.t * px_tan) / max(abs(dot(macro_n_b, v)), 0.30);
                 let bead_h = max(rz * 2.0, 0.08);
                 let n_rate_b = px_mm / bead_h;
-                let relief_b = smoothstep(0.95, 0.14, n_rate_b) * 0.72;
+                let relief_b = smoothstep(0.95, 0.14, n_rate_b) * 0.86;
                 let n_filt = mix(macro_n_b, n_raw, relief_b);
                 n = n_filt * inverseSqrt(max(dot(n_filt, n_filt), 1e-12));
                 // Offset shadow/bounce rays outward along macro_n_b so rays
@@ -1261,15 +1261,17 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // crisper on top crown), faded cleanly past Nyquist.
                 let wall_factor = clamp(1.0 - abs(macro_n_b.z) * 0.9, 0.0, 1.0);
                 let groove_pow = pv * pv * pv;
-                let under_bias = select(0.75, 1.15, n_raw.z < 0.0);
-                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.34 * wall_factor * relief_b, 0.0, 0.42);
-                // Subtle real-world per-layer extrusion micro-variation (±3% sheen,
-                // ±2% albedo) so stacked layers read as real extruded filament.
+                let under_bias = select(0.75, 1.18, n_raw.z < 0.0);
+                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.44 * wall_factor * relief_b, 0.0, 0.50);
+                // Subtle downward-facing underside hull darkening near the dark PEI bed.
+                let under_ao = mix(1.0, 0.80, smoothstep(-0.12, -0.78, macro_n_b.z));
+                // Subtle real-world per-layer extrusion micro-variation (±1.2% albedo,
+                // ±0.8% roughness) so stacked layers read cleanly like a dialed-in CoreXY print.
                 let layer_id = floor(max(p.z - u_real.params.y, 0.0) / bead_h);
                 let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
-                albedo *= seam_ao * (1.0 + layer_jit * 0.04 * relief_b);
+                albedo *= seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief_b);
 
-                let base_r = pla_rough + 0.09 * groove_pow * relief_b + layer_jit * 0.025 * relief_b;
+                let base_r = pla_rough + 0.085 * groove_pow * relief_b + layer_jit * 0.016 * relief_b;
                 let toksvig_var = min(n_rate_b * n_rate_b * 0.055, 0.11) * (1.0 - relief_b);
                 rough = clamp(sqrt(base_r * base_r + toksvig_var), 0.12, 0.92);
                 aniso = pla_aniso;
@@ -1638,7 +1640,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let diff_weight = (1.0 - f_dielec) / (1.0 - spec_prob);
             // Compact Volumetric Random-Walk SSS inside printed filament beads
             // (active on bounces 0..1 where subsurface ruby glow is visible).
-            if (hit.kind == 1u && bounce <= 1u && rand01(&rng) < 0.30) {
+            if (hit.kind == 1u && bounce <= 1u && rand01(&rng) < 0.22) {
                 let sss_origin = p - bias_n * 0.025;
                 let in_l = sample_cosine_hemi(u1, u2);
                 var sp = sss_origin;
@@ -1646,7 +1648,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let sigma_t = 1.0 / max(pla_sss, vec3<f32>(0.08));
                 let ch = pcg_next(&rng) % 3u;
                 let st_hero = sigma_t[ch];
-                let sss_alb = pow(max(pla_col, vec3<f32>(0.002)), vec3<f32>(0.72));
+                let sss_alb = pow(max(pla_col, vec3<f32>(0.002)), vec3<f32>(0.85));
                 var sss_tp = vec3<f32>(diff_weight);
                 var total_dist = 0.0;
                 var exited = false;
@@ -1659,7 +1661,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                         total_dist += eh.t;
                         let tr = exp(-sigma_t * eh.t);
                         let pdf_t = (tr.r + tr.g + tr.b) / 3.0;
-                        sss_tp *= min(tr / max(pdf_t, 1e-4), vec3<f32>(2.0));
+                        sss_tp *= min(tr / max(pdf_t, 1e-4), vec3<f32>(1.35));
                         let ep = sp + sd * eh.t;
                         var en = vec3<f32>(0.0, 0.0, 1.0);
                         if (pt.flags.y == 1u) {

@@ -144,16 +144,19 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
     // Stage 2: 5x5 edge-preserving bilateral filter in perceptual log2(1 + HDR) space.
     let c_log = log2(vec3<f32>(1.0) + center);
     let c_ll = pt_luma(c_log);
-    let c_chr = c_log / max(c_ll + 0.06, 0.06);
+    let c_max = max(c_log.r, max(c_log.g, c_log.b));
+    let c_chr = c_log / max(c_max + 0.06, 0.06);
 
     var acc = c_log;
     var w_sum = 1.0;
-    // Shadow-adaptive bilateral sigmas: razor-tight on bright illuminated layer lines
-    // and metallic PEI glints, smoothly broader in dark interior-hull shadows.
+    // Shadow & filament-chroma adaptive bilateral sigmas: razor-tight on metallic
+    // PEI glints and sharp layer-line edges, smoother on satin-red PLA midtones and
+    // dark interior-hull shadows so printed walls look silky instead of speckled.
     let dark_t = 1.0 - smoothstep(0.04, 0.22, c_ll);
-    let sig_s = mix(0.95, 1.45, dark_t);
-    let sig_l = mix(0.060, 0.145, dark_t);
-    let sig_c = mix(0.16, 0.28, dark_t);
+    let pla_sat = smoothstep(0.30, 0.72, (center.r - max(center.g, center.b)) / max(center.r, 0.04));
+    let sig_s = mix(0.95, 1.45, max(dark_t, pla_sat * 0.28));
+    let sig_l = mix(0.060, 0.145, dark_t) + pla_sat * 0.012;
+    let sig_c = mix(0.16, 0.28, dark_t) + pla_sat * 0.04;
     let inv_2sig_s2 = 1.0 / (2.0 * sig_s * sig_s);
     let inv_2sig_l2 = 1.0 / (2.0 * sig_l * sig_l);
     let inv_2sig_c2 = 1.0 / (2.0 * sig_c * sig_c);
@@ -168,7 +171,8 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
             let s_raw = max(textureLoad(pt_tex, spx, 0).rgb, vec3<f32>(0.0));
             let s_log = log2(vec3<f32>(1.0) + s_raw);
             let s_ll = pt_luma(s_log);
-            let s_chr = s_log / max(s_ll + 0.05, 0.05);
+            let s_max = max(s_log.r, max(s_log.g, s_log.b));
+            let s_chr = s_log / max(s_max + 0.06, 0.06);
             let dl = s_ll - c_ll;
             let dc = s_chr - c_chr;
             let w = exp(-r2 * inv_2sig_s2 - (dl * dl) * inv_2sig_l2 - dot(dc, dc) * inv_2sig_c2);

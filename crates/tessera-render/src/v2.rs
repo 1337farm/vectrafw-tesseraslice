@@ -468,9 +468,9 @@ impl RealisticUniforms {
         Self {
             lights: [key, rim],
             bounce: [fill_card, ceil_card],
-            filament_color_rough: [0.46, 0.009, 0.014, 0.165],
-            filament_sss_ior: [1.22, 0.22, 0.15, 1.54],
-            params: [0.48, bed_z_mm, 0.11, shadow_half_extent.max(SHADOW_MIN_HALF_EXTENT_MM)],
+            filament_color_rough: [0.46, 0.0155, 0.0225, 0.215],
+            filament_sss_ior: [0.62, 0.15, 0.12, 1.50],
+            params: [0.38, bed_z_mm, 0.11, shadow_half_extent.max(SHADOW_MIN_HALF_EXTENT_MM)],
             scene_center_rad: [cx, cy, cz, radius_mm.max(1.0)],
             flags: [0; 4],
             defect_a: [0.0; 4],
