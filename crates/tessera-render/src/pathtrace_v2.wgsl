@@ -345,13 +345,14 @@ fn pei_plate_surface(
     let valley = smoothstep(0.02, 0.28, edge1);
     *out_ao = mix(1.0, 0.28 + 0.72 * valley, fade1);
 
-    // Glossy baked-PEI dome tops (rough 0.065..0.16, strong Fresnel IOR 1.95..2.35)
-    // catch crisp golden-champagne glints AND reflect the red Benchy above.
-    let crest_glint = max(smoothstep(0.45, 0.90, id1.y) * smoothstep(0.52, 0.08, r1), glint2 * 0.85);
-    let grain_r = clamp(mix(0.18 + (1.0 - valley) * 0.18, 0.065, crest_glint) + (id1.x - 0.5) * 0.06, 0.06, 0.40);
-    let macro_r = clamp(0.24 + coarse * 0.05, 0.18, 0.32);
+    // Top bumped translucent PEI dielectric coat (Ultem IOR ~1.65, sharper micro-glints
+    // on dome crests & 0.34mm grit facets: rough 0.048..0.16). The underneath silver
+    // spring-steel sheet provides the coherent, slightly scattered Benchy reflection.
+    let crest_glint = max(smoothstep(0.46, 0.90, id1.y) * smoothstep(0.50, 0.06, r1), glint2 * 0.92);
+    let grain_r = clamp(mix(0.16 + (1.0 - valley) * 0.18, 0.042, crest_glint) + (id1.x - 0.5) * 0.05, 0.040, 0.38);
+    let macro_r = clamp(0.22 + coarse * 0.05, 0.16, 0.30);
     *out_rough = mix(macro_r, grain_r, fade1);
-    *out_ior = mix(1.92, mix(1.95, 2.38, crest_glint), fade1);
+    *out_ior = mix(1.86, mix(1.82, 2.34, crest_glint), fade1);
 
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }
@@ -976,6 +977,148 @@ fn sample_direct_lights(
     return sum;
 }
 
+// Two-layer physical BSDF for textured powder-coated PEI on silver spring steel:
+//   Lobe 1: Bumped translucent PEI dielectric coat (sharp white-gold pinpoint glints).
+//   Lobe 2: Flat-ish silver spring-steel substrate seen through the barely translucent
+//           yellowish-amber PEI coat (coherent, slightly scattered Benchy reflection).
+//   Lobe 3: Deep warm-amber internal PEI scatter.
+fn eval_pei_dual_bsdf_pdf(
+    v: vec3<f32>,
+    l: vec3<f32>,
+    n_coat: vec3<f32>,
+    t_coat: vec3<f32>,
+    b_coat: vec3<f32>,
+    n_steel: vec3<f32>,
+    t_steel: vec3<f32>,
+    b_steel: vec3<f32>,
+    albedo: vec3<f32>,
+    a_coat: f32,
+    f0_coat: f32,
+    a_steel: f32,
+    steel_tint: vec3<f32>,
+    p_coat: f32,
+    p_steel: f32,
+    out_pdf: ptr<function, f32>,
+) -> vec3<f32> {
+    let p_diff = max(1.0 - p_coat - p_steel, 0.02);
+    var brdf_cos = vec3<f32>(0.0);
+    var pdf_coat = 0.0;
+    var pdf_steel = 0.0;
+    var pdf_diff = 0.0;
+
+    let vl_c = vec3<f32>(dot(v, t_coat), dot(v, b_coat), dot(v, n_coat));
+    let ll_c = vec3<f32>(dot(l, t_coat), dot(l, b_coat), dot(l, n_coat));
+    let f_coat_v = f_schlick(max(vl_c.z, 1e-4), f0_coat);
+    let trans_top = 1.0 - f_coat_v;
+
+    if (vl_c.z > 1e-5 && ll_c.z > 1e-5) {
+        let hc = normalize(vl_c + ll_c);
+        let vdh_c = max(dot(vl_c, hc), 1e-5);
+        let dc = d_ggx_aniso(hc, a_coat, a_coat);
+        let lam_vc = lambda_ggx(vl_c, a_coat, a_coat);
+        let lam_lc = lambda_ggx(ll_c, a_coat, a_coat);
+        let g1_vc = 1.0 / (1.0 + lam_vc);
+        let g2_c = 1.0 / (1.0 + lam_vc + lam_lc);
+        let fc = f_schlick(vdh_c, f0_coat);
+        let spec_c = ((dc * g2_c * fc) / max(4.0 * vl_c.z * ll_c.z, 1e-6)) * vec3<f32>(1.0, 0.97, 0.90);
+        let diff_c = trans_top * albedo / PI;
+        brdf_cos += (spec_c + diff_c) * ll_c.z;
+        pdf_coat = (g1_vc * dc) / max(4.0 * vl_c.z, 1e-6);
+        pdf_diff = ll_c.z / PI;
+    }
+
+    let vl_s = vec3<f32>(dot(v, t_steel), dot(v, b_steel), dot(v, n_steel));
+    let ll_s = vec3<f32>(dot(l, t_steel), dot(l, b_steel), dot(l, n_steel));
+    if (vl_s.z > 1e-5 && ll_s.z > 1e-5) {
+        let hs = normalize(vl_s + ll_s);
+        let vdh_s = max(dot(vl_s, hs), 1e-5);
+        let ds = d_ggx_aniso(hs, a_steel, a_steel);
+        let lam_vs = lambda_ggx(vl_s, a_steel, a_steel);
+        let lam_ls = lambda_ggx(ll_s, a_steel, a_steel);
+        let g1_vs = 1.0 / (1.0 + lam_vs);
+        let g2_s = 1.0 / (1.0 + lam_vs + lam_ls);
+        // Silver spring-steel Fresnel (F0 ~0.64) attenuated by double pass through
+        // barely translucent yellowish-amber PEI coating.
+        let fs = f_schlick(vdh_s, 0.64);
+        let spec_s = ((ds * g2_s * fs) / max(4.0 * vl_s.z * ll_s.z, 1e-6)) * (trans_top * steel_tint);
+        brdf_cos += spec_s * ll_s.z;
+        pdf_steel = (g1_vs * ds) / max(4.0 * vl_s.z, 1e-6);
+    }
+
+    *out_pdf = p_coat * pdf_coat + p_steel * pdf_steel + p_diff * pdf_diff;
+    return brdf_cos;
+}
+
+fn sample_direct_lights_pei(
+    p: vec3<f32>,
+    v: vec3<f32>,
+    n_coat: vec3<f32>,
+    t_coat: vec3<f32>,
+    b_coat: vec3<f32>,
+    n_steel: vec3<f32>,
+    t_steel: vec3<f32>,
+    b_steel: vec3<f32>,
+    bias_n: vec3<f32>,
+    albedo: vec3<f32>,
+    a_coat: f32,
+    f0_coat: f32,
+    a_steel: f32,
+    steel_tint: vec3<f32>,
+    p_coat: f32,
+    p_steel: f32,
+    single_light: bool,
+    use_qmc: bool,
+    px_f: vec2<f32>,
+    spp: u32,
+    firefly_cap: f32,
+    rng: ptr<function, u32>,
+) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let pick = pcg_next(rng) & 1u;
+    let l_start = select(0u, pick, single_light);
+    let l_end = select(2u, pick + 1u, single_light);
+    let l_weight = select(1.0, 2.0, single_light);
+    for (var li = l_start; li < l_end; li++) {
+        let q = u_real.lights[li];
+        var uv_l = vec2<f32>(rand01(rng), rand01(rng));
+        if (use_qmc) {
+            uv_l = r2_sample(px_f, spp, 23.7 + f32(li) * 17.6);
+        }
+        let rx = uv_l.x * 2.0 - 1.0;
+        let ry = uv_l.y * 2.0 - 1.0;
+        let lpt = q.pos_hw.xyz + q.u_hh.xyz * (rx * q.pos_hw.w) + q.v_area.xyz * (ry * q.u_hh.w);
+        let to_l = lpt - p;
+        let dist2 = dot(to_l, to_l);
+        let dist = sqrt(dist2);
+        let l = to_l / max(dist, 1e-6);
+        let cos_g = dot(bias_n, l);
+        let cos_l = dot(q.n_pad.xyz, -l);
+        if (cos_g <= 1e-4 || cos_l <= 1e-4) {
+            continue;
+        }
+        let sh_bias = select(
+            0.085 + 0.075 * (1.0 - max(abs(cos_g), 0.0)),
+            0.045 + 0.035 * (1.0 - max(abs(cos_g), 0.0)),
+            pt.flags.y == 1u,
+        );
+        if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
+            continue;
+        }
+        var pdf_bsdf = 0.0;
+        let brdf_cos = eval_pei_dual_bsdf_pdf(
+            v, l, n_coat, t_coat, b_coat, n_steel, t_steel, b_steel,
+            albedo, a_coat, f0_coat, a_steel, steel_tint, p_coat, p_steel, &pdf_bsdf,
+        );
+        if (pdf_bsdf <= 1e-6) {
+            continue;
+        }
+        let pdf_light = dist2 / max(cos_l * q.v_area.w, 1e-5);
+        let w = power_mis(pdf_light, pdf_bsdf);
+        sum += min((q.emission.xyz * brdf_cos * (w * l_weight)) / pdf_light, vec3<f32>(firefly_cap));
+    }
+    return sum;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px_u = pt.tile_rect.xy + gid.xy;
@@ -1299,23 +1442,27 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let px_tan_p = select(0.001, pt.cam_up_pad.w, pt.cam_up_pad.w > 0.0);
             let px_mm_p = (hit.t * px_tan_p) / max(abs(v.z), 0.25);
             var pei_ao = 1.0;
-            var pei_ior = 1.68;
+            var pei_ior = 1.66;
             if (is_primary) {
                 n = pei_plate_surface(p.xy, px_mm_p, &rough, &pei_ao, &pei_ior);
             } else {
                 // Indirect bounces skip Voronoi and use macro PEI roughness.
                 n = vec3<f32>(0.0, 0.0, 1.0);
-                rough = 0.36;
+                rough = 0.34;
             }
             bias_n = vec3<f32>(0.0, 0.0, 1.0);
             let edge_d = min(min(p.x, 220.0 - p.x), min(p.y, 220.0 - p.y));
             let edge_fade = smoothstep(0.0, 1.8, edge_d);
             let macro_var = 0.94 + 0.06 * sin(p.x * 0.07) * cos(p.y * 0.06);
-            // Warm bronze-charcoal golden PEI polymer base (Ultem/PEI has warm amber
-            // undertones, never cold blue-grey).
-            albedo = vec3<f32>(0.0155, 0.0138, 0.0112) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
+            // Deep warm-amber internal scatter inside the barely translucent PEI coat.
+            albedo = vec3<f32>(0.0145, 0.0126, 0.0096) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
             ior = pei_ior;
-            spec_tint = vec3<f32>(1.0, 0.96, 0.88);
+            // Store barely-translucent yellowish-amber PEI transmission over the silver
+            // spring-steel sheet (Beer-Lambert double-pass filter).
+            let cos_path = max(abs(v.z), 0.25);
+            let pei_amber_trans = exp(-vec3<f32>(0.34, 0.52, 0.96) * (0.38 + 0.28 / cos_path));
+            let silver_steel = vec3<f32>(0.88, 0.90, 0.93);
+            spec_tint = silver_steel * pei_amber_trans * (0.38 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
             let glow_fw = select(0.35, max(px_mm_p * 0.85, 0.14), is_primary);
             radiance += throughput * eval_pei_edge_glow(p.xy, glow_fw, rough) * select(0.45, 1.0, is_primary);
         } else {
@@ -1347,6 +1494,84 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         // Next-Event Estimation (both lights on first 2 bounces, 1 stochastic light deeper).
         let firefly_cap = select(8.0, 12.0, is_primary);
+        if (hit.kind == 2u) {
+            // Underneath silver spring-steel sheet is macroscopically flat; passing through
+            // the thin bumped PEI layer gently refracts/scatters the steel reflection.
+            let n_steel = normalize(vec3<f32>(n.x * 0.24, n.y * 0.24, 1.0));
+            var t_steel = vec3<f32>(0.0);
+            var b_steel = vec3<f32>(0.0);
+            make_basis(n_steel, vec3<f32>(1.0, 0.0, 0.0), &t_steel, &b_steel);
+            let a_coat = alpha;
+            let a_steel = 0.068; // rough_steel ~ 0.26 (softly scattered boat reflection through PEI)
+            let p_coat = 0.46;
+            let p_steel = 0.40;
+            let p_diff = 1.0 - p_coat - p_steel;
+
+            radiance += throughput * sample_direct_lights_pei(
+                p, v, n, t_vec, b_vec, n_steel, t_steel, b_steel, bias_n,
+                albedo, a_coat, f0, a_steel, spec_tint, p_coat, p_steel,
+                bounce >= 2u, is_primary, px_f, spp, firefly_cap, &rng,
+            );
+
+            let choice_p = rand01(&rng);
+            var u1_p = rand01(&rng);
+            var u2_p = rand01(&rng);
+            if (is_primary) {
+                let qmc_bsdf = r2_sample(px_f, spp, 59.1);
+                u1_p = qmc_bsdf.x;
+                u2_p = qmc_bsdf.y;
+            }
+            let f_coat_v = f_schlick(vl.z, f0);
+            let trans_top = 1.0 - f_coat_v;
+            var out_dir = vec3<f32>(0.0, 0.0, 1.0);
+            if (choice_p < p_coat) {
+                let hl = sample_ggx_vndf(vl, a_coat, a_coat, u1_p, u2_p);
+                let ll = reflect(-vl, hl);
+                if (ll.z <= 1e-4) { break; }
+                let vdh = max(dot(vl, hl), 1e-5);
+                let lam_v = lambda_ggx(vl, a_coat, a_coat);
+                let lam_l = lambda_ggx(ll, a_coat, a_coat);
+                let g1_v = 1.0 / (1.0 + lam_v);
+                let g2 = 1.0 / (1.0 + lam_v + lam_l);
+                let fc = f_schlick(vdh, f0);
+                throughput *= ((fc * (g2 / g1_v)) / p_coat) * vec3<f32>(1.0, 0.97, 0.90);
+                out_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
+            } else if (choice_p < p_coat + p_steel) {
+                let vl_s = vec3<f32>(dot(v, t_steel), dot(v, b_steel), max(dot(v, n_steel), 1e-4));
+                let hl_s = sample_ggx_vndf(vl_s, a_steel, a_steel, u1_p, u2_p);
+                let ll_s = reflect(-vl_s, hl_s);
+                if (ll_s.z <= 1e-4) { break; }
+                let vdh_s = max(dot(vl_s, hl_s), 1e-5);
+                let lam_vs = lambda_ggx(vl_s, a_steel, a_steel);
+                let lam_ls = lambda_ggx(ll_s, a_steel, a_steel);
+                let g1_vs = 1.0 / (1.0 + lam_vs);
+                let g2_s = 1.0 / (1.0 + lam_vs + lam_ls);
+                let fs = f_schlick(vdh_s, 0.64);
+                throughput *= ((fs * (g2_s / g1_vs)) / p_steel) * (trans_top * spec_tint);
+                out_dir = normalize(t_steel * ll_s.x + b_steel * ll_s.y + n_steel * ll_s.z);
+            } else {
+                let ll = sample_cosine_hemi(u1_p, u2_p);
+                throughput *= (trans_top / p_diff) * albedo;
+                out_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
+            }
+            if (dot(out_dir, bias_n) <= 1e-4) { break; }
+            var mix_pdf = 0.0;
+            let _eval = eval_pei_dual_bsdf_pdf(
+                v, out_dir, n, t_vec, b_vec, n_steel, t_steel, b_steel,
+                albedo, a_coat, f0, a_steel, spec_tint, p_coat, p_steel, &mix_pdf,
+            );
+            prev_pdf_bsdf = max(mix_pdf, 1e-4);
+            prev_was_sss = false;
+            ray_orig = p + bias_n * select(0.085, 0.045, pt.flags.y == 1u);
+            ray_dir = out_dir;
+            if (bounce >= 2u) {
+                let rr_p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.08, 0.95);
+                if (rand01(&rng) > rr_p) { break; }
+                throughput /= rr_p;
+            }
+            continue;
+        }
+
         radiance += throughput * sample_direct_lights(
             p, n, bias_n, t_vec, b_vec, vl, albedo, spec_tint, ax, ay, f0, spec_prob,
             bounce >= 2u, is_primary, px_f, spp, firefly_cap, &rng,
