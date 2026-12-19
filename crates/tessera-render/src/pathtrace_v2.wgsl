@@ -984,7 +984,7 @@ fn sample_direct_lights(
         }
         let sh_bias = select(
             0.085 + 0.075 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
-            0.045 + 0.035 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
+            0.018 + 0.018 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
             pt.flags.y == 1u,
         );
         if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
@@ -1121,7 +1121,7 @@ fn sample_direct_lights_pei(
         }
         let sh_bias = select(
             0.085 + 0.075 * (1.0 - max(abs(cos_g), 0.0)),
-            0.045 + 0.035 * (1.0 - max(abs(cos_g), 0.0)),
+            0.018 + 0.018 * (1.0 - max(abs(cos_g), 0.0)),
             pt.flags.y == 1u,
         );
         if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
@@ -1131,6 +1131,150 @@ fn sample_direct_lights_pei(
         let brdf_cos = eval_pei_dual_bsdf_pdf(
             v, l, n_coat, t_coat, b_coat, n_steel, t_steel, b_steel,
             albedo, a_coat, f0_coat, a_steel, steel_tint, p_coat, p_steel, &pdf_bsdf,
+        );
+        if (pdf_bsdf <= 1e-6) {
+            continue;
+        }
+        let pdf_light = dist2 / max(cos_l * q.v_area.w, 1e-5);
+        let w = power_mis(pdf_light, pdf_bsdf);
+        sum += min((q.emission.xyz * brdf_cos * (w * l_weight)) / pdf_light, vec3<f32>(firefly_cap));
+    }
+    return sum;
+}
+
+// Henyey-Greenstein forward-scattering phase sampler for translucent crimson PLA SSS.
+fn sample_hg_phase(dir: vec3<f32>, g: f32, u1: f32, u2: f32) -> vec3<f32> {
+    var cos_t = 0.0;
+    if (abs(g) < 1e-3) {
+        cos_t = 1.0 - 2.0 * u1;
+    } else {
+        let sq = (1.0 - g * g) / max(1.0 - g + 2.0 * g * u1, 1e-4);
+        cos_t = clamp((1.0 + g * g - sq * sq) / (2.0 * g), -1.0, 1.0);
+    }
+    let sin_t = sqrt(max(1.0 - cos_t * cos_t, 0.0));
+    let phi = u2 * (2.0 * PI);
+    var t_p = vec3<f32>(0.0);
+    var b_p = vec3<f32>(0.0);
+    make_basis(dir, vec3<f32>(0.0, 0.0, 1.0), &t_p, &b_p);
+    return normalize(t_p * (sin_t * cos(phi)) + b_p * (sin_t * sin(phi)) + dir * cos_t);
+}
+
+// Dual-lobe extruded dielectric PLA BSDF:
+//   Lobe 1 (skin): crisp anisotropic frozen polymer skin stretched along nozzle travel.
+//   Lobe 2 (body): broad velvety satin polymer specular underneath the skin.
+//   Lobe 3 (bulk): energy-conserving crimson diffuse / refracted ruby SSS.
+fn eval_pla_dual_bsdf_pdf(
+    vl: vec3<f32>,
+    ll: vec3<f32>,
+    albedo: vec3<f32>,
+    spec_ao: f32,
+    ax1: f32,
+    ay1: f32,
+    f0_1: f32,
+    ax2: f32,
+    ay2: f32,
+    f0_2: f32,
+    p_skin: f32,
+    p_body: f32,
+    out_pdf: ptr<function, f32>,
+) -> vec3<f32> {
+    if (ll.z <= 1e-5 || vl.z <= 1e-5) {
+        *out_pdf = 0.0;
+        return vec3<f32>(0.0);
+    }
+    let p_diff = max(1.0 - p_skin - p_body, 0.05);
+    let h = normalize(vl + ll);
+    let vdh = max(dot(vl, h), 1e-5);
+
+    // Lobe 1: sharp anisotropic extruded polymer skin
+    let d1 = d_ggx_aniso(h, ax1, ay1);
+    let lv1 = lambda_ggx(vl, ax1, ay1);
+    let ll1 = lambda_ggx(ll, ax1, ay1);
+    let g1v1 = 1.0 / (1.0 + lv1);
+    let g2_1 = 1.0 / (1.0 + lv1 + ll1);
+    let f1 = f_schlick(vdh, f0_1);
+    let spec1 = ((d1 * g2_1 * f1) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.58 * spec_ao);
+    let pdf1 = (g1v1 * d1) / max(4.0 * vl.z, 1e-6);
+
+    // Lobe 2: broad velvety satin body sheen (attenuated by skin transmission)
+    let trans1 = 1.0 - 0.58 * f1;
+    let d2 = d_ggx_aniso(h, ax2, ay2);
+    let lv2 = lambda_ggx(vl, ax2, ay2);
+    let ll2 = lambda_ggx(ll, ax2, ay2);
+    let g1v2 = 1.0 / (1.0 + lv2);
+    let g2_2 = 1.0 / (1.0 + lv2 + ll2);
+    let f2 = f_schlick(vdh, f0_2);
+    let spec2 = ((d2 * g2_2 * f2) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.48 * trans1 * spec_ao);
+    let pdf2 = (g1v2 * d2) / max(4.0 * vl.z, 1e-6);
+
+    // Lobe 3: crimson bulk diffuse (energy-conserving after both dielectric reflections)
+    let trans12 = trans1 * (1.0 - 0.48 * f2);
+    let diff = trans12 * albedo / PI;
+    let pdf_diff = ll.z / PI;
+
+    *out_pdf = p_skin * pdf1 + p_body * pdf2 + p_diff * pdf_diff;
+    return (diff + vec3<f32>(spec1 + spec2)) * ll.z;
+}
+
+fn sample_direct_lights_pla(
+    p: vec3<f32>,
+    n: vec3<f32>,
+    bias_n: vec3<f32>,
+    t: vec3<f32>,
+    b: vec3<f32>,
+    vl: vec3<f32>,
+    albedo: vec3<f32>,
+    spec_ao: f32,
+    ax1: f32,
+    ay1: f32,
+    f0_1: f32,
+    ax2: f32,
+    ay2: f32,
+    f0_2: f32,
+    p_skin: f32,
+    p_body: f32,
+    single_light: bool,
+    use_qmc: bool,
+    px_f: vec2<f32>,
+    spp: u32,
+    firefly_cap: f32,
+    rng: ptr<function, u32>,
+) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let pick = pcg_next(rng) & 1u;
+    let l_start = select(0u, pick, single_light);
+    let l_end = select(2u, pick + 1u, single_light);
+    let l_weight = select(1.0, 2.0, single_light);
+    for (var li = l_start; li < l_end; li++) {
+        let q = u_real.lights[li];
+        var uv_l = vec2<f32>(rand01(rng), rand01(rng));
+        if (use_qmc) {
+            uv_l = r2_sample(px_f, spp, 23.7 + f32(li) * 17.6);
+        }
+        let rx = uv_l.x * 2.0 - 1.0;
+        let ry = uv_l.y * 2.0 - 1.0;
+        let lpt = q.pos_hw.xyz + q.u_hh.xyz * (rx * q.pos_hw.w) + q.v_area.xyz * (ry * q.u_hh.w);
+        let to_l = lpt - p;
+        let dist2 = dot(to_l, to_l);
+        let dist = sqrt(dist2);
+        let l = to_l / max(dist, 1e-6);
+        let cos_s = dot(n, l);
+        let cos_l = dot(q.n_pad.xyz, -l);
+        if (cos_s <= 1e-4 || cos_l <= 1e-4) {
+            continue;
+        }
+        let sh_bias = select(
+            0.085 + 0.075 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
+            0.018 + 0.018 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
+            pt.flags.y == 1u,
+        );
+        if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
+            continue;
+        }
+        let ll = vec3<f32>(dot(l, t), dot(l, b), cos_s);
+        var pdf_bsdf = 0.0;
+        let brdf_cos = eval_pla_dual_bsdf_pdf(
+            vl, ll, albedo, spec_ao, ax1, ay1, f0_1, ax2, ay2, f0_2, p_skin, p_body, &pdf_bsdf,
         );
         if (pdf_bsdf <= 1e-6) {
             continue;
@@ -1270,6 +1414,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let layer_id = floor(max(p.z - u_real.params.y, 0.0) / bead_h);
                 let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
                 albedo *= seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief_b);
+                spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.72) * mix(1.0, under_ao, 0.50));
 
                 let base_r = pla_rough + 0.085 * groove_pow * relief_b + layer_jit * 0.016 * relief_b;
                 let toksvig_var = min(n_rate_b * n_rate_b * 0.055, 0.11) * (1.0 - relief_b);
@@ -1601,10 +1746,35 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
 
-        radiance += throughput * sample_direct_lights(
-            p, n, bias_n, t_vec, b_vec, vl, albedo, spec_tint, ax, ay, f0, spec_prob,
-            bounce >= 2u, is_primary, px_f, spp, firefly_cap, &rng,
-        );
+        // Dual-lobe dielectric PLA path (frozen glossy anisotropic skin + broad satin bulk)
+        let is_pla_dual = (hit.kind == 1u && is_primary);
+        let pla_spec_ao = spec_tint.x;
+        let r_skin = clamp(rough * 0.49, 0.085, 0.24);
+        let a_skin = max(r_skin * r_skin, 0.006);
+        let asp_skin = sqrt(1.0 - 0.85 * clamp(aniso * 1.45, 0.0, 0.72));
+        let ax1 = a_skin / asp_skin;
+        let ay1 = a_skin * asp_skin;
+        let r_body = clamp(rough * 1.38, 0.22, 0.72);
+        let a_body = max(r_body * r_body, 0.035);
+        let asp_body = sqrt(1.0 - 0.85 * (aniso * 0.40));
+        let ax2 = a_body / asp_body;
+        let ay2 = a_body * asp_body;
+        let f_skin_v = f_schlick(vl.z, f0);
+        let p_skin = clamp(0.14 + f_skin_v * 1.15, 0.14, 0.42);
+        let p_body = clamp(0.14 + f_skin_v * 0.90, 0.14, 0.34);
+
+        if (is_pla_dual) {
+            radiance += throughput * sample_direct_lights_pla(
+                p, n, bias_n, t_vec, b_vec, vl, albedo, pla_spec_ao,
+                ax1, ay1, f0, ax2, ay2, f0, p_skin, p_body,
+                bounce >= 2u, is_primary, px_f, spp, firefly_cap, &rng,
+            );
+        } else {
+            radiance += throughput * sample_direct_lights(
+                p, n, bias_n, t_vec, b_vec, vl, albedo, spec_tint, ax, ay, f0, spec_prob,
+                bounce >= 2u, is_primary, px_f, spp, firefly_cap, &rng,
+            );
+        }
 
         // Indirect bounce sampling: GGX VNDF specular vs diffuse / Random-Walk SSS.
         // Use Cranley-Patterson R2 QMC on bounce 0 for faster low-SPP convergence.
@@ -1616,40 +1786,77 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             u1 = qmc_bsdf.x;
             u2 = qmc_bsdf.y;
         }
-        if (choice < spec_prob) {
-            let hl = sample_ggx_vndf(vl, ax, ay, u1, u2);
-            let ll = reflect(-vl, hl);
-            if (ll.z <= 1e-4) {
-                break;
+        let active_spec_prob = select(spec_prob, p_skin + p_body, is_pla_dual);
+        if (choice < active_spec_prob) {
+            if (is_pla_dual) {
+                let pick_skin = choice < p_skin;
+                let cur_ax = select(ax2, ax1, pick_skin);
+                let cur_ay = select(ay2, ay1, pick_skin);
+                let hl = sample_ggx_vndf(vl, cur_ax, cur_ay, u1, u2);
+                let ll = reflect(-vl, hl);
+                if (ll.z <= 1e-4) { break; }
+                let vdh = max(dot(vl, hl), 1e-5);
+                let lam_v = lambda_ggx(vl, cur_ax, cur_ay);
+                let lam_l = lambda_ggx(ll, cur_ax, cur_ay);
+                let g1_v = 1.0 / (1.0 + lam_v);
+                let g2 = 1.0 / (1.0 + lam_v + lam_l);
+                let f = f_schlick(vdh, f0);
+                let lobe_w = select(0.48 * (1.0 - 0.58 * f) / p_body, 0.58 / p_skin, pick_skin);
+                throughput *= (f * (g2 / g1_v) * lobe_w) * pla_spec_ao;
+                var mix_pdf_p = 0.0;
+                let _ep = eval_pla_dual_bsdf_pdf(
+                    vl, ll, albedo, pla_spec_ao, ax1, ay1, f0, ax2, ay2, f0, p_skin, p_body, &mix_pdf_p,
+                );
+                prev_pdf_bsdf = max(mix_pdf_p, 1e-4);
+                prev_was_sss = false;
+                ray_orig = p + bias_n * select(0.085, 0.025, pt.flags.y == 1u);
+                ray_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
+            } else {
+                let hl = sample_ggx_vndf(vl, ax, ay, u1, u2);
+                let ll = reflect(-vl, hl);
+                if (ll.z <= 1e-4) {
+                    break;
+                }
+                let vdh = max(dot(vl, hl), 1e-5);
+                let lam_v = lambda_ggx(vl, ax, ay);
+                let lam_l = lambda_ggx(ll, ax, ay);
+                let g1_v = 1.0 / (1.0 + lam_v);
+                let g2 = 1.0 / (1.0 + lam_v + lam_l);
+                let f = f_schlick(vdh, f0);
+                throughput *= ((f * (g2 / g1_v)) / spec_prob) * spec_tint;
+                let d = d_ggx_aniso(hl, ax, ay);
+                let pdf_spec = (g1_v * d) / max(4.0 * vl.z, 1e-6);
+                prev_pdf_bsdf = mix(ll.z / PI, pdf_spec, spec_prob);
+                prev_was_sss = false;
+                ray_orig = p + bias_n * select(0.085, 0.025, pt.flags.y == 1u);
+                ray_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
             }
-            let vdh = max(dot(vl, hl), 1e-5);
-            let lam_v = lambda_ggx(vl, ax, ay);
-            let lam_l = lambda_ggx(ll, ax, ay);
-            let g1_v = 1.0 / (1.0 + lam_v);
-            let g2 = 1.0 / (1.0 + lam_v + lam_l);
-            let f = f_schlick(vdh, f0);
-            throughput *= ((f * (g2 / g1_v)) / spec_prob) * spec_tint;
-            let d = d_ggx_aniso(hl, ax, ay);
-            let pdf_spec = (g1_v * d) / max(4.0 * vl.z, 1e-6);
-            prev_pdf_bsdf = mix(ll.z / PI, pdf_spec, spec_prob);
-            prev_was_sss = false;
-            ray_orig = p + bias_n * select(0.085, 0.045, pt.flags.y == 1u);
-            ray_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
         } else {
             let f_dielec = f_schlick(vl.z, f0);
-            let diff_weight = (1.0 - f_dielec) / (1.0 - spec_prob);
-            // Compact Volumetric Random-Walk SSS inside printed filament beads
-            // (active on bounces 0..1 where subsurface ruby glow is visible).
-            if (hit.kind == 1u && bounce <= 1u && rand01(&rng) < 0.22) {
-                let sss_origin = p - bias_n * 0.025;
+            let trans_bulk = select(
+                1.0 - f_dielec,
+                (1.0 - 0.58 * f_dielec) * (1.0 - 0.48 * f_dielec),
+                is_pla_dual,
+            );
+            let diff_weight = trans_bulk / max(1.0 - active_spec_prob, 0.05);
+            // Physical Snell-Refracted Volumetric Random-Walk SSS inside printed filament beads
+            // (forward-scattering HG phase + energy-conserving crimson pigment absorption).
+            if (hit.kind == 1u && bounce <= 1u && rand01(&rng) < 0.24) {
+                let sss_origin = p - bias_n * 0.020;
+                // Snell refraction into IOR 1.51 PLA blended with micro-surface scatter.
+                let refr = refract(-v, n, 1.0 / max(ior, 1.01));
                 let in_l = sample_cosine_hemi(u1, u2);
+                let hemi_in = normalize(t_vec * in_l.x + b_vec * in_l.y - n * in_l.z);
                 var sp = sss_origin;
-                var sd = normalize(t_vec * in_l.x + b_vec * in_l.y - n * in_l.z);
+                var sd = select(hemi_in, normalize(mix(refr, hemi_in, 0.35)), dot(refr, refr) > 0.01);
                 let sigma_t = 1.0 / max(pla_sss, vec3<f32>(0.08));
                 let ch = pcg_next(&rng) % 3u;
                 let st_hero = sigma_t[ch];
                 let sss_alb = pow(max(pla_col, vec3<f32>(0.002)), vec3<f32>(0.85));
-                var sss_tp = vec3<f32>(diff_weight);
+                // Apply crimson pigment transmittance on entry so thin-bead step-0 exits
+                // conserve energy and never artificially brighten deep shadows.
+                let entry_pigment = pow(max(pla_col, vec3<f32>(0.004)), vec3<f32>(0.52));
+                var sss_tp = vec3<f32>(diff_weight) * entry_pigment;
                 var total_dist = 0.0;
                 var exited = false;
                 var exit_p = p;
@@ -1661,7 +1868,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                         total_dist += eh.t;
                         let tr = exp(-sigma_t * eh.t);
                         let pdf_t = (tr.r + tr.g + tr.b) / 3.0;
-                        sss_tp *= min(tr / max(pdf_t, 1e-4), vec3<f32>(1.35));
+                        sss_tp *= min(tr / max(pdf_t, 1e-4), vec3<f32>(1.15));
                         let ep = sp + sd * eh.t;
                         var en = vec3<f32>(0.0, 0.0, 1.0);
                         if (pt.flags.y == 1u) {
@@ -1690,6 +1897,8 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                         if (dot(en, sd) < 0.0) {
                             en = -en;
                         }
+                        let exit_f = f_schlick(max(dot(en, sd), 1e-4), f0);
+                        sss_tp *= (1.0 - exit_f);
                         let exit_eps = select(0.065, 0.015, pt.flags.y == 1u);
                         exit_p = ep + en * exit_eps;
                         exit_n = en;
@@ -1701,10 +1910,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let pdf_s = dot(sigma_t * tr, vec3<f32>(1.0 / 3.0));
                     sss_tp *= min((sigma_t * tr) / max(pdf_s, 1e-4), vec3<f32>(2.0)) * sss_alb;
                     sp += sd * dist;
-                    let cz = rand01(&rng) * 2.0 - 1.0;
-                    let phi = rand01(&rng) * (2.0 * PI);
-                    let sr = sqrt(max(1.0 - cz * cz, 0.0));
-                    sd = vec3<f32>(sr * cos(phi), sr * sin(phi), cz);
+                    sd = sample_hg_phase(sd, 0.52, rand01(&rng), rand01(&rng));
                 }
                 if (!exited) {
                     break;
