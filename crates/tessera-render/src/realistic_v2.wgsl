@@ -1061,7 +1061,38 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // Pixel-footprint bounded 45-deg top-infill relief (recovers crisp gunwale/roof/deck hatch).
     let top_infill_relief = select(0.0, smoothstep(0.58, 0.16, px_mm_n) * 0.54, is_horiz_role && geo_n.z > 0.70);
     let relief = max(min(smoothstep(0.45, 0.14, n_rate), mix(bead_resolve, 1.0, is_flat_cap)), top_infill_relief);
-    let n_blend = mix(macro_n, n_raw, relief);
+    let z_above_bed = max(in.world_pos.z - u_real.params.y, 0.0);
+    let layer_h = 0.20;
+    let layer_id = floor(z_above_bed / layer_h);
+    let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
+    let layer_jit2 = fract(sin(layer_id * 269.5 + 17.3) * 43758.5453) - 0.5;
+
+    // Analytic band-limited 0.20 mm FDM layer lines (zero 1x Nyquist Moire):
+    // computes the pixel's vertical Z footprint `dz_px` and applies a smooth
+    // Gaussian prefilter envelope to the fundamental 0.20 mm elliptic-capsule
+    // bead normal tilt (-sin) and weld-seam groove (+cos). Stronger on upright
+    // walls (chimney, cabin, upper hull), smoothly attenuated on curved overhangs
+    // so curved bows stay 100% free of concentric Moire ripples.
+    let dz_px = abs(dpdx_w.z) + abs(dpdy_w.z);
+    let nyq_ratio = dz_px / layer_h;
+    let layer_nyq = exp(-1.85 * nyq_ratio * nyq_ratio) * smoothstep(0.22, 0.07, dz_px);
+    let wall_excl_cap = smoothstep(0.68, 0.22, abs(macro_n.z)) * (1.0 - is_flat_cap);
+    // Upright walls (chimney, cabin, rear box) catch crisp grazing overhead light on every
+    // 0.20 mm bead ridge; curved downward overhangs (bow hull, macro_n.z < 0) stay softly
+    // shaded without dark zebra stripes or Moire ripples (matching PT v30).
+    let upright_w = smoothstep(0.28, 0.08, abs(macro_n.z)) * smoothstep(-0.06, 0.05, macro_n.z);
+    let overhang_damp = smoothstep(20.5, 23.5, z_above_bed);
+    let proc_layer_vis = layer_nyq * wall_excl_cap * upright_w * overhang_damp * (1.0 - bead_resolve * 0.85);
+    let phase = (z_above_bed / layer_h) * 6.28318530718;
+    // Analytic GPU-shader bead-profile Z-normal tilt + subtle aperiodic per-layer Z-wobble tilt
+    // (zero extra triangles; crisp 0.20 mm FDM layer lines on upright walls, zero Moire on curved bow).
+    let layer_nz = (-sin(phase) * 0.195 + layer_jit2 * 0.048) * proc_layer_vis;
+    // Inter-layer weld-seam groove peaks at phase = 0 (between stacked layers).
+    let proc_groove = (0.5 + 0.5 * cos(phase)) * proc_layer_vis;
+
+    let n_proc = macro_n + vec3<f32>(0.0, 0.0, layer_nz);
+    let n_proc_u = n_proc / max(length(n_proc), 1e-6);
+    let n_blend = mix(n_proc_u, n_raw, relief);
     var n = n_blend / max(length(n_blend), 1e-6);
 
     let v_vec = u_globals.camera_pos - in.world_pos;
@@ -1074,31 +1105,28 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let ndv = max(dot(n, v), 0.0);
 
     // Exact uniform single-spool Deep Satin Crimson PLA across all printed roles (matches PT v30).
-    let z_above_bed = max(in.world_pos.z - u_real.params.y, 0.0);
     let top_face = smoothstep(0.35, 0.78, macro_v.z);
     let wall_factor = clamp(1.0 - abs(macro_v.z) * 0.9, 0.0, 1.0) * (1.0 - top_face * 0.85);
     let pv_b = clamp(abs(n_raw.z), 0.0, 1.0);
     let groove_pow = pv_b * pv_b * pv_b;
     let under_bias = select(0.75, 1.22, n_raw.z < 0.0);
     let top_groove_ao = select(0.0, (1.0 - clamp(abs(n_raw.z), 0.0, 1.0)) * 0.30 * top_infill_relief, is_horiz_role && geo_n.z > 0.70);
-    let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.34 * wall_factor * relief + top_groove_ao, 0.0, 0.42);
+    let proc_seam_ao = proc_groove * proc_groove * 0.14 * wall_factor;
+    let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.34 * wall_factor * relief + proc_seam_ao + top_groove_ao, 0.0, 0.44);
     // Smooth macro-slope underside occlusion: gentle contact darkening only right at the bed,
     // never crushing overhangs (port hole, under-gunwale lip, lower bow) to black.
     let down_t = smoothstep(-0.16, -0.56, macro_v.z) * (1.0 - smoothstep(2.0, 9.0, z_above_bed));
     let under_ao = mix(1.0, mix(0.46, 0.88, smoothstep(0.0, 7.5, z_above_bed)), down_t);
-    let layer_id = floor(z_above_bed / 0.20);
-    let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
-    // Subtle non-periodic per-layer flow/gloss grain on upright cabin/chimney walls (z > 15mm,
-    // zero periodic Moire, leaves curved bow hull & port hole 100% silky).
-    let upright_grain = smoothstep(0.26, 0.10, abs(macro_v.z)) * smoothstep(16.0, 21.0, z_above_bed);
-    let jit_w = max(relief, upright_grain * 1.35);
+    // Aperiodic per-layer flow/gloss variation across walls so stacked FDM strata read naturally.
+    let strata_w = wall_excl_cap * upright_w * overhang_damp * smoothstep(0.28, 0.08, dz_px);
+    let jit_w = max(relief, strata_w * 1.40);
     let raw_pla = u_real.filament_color_rough.xyz;
     // Match PT v30 lipstick-crimson albedo headroom (1.31 / 1.24 / 1.24);
     // broad satin sheen now comes physically from the Dual-Lobe Dielectric PLA BSDF below.
     var albedo = vec3<f32>(raw_pla.r * 1.31, raw_pla.g * 1.24, raw_pla.b * 1.24)
-        * seam_ao * under_ao * (1.0 + layer_jit * 0.032 * jit_w);
+        * seam_ao * under_ao * (1.0 + layer_jit * 0.042 * jit_w);
     let spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
-    var base_rough = u_real.filament_color_rough.w + 0.085 * groove_pow * relief + layer_jit * 0.030 * jit_w;
+    var base_rough = u_real.filament_color_rough.w + 0.085 * groove_pow * relief + 0.045 * proc_groove + layer_jit * 0.030 * jit_w;
     let sss_rad = u_real.filament_sss_ior.xyz;
     let ior = u_real.filament_sss_ior.w;
     let f0_s = pow((ior - 1.0) / (ior + 1.0), 2.0);
