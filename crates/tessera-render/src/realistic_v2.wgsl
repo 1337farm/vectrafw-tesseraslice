@@ -306,8 +306,8 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         return vec2<f32>(1.0, 100.0);
     }
     let print_w = 1.0 - soft_scale;
-    let n_bias = u_shadow.params.z * (1.15 + 2.8 * slope_t * print_w);
-    let ray_bias = (0.60 + 1.25 * slope_t) * print_w;
+    let n_bias = u_shadow.params.z * (1.0 + (0.35 + 3.2 * slope_t) * print_w);
+    let ray_bias = (0.85 + 1.65 * slope_t) * print_w;
     let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
     let clip = u_shadow.light_view_proj * vec4<f32>(biased, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
@@ -325,6 +325,32 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         let sd = textureLoad(shadow_map, spx, 0);
         let dist_mm = select(100.0, max((cmp_z - sd) * depth_range, 0.0), sd < cmp_z);
         return vec2<f32>(select(1.0, 0.0, sd < cmp_z), dist_mm);
+    }
+    if (soft_scale < 0.5) {
+        // Print self-shadowing: noise-free 2-ring 13-tap deterministic softbox PCF
+        // (softens 0.2mm hawsehole/overhang staircase steps without IGN stipple).
+        let r1 = u_shadow.params.x * 2.0;
+        let d1 = r1 * 0.7071;
+        let r2 = u_shadow.params.x * 4.2;
+        let a2 = r2 * 0.9239;
+        let b2 = r2 * 0.3827;
+        var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( r1,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-r1,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r1), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r1), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( d1,  d1), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d1,  d1), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( d1, -d1), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d1, -d1), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( a2,  b2), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-b2,  a2), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-a2, -b2), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( b2, -a2), cmp_z);
+        let spx = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
+        let sd = textureLoad(shadow_map, spx, 0);
+        let dist_mm = select(100.0, max((cmp_z - sd) * depth_range, 0.0), sd < cmp_z);
+        return vec2<f32>(sum / 13.0, dist_mm);
     }
     if ((u_real.flags.x & 1u) != 0u) {
         // Dynamic performance tier >= 1: fast 5-tap hardware PCF during high-FPS motion.
@@ -386,8 +412,8 @@ fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: ve
         return vec2<f32>(1.0, 100.0);
     }
     let print_w = 1.0 - soft_scale;
-    let n_bias = u_rim_shadow.params.z * (1.15 + 2.8 * slope_t * print_w);
-    let ray_bias = (0.65 + 1.30 * slope_t) * print_w;
+    let n_bias = u_rim_shadow.params.z * (1.0 + (0.35 + 3.2 * slope_t) * print_w);
+    let ray_bias = (0.90 + 1.75 * slope_t) * print_w;
     let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
     let clip = u_rim_shadow.light_view_proj * vec4<f32>(biased, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
@@ -405,6 +431,32 @@ fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: ve
         let sd = textureLoad(rim_shadow_map, spx, 0);
         let dist_mm = select(100.0, max((cmp_z - sd) * depth_range, 0.0), sd < cmp_z);
         return vec2<f32>(select(1.0, 0.0, sd < cmp_z), dist_mm);
+    }
+    if (soft_scale < 0.5) {
+        // Print self-shadowing: noise-free 2-ring 13-tap deterministic softbox PCF
+        // (softens 0.2mm hawsehole/overhang staircase steps without IGN stipple).
+        let r1 = u_rim_shadow.params.x * 2.2;
+        let d1 = r1 * 0.7071;
+        let r2 = u_rim_shadow.params.x * 4.6;
+        let a2 = r2 * 0.9239;
+        let b2 = r2 * 0.3827;
+        var sum = textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv, cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( r1,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-r1,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r1), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r1), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( d1,  d1), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-d1,  d1), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( d1, -d1), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-d1, -d1), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( a2,  b2), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-b2,  a2), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-a2, -b2), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( b2, -a2), cmp_z);
+        let spx = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
+        let sd = textureLoad(rim_shadow_map, spx, 0);
+        let dist_mm = select(100.0, max((cmp_z - sd) * depth_range, 0.0), sd < cmp_z);
+        return vec2<f32>(sum / 13.0, dist_mm);
     }
     if ((u_real.flags.x & 1u) != 0u) {
         let r = u_rim_shadow.params.x * 2.0;
@@ -922,20 +974,27 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let geo_n = select(-geo_raw, geo_raw, dot(geo_raw, n_raw) >= 0.0);
     // Pixel-scale Nyquist bead AA: eliminates ±62° vertical Z-sawtooth & concentric
     // Moiré rings on curved overhanging bows while keeping flat caps & close-up relief.
-    let bead_resolve = smoothstep(0.15, 0.04, px_mm_n);
-    // Zero-singularity Nyquist wall normal: at normal distance (bead_resolve ~ 0),
-    // project strictly onto the smooth horizontal XY perimeter normal and orient
-    // toward the camera so exposed inner bead-top slivers never flip backwards or
-    // snap to (0,0,+1) on curved overhanging bows.
+    // Distance-based Nyquist bead resolve: strictly smooth across every bevel angle
+    // (never oscillates per-bevel like screen-space dpdx/dpdy foreshortening), so
+    // curved bows & gunwales stay 100% ring-free at normal distance while close-up
+    // zoom (< 75 mm) smoothly restores full 3D bead relief.
+    let v_cam = u_globals.camera_pos - in.world_pos;
+    let bead_resolve = smoothstep(75.0, 32.0, length(v_cam));
     let z_damp = mix(0.0, 0.25, bead_resolve);
     let damp_n_raw = vec3<f32>(in.normal.x, in.normal.y, in.normal.z * z_damp);
     let dn_len = length(damp_n_raw);
-    let v_cam = u_globals.camera_pos - in.world_pos;
-    var wall_n = select(geo_n, damp_n_raw / max(dn_len, 1e-6), dn_len > 0.08);
-    if (dot(wall_n, v_cam) < 0.0) {
-        wall_n = -wall_n;
-    }
+    let v_xy_raw = vec3<f32>(v_cam.x, v_cam.y, 0.0);
+    let v_xy_len = length(v_xy_raw);
+    let v_xy = select(vec3<f32>(1.0, 0.0, 0.0), v_xy_raw / max(v_xy_len, 1e-6), v_xy_len > 1e-4);
+    let wall_xy = select(v_xy, damp_n_raw / max(dn_len, 1e-6), dn_len > 1e-4);
+    var wall_n = select(wall_xy, -wall_xy, dot(wall_xy, v_cam) < 0.0);
     let is_horiz_role = in.line_type == 3u || in.line_type == 4u || in.line_type == 5u || in.line_type == 8u || in.line_type == 9u;
+    // Smoothly blend across the flat-cap zero-crossing where in.normal.xy -> (0,0),
+    // eliminating the hard dn_len <= 0.08 snap to geo_n = (0,0,+1) on perimeter walls.
+    let cap_zero = smoothstep(0.22, 0.04, dn_len);
+    let fallback_n = select(v_xy, geo_n, is_horiz_role);
+    let wall_n_mix = mix(wall_n, fallback_n, cap_zero);
+    wall_n = wall_n_mix / max(length(wall_n_mix), 1e-6);
     let is_flat_cap = select(
         smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,
         smoothstep(0.55, 0.85, geo_n.z),

@@ -109,20 +109,27 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // Pixel-scale Nyquist bead AA: when a 0.20 mm layer is sub-pixel/near-Nyquist,
     // eliminate ±62° vertical Z-sawtooth on curved walls/overhangs while preserving
     // true horizontal top/bottom caps and close-up layer relief.
-    let bead_resolve = smoothstep(0.15, 0.04, px_mm);
-    // Zero-singularity Nyquist wall normal: at normal distance (bead_resolve ~ 0),
-    // project strictly onto the smooth horizontal XY perimeter normal and orient
-    // toward the camera so exposed inner bead-top slivers never flip backwards or
-    // snap to (0,0,+1) on curved overhanging bows.
+    // Distance-based Nyquist bead resolve: strictly smooth across every bevel angle
+    // (never oscillates per-bevel like screen-space dpdx/dpdy foreshortening), so
+    // curved bows & gunwales stay 100% ring-free at normal distance while close-up
+    // zoom (< 75 mm) smoothly restores full 3D bead relief.
+    let v_cam = u_globals.camera_pos - in.world_pos;
+    let bead_resolve = smoothstep(75.0, 32.0, length(v_cam));
     let z_damp = mix(0.0, 0.25, bead_resolve);
     let damp_n_raw = vec3<f32>(in.normal.x, in.normal.y, in.normal.z * z_damp);
     let dn_len = length(damp_n_raw);
-    let v_cam = u_globals.camera_pos - in.world_pos;
-    var wall_n = select(geo_n, damp_n_raw / max(dn_len, 1e-6), dn_len > 0.08);
-    if (dot(wall_n, v_cam) < 0.0) {
-        wall_n = -wall_n;
-    }
+    let v_xy_raw = vec3<f32>(v_cam.x, v_cam.y, 0.0);
+    let v_xy_len = length(v_xy_raw);
+    let v_xy = select(vec3<f32>(1.0, 0.0, 0.0), v_xy_raw / max(v_xy_len, 1e-6), v_xy_len > 1e-4);
+    let wall_xy = select(v_xy, damp_n_raw / max(dn_len, 1e-6), dn_len > 1e-4);
+    var wall_n = select(wall_xy, -wall_xy, dot(wall_xy, v_cam) < 0.0);
     let is_horiz_role = in.line_type == 3u || in.line_type == 4u || in.line_type == 5u || in.line_type == 8u || in.line_type == 9u;
+    // Smoothly blend across the flat-cap zero-crossing where in.normal.xy -> (0,0),
+    // eliminating the hard dn_len <= 0.08 snap to geo_n = (0,0,+1) on perimeter walls.
+    let cap_zero = smoothstep(0.22, 0.04, dn_len);
+    let fallback_n = select(v_xy, geo_n, is_horiz_role);
+    let wall_n_mix = mix(wall_n, fallback_n, cap_zero);
+    wall_n = wall_n_mix / max(length(wall_n_mix), 1e-6);
     let is_flat_cap = select(
         smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,
         smoothstep(0.55, 0.85, geo_n.z),
