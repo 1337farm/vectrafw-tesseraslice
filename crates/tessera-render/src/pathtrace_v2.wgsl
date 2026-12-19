@@ -1193,22 +1193,22 @@ fn eval_pla_dual_bsdf_pdf(
     let g1v1 = 1.0 / (1.0 + lv1);
     let g2_1 = 1.0 / (1.0 + lv1 + ll1);
     let f1 = f_schlick(vdh, f0_1);
-    let spec1 = ((d1 * g2_1 * f1) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.56 * spec_ao);
+    let spec1 = ((d1 * g2_1 * f1) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.62 * spec_ao);
     let pdf1 = (g1v1 * d1) / max(4.0 * vl.z, 1e-6);
 
     // Lobe 2: broad velvety satin body sheen (attenuated by skin transmission)
-    let trans1 = 1.0 - 0.56 * f1;
+    let trans1 = 1.0 - 0.62 * f1;
     let d2 = d_ggx_aniso(h, ax2, ay2);
     let lv2 = lambda_ggx(vl, ax2, ay2);
     let ll2 = lambda_ggx(ll, ax2, ay2);
     let g1v2 = 1.0 / (1.0 + lv2);
     let g2_2 = 1.0 / (1.0 + lv2 + ll2);
     let f2 = f_schlick(vdh, f0_2);
-    let spec2 = ((d2 * g2_2 * f2) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.44 * trans1 * spec_ao);
+    let spec2 = ((d2 * g2_2 * f2) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.54 * trans1 * spec_ao);
     let pdf2 = (g1v2 * d2) / max(4.0 * vl.z, 1e-6);
 
     // Lobe 3: crimson bulk diffuse (energy-conserving after both dielectric reflections)
-    let trans12 = trans1 * (1.0 - 0.44 * f2);
+    let trans12 = trans1 * (1.0 - 0.54 * f2);
     let diff = trans12 * albedo / PI;
     let pdf_diff = ll.z / PI;
 
@@ -1419,7 +1419,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // Vivid lipstick-crimson PLA headroom (matches #D2222A printed PLA under studio key).
                 albedo = vec3<f32>(albedo.r * 1.36, albedo.g * 1.08, albedo.b * 1.22)
                     * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief_b);
-                spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.72) * mix(1.0, under_ao, 0.50));
+                spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
 
                 let base_r = pla_rough + 0.085 * groove_pow * relief_b + layer_jit * 0.016 * relief_b;
                 let toksvig_var = min(n_rate_b * n_rate_b * 0.055, 0.11) * (1.0 - relief_b);
@@ -1759,7 +1759,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         let asp_skin = sqrt(1.0 - 0.85 * clamp(aniso * 1.45, 0.0, 0.72));
         let ax1 = a_skin / asp_skin;
         let ay1 = a_skin * asp_skin;
-        let r_body = clamp(rough * 1.38, 0.22, 0.72);
+        let r_body = clamp(rough * 1.55, 0.26, 0.76);
         let a_body = max(r_body * r_body, 0.035);
         let asp_body = sqrt(1.0 - 0.85 * (aniso * 0.40));
         let ax2 = a_body / asp_body;

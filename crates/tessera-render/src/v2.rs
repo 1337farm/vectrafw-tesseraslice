@@ -434,27 +434,27 @@ impl RealisticUniforms {
     pub fn studio(center: [f32; 3], radius_mm: f32, bed_z_mm: f32, shadow_half_extent: f32) -> Self {
         let (cx, cy, cz) = (center[0], center[1], center[2].max(bed_z_mm + 20.0));
         let key = AreaQuadLight::aimed(
-            [cx - 125.0, cy - 175.0, bed_z_mm + 295.0],
+            [cx - 105.0, cy - 205.0, bed_z_mm + 260.0],
             [cx, cy, cz],
             165.0,
             165.0,
-            [22.5 * 1.0, 22.5 * 0.97, 22.5 * 0.94],
+            [23.0 * 1.0, 23.0 * 0.97, 23.0 * 0.95],
             false,
         );
         let rim = AreaQuadLight::aimed(
-            [cx + 150.0, cy + 205.0, bed_z_mm + 235.0],
+            [cx + 130.0, cy + 180.0, bed_z_mm + 245.0],
             [cx, cy, cz],
-            220.0,
-            240.0,
-            [7.8 * 1.0, 7.8 * 0.94, 7.8 * 0.86],
+            165.0,
+            175.0,
+            [13.5 * 1.0, 13.5 * 0.95, 13.5 * 0.88],
             false,
         );
         let fill_card = AreaQuadLight::aimed(
-            [cx + 240.0, cy - 90.0, bed_z_mm + 140.0],
+            [cx + 220.0, cy - 120.0, bed_z_mm + 145.0],
             [cx, cy, cz],
             320.0,
             320.0,
-            [0.52, 0.52, 0.55],
+            [0.72, 0.72, 0.76],
             true,
         );
         let ceil_card = AreaQuadLight::aimed(
