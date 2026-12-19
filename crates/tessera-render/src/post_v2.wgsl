@@ -68,15 +68,17 @@ fn ign(pixel: vec2<f32>) -> f32 {
 
 // AgX tone mapping with subtle Punchy look (smooth specular highlight roll-off).
 fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
+    // Gentler 55% AgX inset matrix preserves vivid primary-red highlight headroom
+    // (reaching sRGB ~242 without salmon/milky G+B bleed) while keeping neutral & gold PEI identical.
     let agx_mat = mat3x3<f32>(
-        vec3<f32>(0.842479062253094,  0.0423282422610123, 0.0423756549057051),
-        vec3<f32>(0.0784335999999992, 0.878468636469772,  0.0784336),
-        vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104),
+        vec3<f32>(0.9133635, 0.0232805, 0.0233066),
+        vec3<f32>(0.0431385, 0.9331578, 0.0431385),
+        vec3<f32>(0.0435731, 0.0435414, 0.9335286),
     );
     let agx_inv = mat3x3<f32>(
-        vec3<f32>( 1.19687900512017,  -0.0528968517574562, -0.0529716355144438),
-        vec3<f32>(-0.0980208811401368, 1.15190312990417,   -0.0980434501171241),
-        vec3<f32>(-0.0990297440797205,-0.0989611768448433,  1.15107367264116),
+        vec3<f32>( 1.0973390, -0.0261546, -0.0261877),
+        vec3<f32>(-0.0484651,  1.0751009, -0.0484706),
+        vec3<f32>(-0.0489585, -0.0489238,  1.0746875),
     );
     let min_ev = -12.47393;
     let max_ev = 4.026069;
@@ -154,9 +156,9 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
     // dark interior-hull shadows so printed walls look silky instead of speckled.
     let dark_t = 1.0 - smoothstep(0.04, 0.22, c_ll);
     let pla_sat = smoothstep(0.30, 0.72, (center.r - max(center.g, center.b)) / max(center.r, 0.04));
-    let sig_s = mix(0.95, 1.45, max(dark_t, pla_sat * 0.28));
-    let sig_l = mix(0.060, 0.145, dark_t) + pla_sat * 0.012;
-    let sig_c = mix(0.16, 0.28, dark_t) + pla_sat * 0.04;
+    let sig_s = mix(0.82, 1.35, dark_t);
+    let sig_l = mix(0.048, 0.130, dark_t) + pla_sat * 0.005;
+    let sig_c = mix(0.14, 0.26, dark_t) + pla_sat * 0.025;
     let inv_2sig_s2 = 1.0 / (2.0 * sig_s * sig_s);
     let inv_2sig_l2 = 1.0 / (2.0 * sig_l * sig_l);
     let inv_2sig_c2 = 1.0 / (2.0 * sig_c * sig_c);

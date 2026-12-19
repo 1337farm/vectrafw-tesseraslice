@@ -1193,22 +1193,22 @@ fn eval_pla_dual_bsdf_pdf(
     let g1v1 = 1.0 / (1.0 + lv1);
     let g2_1 = 1.0 / (1.0 + lv1 + ll1);
     let f1 = f_schlick(vdh, f0_1);
-    let spec1 = ((d1 * g2_1 * f1) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.58 * spec_ao);
+    let spec1 = ((d1 * g2_1 * f1) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.56 * spec_ao);
     let pdf1 = (g1v1 * d1) / max(4.0 * vl.z, 1e-6);
 
     // Lobe 2: broad velvety satin body sheen (attenuated by skin transmission)
-    let trans1 = 1.0 - 0.58 * f1;
+    let trans1 = 1.0 - 0.56 * f1;
     let d2 = d_ggx_aniso(h, ax2, ay2);
     let lv2 = lambda_ggx(vl, ax2, ay2);
     let ll2 = lambda_ggx(ll, ax2, ay2);
     let g1v2 = 1.0 / (1.0 + lv2);
     let g2_2 = 1.0 / (1.0 + lv2 + ll2);
     let f2 = f_schlick(vdh, f0_2);
-    let spec2 = ((d2 * g2_2 * f2) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.48 * trans1 * spec_ao);
+    let spec2 = ((d2 * g2_2 * f2) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.44 * trans1 * spec_ao);
     let pdf2 = (g1v2 * d2) / max(4.0 * vl.z, 1e-6);
 
     // Lobe 3: crimson bulk diffuse (energy-conserving after both dielectric reflections)
-    let trans12 = trans1 * (1.0 - 0.48 * f2);
+    let trans12 = trans1 * (1.0 - 0.44 * f2);
     let diff = trans12 * albedo / PI;
     let pdf_diff = ll.z / PI;
 
@@ -1393,7 +1393,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let px_mm = (hit.t * px_tan) / max(abs(dot(macro_n_b, v)), 0.30);
                 let bead_h = max(rz * 2.0, 0.08);
                 let n_rate_b = px_mm / bead_h;
-                let relief_b = smoothstep(0.95, 0.14, n_rate_b) * 0.86;
+                let relief_b = smoothstep(0.95, 0.14, n_rate_b) * 0.94;
                 let n_filt = mix(macro_n_b, n_raw, relief_b);
                 n = n_filt * inverseSqrt(max(dot(n_filt, n_filt), 1e-12));
                 // Offset shadow/bounce rays outward along macro_n_b so rays
@@ -1405,15 +1405,17 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // crisper on top crown), faded cleanly past Nyquist.
                 let wall_factor = clamp(1.0 - abs(macro_n_b.z) * 0.9, 0.0, 1.0);
                 let groove_pow = pv * pv * pv;
-                let under_bias = select(0.75, 1.18, n_raw.z < 0.0);
-                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.44 * wall_factor * relief_b, 0.0, 0.50);
-                // Subtle downward-facing underside hull darkening near the dark PEI bed.
-                let under_ao = mix(1.0, 0.80, smoothstep(-0.12, -0.78, macro_n_b.z));
+                let under_bias = select(0.75, 1.22, n_raw.z < 0.0);
+                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.52 * wall_factor * relief_b, 0.0, 0.58);
+                // Physical downward-facing underside hull occlusion near the dark PEI bed.
+                let under_ao = mix(1.0, 0.68, smoothstep(-0.08, -0.72, macro_n_b.z));
                 // Subtle real-world per-layer extrusion micro-variation (±1.2% albedo,
                 // ±0.8% roughness) so stacked layers read cleanly like a dialed-in CoreXY print.
                 let layer_id = floor(max(p.z - u_real.params.y, 0.0) / bead_h);
                 let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
-                albedo *= seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief_b);
+                // Vivid lipstick-crimson PLA headroom (matches #D2222A printed PLA under studio key).
+                albedo = vec3<f32>(albedo.r * 1.44, albedo.g * 1.08, albedo.b * 1.22)
+                    * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief_b);
                 spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.72) * mix(1.0, under_ao, 0.50));
 
                 let base_r = pla_rough + 0.085 * groove_pow * relief_b + layer_jit * 0.016 * relief_b;
@@ -1801,7 +1803,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let g1_v = 1.0 / (1.0 + lam_v);
                 let g2 = 1.0 / (1.0 + lam_v + lam_l);
                 let f = f_schlick(vdh, f0);
-                let lobe_w = select(0.48 * (1.0 - 0.58 * f) / p_body, 0.58 / p_skin, pick_skin);
+                let lobe_w = select(0.44 * (1.0 - 0.56 * f) / p_body, 0.56 / p_skin, pick_skin);
                 throughput *= (f * (g2 / g1_v) * lobe_w) * pla_spec_ao;
                 var mix_pdf_p = 0.0;
                 let _ep = eval_pla_dual_bsdf_pdf(
@@ -1835,7 +1837,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let f_dielec = f_schlick(vl.z, f0);
             let trans_bulk = select(
                 1.0 - f_dielec,
-                (1.0 - 0.58 * f_dielec) * (1.0 - 0.48 * f_dielec),
+                (1.0 - 0.56 * f_dielec) * (1.0 - 0.44 * f_dielec),
                 is_pla_dual,
             );
             let diff_weight = trans_bulk / max(1.0 - active_spec_prob, 0.05);

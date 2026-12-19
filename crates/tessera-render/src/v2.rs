@@ -108,7 +108,7 @@ pub const REALISTIC_KEY_LIGHT_DIR: [f32; 3] = [-190.0, -210.0, 255.0];
 /// Default photographic lens vertical FOV (deg) in Realistic Mode (vs 42 deg CAD).
 pub const REALISTIC_DEFAULT_FOV_DEG: f32 = 30.0;
 /// Default thin-lens aperture f-stop in Realistic Mode.
-pub const REALISTIC_DEFAULT_FSTOP: f32 = 5.6;
+pub const REALISTIC_DEFAULT_FSTOP: f32 = 11.0;
 /// Default path-tracer sample cap (dispatches stop once reached to idle GPU).
 pub const REALISTIC_MAX_SPP: u32 = 128;
 /// Default tiled path-tracer tile edge length (px) to stay inside mobile GPU watchdogs.
@@ -446,7 +446,7 @@ impl RealisticUniforms {
             [cx, cy, cz + 10.0],
             90.0,
             300.0,
-            [22.0 * 1.0, 22.0 * 0.86, 22.0 * 0.72],
+            [16.5 * 1.0, 16.5 * 0.86, 16.5 * 0.72],
             false,
         );
         let fill_card = AreaQuadLight::aimed(
@@ -454,7 +454,7 @@ impl RealisticUniforms {
             [cx, cy, cz],
             320.0,
             320.0,
-            [0.68, 0.68, 0.70],
+            [0.62, 0.62, 0.65],
             true,
         );
         let ceil_card = AreaQuadLight::aimed(
@@ -462,13 +462,13 @@ impl RealisticUniforms {
             [cx, cy, bed_z_mm],
             450.0,
             450.0,
-            [0.75, 0.75, 0.76],
+            [0.56, 0.56, 0.58],
             true,
         );
         Self {
             lights: [key, rim],
             bounce: [fill_card, ceil_card],
-            filament_color_rough: [0.46, 0.0125, 0.0185, 0.215],
+            filament_color_rough: [0.46, 0.0165, 0.0245, 0.215],
             filament_sss_ior: [0.68, 0.15, 0.12, 1.51],
             params: [0.38, bed_z_mm, 0.11, shadow_half_extent.max(SHADOW_MIN_HALF_EXTENT_MM)],
             scene_center_rad: [cx, cy, cz, radius_mm.max(1.0)],
