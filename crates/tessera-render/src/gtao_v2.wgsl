@@ -154,7 +154,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let rev_z = textureLoad(depth_tex, px, 0);
     if (rev_z <= 0.0) {
-        textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.5, 1.0));
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 1.0));
         return;
     }
 
@@ -173,7 +173,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let origin_vs = reconstruct_vs_fast(px_center_f - vp_origin, rev_z, near, near_far, far_minus_near, xy_scale, xy_base);
     let view_len = length(origin_vs);
     if (view_len < 1e-5) {
-        textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.5, 1.0));
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 1.0));
         return;
     }
     let view_dir_vs = -origin_vs / view_len;
@@ -254,7 +254,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let do_micro = micro_sr >= 1.6;
     let do_macro = macro_sr >= 1.6;
     if (!do_micro && !do_macro) {
-        textureStore(out_raw_ao, px, vec4<f32>(1.0, 1.0, 0.5, 1.0));
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 1.0));
         return;
     }
 
@@ -316,9 +316,9 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Reconstruct macroscopic world-space N.z across ±2 px (~0.6-0.8 mm = 3-4 print layers)
     // with depth-discontinuity edge-stopping so silhouettes never bleed. Stored in channel B
     // and cross-bilateral denoised by gtao_blur_v2.wgsl for 100% ring-free walls & bright top rims.
-    var macro_world_z = select(world_n.z, 1.0, mat_w < 0.5);
+    var macro_world_n = select(world_n, vec3<f32>(0.0, 0.0, 1.0), mat_w < 0.5);
     if (mat_w >= 0.5) {
-        let dz_lim = max(-origin_vs.z * 0.018, 0.90);
+        let dz_lim = max(-origin_vs.z * 0.020, 1.05);
         let half_minus_orig = vec2<f32>(0.5) - vp_origin;
         let pxl = clamp(px + vec2<i32>(-2, 0), vp_min, vp_max);
         let pxr = clamp(px + vec2<i32>( 2, 0), vp_min, vp_max);
@@ -351,10 +351,19 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (dot(mn_vs, view_dir_vs) < 0.0) {
                 mn_vs = -mn_vs;
             }
-            // view[2].xyz is world +Z in view space, so dot(mn_vs, view[2].xyz) == mn_ws.z.
-            macro_world_z = clamp(dot(mn_vs, gtao.view[2].xyz), -1.0, 1.0);
+            // Orthonormal rigid view matrix: V^T * mn_vs == (dot(mn_vs, V[0]), dot(mn_vs, V[1]), dot(mn_vs, V[2])).
+            let mn_ws = vec3<f32>(
+                dot(mn_vs, gtao.view[0].xyz),
+                dot(mn_vs, gtao.view[1].xyz),
+                dot(mn_vs, gtao.view[2].xyz),
+            );
+            let mwl = length(mn_ws);
+            if (mwl > 1e-6) {
+                macro_world_n = mn_ws / mwl;
+            }
         }
     }
-    let macro_z_enc = clamp(macro_world_z * 0.5 + 0.5, 0.0, 1.0);
-    textureStore(out_raw_ao, px, vec4<f32>(micro_ao, macro_ao, macro_z_enc, 1.0));
+    let combined_ao = clamp(micro_ao * macro_ao, 0.0, 1.0);
+    let mn_enc = clamp(macro_world_n * 0.5 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+    textureStore(out_raw_ao, px, vec4<f32>(combined_ao, mn_enc.x, mn_enc.y, mn_enc.z));
 }

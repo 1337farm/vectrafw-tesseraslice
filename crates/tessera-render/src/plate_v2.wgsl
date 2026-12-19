@@ -166,8 +166,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         ecol = mix(ecol, ecross, cross_cov * 0.75);
         let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
         let ao_uv = in.clip_position.xy / ao_dims;
-        let ao_sample = textureSampleLevel(gtao_tex, gtao_sampler, ao_uv, 0.0).rg;
-        let combined_ao = clamp(ao_sample.r * ao_sample.g, u_editor.ao_floor, 1.0);
+        let ao_sample = textureSampleLevel(gtao_tex, gtao_sampler, ao_uv, 0.0);
+        let combined_ao = clamp(ao_sample.r, u_editor.ao_floor, 1.0);
         let linear_col = ecol * u_editor.sky_color * combined_ao;
         return vec4<f32>(srgb_encode(pbr_neutral_tonemap(linear_col)), 1.0);
     }

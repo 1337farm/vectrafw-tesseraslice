@@ -2679,9 +2679,9 @@ mod tests {
             assert!(src.contains("let cap_zero = smoothstep(0.22, 0.04, dn_len);"));
         }
         assert!(REALISTIC_V2_WGSL.contains("return vec2<f32>(sum / 13.0, dist_mm);"));
-        // Pass v43 depth-reconstructed bilateral macro_world_z invariants (zero-cost channel B).
-        assert!(GTAO_V2_WGSL.contains("macro_world_z"));
-        assert!(GTAO_BLUR_V2_WGSL.contains("textureLoad(in_ao, px, 0).rgb"));
-        assert!(REALISTIC_V2_WGSL.contains("macro_depth_z"));
+        // Pass v45 full 3D bilateral depth-reconstructed macro normal invariants (R=AO, GBA=N.xyz).
+        assert!(GTAO_V2_WGSL.contains("macro_world_n"));
+        assert!(GTAO_BLUR_V2_WGSL.contains("var sum_ao = textureLoad(in_ao, px, 0);"));
+        assert!(REALISTIC_V2_WGSL.contains("let depth_n_raw = ao_s.gba * 2.0 - vec3<f32>(1.0);"));
     }
 }

@@ -306,8 +306,8 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         return vec2<f32>(1.0, 100.0);
     }
     let print_w = 1.0 - soft_scale;
-    let n_bias = u_shadow.params.z * (1.0 + (0.35 + 3.2 * slope_t) * print_w);
-    let ray_bias = (0.85 + 1.65 * slope_t) * print_w;
+    let n_bias = u_shadow.params.z * (1.0 + (0.45 + 4.4 * slope_t) * print_w);
+    let ray_bias = (1.10 + 2.80 * slope_t * slope_t + 0.90 * slope_t) * print_w;
     let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
     let clip = u_shadow.light_view_proj * vec4<f32>(biased, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
@@ -329,9 +329,9 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     if (soft_scale < 0.5) {
         // Print self-shadowing: noise-free 2-ring 13-tap deterministic softbox PCF
         // (softens 0.2mm hawsehole/overhang staircase steps without IGN stipple).
-        let r1 = u_shadow.params.x * 2.0;
+        let r1 = u_shadow.params.x * 2.4;
         let d1 = r1 * 0.7071;
-        let r2 = u_shadow.params.x * 4.2;
+        let r2 = u_shadow.params.x * 5.2;
         let a2 = r2 * 0.9239;
         let b2 = r2 * 0.3827;
         var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
@@ -412,8 +412,8 @@ fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: ve
         return vec2<f32>(1.0, 100.0);
     }
     let print_w = 1.0 - soft_scale;
-    let n_bias = u_rim_shadow.params.z * (1.0 + (0.35 + 3.2 * slope_t) * print_w);
-    let ray_bias = (0.90 + 1.75 * slope_t) * print_w;
+    let n_bias = u_rim_shadow.params.z * (1.0 + (0.45 + 4.6 * slope_t) * print_w);
+    let ray_bias = (1.15 + 3.10 * slope_t * slope_t + 0.95 * slope_t) * print_w;
     let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
     let clip = u_rim_shadow.light_view_proj * vec4<f32>(biased, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
@@ -435,9 +435,9 @@ fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: ve
     if (soft_scale < 0.5) {
         // Print self-shadowing: noise-free 2-ring 13-tap deterministic softbox PCF
         // (softens 0.2mm hawsehole/overhang staircase steps without IGN stipple).
-        let r1 = u_rim_shadow.params.x * 2.2;
+        let r1 = u_rim_shadow.params.x * 2.6;
         let d1 = r1 * 0.7071;
-        let r2 = u_rim_shadow.params.x * 4.6;
+        let r2 = u_rim_shadow.params.x * 5.6;
         let a2 = r2 * 0.9239;
         let b2 = r2 * 0.3827;
         var sum = textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv, cmp_z);
@@ -719,8 +719,8 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
     let steel_tint = silver_steel * pei_amber_trans * (0.22 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
 
     let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
-    let ao_s = textureSampleLevel(gtao_tex, lin_sampler, frag_xy / ao_dims, 0.0).rg;
-    let ao = clamp(ao_s.r * ao_s.g, 0.14, 1.0);
+    let ao_s = textureSampleLevel(gtao_tex, lin_sampler, frag_xy / ao_dims, 0.0);
+    let ao = clamp(ao_s.r, 0.14, 1.0);
     var sh = 1.0;
     var sh_rim = 1.0;
     if (use_shadow) {
@@ -996,16 +996,14 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let wall_n_mix = mix(wall_n, fallback_n, cap_zero);
     wall_n = wall_n_mix / max(length(wall_n_mix), 1e-6);
     let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
-    let ao_s = textureSampleLevel(gtao_tex, lin_sampler, in.clip_position.xy / ao_dims, 0.0).rgb;
-    // Bilateral-filtered macroscopic world N.z from ±2px depth reconstruction:
-    // restores true upward-facing gunwale/chimney/roof top rims while keeping curved
-    // overhanging bow walls 100% immune to sub-pixel 0.20 mm bead-cap oscillation.
-    let macro_depth_z = clamp(ao_s.b * 2.0 - 1.0, -0.96, 0.96);
-    let wall_xy_s = sqrt(max(1.0 - macro_depth_z * macro_depth_z, 0.0));
-    let wall_horiz_len = length(wall_n.xy);
-    let wall_horiz = select(v_xy.xy, wall_n.xy / max(wall_horiz_len, 1e-6), wall_horiz_len > 1e-4);
-    let wall_macro_raw = vec3<f32>(wall_horiz.x * wall_xy_s, wall_horiz.y * wall_xy_s, macro_depth_z);
-    let wall_macro_n = mix(wall_macro_raw, wall_n, bead_resolve);
+    let ao_s = textureSampleLevel(gtao_tex, lin_sampler, in.clip_position.xy / ao_dims, 0.0);
+    // Full 3D bilateral-filtered macroscopic world normal from ±2px depth reconstruction:
+    // eliminates horizontal XY normal striations on curved bows/hawseholes AND restores
+    // luminous upward-facing gunwale/chimney/roof top rims at zero extra cost.
+    let depth_n_raw = ao_s.gba * 2.0 - vec3<f32>(1.0);
+    let depth_n_len = length(depth_n_raw);
+    let depth_n = select(wall_n, depth_n_raw / max(depth_n_len, 1e-6), depth_n_len > 0.15);
+    let wall_macro_n = mix(depth_n, wall_n, bead_resolve);
     let is_flat_cap = select(
         smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,
         smoothstep(0.55, 0.85, geo_n.z),
@@ -1120,7 +1118,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // Subtle vertical extrusion-streak anisotropy (slightly tighter vertically along bead layers).
     let rough_aniso = clamp(rough * 1.08, 0.18, 0.92);
 
-    var ao = clamp(ao_s.r * ao_s.g * ao_mul, 0.14, 1.0);
+    var ao = clamp(ao_s.r * ao_mul, 0.14, 1.0);
     if (is_string) {
         ao = max(ao, 0.72);
     }
@@ -1172,14 +1170,15 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let spec_fs = spec_f * spec_tint * (0.92 * mix(0.22, 1.0, smoothstep(0.18, 0.85, ao)) * mix(1.0, 0.34, roof_cap) * deck_occ);
     let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
     let softbox_ao = mix(0.16, 1.0, smoothstep(0.18, 0.84, ao));
-    let key_vis = mix(0.03 * ao, softbox_ao, sh) * deck_occ;
+    let sh_floor = mix(0.03, 0.22, smoothstep(0.32, 0.78, ao)) * ao;
+    let key_vis = mix(sh_floor, softbox_ao, sh) * deck_occ;
     col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.48) + spec_fs * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
 
     // Quad 1: Warm 4600K Backlight Rim Strip + backlit SSS glow.
     let to_rim = norm_safe(u_real.lights[1].pos_hw.xyz - in.world_pos);
     let back_scatter = pow(clamp(dot(v, -to_rim), 0.0, 1.0), 2.8);
     let r_sss = sss_tint * exp(-max(rim_thick * 0.40, 0.65) / max(sss_rad, vec3<f32>(0.1))) * (r_res.z * 0.095 + back_scatter * 0.018) * sss_boost;
-    let rim_vis = mix(0.03 * ao, softbox_ao, sh_rim) * mix(0.88, 1.12, roof_cap * sh_rim) * deck_occ;
+    let rim_vis = mix(sh_floor, softbox_ao, sh_rim) * mix(0.88, 1.12, roof_cap * sh_rim) * deck_occ;
     col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 1.88) + spec_fs * r_res.x) * rim_vis + r_sss * mix(0.25, 1.0, ao));
     // Top-surface SSS wrap glow (weighted by sh * sh_rim so shadowed decks stay shadowed)
     // + 2nd-bounce warm GI inside recessed cabin/doorway cavities (excluded on downward overhangs).

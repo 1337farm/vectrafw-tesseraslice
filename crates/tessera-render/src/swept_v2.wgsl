@@ -176,8 +176,8 @@ fn sample_shadow(world_pos: vec3<f32>, n: vec3<f32>, slope_t: f32, light_dir: ve
     if (u_shadow.params.w < 0.5) {
         return 1.0;
     }
-    let n_bias = u_shadow.params.z * (1.35 + 3.2 * slope_t);
-    let ray_bias = 0.85 + 1.65 * slope_t;
+    let n_bias = u_shadow.params.z * (1.45 + 4.4 * slope_t);
+    let ray_bias = 1.10 + 2.80 * slope_t * slope_t + 0.90 * slope_t;
     let biased_pos = world_pos + n * n_bias + light_dir * ray_bias;
     let clip = u_shadow.light_view_proj * vec4<f32>(biased_pos, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
@@ -186,7 +186,7 @@ fn sample_shadow(world_pos: vec3<f32>, n: vec3<f32>, slope_t: f32, light_dir: ve
         return 1.0;
     }
     let cmp_z = ndc.z - u_shadow.params.y * (1.0 + 2.4 * slope_t);
-    let r = u_shadow.params.x * 1.65;
+    let r = u_shadow.params.x * 2.6;
     var sum = 0.0;
     sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
     sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( r,  0.0), cmp_z);
@@ -300,17 +300,15 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let fallback_n = select(v_xy, geo_n, is_horiz_role);
     let wall_n_mix = mix(wall_n, fallback_n, cap_zero);
     wall_n = wall_n_mix / max(length(wall_n_mix), 1e-6);
-    var ao_rgb_n = vec3<f32>(1.0, 1.0, 0.5);
+    var ao_rgba_n = vec4<f32>(1.0, 0.5, 0.5, 1.0);
     var wall_macro_n = wall_n;
     if ((u_editor.flags.x & 1u) != 0u) {
         let ao_dims_n = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
-        ao_rgb_n = textureSampleLevel(gtao_tex, gtao_sampler, in.clip_position.xy / ao_dims_n, 0.0).rgb;
-        let macro_depth_z = clamp(ao_rgb_n.b * 2.0 - 1.0, -0.96, 0.96);
-        let wall_xy_s = sqrt(max(1.0 - macro_depth_z * macro_depth_z, 0.0));
-        let wall_horiz_len = length(wall_n.xy);
-        let wall_horiz = select(v_xy.xy, wall_n.xy / max(wall_horiz_len, 1e-6), wall_horiz_len > 1e-4);
-        let wall_macro_raw = vec3<f32>(wall_horiz.x * wall_xy_s, wall_horiz.y * wall_xy_s, macro_depth_z);
-        wall_macro_n = mix(wall_macro_raw, wall_n, bead_resolve);
+        ao_rgba_n = textureSampleLevel(gtao_tex, gtao_sampler, in.clip_position.xy / ao_dims_n, 0.0);
+        let depth_n_raw = ao_rgba_n.gba * 2.0 - vec3<f32>(1.0);
+        let depth_n_len = length(depth_n_raw);
+        let depth_n = select(wall_n, depth_n_raw / max(depth_n_len, 1e-6), depth_n_len > 0.15);
+        wall_macro_n = mix(depth_n, wall_n, bead_resolve);
     }
     let is_flat_cap = select(
         smoothstep(0.92, 0.98, geo_n.z) * bead_resolve,
@@ -361,7 +359,7 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     // tone mapping matching Photo view identically — differing only in layer role
     // colors, travel lines, and nozzle.
     if ((u_editor.flags.x & 1u) != 0u) {
-        let combined_ao = clamp(ao_rgb_n.r * ao_rgb_n.g * def_ao, 0.14, 1.0);
+        let combined_ao = clamp(ao_rgba_n.r * def_ao, 0.14, 1.0);
         // Studio Key & Rim directions hoisted for slope-scaled overhang shadow bias.
         let lk = normalize(vec3<f32>(-112.0, -200.0, 278.0));
         let lr = normalize(vec3<f32>(135.0, 175.0, 248.0));
