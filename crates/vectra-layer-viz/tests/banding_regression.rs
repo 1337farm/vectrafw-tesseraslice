@@ -1,17 +1,22 @@
-//! End-to-end headless GPU render regression test for curved-bow / hawsehole
-//! banding (both 1–2 px black shadow rings AND 3–10 px concentric Moiré rings)
-//! across BOTH View 1 (Slicer / CAD) and View 2 (Fast Photo).
+//! End-to-end headless GPU render regression test for curved-bow / port-hole
+//! banding, vertical/curved ripples, and port-hole rim edge firmness across
+//! BOTH View 1 (Slicer / CAD) and View 2 (Fast Photo).
 //!
 //! Renders `tests/fixtures/3d_benchy_prusa_no_skirt.gcode` at 800×600 using
-//! `layer-viz-headless` and validates the curved hull patches around the
-//! hawsehole against `tessera_render::banding_check`.
+//! `layer-viz-headless` and validates:
+//! 1. 2D quadratic surface residual + mid-band Moiré + 1-px vertical striations.
+//! 2. Deterministic CV Difference-of-Gaussians + 8-connected-component PCA
+//!    elongated ripple-blob detection left AND right of the port hole.
+//! 3. Sobel gradient edge firmness on the port-hole (hawsehole) rim so
+//!    anti-banding filters never round out crisp geometric edges.
 
 use std::path::PathBuf;
 use std::process::Command;
 
 use tessera_render::banding_check::{
-    check_all_banding_rules, parse_ppm_p6, BandingRule, BENCHY_FAST_PHOTO_RULES,
-    BENCHY_SLICER_CAD_RULES,
+    check_all_banding_rules, check_all_ripple_blob_rules, measure_edge_firmness, parse_ppm_p6,
+    BandingRule, RippleBlobRule, BENCHY_FAST_PHOTO_BLOB_RULES, BENCHY_FAST_PHOTO_RULES,
+    BENCHY_PORTHOLE_RIM_ROI, BENCHY_SLICER_CAD_BLOB_RULES, BENCHY_SLICER_CAD_RULES,
 };
 
 fn repo_root() -> PathBuf {
@@ -23,7 +28,13 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn render_and_check_mode(mode_name: &str, mode_flag: &str, rules: &[BandingRule]) {
+fn render_and_check_mode(
+    mode_name: &str,
+    mode_flag: &str,
+    quad_rules: &[BandingRule],
+    blob_rules: &[RippleBlobRule],
+    min_rim_grad_p95: f32,
+) {
     let bin = env!("CARGO_BIN_EXE_layer-viz-headless");
     let fixture = repo_root().join("tests/fixtures/3d_benchy_prusa_no_skirt.gcode");
     assert!(
@@ -58,8 +69,6 @@ fn render_and_check_mode(mode_name: &str, mode_flag: &str, rules: &[BandingRule]
         "--out",
         out_ppm.to_str().unwrap(),
     ]);
-    // Ensure software Vulkan (Lavapipe) is discoverable on headless Linux if
-    // the caller did not already configure a Vulkan ICD.
     if std::env::var_os("VK_ICD_FILENAMES").is_none() {
         let lvp = PathBuf::from("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json");
         if lvp.exists() {
@@ -85,7 +94,8 @@ fn render_and_check_mode(mode_name: &str, mode_flag: &str, rules: &[BandingRule]
     let (w, h, rgb) = parse_ppm_p6(&raw).expect("rendered output must be valid P6 PPM");
     assert_eq!((w, h), (800, 600), "rendered resolution must be 800x600");
 
-    let metrics = check_all_banding_rules(mode_name, &rgb, w, h, rules)
+    // 1. Quadratic residual + mid-band Moiré + 1-px vertical striations
+    let metrics = check_all_banding_rules(mode_name, &rgb, w, h, quad_rules)
         .unwrap_or_else(|err| panic!("{err}"));
     for (roi_name, m) in metrics {
         eprintln!(
@@ -93,14 +103,49 @@ fn render_and_check_mode(mode_name: &str, mode_flag: &str, rules: &[BandingRule]
             m.quad_residual_std, m.mid_band_std, m.quad_residual_p95, m.vert_diff_std
         );
     }
+
+    // 2. Deterministic CV DoG + connected-component elongated ripple-blob check
+    let blobs = check_all_ripple_blob_rules(mode_name, &rgb, w, h, blob_rules)
+        .unwrap_or_else(|err| panic!("{err}"));
+    for (roi_name, r) in blobs {
+        eprintln!(
+            "[{mode_name}] CV-Blob {roi_name}: blobs={} area={}px max_blob={}px dog_p95={:.2} max_elong={:.2}",
+            r.ripple_blob_count, r.total_ripple_area, r.max_blob_area, r.dog_p95, r.max_elongation
+        );
+    }
+
+    // 3. Port-hole rim edge-firmness check (fails if rim edges are rounded/over-blurred)
+    let rim = measure_edge_firmness(&rgb, w, h, BENCHY_PORTHOLE_RIM_ROI);
+    eprintln!(
+        "[{mode_name}] PortHoleRim firmness: grad_p90={:.1} grad_p95={:.1} sharp_px={}",
+        rim.grad_p90, rim.grad_p95, rim.sharp_edge_pixels
+    );
+    assert!(
+        rim.grad_p95 >= min_rim_grad_p95,
+        "[{mode_name}] Port-hole rim edges are too rounded/soft: grad_p95={:.1} < {:.1}",
+        rim.grad_p95,
+        min_rim_grad_p95
+    );
 }
 
 #[test]
 fn fast_photo_benchy_bow_has_no_banding() {
-    render_and_check_mode("FastPhoto", "--realistic", BENCHY_FAST_PHOTO_RULES);
+    render_and_check_mode(
+        "FastPhoto",
+        "--realistic",
+        BENCHY_FAST_PHOTO_RULES,
+        BENCHY_FAST_PHOTO_BLOB_RULES,
+        100.0,
+    );
 }
 
 #[test]
 fn slicer_cad_benchy_bow_has_no_banding() {
-    render_and_check_mode("SlicerCAD", "--editor", BENCHY_SLICER_CAD_RULES);
+    render_and_check_mode(
+        "SlicerCAD",
+        "--editor",
+        BENCHY_SLICER_CAD_RULES,
+        BENCHY_SLICER_CAD_BLOB_RULES,
+        64.0,
+    );
 }

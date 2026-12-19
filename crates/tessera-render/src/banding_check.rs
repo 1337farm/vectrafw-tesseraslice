@@ -465,6 +465,458 @@ pub fn parse_ppm_p6(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
     Ok((w, h, bytes[i..i + expected].to_vec()))
 }
 
+
+/// Result of deterministic CV Difference-of-Gaussians + 8-connected-component
+/// elongated ripple/band blob detection inside a [`PatchRoi`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RippleBlobReport {
+    /// Number of elongated (`elongation >= min_elongation`, `area >= min_blob_area`)
+    /// positive or negative band/ripple blobs found in the ROI.
+    pub ripple_blob_count: usize,
+    /// Total pixel area covered by all elongated ripple/band blobs.
+    pub total_ripple_area: usize,
+    /// Area of the largest single elongated ripple/band blob.
+    pub max_blob_area: usize,
+    /// 95th percentile of `|DoG|` band-pass amplitude in 0..255 units.
+    pub dog_p95: f32,
+    /// Maximum PCA elongation ratio (`sqrt(lambda_max / max(lambda_min, 0.25))`)
+    /// among detected blobs (high values = vertical/curved banded lines).
+    pub max_elongation: f32,
+}
+
+/// Upper bounds for [`check_ripple_blobs`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RippleBlobThresholds {
+    pub dog_threshold: f32,
+    pub min_blob_area: usize,
+    pub min_elongation: f32,
+    pub max_ripple_blobs: usize,
+    pub max_total_area: usize,
+    pub max_dog_p95: f32,
+}
+
+/// Named ROI + CV ripple-blob rule.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RippleBlobRule {
+    pub roi: PatchRoi,
+    pub thresholds: RippleBlobThresholds,
+}
+
+/// Sobel gradient edge-firmness metrics for verifying geometric rims (such as
+/// the Benchy hawsehole / port hole) stay crisp and un-rounded.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct EdgeFirmnessMetrics {
+    pub grad_p90: f32,
+    pub grad_p95: f32,
+    pub sharp_edge_pixels: usize,
+}
+
+/// Canonical 800×600 Benchy CV ripple-blob rules for View 2: Fast Photo.
+/// Catches vertical/curved ripples both left AND right of the port hole
+/// (fails v28, v45, and v46; passes v50).
+pub const BENCHY_FAST_PHOTO_BLOB_RULES: &[RippleBlobRule] = &[
+    RippleBlobRule {
+        roi: PatchRoi {
+            name: "RightOfPortHole",
+            y0: 446,
+            y1: 480,
+            x0: 550,
+            x1: 573,
+        },
+        thresholds: RippleBlobThresholds {
+            dog_threshold: 2.2,
+            min_blob_area: 12,
+            min_elongation: 1.8,
+            max_ripple_blobs: 5,
+            max_total_area: 235,
+            max_dog_p95: 7.0,
+        },
+    },
+    RippleBlobRule {
+        roi: PatchRoi {
+            name: "LeftOfPortHole",
+            y0: 454,
+            y1: 486,
+            x0: 435,
+            x1: 486,
+        },
+        thresholds: RippleBlobThresholds {
+            dog_threshold: 2.2,
+            min_blob_area: 12,
+            min_elongation: 1.8,
+            max_ripple_blobs: 4,
+            max_total_area: 160,
+            max_dog_p95: 4.5,
+        },
+    },
+];
+
+/// Canonical 800×600 Benchy CV ripple-blob rules for View 1: Slicer / CAD.
+pub const BENCHY_SLICER_CAD_BLOB_RULES: &[RippleBlobRule] = &[
+    RippleBlobRule {
+        roi: PatchRoi {
+            name: "RightOfPortHole",
+            y0: 446,
+            y1: 480,
+            x0: 550,
+            x1: 573,
+        },
+        thresholds: RippleBlobThresholds {
+            dog_threshold: 2.2,
+            min_blob_area: 12,
+            min_elongation: 1.8,
+            max_ripple_blobs: 4,
+            max_total_area: 340,
+            max_dog_p95: 13.0,
+        },
+    },
+    RippleBlobRule {
+        roi: PatchRoi {
+            name: "LeftOfPortHole",
+            y0: 454,
+            y1: 486,
+            x0: 435,
+            x1: 486,
+        },
+        thresholds: RippleBlobThresholds {
+            dog_threshold: 2.2,
+            min_blob_area: 12,
+            min_elongation: 1.8,
+            max_ripple_blobs: 3,
+            max_total_area: 340,
+            max_dog_p95: 7.2,
+        },
+    },
+];
+
+/// Canonical 800×600 Benchy hawsehole / port-hole rim ROI.
+pub const BENCHY_PORTHOLE_RIM_ROI: PatchRoi = PatchRoi {
+    name: "PortHoleRim",
+    y0: 434,
+    y1: 484,
+    x0: 488,
+    x1: 546,
+};
+
+fn gaussian_blur_2d(src: &[f64], w: usize, h: usize, sigma: f64) -> Vec<f64> {
+    let r = ((3.0 * sigma).round() as usize).max(1);
+    let mut k = vec![0.0f64; 2 * r + 1];
+    let mut ksum = 0.0;
+    for i in 0..k.len() {
+        let x = (i as f64) - (r as f64);
+        let v = (-0.5 * (x / sigma) * (x / sigma)).exp();
+        k[i] = v;
+        ksum += v;
+    }
+    for v in &mut k {
+        *v /= ksum;
+    }
+    let mut tmp = vec![0.0f64; w * h];
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let mut acc = 0.0;
+            for (ki, &kv) in k.iter().enumerate() {
+                let sx = (x as isize + ki as isize - r as isize).clamp(0, (w - 1) as isize) as usize;
+                acc += src[row + sx] * kv;
+            }
+            tmp[row + x] = acc;
+        }
+    }
+    let mut out = vec![0.0f64; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0;
+            for (ki, &kv) in k.iter().enumerate() {
+                let sy = (y as isize + ki as isize - r as isize).clamp(0, (h - 1) as isize) as usize;
+                acc += tmp[sy * w + x] * kv;
+            }
+            out[y * w + x] = acc;
+        }
+    }
+    out
+}
+
+fn find_elongated_blobs(
+    mask: &[bool],
+    w: usize,
+    h: usize,
+    min_area: usize,
+    min_elongation: f32,
+) -> Vec<(usize, f32)> {
+    let mut vis = vec![false; w * h];
+    let mut queue = std::collections::VecDeque::new();
+    let mut out = Vec::new();
+    const DIRS: [(isize, isize); 8] = [
+        (-1, 0), (1, 0), (0, -1), (0, 1),
+        (-1, -1), (-1, 1), (1, -1), (1, 1),
+    ];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            if !mask[idx] || vis[idx] {
+                continue;
+            }
+            vis[idx] = true;
+            queue.clear();
+            queue.push_back((x, y));
+            let mut pts: Vec<(f64, f64)> = Vec::new();
+            while let Some((cx, cy)) = queue.pop_front() {
+                pts.push((cx as f64, cy as f64));
+                for (dx, dy) in DIRS {
+                    let nx = cx as isize + dx;
+                    let ny = cy as isize + dy;
+                    if nx >= 0 && nx < w as isize && ny >= 0 && ny < h as isize {
+                        let nidx = (ny as usize) * w + (nx as usize);
+                        if mask[nidx] && !vis[nidx] {
+                            vis[nidx] = true;
+                            queue.push_back((nx as usize, ny as usize));
+                        }
+                    }
+                }
+            }
+            let area = pts.len();
+            if area < min_area {
+                continue;
+            }
+            let n = area as f64;
+            let mx = pts.iter().map(|p| p.0).sum::<f64>() / n;
+            let my = pts.iter().map(|p| p.1).sum::<f64>() / n;
+            let mut cxx = 0.0;
+            let mut cyy = 0.0;
+            let mut cxy = 0.0;
+            for (px, py) in &pts {
+                let dx = px - mx;
+                let dy = py - my;
+                cxx += dx * dx;
+                cyy += dy * dy;
+                cxy += dx * dy;
+            }
+            let denom = (n - 1.0).max(1.0);
+            cxx /= denom;
+            cyy /= denom;
+            cxy /= denom;
+            // Eigenvalues of 2x2 symmetric covariance matrix:
+            let tr = cxx + cyy;
+            let disc = ((cxx - cyy) * (cxx - cyy) + 4.0 * cxy * cxy).sqrt();
+            let l_max = 0.5 * (tr + disc);
+            let l_min = 0.5 * (tr - disc);
+            let elong = (l_max.max(1e-4) / l_min.max(0.25)).sqrt() as f32;
+            if elong >= min_elongation {
+                out.push((area, elong));
+            }
+        }
+    }
+    out
+}
+
+/// Deterministic CV ripple & banded-line detector using Difference-of-Gaussians
+/// (`sigma = 0.8` vs `sigma = 3.0`) followed by 8-connected-component PCA
+/// elongated-blob analysis on both bright ridges and dark troughs.
+pub fn detect_ripple_blobs(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    roi: PatchRoi,
+    dog_threshold: f32,
+    min_blob_area: usize,
+    min_elongation: f32,
+) -> RippleBlobReport {
+    assert!(rgb.len() >= width * height * 3);
+    assert!(roi.y0 < roi.y1 && roi.y1 <= height && roi.x0 < roi.x1 && roi.x1 <= width);
+
+    // Dominant channel inside ROI
+    let mut ch_sum = [0u64; 3];
+    for y in roi.y0..roi.y1 {
+        let row_off = y * width * 3;
+        for x in roi.x0..roi.x1 {
+            let p = row_off + x * 3;
+            ch_sum[0] += rgb[p] as u64;
+            ch_sum[1] += rgb[p + 1] as u64;
+            ch_sum[2] += rgb[p + 2] as u64;
+        }
+    }
+    let mut dom = 0usize;
+    if ch_sum[1] > ch_sum[dom] { dom = 1; }
+    if ch_sum[2] > ch_sum[dom] { dom = 2; }
+
+    // Extract padded window (margin = 10 px) so Gaussian blur has zero ROI border artifacts
+    let pad = 10usize;
+    let wy0 = roi.y0.saturating_sub(pad);
+    let wx0 = roi.x0.saturating_sub(pad);
+    let wy1 = (roi.y1 + pad).min(height);
+    let wx1 = (roi.x1 + pad).min(width);
+    let ww = wx1 - wx0;
+    let wh = wy1 - wy0;
+
+    let mut win = vec![0.0f64; ww * wh];
+    for ly in 0..wh {
+        let row_off = (wy0 + ly) * width * 3;
+        for lx in 0..ww {
+            win[ly * ww + lx] = rgb[row_off + (wx0 + lx) * 3 + dom] as f64;
+        }
+    }
+    let g_lo = gaussian_blur_2d(&win, ww, wh, 0.8);
+    let g_hi = gaussian_blur_2d(&win, ww, wh, 3.0);
+
+    let rw = roi.x1 - roi.x0;
+    let rh = roi.y1 - roi.y0;
+    let oy = roi.y0 - wy0;
+    let ox = roi.x0 - wx0;
+    let mut pos_mask = vec![false; rw * rh];
+    let mut neg_mask = vec![false; rw * rh];
+    let mut abs_dog = Vec::with_capacity(rw * rh);
+    let thr = dog_threshold as f64;
+    for y in 0..rh {
+        for x in 0..rw {
+            let d = g_lo[(oy + y) * ww + (ox + x)] - g_hi[(oy + y) * ww + (ox + x)];
+            abs_dog.push(d.abs());
+            if d > thr {
+                pos_mask[y * rw + x] = true;
+            } else if d < -thr {
+                neg_mask[y * rw + x] = true;
+            }
+        }
+    }
+    abs_dog.sort_by(|a, b| a.total_cmp(b));
+    let p95_pos = 0.95 * ((abs_dog.len() - 1) as f64);
+    let lo = p95_pos.floor() as usize;
+    let hi = p95_pos.ceil() as usize;
+    let frac = p95_pos - (lo as f64);
+    let dog_p95 = (abs_dog[lo] * (1.0 - frac) + abs_dog[hi] * frac) as f32;
+
+    let mut blobs = find_elongated_blobs(&pos_mask, rw, rh, min_blob_area, min_elongation);
+    blobs.extend(find_elongated_blobs(&neg_mask, rw, rh, min_blob_area, min_elongation));
+
+    let ripple_blob_count = blobs.len();
+    let total_ripple_area = blobs.iter().map(|b| b.0).sum();
+    let max_blob_area = blobs.iter().map(|b| b.0).max().unwrap_or(0);
+    let max_elongation = blobs.iter().map(|b| b.1).fold(0.0f32, f32::max);
+
+    RippleBlobReport {
+        ripple_blob_count,
+        total_ripple_area,
+        max_blob_area,
+        dog_p95,
+        max_elongation,
+    }
+}
+
+/// Evaluate CV ripple-blob rules for an image, failing if elongated ripple
+/// blobs exceed count, area, or band-pass amplitude limits.
+pub fn check_all_ripple_blob_rules(
+    label: &str,
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    rules: &[RippleBlobRule],
+) -> Result<Vec<(&'static str, RippleBlobReport)>, String> {
+    let mut results = Vec::with_capacity(rules.len());
+    let mut errors = Vec::new();
+    for rule in rules {
+        let t = rule.thresholds;
+        let r = detect_ripple_blobs(
+            rgb,
+            width,
+            height,
+            rule.roi,
+            t.dog_threshold,
+            t.min_blob_area,
+            t.min_elongation,
+        );
+        let mut fails = Vec::new();
+        if r.ripple_blob_count > t.max_ripple_blobs {
+            fails.push(format!("blobs={} > {}", r.ripple_blob_count, t.max_ripple_blobs));
+        }
+        if r.total_ripple_area > t.max_total_area {
+            fails.push(format!("area={}px > {}px", r.total_ripple_area, t.max_total_area));
+        }
+        if r.dog_p95 > t.max_dog_p95 {
+            fails.push(format!("dog_p95={:.2} > {:.2}", r.dog_p95, t.max_dog_p95));
+        }
+        if fails.is_empty() {
+            results.push((rule.roi.name, r));
+        } else {
+            errors.push(format!(
+                "RIPPLE BLOBS DETECTED in '{}' [{}:{}, {}:{}]: {} (full: {:?})",
+                rule.roi.name, rule.roi.y0, rule.roi.y1, rule.roi.x0, rule.roi.x1, fails.join(", "), r
+            ));
+        }
+    }
+    if errors.is_empty() {
+        Ok(results)
+    } else {
+        Err(format!("[{label}] CV ripple-blob regression FAILED:
+  - {}", errors.join("
+  - ")))
+    }
+}
+
+/// Measure Sobel gradient firmness on a geometric rim ROI (e.g. the port hole)
+/// to ensure anti-banding filters never round or blur crisp feature edges.
+pub fn measure_edge_firmness(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    roi: PatchRoi,
+) -> EdgeFirmnessMetrics {
+    assert!(rgb.len() >= width * height * 3 && roi.y1 <= height && roi.x1 <= width);
+    let rw = roi.x1 - roi.x0;
+    let rh = roi.y1 - roi.y0;
+    let mut ch_sum = [0u64; 3];
+    for y in roi.y0..roi.y1 {
+        let row = y * width * 3;
+        for x in roi.x0..roi.x1 {
+            let p = row + x * 3;
+            ch_sum[0] += rgb[p] as u64;
+            ch_sum[1] += rgb[p + 1] as u64;
+            ch_sum[2] += rgb[p + 2] as u64;
+        }
+    }
+    let mut dom = 0usize;
+    if ch_sum[1] > ch_sum[dom] { dom = 1; }
+    if ch_sum[2] > ch_sum[dom] { dom = 2; }
+
+    let mut patch = vec![0.0f64; rw * rh];
+    for ly in 0..rh {
+        let row = (roi.y0 + ly) * width * 3;
+        for lx in 0..rw {
+            patch[ly * rw + lx] = rgb[row + (roi.x0 + lx) * 3 + dom] as f64;
+        }
+    }
+    let at = |x: isize, y: isize| -> f64 {
+        let cx = x.clamp(0, (rw - 1) as isize) as usize;
+        let cy = y.clamp(0, (rh - 1) as isize) as usize;
+        patch[cy * rw + cx]
+    };
+    let mut mags = Vec::with_capacity(rw * rh);
+    let mut sharp_edge_pixels = 0usize;
+    for y in 0..rh as isize {
+        for x in 0..rw as isize {
+            let gx = (-at(x-1, y-1) + at(x+1, y-1) - 2.0*at(x-1, y) + 2.0*at(x+1, y) - at(x-1, y+1) + at(x+1, y+1)) * 0.25;
+            let gy = (-at(x-1, y-1) - 2.0*at(x, y-1) - at(x+1, y-1) + at(x-1, y+1) + 2.0*at(x, y+1) + at(x+1, y+1)) * 0.25;
+            let m = (gx * gx + gy * gy).sqrt();
+            if m > 20.0 {
+                sharp_edge_pixels += 1;
+            }
+            mags.push(m);
+        }
+    }
+    mags.sort_by(|a, b| a.total_cmp(b));
+    let pct = |q: f64| -> f32 {
+        let pos = q * ((mags.len() - 1) as f64);
+        let lo = pos.floor() as usize;
+        let hi = pos.ceil() as usize;
+        let f = pos - (lo as f64);
+        (mags[lo] * (1.0 - f) + mags[hi] * f) as f32
+    };
+    EdgeFirmnessMetrics {
+        grad_p90: pct(0.90),
+        grad_p95: pct(0.95),
+        sharp_edge_pixels,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,4 +1035,64 @@ mod tests {
         assert_eq!((w, h), (2, 2));
         assert_eq!(out, pixels);
     }
+    #[test]
+    fn cv_blob_detector_catches_vertical_and_curved_ripple_lines() {
+        let (w, h) = (64, 48);
+        let roi = PatchRoi { name: "Synth", y0: 4, y1: h - 4, x0: 4, x1: w - 4 };
+
+        // 1. Smooth curved hull -> 0 elongated ripple blobs
+        let smooth = make_curved_bow_patch(w, h, |_, _| 0.0);
+        let rep_smooth = detect_ripple_blobs(&smooth, w, h, roi, 2.2, 12, 1.8);
+        assert_eq!(rep_smooth.ripple_blob_count, 0, "smooth bow has zero ripple blobs: {rep_smooth:?}");
+
+        // 2. Vertical banded lines (period 6 px, amp 7 / 255) -> caught as elongated blobs
+        let vert = make_curved_bow_patch(w, h, |x, _| 7.0 * (x as f64 * std::f64::consts::TAU / 6.0).sin());
+        let rep_vert = detect_ripple_blobs(&vert, w, h, roi, 2.2, 12, 1.8);
+        assert!(
+            rep_vert.ripple_blob_count >= 4 && rep_vert.max_elongation >= 2.5,
+            "vertical banded lines MUST be caught by CV blob detector: {rep_vert:?}"
+        );
+
+        // 3. Curved concentric ripples -> caught as elongated blobs
+        let curved = make_curved_bow_patch(w, h, |x, y| {
+            let d = ((x as f64 + 8.0).powi(2) + (y as f64 - 24.0).powi(2)).sqrt();
+            7.0 * (d * std::f64::consts::TAU / 6.0).sin()
+        });
+        let rep_curved = detect_ripple_blobs(&curved, w, h, roi, 2.2, 12, 1.8);
+        assert!(
+            rep_curved.ripple_blob_count >= 4 && rep_curved.total_ripple_area >= 150,
+            "curved ripples MUST be caught by CV blob detector: {rep_curved:?}"
+        );
+    }
+
+    #[test]
+    fn edge_firmness_detector_catches_rounded_porthole_rim() {
+        let (w, h) = (48, 48);
+        let roi = PatchRoi { name: "Rim", y0: 2, y1: h - 2, x0: 2, x1: w - 2 };
+        let mut crisp = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let d = ((x as f64 - 24.0).powi(2) + (y as f64 - 24.0).powi(2)).sqrt();
+                let val = if d < 12.0 { 40u8 } else { 180u8 };
+                let p = (y * w + x) * 3;
+                crisp[p] = val;
+            }
+        }
+        let m_crisp = measure_edge_firmness(&crisp, w, h, roi);
+        // Simulate an over-blurred / rounded port-hole edge
+        let ch: Vec<f64> = (0..w * h).map(|i| crisp[i * 3] as f64).collect();
+        let blurred_ch = gaussian_blur_2d(&ch, w, h, 3.0);
+        let mut rounded = vec![0u8; w * h * 3];
+        for i in 0..w * h {
+            rounded[i * 3] = blurred_ch[i].clamp(0.0, 255.0).round() as u8;
+        }
+        let m_round = measure_edge_firmness(&rounded, w, h, roi);
+        assert!(
+            m_crisp.grad_p95 > m_round.grad_p95 * 2.0,
+            "crisp port-hole rim ({:.1}) must be >2x sharper than rounded rim ({:.1})",
+            m_crisp.grad_p95,
+            m_round.grad_p95
+        );
+    }
+
 }

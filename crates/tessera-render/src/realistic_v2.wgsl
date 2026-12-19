@@ -307,7 +307,7 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     }
     let print_w = 1.0 - soft_scale;
     let n_bias = u_shadow.params.z * (1.0 + (0.45 + 4.4 * slope_t) * print_w);
-    let ray_bias = (1.10 + 2.80 * slope_t * slope_t + 0.90 * slope_t) * print_w;
+    let ray_bias = (1.10 + 2.80 * slope_t * slope_t + 1.20 * slope_t * slope_t * slope_t + 0.90 * slope_t) * print_w;
     let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
     let clip = u_shadow.light_view_proj * vec4<f32>(biased, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
@@ -413,7 +413,7 @@ fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: ve
     }
     let print_w = 1.0 - soft_scale;
     let n_bias = u_rim_shadow.params.z * (1.0 + (0.45 + 4.6 * slope_t) * print_w);
-    let ray_bias = (1.15 + 3.10 * slope_t * slope_t + 0.95 * slope_t) * print_w;
+    let ray_bias = (1.15 + 3.10 * slope_t * slope_t + 1.40 * slope_t * slope_t * slope_t + 0.95 * slope_t) * print_w;
     let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
     let clip = u_rim_shadow.light_view_proj * vec4<f32>(biased, 1.0);
     let ndc = clip.xyz / max(clip.w, 1e-6);
@@ -1196,7 +1196,8 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
 
     // Virtual enclosure bounce fill & studio IBL (attenuated on downward overhangs facing shadowed PEI).
     let refl = reflect(-v, n);
-    let cavity_env = mix(0.32, 1.0, clamp(smoothstep(0.05, 0.50, direct_vis) * 0.68 + smoothstep(0.28, 0.78, ao) * 0.32, 0.0, 1.0));
+    let is_cavity = (1.0 - smoothstep(0.05, 0.50, direct_vis)) * smoothstep(0.68, 0.25, ao);
+    let cavity_env = mix(1.0, 0.32, is_cavity);
     let env_diff = eval_studio_env(n) * (overhang_env * cavity_env * 1.42);
     let env_spec = mix(eval_studio_env(refl), env_diff, rough * rough * 0.78) * (overhang_env * cavity_env);
     let multi_bounce_ao = ao / (vec3<f32>(1.0) - clamp(albedo, vec3<f32>(0.0), vec3<f32>(0.92)) * 0.55 * (1.0 - ao));
