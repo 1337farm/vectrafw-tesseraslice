@@ -371,11 +371,11 @@ fn pei_plate_surface(
     // Top bumped translucent PEI dielectric coat (Ultem IOR ~1.65, sharper micro-glints
     // on dome crests & 0.34mm grit facets: rough 0.048..0.16). The underneath silver
     // spring-steel sheet provides the coherent, slightly scattered Benchy reflection.
-    let crest_glint = max(smoothstep(0.46, 0.90, id1.y) * smoothstep(0.50, 0.06, r1), glint2 * 0.92);
-    let grain_r = clamp(mix(0.16 + (1.0 - valley) * 0.18, 0.042, crest_glint) + (id1.x - 0.5) * 0.05, 0.040, 0.38);
-    let macro_r = clamp(0.22 + coarse * 0.05, 0.16, 0.30);
+    let crest_glint = max(smoothstep(0.44, 0.88, id1.y) * smoothstep(0.52, 0.06, r1), glint2 * 0.94);
+    let grain_r = clamp(mix(0.13 + (1.0 - valley) * 0.15, 0.032, crest_glint) + (id1.x - 0.5) * 0.045, 0.030, 0.34);
+    let macro_r = clamp(0.19 + coarse * 0.04, 0.14, 0.27);
     *out_rough = mix(macro_r, grain_r, fade1);
-    *out_ior = mix(1.86, mix(1.82, 2.34, crest_glint), fade1);
+    *out_ior = mix(1.94, mix(1.92, 2.48, crest_glint), fade1);
 
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }
@@ -1043,7 +1043,7 @@ fn eval_pei_dual_bsdf_pdf(
         let g1_vc = 1.0 / (1.0 + lam_vc);
         let g2_c = 1.0 / (1.0 + lam_vc + lam_lc);
         let fc = f_schlick(vdh_c, f0_coat);
-        let spec_c = ((dc * g2_c * fc) / max(4.0 * vl_c.z * ll_c.z, 1e-6)) * vec3<f32>(1.0, 0.94, 0.78);
+        let spec_c = ((dc * g2_c * fc) / max(4.0 * vl_c.z * ll_c.z, 1e-6)) * vec3<f32>(1.0, 0.96, 0.85);
         let diff_c = trans_top * albedo / PI;
         brdf_cos += (spec_c + diff_c) * ll_c.z;
         pdf_coat = (g1_vc * dc) / max(4.0 * vl_c.z, 1e-6);
@@ -1480,14 +1480,14 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let chunk_scale = 1.0 + chunk_v.x * 0.08; // +/-4% larger-chunk brightness/thickness variance
             let macro_var = (0.96 + 0.04 * sin(p.x * 0.07) * cos(p.y * 0.06)) * chunk_scale;
             // Deep golden-yellow Ultem PEI internal scatter inside the barely translucent coat.
-            albedo = vec3<f32>(0.0170, 0.0144, 0.0086) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
+            albedo = vec3<f32>(0.0155, 0.0134, 0.0092) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
             ior = pei_ior;
             // Store barely-translucent yellow-gold PEI transmission over the silver
             // spring-steel sheet (low R+G absorption, strong B absorption -> luminous gold;
             // +/-4% optical thickness variance across 5-10mm powder-coat chunks).
             let cos_path = max(abs(v.z), 0.25);
             let coat_thick = 1.0 + chunk_v.y * 0.09;
-            let pei_amber_trans = exp(-vec3<f32>(0.28, 0.44, 1.10) * ((0.38 + 0.28 / cos_path) * coat_thick));
+            let pei_amber_trans = exp(-vec3<f32>(0.31, 0.48, 1.00) * ((0.38 + 0.28 / cos_path) * coat_thick));
             let silver_steel = vec3<f32>(0.88, 0.90, 0.93);
             spec_tint = silver_steel * pei_amber_trans * (0.22 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
             let glow_fw = select(0.35, max(px_mm_p * 0.85, 0.14), is_primary);
@@ -1561,7 +1561,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let g1_v = 1.0 / (1.0 + lam_v);
                 let g2 = 1.0 / (1.0 + lam_v + lam_l);
                 let fc = f_schlick(vdh, f0);
-                throughput *= ((fc * (g2 / g1_v)) / p_coat) * vec3<f32>(1.0, 0.94, 0.78);
+                throughput *= ((fc * (g2 / g1_v)) / p_coat) * vec3<f32>(1.0, 0.96, 0.85);
                 out_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
             } else if (choice_p < p_coat + p_steel) {
                 let vl_s = vec3<f32>(dot(v, t_steel), dot(v, b_steel), max(dot(v, n_steel), 1e-4));
