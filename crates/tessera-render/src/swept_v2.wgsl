@@ -36,6 +36,10 @@ var<uniform> u_shadow: ShadowUniforms;
 var shadow_map: texture_depth_2d;
 @group(1) @binding(2)
 var shadow_sampler: sampler_comparison;
+@group(1) @binding(3)
+var<uniform> u_rim_shadow: ShadowUniforms;
+@group(1) @binding(4)
+var rim_shadow_map: texture_depth_2d;
 
 struct EditorParams {
     sky_color: vec3<f32>,
@@ -348,7 +352,23 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
         let ndl_f = max(dot(n_eff, lf), 0.0);
 
         let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.10 * combined_ao, 1.0, sh_ed) * 1.45);
-        let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * mix(0.22, 1.0, combined_ao) * 0.82);
+        var sh_rim_ed = 1.0;
+        if (u_rim_shadow.params.w > 0.5) {
+            let rclip = u_rim_shadow.light_view_proj * vec4<f32>(in.world_pos + macro_n * u_rim_shadow.params.z, 1.0);
+            let rndc = rclip.xyz / max(rclip.w, 1e-6);
+            let ruv = vec2<f32>(rndc.x * 0.5 + 0.5, 0.5 - rndc.y * 0.5);
+            if (ruv.x >= 0.0 && ruv.x <= 1.0 && ruv.y >= 0.0 && ruv.y <= 1.0 && rndc.z > 0.0 && rndc.z < 1.0) {
+                let rz = rndc.z - u_rim_shadow.params.y;
+                let rt = u_rim_shadow.params.x * 1.6;
+                var rsum = textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv, rz);
+                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>( rt, 0.0), rz);
+                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>(-rt, 0.0), rz);
+                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>(0.0,  rt), rz);
+                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>(0.0, -rt), rz);
+                sh_rim_ed = rsum * 0.2;
+            }
+        }
+        let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * mix(0.10 * combined_ao, 1.0, sh_rim_ed) * 0.82);
         let fill_irr = vec3<f32>(0.55, 0.57, 0.62) * (ndl_f * 0.28 * combined_ao);
         let hemi = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
         let amb_irr = mix(vec3<f32>(0.08, 0.10, 0.13), vec3<f32>(0.26, 0.30, 0.36), hemi) * combined_ao;
@@ -361,7 +381,7 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
         let s_exp = mix(48.0, 12.0, aa_r);
         let s_gain = mix(0.95, 0.28, aa_r) * mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50);
         let spec_k = vec3<f32>(1.00, 0.97, 0.94) * (pow(max(dot(n_eff, hk), 0.0), s_exp) * sh_ed * s_gain * f0_ed * 3.2);
-        let spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * mix(0.22, 1.0, combined_ao) * s_gain * f0_ed * 1.8);
+        let spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * sh_rim_ed * s_gain * f0_ed * 1.8);
 
         let linear_col = albedo_s * (key_irr + rim_irr + fill_irr + amb_irr) * cavity + spec_k + spec_r;
         // 25% AgX Punchy tone mapping (matches Photo view identically)

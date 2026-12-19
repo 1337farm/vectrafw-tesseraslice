@@ -688,12 +688,16 @@ pub struct VizGpu {
     pub stringing_vb: Option<wgpu::Buffer>,
     pub stringing_count: u32,
     pub shadow_view: wgpu::TextureView,
+    pub rim_shadow_view: wgpu::TextureView,
     pub shadow_ubos: [wgpu::Buffer; 2],
+    pub rim_shadow_ubos: [wgpu::Buffer; 2],
     pub shadow_pass_bgs: [wgpu::BindGroup; 2],
+    pub rim_shadow_pass_bgs: [wgpu::BindGroup; 2],
     pub shadow_bgs: [wgpu::BindGroup; 2],
     pub shadow_bgl: wgpu::BindGroupLayout,
     pub shadow_key: Option<ShadowCacheKey>,
     shadow_ubo_bytes: [Option<[u8; SHADOW_UBO_BYTES]>; 2],
+    rim_shadow_ubo_bytes: [Option<[u8; SHADOW_UBO_BYTES]>; 2],
     /// Editor Inspection Mode (Phase 1): 1x Reversed-Z G-Buffer, dual-scale
     /// GTAO + bilateral blur compute pipelines, 2-panel uniform slots, and a
     /// 1x1 white dummy AO bind group for Studio Mode.
@@ -1482,6 +1486,21 @@ pub fn init_with_hdr_samples(
         view_formats: &[],
     });
     let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let rim_shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("rim-shadow-map-2d"),
+        size: wgpu::Extent3d {
+            width: tessera_render::v2::SHADOW_MAP_SIZE,
+            height: tessera_render::v2::SHADOW_MAP_SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let rim_shadow_view = rim_shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("shadow-cmp-sampler"),
         address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1505,6 +1524,7 @@ pub fn init_with_hdr_samples(
         })
     };
     let shadow_ubos = [make_shadow_ubo("shadow-ubo-0"), make_shadow_ubo("shadow-ubo-1")];
+    let rim_shadow_ubos = [make_shadow_ubo("rim-shadow-ubo-0"), make_shadow_ubo("rim-shadow-ubo-1")];
     let make_pass_bg = |label: &str, ubo: &wgpu::Buffer| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
@@ -1519,7 +1539,11 @@ pub fn init_with_hdr_samples(
         make_pass_bg("shadow-pass-bg-0", &shadow_ubos[0]),
         make_pass_bg("shadow-pass-bg-1", &shadow_ubos[1]),
     ];
-    let make_recv_bg = |label: &str, ubo: &wgpu::Buffer| {
+    let rim_shadow_pass_bgs = [
+        make_pass_bg("rim-shadow-pass-bg-0", &rim_shadow_ubos[0]),
+        make_pass_bg("rim-shadow-pass-bg-1", &rim_shadow_ubos[1]),
+    ];
+    let make_recv_bg = |label: &str, ubo: &wgpu::Buffer, rim_ubo: &wgpu::Buffer| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &shadow_bgl,
@@ -1536,12 +1560,20 @@ pub fn init_with_hdr_samples(
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: rim_ubo.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&rim_shadow_view),
+                },
             ],
         })
     };
     let shadow_bgs = [
-        make_recv_bg("shadow-recv-bg-0", &shadow_ubos[0]),
-        make_recv_bg("shadow-recv-bg-1", &shadow_ubos[1]),
+        make_recv_bg("shadow-recv-bg-0", &shadow_ubos[0], &rim_shadow_ubos[0]),
+        make_recv_bg("shadow-recv-bg-1", &shadow_ubos[1], &rim_shadow_ubos[1]),
     ];
     let editor_bgl = tessera_render::v2::create_editor_bgl(&device);
     let gtao_bgl = tessera_render::v2::create_gtao_bgl(&device);
@@ -1775,12 +1807,16 @@ pub fn init_with_hdr_samples(
         stringing_vb: None,
         stringing_count: 0,
         shadow_view,
+        rim_shadow_view,
         shadow_ubos,
+        rim_shadow_ubos,
         shadow_pass_bgs,
+        rim_shadow_pass_bgs,
         shadow_bgs,
         shadow_bgl,
         shadow_key: None,
         shadow_ubo_bytes: [Some(init_shadow_bytes), Some(init_shadow_bytes)],
+        rim_shadow_ubo_bytes: [Some(init_shadow_bytes), Some(init_shadow_bytes)],
         editor_bgl,
         gtao_bgl,
         gtao_blur_bgl,
@@ -2715,6 +2751,23 @@ fn prepare_panel_shadow(
         g.queue.write_buffer(&g.shadow_ubos[ubo_slot], 0, &ubo_bytes);
         g.shadow_ubo_bytes[ubo_slot] = Some(ubo_bytes);
     }
+    let mut rim_shadow_u = tessera_render::v2::ShadowUniforms::new_with_dir(
+        spec.center,
+        spec.half_extent,
+        mask,
+        shadow_enabled && realistic,
+        tessera_render::v2::REALISTIC_RIM_LIGHT_DIR,
+    );
+    if shift_q != 0 {
+        rim_shadow_u.flags[1] = shift_q as u32;
+        rim_shadow_u.flags[2] = g.pt.bed_z_mm.to_bits();
+    }
+    let mut rim_ubo_bytes = [0u8; SHADOW_UBO_BYTES];
+    rim_ubo_bytes.copy_from_slice(bytemuck::bytes_of(&rim_shadow_u));
+    if g.rim_shadow_ubo_bytes[ubo_slot] != Some(rim_ubo_bytes) {
+        g.queue.write_buffer(&g.rim_shadow_ubos[ubo_slot], 0, &rim_ubo_bytes);
+        g.rim_shadow_ubo_bytes[ubo_slot] = Some(rim_ubo_bytes);
+    }
     let mut next_key = ShadowCacheKey::build_with_dir(
         spec,
         mask,
@@ -2745,6 +2798,28 @@ fn prepare_panel_shadow(
         spass.set_bind_group(3, &g.shader_defects_bg, &[]);
         draw_swept_list(&mut spass, draws);
         drop(spass);
+        if realistic {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("layer-viz-rim-shadow-pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &g.rim_shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rpass.set_pipeline(&g.shadow_pipeline);
+            rpass.set_bind_group(0, &g.rim_shadow_pass_bgs[ubo_slot], &[]);
+            rpass.set_bind_group(3, &g.shader_defects_bg, &[]);
+            draw_swept_list(&mut rpass, draws);
+            drop(rpass);
+        }
         g.shadow_key = Some(next_key);
         return true;
     }

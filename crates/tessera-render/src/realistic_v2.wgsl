@@ -42,6 +42,8 @@ struct ShadowUniforms {
 @group(1) @binding(0) var<uniform> u_shadow: ShadowUniforms;
 @group(1) @binding(1) var shadow_map: texture_depth_2d;
 @group(1) @binding(2) var shadow_sampler: sampler_comparison;
+@group(1) @binding(3) var<uniform> u_rim_shadow: ShadowUniforms;
+@group(1) @binding(4) var rim_shadow_map: texture_depth_2d;
 
 struct AreaQuadLight {
     pos_hw: vec4<f32>,    // xyz = center mm, w = half_width
@@ -372,6 +374,78 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     return vec2<f32>(vis * 0.0625, receiver_dist_mm);
 }
 
+// 16-tap rotated Vogel-disk PCSS soft shadow aligned with the Studio Rim Backlight Strip.
+fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f32>, depth_only: bool) -> vec2<f32> {
+    if (u_rim_shadow.params.w < 0.5) {
+        return vec2<f32>(1.0, 100.0);
+    }
+    let biased = world_pos + bias_n * u_rim_shadow.params.z;
+    let clip = u_rim_shadow.light_view_proj * vec4<f32>(biased, 1.0);
+    let ndc = clip.xyz / max(clip.w, 1e-6);
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return vec2<f32>(1.0, 100.0);
+    }
+    let cmp_z = ndc.z - u_rim_shadow.params.y;
+    let dims = vec2<f32>(textureDimensions(rim_shadow_map));
+    let max_px = vec2<i32>(dims) - vec2<i32>(1);
+    let half_ext = max(u_real.params.w, 15.0);
+    let depth_range = max(half_ext * 5.28 - 1.0, 1.0);
+    if (depth_only) {
+        let spx = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
+        let sd = textureLoad(rim_shadow_map, spx, 0);
+        let dist_mm = select(100.0, max((cmp_z - sd) * depth_range, 0.0), sd < cmp_z);
+        return vec2<f32>(select(1.0, 0.0, sd < cmp_z), dist_mm);
+    }
+    if ((u_real.flags.x & 1u) != 0u) {
+        let r = u_rim_shadow.params.x * 2.0;
+        var sum = textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv, cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( r,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-r,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r), cmp_z);
+        return vec2<f32>(sum * 0.2, 2.0);
+    }
+    let phi0 = ign(screen_px + vec2<f32>(17.3, 9.7)) * (2.0 * PI);
+    let dir0 = vec2<f32>(cos(phi0), sin(phi0));
+    const CG: f32 = -0.73736888;
+    const SG: f32 =  0.67549029;
+
+    // 1. Blocker search (8 taps over large 150x160mm rim softbox angular footprint).
+    let search_uv = clamp(8.5 / (2.0 * half_ext), u_rim_shadow.params.x * 4.0, u_rim_shadow.params.x * 36.0);
+    var blocker_sum = 0.0;
+    var blockers = 0.0;
+    var d_b = dir0;
+    for (var i = 0u; i < 8u; i++) {
+        let r = sqrt((f32(i) + 0.5) * 0.125) * search_uv;
+        let suv = uv + d_b * r;
+        let spx = clamp(vec2<i32>(suv * dims), vec2<i32>(0), max_px);
+        let sd = textureLoad(rim_shadow_map, spx, 0);
+        if (sd < cmp_z) {
+            blocker_sum += sd;
+            blockers += 1.0;
+        }
+        d_b = vec2<f32>(d_b.x * CG - d_b.y * SG, d_b.x * SG + d_b.y * CG);
+    }
+    if (blockers < 0.5) {
+        return vec2<f32>(1.0, 100.0);
+    }
+    let avg_blocker = blocker_sum / blockers;
+    let receiver_dist_mm = max((cmp_z - avg_blocker) * depth_range, 0.0);
+    let penumbra_mm = clamp(receiver_dist_mm * 0.34 + 0.22, 0.22, 5.2);
+    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_rim_shadow.params.x * 1.5, u_rim_shadow.params.x * 34.0);
+
+    var vis = 0.0;
+    var d_p = dir0;
+    for (var i = 0u; i < 16u; i++) {
+        let r = sqrt((f32(i) + 0.5) * 0.0625) * filter_uv;
+        let suv = uv + d_p * r;
+        vis += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, suv, cmp_z);
+        d_p = vec2<f32>(d_p.x * CG - d_p.y * SG, d_p.x * SG + d_p.y * CG);
+    }
+    return vec2<f32>(vis * 0.0625, receiver_dist_mm);
+}
+
 // Distance-filtered procedural Voronoi for powder-coated textured PEI plate (0.32 mm grain).
 fn hash22(p: vec2<f32>) -> vec2<f32> {
     let p3 = fract(vec3<f32>(p.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
@@ -584,8 +658,10 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
     let ao_s = textureSampleLevel(gtao_tex, lin_sampler, frag_xy / ao_dims, 0.0).rg;
     let ao = clamp(ao_s.r * ao_s.g, 0.14, 1.0);
     var sh = 1.0;
+    var sh_rim = 1.0;
     if (use_shadow) {
         sh = sample_pcss_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false).x;
+        sh_rim = sample_pcss_rim_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false).x;
     }
 
     // Single-sample raster Toksvig AA for PEI coat roughness (eliminates distant bokeh polka-dots).
@@ -610,34 +686,17 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
     let f0_s = vec3<f32>(0.64);
     let spec_fs = (f0_s * t2_s.x + (vec3<f32>(1.0) - f0_s) * t2_s.y) * (trans_top * steel_tint) * 0.53;
 
-    // Fast distance-bounded softbox shadow from Rim Backlight Strip (quad 1) + contact AO under print.
-    let sc = u_real.scene_center_rad.xyz;
-    let sr = max(u_real.scene_center_rad.w, 1.0);
-    let to_rim_p = norm_safe(u_real.lights[1].pos_hw.xyz - world);
-    let oc = world - vec3<f32>(sc.x, sc.y, u_real.params.y + sr * 0.34);
-    let inv_r = vec3<f32>(1.0 / (sr * 0.48), 1.0 / (sr * 0.48), 1.0 / (sr * 0.38));
-    let ocs = oc * inv_r;
-    let ds = to_rim_p * inv_r;
-    let t_cl = max(-dot(ocs, ds) / max(dot(ds, ds), 1e-6), 0.0);
-    let d_ell = length(ocs + ds * t_cl);
-    let d_xy_mm = length(world.xy - sc.xy);
-    // Tight soft penumbra right under the print hull; foreground-left PEI stays luminous.
-    let softbox_fade = smoothstep(sr * 0.90, sr * 0.34, d_xy_mm);
-    let rim_cast = mix(1.0, smoothstep(0.55, 1.18, d_ell), softbox_fade);
-    let contact_ao = mix(0.46, 1.0, smoothstep(sr * 0.24, sr * 0.82, d_xy_mm));
-    let eff_ao = ao * contact_ao;
-
+    let eff_ao = ao;
     var col = vec3<f32>(0.0);
-    // Quad 0: Studio Key Softbox (PCSS shadowed)
+    // Quad 0: Studio Key Softbox (real 16-tap PCSS shadow map)
     let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
     let ks = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[0], false);
-    col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks.x) * sh * mix(0.35, 1.0, eff_ao);
+    col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks.x) * sh * mix(0.28, 1.0, eff_ao) * 1.18;
 
-    // Quad 1: Warm Backlight Rim Strip (tight hull shadow + PCSS key-shadow attenuation on right)
+    // Quad 1: Warm Backlight Rim Strip (real 16-tap PCSS rim shadow map!)
     let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
     let rs = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[1], false);
-    let rim_sh = mix(0.34, 1.0, eff_ao) * mix(0.54, 1.0, rim_cast);
-    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs.x) * rim_sh;
+    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs.x) * sh_rim * mix(0.28, 1.0, eff_ao) * 0.78;
 
     // Passive Bounce Cards (reflected radiance ~9% of card albedo in studio)
     for (var b = 0u; b < 2u; b++) {
@@ -975,14 +1034,23 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let key_vis = mix(0.12 * ao, 1.0, sh);
     col += u_real.lights[0].emission.xyz * ((kd * albedo * k_res.y + spec_fs * k_res.x) * key_vis + k_sss * mix(0.25, 1.0, ao));
 
-    // Quad 1: Warm 4600K Backlight Rim Strip + backlit thin-wall ruby SSS glow.
+    // Quad 1: Warm 4600K Backlight Rim Strip (real 16-tap PCSS rim shadow map!) + backlit SSS glow.
     let r_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.lights[1], true);
+    let rim_front = r_res.x + r_res.y > 1e-6;
+    var sh_rim = 0.0;
+    var rim_thick = 100.0;
+    if (rim_front || r_res.z > 1e-6) {
+        let rsh_info = sample_pcss_rim_shadow(in.world_pos + vec3<f32>(0.0, 0.0, 0.24 * top_up), sh_bias_n, in.clip_position.xy, !rim_front);
+        sh_rim = rsh_info.x;
+        rim_thick = rsh_info.y;
+    }
+    sh_rim = mix(sh_rim, max(sh_rim, 0.85), top_up * smoothstep(0.55, 0.90, ao));
     let to_rim = norm_safe(u_real.lights[1].pos_hw.xyz - in.world_pos);
     let back_scatter = pow(clamp(dot(v, -to_rim), 0.0, 1.0), 2.8);
-    let r_sss = sss_tint * exp(-0.90 / max(sss_rad, vec3<f32>(0.1))) * (r_res.z * 0.11 + back_scatter * 0.02) * sss_boost;
+    let r_sss = sss_tint * exp(-max(rim_thick * 0.40, 0.65) / max(sss_rad, vec3<f32>(0.1))) * (r_res.z * 0.11 + back_scatter * 0.02) * sss_boost;
     let roof_cap = smoothstep(0.62, 0.90, max(n_raw.z, geo_n.z));
-    let rim_vis = mix(0.14, 1.0, ao) * mix(0.46, 1.28, roof_cap);
-    col += u_real.lights[1].emission.xyz * (kd * albedo * r_res.y + spec_fs * r_res.x + r_sss) * rim_vis;
+    let rim_vis = mix(0.08 * ao, 1.0, sh_rim) * mix(0.82, 1.15, roof_cap);
+    col += u_real.lights[1].emission.xyz * ((kd * albedo * r_res.y + spec_fs * r_res.x) * rim_vis + r_sss * mix(0.25, 1.0, ao));
     // Top-surface SSS wrap glow (models PT random-walk transmission across 0.2mm roof infill beads)
     // + subtle 2nd-bounce crimson GI inside recessed cabin/doorway cavities.
     let top_sss = roof_cap * sh * (0.68 * kd * albedo * (u_real.lights[0].emission.xyz * 0.034 + u_real.lights[1].emission.xyz * 0.022));

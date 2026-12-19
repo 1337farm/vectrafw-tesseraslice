@@ -105,6 +105,8 @@ pub const LTC_LUT_SIZE: u32 = 32;
 pub const V2_HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Grazing Key Softbox direction in Z-up world space (Realistic Mode shadow map).
 pub const REALISTIC_KEY_LIGHT_DIR: [f32; 3] = [-112.0, -200.0, 278.0];
+/// Studio rim backlight direction in Z-up world coordinates (matches `RealisticUniforms::studio` rim quad).
+pub const REALISTIC_RIM_LIGHT_DIR: [f32; 3] = [135.0, 175.0, 248.0];
 /// Default photographic lens vertical FOV (deg) in Realistic Mode (vs 42 deg CAD).
 pub const REALISTIC_DEFAULT_FOV_DEG: f32 = 30.0;
 /// Default thin-lens aperture f-stop in Realistic Mode.
@@ -847,6 +849,26 @@ pub fn create_shadow_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 binding: 2,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
                 count: None,
             },
         ],
