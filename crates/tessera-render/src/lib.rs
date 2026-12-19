@@ -6,6 +6,7 @@
 //! between the control points, shaped to the exact extrusion width and layer
 //! height. No watertight CAD mesh is involved at any stage.
 
+pub mod banding_check;
 pub mod bvh;
 pub mod defects;
 pub mod frustum;
@@ -1036,6 +1037,22 @@ mod tests {
             at(0.5) <= 0.02,
             "subpixel layer must be fully smooth, got {}",
             at(0.5)
+        );
+    }
+    #[test]
+    fn gtao_v2_uses_multi_radius_plane_fit_and_11tap_bilateral_blur() {
+        // Regression lock for Pass v46 anti-banding fix: single ±2px depth
+        // finite differences beat against the ~1.5px 0.20mm bead layer period
+        // and produce 4-6px concentric Moiré bullseye rings around curved bows
+        // and hawseholes. Pin the multi-radius k=1..5 edge-stopped plane fit
+        // and 11-tap (r=1..5) separable cross-bilateral denoiser.
+        assert!(
+            v2::GTAO_V2_WGSL.contains("for (var k = 1; k <= 5; k++)"),
+            "gtao_v2.wgsl must use multi-radius k=1..5 edge-stopped plane fit"
+        );
+        assert!(
+            v2::GTAO_BLUR_V2_WGSL.contains("for (var r = 1; r <= 5; r++)"),
+            "gtao_blur_v2.wgsl must use 11-tap (r=1..5) cross-bilateral filter"
         );
     }
 }

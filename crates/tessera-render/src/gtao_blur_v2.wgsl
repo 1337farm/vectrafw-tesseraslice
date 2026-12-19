@@ -56,9 +56,9 @@ fn cs_bilateral_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var sum_ao = textureLoad(in_ao, px, 0);
     var sum_w = 1.0;
-    let weights = array<f32, 3>(0.85, 0.55, 0.25);
+    let weights = array<f32, 5>(0.92, 0.78, 0.58, 0.36, 0.18);
 
-    for (var r = 1; r <= 3; r++) {
+    for (var r = 1; r <= 5; r++) {
         let w_spatial = weights[r - 1];
         for (var s = -1; s <= 1; s += 2) {
             let spx = clamp(px + blur.direction * (r * s), vp_min, vp_max);
@@ -87,7 +87,7 @@ fn cs_bilateral_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
             let n4 = n2 * n2;
             let n8 = n4 * n4;
             let w_norm_sharp = n8 * n8;
-            let w_norm_soft = mix(0.35, 1.0, n8);
+            let w_norm_soft = mix(0.55, 1.0, n4);
             let w_normal = select(mix(w_norm_soft, w_norm_sharp, center_relief), w_norm_sharp, center_is_plate);
             let w = w_spatial * w_depth * w_normal;
             sum_ao += textureLoad(in_ao, spx, 0) * w;

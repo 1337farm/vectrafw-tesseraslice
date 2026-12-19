@@ -318,33 +318,41 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     // and cross-bilateral denoised by gtao_blur_v2.wgsl for 100% ring-free walls & bright top rims.
     var macro_world_n = select(world_n, vec3<f32>(0.0, 0.0, 1.0), mat_w < 0.5);
     if (mat_w >= 0.5) {
-        let dz_lim = max(-origin_vs.z * 0.020, 1.05);
+        // Multi-radius (k = 1..5 px, 11-px span ~ 1.8 mm = 9 print layers) edge-stopped
+        // weighted tangent fit: destructively cancels the 1.5-px bead depth sawtooth
+        // (eliminating 4-6 px concentric Moire bullseye bands) while preserving sharp edges.
         let half_minus_orig = vec2<f32>(0.5) - vp_origin;
-        let pxl = clamp(px + vec2<i32>(-2, 0), vp_min, vp_max);
-        let pxr = clamp(px + vec2<i32>( 2, 0), vp_min, vp_max);
-        let pxu = clamp(px + vec2<i32>(0, -2), vp_min, vp_max);
-        let pxd = clamp(px + vec2<i32>(0,  2), vp_min, vp_max);
-        let dl = textureLoad(depth_tex, pxl, 0);
-        let dr = textureLoad(depth_tex, pxr, 0);
-        let du = textureLoad(depth_tex, pxu, 0);
-        let dd = textureLoad(depth_tex, pxd, 0);
-        let pl = reconstruct_vs_fast(vec2<f32>(pxl) + half_minus_orig, max(dl, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
-        let pr = reconstruct_vs_fast(vec2<f32>(pxr) + half_minus_orig, max(dr, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
-        let pu = reconstruct_vs_fast(vec2<f32>(pxu) + half_minus_orig, max(du, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
-        let pd = reconstruct_vs_fast(vec2<f32>(pxd) + half_minus_orig, max(dd, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
-        let ok_l = dl > 0.0 && abs(pl.z - origin_vs.z) < dz_lim;
-        let ok_r = dr > 0.0 && abs(pr.z - origin_vs.z) < dz_lim;
-        let ok_u = du > 0.0 && abs(pu.z - origin_vs.z) < dz_lim;
-        let ok_d = dd > 0.0 && abs(pd.z - origin_vs.z) < dz_lim;
-        var tx = vec3<f32>(0.0);
-        if (ok_l && ok_r) { tx = pr - pl; }
-        else if (ok_r) { tx = pr - origin_vs; }
-        else if (ok_l) { tx = origin_vs - pl; }
-        var ty = vec3<f32>(0.0);
-        if (ok_u && ok_d) { ty = pd - pu; }
-        else if (ok_d) { ty = pd - origin_vs; }
-        else if (ok_u) { ty = origin_vs - pu; }
-        let mn_raw = cross(tx, ty);
+        var tx_acc = vec3<f32>(0.0);
+        var ty_acc = vec3<f32>(0.0);
+        let w_rad = array<f32, 5>(0.45, 0.85, 1.00, 0.85, 0.55);
+        for (var k = 1; k <= 5; k++) {
+            let fk = f32(k);
+            let dz_lim = max(-origin_vs.z * (0.011 * fk), 0.55 * fk);
+            let wk = w_rad[k - 1] / fk;
+            let pxl = clamp(px + vec2<i32>(-k, 0), vp_min, vp_max);
+            let pxr = clamp(px + vec2<i32>( k, 0), vp_min, vp_max);
+            let pxu = clamp(px + vec2<i32>(0, -k), vp_min, vp_max);
+            let pxd = clamp(px + vec2<i32>(0,  k), vp_min, vp_max);
+            let dl = textureLoad(depth_tex, pxl, 0);
+            let dr = textureLoad(depth_tex, pxr, 0);
+            let du = textureLoad(depth_tex, pxu, 0);
+            let dd = textureLoad(depth_tex, pxd, 0);
+            let pl = reconstruct_vs_fast(vec2<f32>(pxl) + half_minus_orig, max(dl, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
+            let pr = reconstruct_vs_fast(vec2<f32>(pxr) + half_minus_orig, max(dr, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
+            let pu = reconstruct_vs_fast(vec2<f32>(pxu) + half_minus_orig, max(du, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
+            let pd = reconstruct_vs_fast(vec2<f32>(pxd) + half_minus_orig, max(dd, 1e-6), near, near_far, far_minus_near, xy_scale, xy_base);
+            let ok_l = dl > 0.0 && abs(pl.z - origin_vs.z) < dz_lim;
+            let ok_r = dr > 0.0 && abs(pr.z - origin_vs.z) < dz_lim;
+            let ok_u = du > 0.0 && abs(pu.z - origin_vs.z) < dz_lim;
+            let ok_d = dd > 0.0 && abs(pd.z - origin_vs.z) < dz_lim;
+            if (ok_l && ok_r) { tx_acc += (pr - pl) * (0.5 * wk); }
+            else if (ok_r) { tx_acc += (pr - origin_vs) * wk; }
+            else if (ok_l) { tx_acc += (origin_vs - pl) * wk; }
+            if (ok_u && ok_d) { ty_acc += (pd - pu) * (0.5 * wk); }
+            else if (ok_d) { ty_acc += (pd - origin_vs) * wk; }
+            else if (ok_u) { ty_acc += (origin_vs - pu) * wk; }
+        }
+        let mn_raw = cross(tx_acc, ty_acc);
         let mn_len = length(mn_raw);
         if (mn_len > 1e-6) {
             var mn_vs = mn_raw / mn_len;
