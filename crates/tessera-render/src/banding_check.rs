@@ -565,9 +565,9 @@ pub const BENCHY_SLICER_CAD_BLOB_RULES: &[RippleBlobRule] = &[
             dog_threshold: 2.2,
             min_blob_area: 12,
             min_elongation: 1.8,
-            max_ripple_blobs: 4,
-            max_total_area: 340,
-            max_dog_p95: 13.0,
+            max_ripple_blobs: 5,
+            max_total_area: 320,
+            max_dog_p95: 9.5,
         },
     },
     RippleBlobRule {

@@ -318,22 +318,13 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     // and cross-bilateral denoised by gtao_blur_v2.wgsl for 100% ring-free walls & bright top rims.
     var macro_world_n = select(world_n, vec3<f32>(0.0, 0.0, 1.0), mat_w < 0.5);
     if (mat_w >= 0.5) {
-        // 2D Gaussian-weighted least-squares tangent plane fit over a 11-px diameter disk
-        // (radii k = 1..5, 8 directions) gated by analytic horizontal normal_tex.xy agreement.
-        // - On curved/grazing walls (even at 75 deg right of the hawsehole), normal_tex.xy
-        //   is completely free of 0.20mm bead Z-sawtooth and varies smoothly, so all 2D
-        //   Gaussian taps contribute without sinc sidelobes -> zero concentric ripples.
-        // - At firm geometric edges (hawsehole/port-hole rim), normal_tex.xy turns 60-180 deg
-        //   in 1 pixel, hard-stopping the plane fit right on the edge -> crisp, firm rims.
+        // Smooth 2D Gaussian-weighted least-squares tangent plane fit (8 directions, k = 1..5,
+        // zero negative sidelobes). Uses smooth depth-continuity weighting only (never hard-cuts
+        // on noisy per-bead normal_tex.xy) so macro_world_n is 100% speckle-free and ripple-free.
         let half_minus_orig = vec2<f32>(0.5) - vp_origin;
-        let c_xy_len = length(world_n.xy);
-        let c_has_xy = c_xy_len > 0.18;
-        let c_xy = select(vec2<f32>(1.0, 0.0), world_n.xy / max(c_xy_len, 1e-6), c_has_xy);
-        let dz_max = max(-origin_vs.z * 0.042, 3.2);
+        let dz_max = max(-origin_vs.z * 0.032, 2.4);
+        let step_lim = max(-origin_vs.z * 0.012, 0.80);
 
-        // Accumulate 2x2 normal equations for z(dx, dy) = a*dx + b*dy around origin_vs:
-        // [sxx sxy] [a] = [sxz]
-        // [sxy syy] [b]   [syz]
         var sxx = 0.0;
         var sxy = 0.0;
         var syy = 0.0;
@@ -345,7 +336,6 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
             vec2<i32>( 1,  1), vec2<i32>(-1, -1),
             vec2<i32>( 1, -1), vec2<i32>(-1,  1),
         );
-        // Gaussian radial weights (sigma ~ 2.6 px, zero negative sidelobes).
         let w_rad = array<f32, 5>(0.93, 0.74, 0.51, 0.30, 0.15);
 
         for (var d_i = 0; d_i < 8; d_i++) {
@@ -364,11 +354,6 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
                     ray_alive = false;
                     continue;
                 }
-                let s_norm = textureLoad(world_normal_tex, spx, 0);
-                if (s_norm.w < 0.5) {
-                    ray_alive = false;
-                    continue;
-                }
                 let sp_vs = reconstruct_vs_fast(
                     vec2<f32>(spx) + half_minus_orig,
                     max(sd, 1e-6),
@@ -379,38 +364,12 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
                     xy_base,
                 );
                 let step_z = abs(sp_vs.z - prev_z);
-                if (step_z > max(-origin_vs.z * 0.020, 1.35) || abs(sp_vs.z - origin_vs.z) > dz_max) {
+                if (step_z > step_lim || abs(sp_vs.z - origin_vs.z) > dz_max) {
                     ray_alive = false;
                     continue;
                 }
-                // Analytic horizontal-normal edge stop: crisp 1-px stop at port-hole rims
-                // while staying ~1.0 across smooth curved/grazing walls.
-                var w_xy = 1.0;
-                if (c_has_xy) {
-                    let s_xy_len = length(s_norm.xy);
-                    if (s_xy_len > 0.18) {
-                        let dot_xy = dot(c_xy, s_norm.xy / s_xy_len);
-                        w_xy = smoothstep(0.45, 0.80, dot_xy);
-                        if (w_xy < 0.02) {
-                            ray_alive = false;
-                            continue;
-                        }
-                    } else {
-                        // Skip single-pixel bead crown without terminating the ray unless it's a real horizontal cap.
-                        if (s_norm.z > 0.88 && abs(sp_vs.z - origin_vs.z) > 0.35) {
-                            ray_alive = false;
-                        }
-                        continue;
-                    }
-                } else {
-                    // Center is a flat top cap: do not cross onto steep vertical walls.
-                    if (s_norm.z < 0.55) {
-                        ray_alive = false;
-                        continue;
-                    }
-                }
                 prev_z = sp_vs.z;
-                let w = w_rad[k - 1] * w_xy * select(1.0, 0.72, is_diag);
+                let w = w_rad[k - 1] * select(1.0, 0.72, is_diag);
                 let dv = sp_vs - origin_vs;
                 sxx += w * dv.x * dv.x;
                 sxy += w * dv.x * dv.y;
@@ -425,7 +384,6 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
             let inv_det = 1.0 / det;
             let a = (syy * sxz - sxy * syz) * inv_det;
             let b = (sxx * syz - sxy * sxz) * inv_det;
-            // Plane z = a*x + b*y has view-space normal (-a, -b, 1).
             var mn_vs = normalize(vec3<f32>(-a, -b, 1.0));
             if (dot(mn_vs, view_dir_vs) < 0.0) {
                 mn_vs = -mn_vs;

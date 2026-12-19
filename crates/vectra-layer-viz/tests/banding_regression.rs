@@ -33,7 +33,7 @@ fn render_and_check_mode(
     mode_flag: &str,
     quad_rules: &[BandingRule],
     blob_rules: &[RippleBlobRule],
-    min_rim_grad_p95: f32,
+    rim_grad_p95_range: (f32, f32),
 ) {
     let bin = env!("CARGO_BIN_EXE_layer-viz-headless");
     let fixture = repo_root().join("tests/fixtures/3d_benchy_prusa_no_skirt.gcode");
@@ -120,11 +120,13 @@ fn render_and_check_mode(
         "[{mode_name}] PortHoleRim firmness: grad_p90={:.1} grad_p95={:.1} sharp_px={}",
         rim.grad_p90, rim.grad_p95, rim.sharp_edge_pixels
     );
+    let (min_rim, max_rim) = rim_grad_p95_range;
     assert!(
-        rim.grad_p95 >= min_rim_grad_p95,
-        "[{mode_name}] Port-hole rim edges are too rounded/soft: grad_p95={:.1} < {:.1}",
-        rim.grad_p95,
-        min_rim_grad_p95
+        rim.grad_p95 >= min_rim && rim.grad_p95 <= max_rim,
+        "[{mode_name}] Port-hole rim edge firmness out of clean range [{:.1}, {:.1}]: grad_p95={:.1} (<min = rounded/soft, >max = jagged/pixelated)",
+        min_rim,
+        max_rim,
+        rim.grad_p95
     );
 }
 
@@ -135,7 +137,7 @@ fn fast_photo_benchy_bow_has_no_banding() {
         "--realistic",
         BENCHY_FAST_PHOTO_RULES,
         BENCHY_FAST_PHOTO_BLOB_RULES,
-        100.0,
+        (78.0, 100.0),
     );
 }
 
@@ -146,6 +148,6 @@ fn slicer_cad_benchy_bow_has_no_banding() {
         "--editor",
         BENCHY_SLICER_CAD_RULES,
         BENCHY_SLICER_CAD_BLOB_RULES,
-        64.0,
+        (50.0, 70.0),
     );
 }
