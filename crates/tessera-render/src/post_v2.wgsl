@@ -71,14 +71,14 @@ fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
     // Gentler 55% AgX inset matrix preserves vivid primary-red highlight headroom
     // (reaching sRGB ~242 without salmon/milky G+B bleed) while keeping neutral & gold PEI identical.
     let agx_mat = mat3x3<f32>(
-        vec3<f32>(0.9133635, 0.0232805, 0.0233066),
-        vec3<f32>(0.0431385, 0.9331578, 0.0431385),
-        vec3<f32>(0.0435731, 0.0435414, 0.9335286),
+        vec3<f32>(0.9606198, 0.0105820, 0.0105939),
+        vec3<f32>(0.0196084, 0.9696172, 0.0196084),
+        vec3<f32>(0.0198060, 0.0197915, 0.9697857),
     );
     let agx_inv = mat3x3<f32>(
-        vec3<f32>( 1.0973390, -0.0261546, -0.0261877),
-        vec3<f32>(-0.0484651,  1.0751009, -0.0484706),
-        vec3<f32>(-0.0489585, -0.0489238,  1.0746875),
+        vec3<f32>( 1.0414519, -0.0111384, -0.0111516),
+        vec3<f32>(-0.0206395,  1.0319814, -0.0206405),
+        vec3<f32>(-0.0208484, -0.0208334,  1.0318046),
     );
     let min_ev = -12.47393;
     let max_ev = 2.95;

@@ -434,19 +434,19 @@ impl RealisticUniforms {
     pub fn studio(center: [f32; 3], radius_mm: f32, bed_z_mm: f32, shadow_half_extent: f32) -> Self {
         let (cx, cy, cz) = (center[0], center[1], center[2].max(bed_z_mm + 20.0));
         let key = AreaQuadLight::aimed(
-            [cx - 115.0, cy - 195.0, bed_z_mm + 282.0],
+            [cx - 112.0, cy - 200.0, bed_z_mm + 278.0],
             [cx, cy, cz],
             145.0,
             145.0,
-            [27.6 * 1.0, 27.6 * 0.97, 27.6 * 0.94],
+            [26.9 * 1.0, 26.9 * 0.97, 26.9 * 0.94],
             false,
         );
         let rim = AreaQuadLight::aimed(
-            [cx + 128.0, cy + 178.0, bed_z_mm + 245.0],
+            [cx + 135.0, cy + 175.0, bed_z_mm + 248.0],
             [cx, cy, cz],
             150.0,
             160.0,
-            [14.8 * 1.0, 14.8 * 0.95, 14.8 * 0.88],
+            [18.1 * 1.0, 18.1 * 0.95, 18.1 * 0.88],
             false,
         );
         let fill_card = AreaQuadLight::aimed(
@@ -454,7 +454,7 @@ impl RealisticUniforms {
             [cx, cy, cz],
             320.0,
             320.0,
-            [0.44, 0.44, 0.47],
+            [0.35, 0.35, 0.37],
             true,
         );
         let ceil_card = AreaQuadLight::aimed(
@@ -462,14 +462,14 @@ impl RealisticUniforms {
             [cx, cy, bed_z_mm],
             450.0,
             450.0,
-            [0.32, 0.32, 0.34],
+            [0.30, 0.30, 0.32],
             true,
         );
         Self {
             lights: [key, rim],
             bounce: [fill_card, ceil_card],
             filament_color_rough: [0.46, 0.0165, 0.0245, 0.215],
-            filament_sss_ior: [0.68, 0.15, 0.12, 1.535],
+            filament_sss_ior: [0.68, 0.15, 0.12, 1.490],
             params: [0.38, bed_z_mm, 0.11, shadow_half_extent.max(SHADOW_MIN_HALF_EXTENT_MM)],
             scene_center_rad: [cx, cy, cz, radius_mm.max(1.0)],
             flags: [0; 4],

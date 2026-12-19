@@ -1043,7 +1043,7 @@ fn eval_pei_dual_bsdf_pdf(
         let g1_vc = 1.0 / (1.0 + lam_vc);
         let g2_c = 1.0 / (1.0 + lam_vc + lam_lc);
         let fc = f_schlick(vdh_c, f0_coat);
-        let spec_c = ((dc * g2_c * fc) / max(4.0 * vl_c.z * ll_c.z, 1e-6)) * vec3<f32>(1.0, 0.96, 0.85);
+        let spec_c = ((dc * g2_c * fc) / max(4.0 * vl_c.z * ll_c.z, 1e-6)) * vec3<f32>(1.05, 1.01, 0.89);
         let diff_c = trans_top * albedo / PI;
         brdf_cos += (spec_c + diff_c) * ll_c.z;
         pdf_coat = (g1_vc * dc) / max(4.0 * vl_c.z, 1e-6);
@@ -1406,18 +1406,18 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let wall_factor = clamp(1.0 - abs(macro_n_b.z) * 0.9, 0.0, 1.0);
                 let groove_pow = pv * pv * pv;
                 let under_bias = select(0.75, 1.22, n_raw.z < 0.0);
-                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.58 * wall_factor * relief_b, 0.0, 0.64);
+                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.40 * wall_factor * relief_b, 0.0, 0.52);
                 // Physical downward-facing underside hull occlusion near the dark PEI bed.
                 let z_above_bed = max(p.z - u_real.params.y, 0.0);
-                let down_t = smoothstep(-0.02, -0.62, macro_n_b.z);
-                let bed_prox = mix(0.58, 1.0, smoothstep(0.0, 14.0, z_above_bed));
-                let under_ao = mix(1.0, 0.46 * bed_prox, down_t);
+                let down_t = smoothstep(0.05, -0.50, macro_n_b.z);
+                let bed_prox = mix(0.42, 1.0, smoothstep(0.0, 14.0, z_above_bed));
+                let under_ao = mix(1.0, 0.18 * bed_prox, down_t);
                 // Subtle real-world per-layer extrusion micro-variation (±1.2% albedo,
                 // ±0.8% roughness) so stacked layers read cleanly like a dialed-in CoreXY print.
                 let layer_id = floor(z_above_bed / bead_h);
                 let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
                 // Vivid lipstick-crimson PLA headroom (matches #D2222A printed PLA under studio key).
-                albedo = vec3<f32>(albedo.r * 1.32, albedo.g * 1.15, albedo.b * 1.18)
+                albedo = vec3<f32>(albedo.r * 1.31, albedo.g * 1.21, albedo.b * 1.21)
                     * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief_b);
                 spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
 
