@@ -375,10 +375,10 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
                 sh_rim_ed = rsum / 9.0;
             }
         }
-        let geo_top_ed = smoothstep(0.65, 0.92, geo_n.z);
-        let rim_shad_ed = 1.0 - smoothstep(0.15, 0.55, sh_rim_ed);
-        let recessed_deck_ed = geo_top_ed * rim_shad_ed * smoothstep(0.88, 0.34, combined_ao) * (1.0 - smoothstep(22.0, 32.0, z_above));
-        let deck_occ_ed = mix(1.0, 0.44, recessed_deck_ed);
+        let geo_top_ed = smoothstep(0.62, 0.90, geo_n.z);
+        let rim_shad_ed = 1.0 - smoothstep(0.15, 0.58, sh_rim_ed);
+        let recessed_deck_ed = geo_top_ed * rim_shad_ed * smoothstep(0.94, 0.44, combined_ao) * (1.0 - smoothstep(20.0, 30.0, z_above));
+        let deck_occ_ed = mix(1.0, 0.38, recessed_deck_ed);
         let softbox_ao_ed = mix(0.20, 1.0, smoothstep(0.18, 0.84, combined_ao));
         let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.04 * combined_ao, softbox_ao_ed, sh_ed) * 1.34 * deck_occ_ed);
         let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * mix(0.04 * combined_ao, softbox_ao_ed, sh_rim_ed) * 1.06 * deck_occ_ed);

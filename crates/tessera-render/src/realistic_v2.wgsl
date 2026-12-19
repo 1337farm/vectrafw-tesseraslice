@@ -716,12 +716,15 @@ fn eval_pei_plate(world: vec3<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32
     let sh_rim_soft = mix(0.03, 1.0, sh_rim);
     col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs.x) * sh_rim_soft * mix(0.42, 1.0, ao) * 0.64;
 
-    // 1-bounce warm studio + crimson GI reflection strictly in the tight contact collar
-    // under curved overhangs (lifts Bow-PEI in R/G/B without washing out wide PEI shadows).
-    let contact_collar = smoothstep(0.84, 0.22, ao) * smoothstep(sr * 0.86, sr * 0.36, d_m);
-    let bounce_tint = mix(u_real.filament_color_rough.xyz, vec3<f32>(0.96, 0.82, 0.64), 0.58);
-    let print_bounce = bounce_tint * (contact_collar * 0.68 * (0.66 + 0.34 * sh));
-    col += print_bounce * (vec3<f32>(0.58) + spec_fc * 2.4 + spec_fs * 1.9);
+    // 1-bounce warm studio + crimson GI reflection strictly on the front Key/Fill-facing
+    // side of the tight contact collar (lifts Bow-PEI in R/G/B with zero halo on left-stern shadow).
+    let cam_xy = norm_safe(vec3<f32>(v.xy, 0.0)).xy;
+    let from_m_xy = norm_safe(vec3<f32>(world.xy - sc.xy, 0.0)).xy;
+    let front_facing = smoothstep(0.05, 0.68, dot(from_m_xy, cam_xy));
+    let contact_collar = smoothstep(0.86, 0.22, ao) * smoothstep(sr * 0.88, sr * 0.36, d_m) * mix(0.18, 1.0, front_facing);
+    let bounce_tint = mix(u_real.filament_color_rough.xyz, vec3<f32>(0.96, 0.82, 0.64), 0.60);
+    let print_bounce = bounce_tint * (contact_collar * 0.84 * (0.68 + 0.32 * sh));
+    col += print_bounce * (vec3<f32>(0.62) + spec_fc * 2.5 + spec_fs * 2.0);
 
     // Passive Bounce Cards (occluded by print hemisphere solid_ao)
     for (var b = 0u; b < 2u; b++) {
@@ -1065,10 +1068,10 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
         sh_rim = rsh_info.x;
         rim_thick = rsh_info.y;
     }
-    let geo_top = smoothstep(0.65, 0.92, geo_n.z);
-    let rim_shad = 1.0 - smoothstep(0.15, 0.55, sh_rim);
-    let recessed_deck = geo_top * rim_shad * smoothstep(0.88, 0.34, ao) * (1.0 - smoothstep(22.0, 32.0, z_above_bed));
-    let deck_occ = mix(1.0, 0.36, recessed_deck);
+    let geo_top = smoothstep(0.62, 0.90, geo_n.z);
+    let rim_shad = 1.0 - smoothstep(0.15, 0.58, sh_rim);
+    let recessed_deck = geo_top * rim_shad * smoothstep(0.94, 0.44, ao) * (1.0 - smoothstep(20.0, 30.0, z_above_bed));
+    let deck_occ = mix(1.0, 0.28, recessed_deck);
     sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao) * (1.0 - recessed_deck));
     let roof_cap = smoothstep(0.62, 0.90, max(n_raw.z, geo_n.z)) * (1.0 - recessed_deck);
     let spec_fs = spec_f * spec_tint * (0.48 * mix(0.22, 1.0, smoothstep(0.18, 0.85, ao)) * mix(1.0, 1.38, roof_cap) * deck_occ);
@@ -1102,7 +1105,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let env_spec = mix(eval_studio_env(refl), env_diff, rough * rough * 0.78) * overhang_env;
     let multi_bounce_ao = ao / (vec3<f32>(1.0) - clamp(albedo, vec3<f32>(0.0), vec3<f32>(0.92)) * 0.55 * (1.0 - ao));
     let spec_occ = clamp(pow(ndv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.12, 1.0) * deck_occ;
-    col += kd * albedo * env_diff * multi_bounce_ao + spec_fs * env_spec * spec_occ;
+    col += kd * albedo * env_diff * multi_bounce_ao * mix(1.0, 0.55, recessed_deck) + spec_fs * env_spec * spec_occ;
 
     return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
 }
