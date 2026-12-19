@@ -1193,22 +1193,22 @@ fn eval_pla_dual_bsdf_pdf(
     let g1v1 = 1.0 / (1.0 + lv1);
     let g2_1 = 1.0 / (1.0 + lv1 + ll1);
     let f1 = f_schlick(vdh, f0_1);
-    let spec1 = ((d1 * g2_1 * f1) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.72 * spec_ao);
+    let spec1 = ((d1 * g2_1 * f1) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.80 * spec_ao);
     let pdf1 = (g1v1 * d1) / max(4.0 * vl.z, 1e-6);
 
     // Lobe 2: broad velvety satin body sheen (attenuated by skin transmission)
-    let trans1 = 1.0 - 0.72 * f1;
+    let trans1 = 1.0 - 0.80 * f1;
     let d2 = d_ggx_aniso(h, ax2, ay2);
     let lv2 = lambda_ggx(vl, ax2, ay2);
     let ll2 = lambda_ggx(ll, ax2, ay2);
     let g1v2 = 1.0 / (1.0 + lv2);
     let g2_2 = 1.0 / (1.0 + lv2 + ll2);
     let f2 = f_schlick(vdh, f0_2);
-    let spec2 = ((d2 * g2_2 * f2) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.54 * trans1 * spec_ao);
+    let spec2 = ((d2 * g2_2 * f2) / max(4.0 * vl.z * ll.z, 1e-6)) * (0.60 * trans1 * spec_ao);
     let pdf2 = (g1v2 * d2) / max(4.0 * vl.z, 1e-6);
 
     // Lobe 3: crimson bulk diffuse (energy-conserving after both dielectric reflections)
-    let trans12 = trans1 * (1.0 - 0.54 * f2);
+    let trans12 = trans1 * (1.0 - 0.60 * f2);
     let diff = trans12 * albedo / PI;
     let pdf_diff = ll.z / PI;
 
@@ -1417,7 +1417,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let layer_id = floor(z_above_bed / bead_h);
                 let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
                 // Vivid lipstick-crimson PLA headroom (matches #D2222A printed PLA under studio key).
-                albedo = vec3<f32>(albedo.r * 1.42, albedo.g * 1.04, albedo.b * 1.12)
+                albedo = vec3<f32>(albedo.r * 1.31, albedo.g * 1.06, albedo.b * 1.06)
                     * seam_ao * under_ao * (1.0 + layer_jit * 0.024 * relief_b);
                 spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
 

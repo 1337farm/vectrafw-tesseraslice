@@ -81,7 +81,7 @@ fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
         vec3<f32>(-0.0489585, -0.0489238,  1.0746875),
     );
     let min_ev = -12.47393;
-    let max_ev = 4.026069;
+    let max_ev = 2.95;
     var val = agx_mat * max(linear_in, vec3<f32>(1e-6));
     val = clamp((log2(val) - min_ev) / (max_ev - min_ev), vec3<f32>(0.0), vec3<f32>(1.0));
     let x2 = val * val;
@@ -90,7 +90,7 @@ fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
     val = clamp(val, vec3<f32>(0.0), vec3<f32>(1.0));
     // Punchy photographic look in AgX log-encoded space (preserves deep ruby crimson
     // saturation without salmon washout while keeping specular highlights silky).
-    val = pow(max(val, vec3<f32>(1e-6)), vec3<f32>(1.15));
+    val = pow(max(val, vec3<f32>(1e-6)), vec3<f32>(1.23));
     let luma = dot(val, vec3<f32>(0.2126, 0.7152, 0.0722));
     val = clamp(vec3<f32>(luma) + 1.14 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
     return clamp(agx_inv * pow(max(val, vec3<f32>(1e-6)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -157,7 +157,7 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
     let dark_t = 1.0 - smoothstep(0.04, 0.22, c_ll);
     let pla_sat = smoothstep(0.30, 0.72, (center.r - max(center.g, center.b)) / max(center.r, 0.04));
     let sig_s = mix(0.82, 1.35, dark_t);
-    let sig_l = mix(0.038, 0.115, dark_t) + pla_sat * 0.004;
+    let sig_l = mix(0.032, 0.105, dark_t) + pla_sat * 0.003;
     let sig_c = mix(0.14, 0.26, dark_t) + pla_sat * 0.025;
     let inv_2sig_s2 = 1.0 / (2.0 * sig_s * sig_s);
     let inv_2sig_l2 = 1.0 / (2.0 * sig_l * sig_l);

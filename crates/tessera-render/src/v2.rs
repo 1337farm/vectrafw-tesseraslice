@@ -438,7 +438,7 @@ impl RealisticUniforms {
             [cx, cy, cz],
             145.0,
             145.0,
-            [34.0 * 1.0, 34.0 * 0.97, 34.0 * 0.94],
+            [28.4 * 1.0, 28.4 * 0.97, 28.4 * 0.94],
             false,
         );
         let rim = AreaQuadLight::aimed(
@@ -446,7 +446,7 @@ impl RealisticUniforms {
             [cx, cy, cz],
             150.0,
             160.0,
-            [18.4 * 1.0, 18.4 * 0.95, 18.4 * 0.88],
+            [15.3 * 1.0, 15.3 * 0.95, 15.3 * 0.88],
             false,
         );
         let fill_card = AreaQuadLight::aimed(
@@ -454,7 +454,7 @@ impl RealisticUniforms {
             [cx, cy, cz],
             320.0,
             320.0,
-            [0.52, 0.52, 0.55],
+            [0.44, 0.44, 0.47],
             true,
         );
         let ceil_card = AreaQuadLight::aimed(
@@ -462,7 +462,7 @@ impl RealisticUniforms {
             [cx, cy, bed_z_mm],
             450.0,
             450.0,
-            [0.38, 0.38, 0.40],
+            [0.32, 0.32, 0.34],
             true,
         );
         Self {
