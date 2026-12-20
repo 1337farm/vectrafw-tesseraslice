@@ -114,7 +114,7 @@ pub const REALISTIC_DEFAULT_FSTOP: f32 = 11.0;
 /// Default path-tracer sample cap (dispatches stop once reached to idle GPU).
 pub const REALISTIC_MAX_SPP: u32 = 256;
 /// Default tiled path-tracer tile edge length (px) to stay inside mobile GPU watchdogs.
-pub const REALISTIC_TILE_SIZE: u32 = 160;
+pub const REALISTIC_TILE_SIZE: u32 = 256;
 /// Bitmask of true extruded printed filament roles (`1..=12`, excludes travel 0 and chrome 13..=21).
 pub const PRINTED_ROLE_MASK: u32 = 0x1FFE;
 /// Support (6), brim (8), and skirt/raft (9) bits (kept visible by default in

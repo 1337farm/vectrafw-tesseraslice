@@ -119,6 +119,9 @@ struct App {
     pacer: crate::pacing::FramePacer,
     target_hz: f64,
     next_render_is_gesture: bool,
+    /// Cached primary-model scene bounds (model_gen, bed_z, center, rad, shadow_he)
+    /// so `viz_pt_step` does zero CPU bbox/shadow-bound recomputation per tile.
+    pt_bounds_cache: Option<(usize, f32, [f32; 3], f32, f32)>,
 }
 
 fn park_active_slot(app: &mut App, slot: usize) {
@@ -1114,6 +1117,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             pacer: crate::pacing::FramePacer::default(),
             target_hz: 60.0,
             next_render_is_gesture: false,
+            pt_bounds_cache: None,
         })
     });
     if has_ts {
@@ -1981,14 +1985,23 @@ pub fn viz_pt_step() -> Result<String, JsValue> {
         let (tw, th) = (app.config.width.max(1), app.config.height.max(1));
         let t_q = (app.t_frac.clamp(0.0, 1.0) * 100_000.0) as u32;
         let printed_mask = app.feature_mask & tessera_render::v2::PRINTED_ROLE_MASK;
-        let primary = app.models[0].as_ref();
-        let bed_z = viz::model_bed_z(primary);
-        let (center, rad) = viz::model_scene_center_radius(primary, bed_z);
-        let (_, shadow_he) = viz::model_shadow_bounds_dir(
-            primary,
-            tessera_render::v2::REALISTIC_KEY_LIGHT_DIR,
-        );
-        app.gpu.set_realistic_scene(center, rad, bed_z, tessera_render::v2::REALISTIC_DEFAULT_FSTOP);
+        let (bed_z, center, rad, shadow_he) = match app.pt_bounds_cache {
+            Some((gen, bz, c, r, she)) if gen == app.model_gen => (bz, c, r, she),
+            _ => {
+                let primary = app.models[0].as_ref();
+                let bz = viz::model_bed_z(primary);
+                let (c, r) = viz::model_scene_center_radius(primary, bz);
+                let (_, she) = viz::model_shadow_bounds_dir(
+                    primary,
+                    tessera_render::v2::REALISTIC_KEY_LIGHT_DIR,
+                );
+                app.pt_bounds_cache = Some((app.model_gen, bz, c, r, she));
+                (bz, c, r, she)
+            }
+        };
+        if app.gpu.pt.tile_idx == 0 {
+            app.gpu.set_realistic_scene(center, rad, bed_z, tessera_render::v2::REALISTIC_DEFAULT_FSTOP);
+        }
         app.gpu.pt.sync(
             &app.gpu.camera,
             (app.model_gen, app.layer_idx, t_q, printed_mask, tw, th, app.gpu.defects.cache_key()),
@@ -2019,12 +2032,28 @@ pub fn viz_pt_step() -> Result<String, JsValue> {
         let mut enc = app.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("pt-step-enc"),
         });
+        // Adapt GPU tile size at the start of each sample from live GPU timing:
+        // larger single-dispatch tiles on fast GPUs cut JS<->WebGPU round-trips by 3-4x,
+        // while slower mobile GPUs stay on safe 192-256px tiles to keep UI responsive.
+        if app.gpu.pt.tile_idx == 0 {
+            let last_ms = app.pacer.pt_tile_gpu_ms();
+            app.gpu.pt.active_tile_size = if last_ms > 0.0 && last_ms < 4.5 {
+                512
+            } else if last_ms > 0.0 && last_ms < 9.5 {
+                384
+            } else if last_ms > 18.0 {
+                192
+            } else {
+                tessera_render::v2::REALISTIC_TILE_SIZE
+            };
+        }
+        let tile_size = app.gpu.pt.active_tile_size;
         let finished_sample = viz::encode_pt_step(
             &mut app.gpu,
             &mut enc,
             tw,
             th,
-            tessera_render::v2::REALISTIC_TILE_SIZE,
+            tile_size,
             shadow_he,
         );
         let mut presented = 0u8;

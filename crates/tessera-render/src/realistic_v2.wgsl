@@ -1129,20 +1129,20 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     //   - On curved overhangs: gated to >= 4.5 px/layer (dz_px < 0.045 mm, close-up / HiDPI) -> zero wood-grain Moire!
     //   - On upright upper walls (chimney, cabin): Gaussian prefiltered 0.20 mm bead ridges catch crisp studio highlights.
     let nyq_closeup = smoothstep(0.038, 0.020, dz_px);
-    let nyq_upright = exp(-1.9 * r_fine * r_fine) * smoothstep(0.18, 0.06, dz_px) * upright_upper * 0.72;
+    let nyq_upright = exp(-1.7 * r_fine * r_fine) * smoothstep(0.22, 0.06, dz_px) * upright_upper * 0.92;
     let proc_periodic = max(nyq_closeup, nyq_upright) * wall_excl_cap * (1.0 - bead_resolve * 0.85);
     let phase = lz * 6.28318530718;
     let proc_groove = (0.5 + 0.5 * cos(phase)) * proc_periodic;
 
     // Scale B: All-height horizontal FDM strata (aperiodic C1-smooth + Gaussian pixel-footprint
-    // prefilter -> zero wood-grain Moire and zero 1-px Nyquist spikes; matches PT v30's exact
-    // horizontal layer spectrum across bow hull, gunwale, cabin, and chimney from layer 1 to top).
+    // prefilter -> zero wood-grain Moire on curved overhangs, pronounced ridges on upright walls).
     let strata_vis = wall_excl_cap * smoothstep(0.36, 0.07, dz_px);
-    let upright_boost = mix(0.24, 0.78, upright_w) * mix(1.0, 1.70, smoothstep(22.5, 26.0, z_above_bed));
+    let upright_boost = mix(0.24, 0.82, upright_w) * mix(1.0, 2.05, smoothstep(22.5, 26.0, z_above_bed));
     let graze_nz_damp = mix(0.06, 1.0, smoothstep(0.30, 0.70, ndv_macro));
     let graze_alb_damp = mix(0.14, 1.0, smoothstep(0.26, 0.64, ndv_macro));
     let strata_nz = (layer_jit2 * 0.007 * fine_pf + macro_strata * 0.006 * macro_pf) * strata_vis * upright_boost * graze_nz_damp;
-    let layer_nz = -sin(phase) * 0.18 * proc_periodic + strata_nz;
+    let ridge_amp = mix(0.18, 0.28, upright_upper);
+    let layer_nz = -sin(phase) * ridge_amp * proc_periodic + strata_nz;
 
     let n_proc = macro_n + vec3<f32>(0.0, 0.0, layer_nz);
     let n_proc_u = n_proc / max(length(n_proc), 1e-6);
@@ -1162,7 +1162,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let groove_pow = pv_b * pv_b * pv_b;
     let under_bias = select(0.75, 1.22, n_raw.z < 0.0);
     let top_groove_ao = select(0.0, (1.0 - clamp(abs(n_raw.z), 0.0, 1.0)) * 0.30 * top_infill_relief, is_horiz_role && geo_n.z > 0.70);
-    let proc_seam_ao = proc_groove * proc_groove * 0.18 * wall_factor;
+    let proc_seam_ao = proc_groove * proc_groove * mix(0.18, 0.34, upright_upper) * wall_factor;
     let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.34 * wall_factor * relief + proc_seam_ao + top_groove_ao, 0.0, 0.44);
     // Smooth macro-slope underside occlusion: gentle contact darkening only right at the bed,
     // never crushing overhangs (port hole, under-gunwale lip, lower bow) to black.

@@ -315,6 +315,7 @@ pub struct PtState {
     pub read_idx: usize,
     pub completed_spp: u32,
     pub tile_idx: u32,
+    pub active_tile_size: u32,
 }
 
 impl Default for PtState {
@@ -332,6 +333,7 @@ impl Default for PtState {
             read_idx: 0,
             completed_spp: 0,
             tile_idx: 0,
+            active_tile_size: tessera_render::v2::REALISTIC_TILE_SIZE,
         }
     }
 }
@@ -341,6 +343,7 @@ impl PtState {
         self.read_idx = 0;
         self.completed_spp = 0;
         self.tile_idx = 0;
+        self.active_tile_size = tessera_render::v2::REALISTIC_TILE_SIZE;
     }
 
     pub fn camera_signature(cam: &crate::camera::OrbitCamera) -> [u32; 7] {
@@ -3537,7 +3540,9 @@ pub fn encode_pt_step(
     if g.pt.completed_spp >= g.pt.max_spp {
         return false;
     }
-    sync_realistic_ubo(g, shadow_half_extent);
+    if g.pt.tile_idx == 0 {
+        sync_realistic_ubo(g, shadow_half_extent);
+    }
     ensure_realistic_targets(g, tw, th);
     ensure_pt_bgs(g);
     let has_tris = g.pt_mesh.as_ref().is_some_and(|m| m.has_tris);

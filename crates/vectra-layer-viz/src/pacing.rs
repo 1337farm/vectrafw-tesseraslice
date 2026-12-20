@@ -297,6 +297,11 @@ impl FramePacer {
 
     /// True while a submitted GPU frame has not yet fired `on_submitted_work_done`
     /// (auto-clears after [`WATCHDOG_MS`] so a stalled driver can never deadlock).
+    /// Smoothed GPU time (ms) of the last PT tile dispatch, or 0.0 if unmeasured.
+    pub fn pt_tile_gpu_ms(&self) -> f64 {
+        self.buckets[BUCKET_PT_TILE as usize].gpu_ms
+    }
+
     pub fn is_gpu_busy(&mut self, now_ms: f64) -> bool {
         if self.in_flight_seq == 0 {
             return false;
