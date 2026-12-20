@@ -12,7 +12,7 @@ const nativeJs = fs.readFileSync(path.join(repo, 'viewer', 'viewer_native.js'), 
 const slicerWorker = fs.readFileSync(path.join(repo, 'viewer', 'slicer_worker.js'), 'utf8');
 const sw = fs.readFileSync(path.join(repo, 'viewer', 'sw.js'), 'utf8');
 const webRs = fs.readFileSync(path.join(repo, 'crates', 'vectra-layer-viz', 'src', 'web.rs'), 'utf8');
-const pagesYml = fs.readFileSync(path.join(repo, 'scripts', 'github-pages.workflow.yml'), 'utf8');
+const pagesYml = fs.readFileSync(path.join(repo, '.github', 'workflows', 'pages.yml'), 'utf8');
 
 let failures = 0;
 function check(name, cond) {
