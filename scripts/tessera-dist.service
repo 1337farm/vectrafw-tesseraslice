@@ -1,0 +1,15 @@
+[Unit]
+Description=TesseraSlice Self-Hosted Static WASM Dist Auto-Updater & Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/vectrafw-tesseraslice
+ExecStart=/usr/bin/python3 %h/vectrafw-tesseraslice/tools/watch_dist.py --git-pull --serve 8080 --pull-interval 30
+Restart=always
+RestartSec=5
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

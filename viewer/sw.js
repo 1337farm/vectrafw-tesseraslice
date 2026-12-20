@@ -1,6 +1,6 @@
-// TesseraSlice Service Worker: enables offline / GitHub Pages static hosting
-// with instant STL model caching and stale-while-revalidate WASM/app-shell updates.
-// Note: heavy STL slicing runs in `slicer_worker.js` (Dedicated Web Worker),
+// TesseraSlice Service Worker: enables offline / GitHub Pages / self-hosted static
+// hosting with instant STL model caching and stale-while-revalidate WASM/app-shell
+// updates. Heavy STL slicing runs in `slicer_worker.js` (Dedicated Web Worker),
 // never inside the Service Worker, so long slices are never evicted by browser
 // idle timers.
 
@@ -46,6 +46,14 @@ self.addEventListener('fetch', (event) => {
 
   // Never intercept local dev server API routes (/api/*).
   if (url.pathname.startsWith('/api/')) return;
+
+  // Network-first for version.json so self-hosted auto-rebuilds show up immediately.
+  if (url.pathname.endsWith('/version.json')) {
+    event.respondWith(
+      fetch(req, { cache: 'no-store' }).catch(() => caches.match(req))
+    );
+    return;
+  }
 
   // Cache-first for STL / 3MF / VIR model assets so repeated slicing & reloads are instant.
   if (isModelAsset(url.pathname)) {

@@ -1,11 +1,27 @@
 #!/usr/bin/env bash
-# Builds a self-contained static web bundle for GitHub Pages / offline hosting
-# with zero backend server required (WASM WebGPU viewer + WASM STL slicer worker
-# + Service Worker + cached sample STLs).
+# Builds a self-contained static web bundle for GitHub Pages / self-hosted static
+# servers with zero backend server required (WASM WebGPU viewer + WASM STL slicer
+# worker + Service Worker + cached sample STLs).
+#
+# Uses atomic staging (`<out>.staging.<pid>` -> `<out>`) so a live static server
+# serving `dist/` never sees missing or half-written files during rebuilds.
+#
+# Usage:
+#   bash scripts/build-gh-pages.sh [out_dir] [--dev|--release]
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT_DIR="${1:-$REPO_ROOT/dist}"
+OUT_DIR="$REPO_ROOT/dist"
+PROFILE="release"
+
+for arg in "$@"; do
+  case "$arg" in
+    --dev) PROFILE="dev" ;;
+    --release) PROFILE="release" ;;
+    *) OUT_DIR="$arg" ;;
+  esac
+done
+
 WBG_BIN="${WASM_BINDGEN:-$REPO_ROOT/tools/wasm-bindgen/bin/wasm-bindgen}"
 if ! command -v "$WBG_BIN" >/dev/null 2>&1; then
   WBG_BIN="$(command -v wasm-bindgen || true)"
@@ -15,21 +31,33 @@ if [ -z "$WBG_BIN" ]; then
   exit 1
 fi
 
-echo "==> Building vectra-layer-viz (wasm32-unknown-unknown --release)..."
-cargo build --manifest-path "$REPO_ROOT/Cargo.toml" \
-  -p vectra-layer-viz --lib --target wasm32-unknown-unknown --release
+CARGO_FLAGS=(-p vectra-layer-viz --lib --target wasm32-unknown-unknown)
+TARGET_SUBDIR="debug"
+if [ "$PROFILE" = "release" ]; then
+  CARGO_FLAGS+=(--release)
+  TARGET_SUBDIR="release"
+fi
 
-WASM_PATH="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/wasm32-unknown-unknown/release/vectra_layer_viz.wasm"
-rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR/pkg" "$OUT_DIR/models"
+echo "==> Building vectra-layer-viz (wasm32-unknown-unknown, profile=$PROFILE)..."
+cargo build --manifest-path "$REPO_ROOT/Cargo.toml" "${CARGO_FLAGS[@]}"
+
+WASM_PATH="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/wasm32-unknown-unknown/${TARGET_SUBDIR}/vectra_layer_viz.wasm"
+STAGE_DIR="${OUT_DIR}.staging.$$"
+PREV_DIR="${OUT_DIR}.prev.$$"
+cleanup() {
+  rm -rf "$STAGE_DIR" "$PREV_DIR"
+}
+trap cleanup EXIT
+
+mkdir -p "$STAGE_DIR/pkg" "$STAGE_DIR/models"
 
 echo "==> Running wasm-bindgen --target web..."
-"$WBG_BIN" --target web --no-typescript --out-dir "$OUT_DIR/pkg" "$WASM_PATH"
+"$WBG_BIN" --target web --no-typescript --out-dir "$STAGE_DIR/pkg" "$WASM_PATH"
 
-if command -v wasm-opt >/dev/null 2>&1; then
+if [ "$PROFILE" = "release" ] && command -v wasm-opt >/dev/null 2>&1; then
   echo "==> Optimizing WASM with wasm-opt -Oz..."
   wasm-opt -Oz --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
-    "$OUT_DIR/pkg/vectra_layer_viz_bg.wasm" -o "$OUT_DIR/pkg/vectra_layer_viz_bg.wasm" || true
+    "$STAGE_DIR/pkg/vectra_layer_viz_bg.wasm" -o "$STAGE_DIR/pkg/vectra_layer_viz_bg.wasm" || true
 fi
 
 echo "==> Copying static viewer assets..."
@@ -42,23 +70,32 @@ for f in \
   favicon_256x256.ico favicon_512x512.png \
   apple-touch-icon-180x180.png apple-touch-icon-192x192.png apple-touch-icon-512x512.png; do
   if [ -f "$REPO_ROOT/viewer/$f" ]; then
-    cp "$REPO_ROOT/viewer/$f" "$OUT_DIR/$f"
+    cp "$REPO_ROOT/viewer/$f" "$STAGE_DIR/$f"
   fi
 done
 
 echo "==> Bundling sample STLs for instant client-side caching..."
 for stl in 3d_benchy.stl calibration_cube.stl; do
   if [ -f "$REPO_ROOT/tests/fixtures/$stl" ]; then
-    cp "$REPO_ROOT/tests/fixtures/$stl" "$OUT_DIR/models/$stl"
+    cp "$REPO_ROOT/tests/fixtures/$stl" "$STAGE_DIR/models/$stl"
   fi
 done
 
 COMMIT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo 'static')"
 COMMIT_UTC="$(git -C "$REPO_ROOT" show -s --format=%cI HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
-cat > "$OUT_DIR/version.json" <<EOF
-{"commit":"$COMMIT_SHA","commit_utc":"$COMMIT_UTC","mode":"static-wasm"}
+cat > "$STAGE_DIR/version.json" <<EOF
+{"commit":"$COMMIT_SHA","commit_utc":"$COMMIT_UTC","mode":"static-wasm","profile":"$PROFILE"}
 EOF
 
-touch "$OUT_DIR/.nojekyll"
-echo "==> Static bundle ready in $OUT_DIR"
+touch "$STAGE_DIR/.nojekyll"
+
+# Atomic directory swap: live readers never see a missing or half-written dist/.
+mkdir -p "$(dirname "$OUT_DIR")"
+if [ -e "$OUT_DIR" ]; then
+  mv "$OUT_DIR" "$PREV_DIR"
+fi
+mv "$STAGE_DIR" "$OUT_DIR"
+rm -rf "$PREV_DIR"
+
+echo "==> Static bundle ready in $OUT_DIR ($COMMIT_SHA, $PROFILE)"
 ls -lh "$OUT_DIR/pkg/vectra_layer_viz_bg.wasm" "$OUT_DIR/models/"
