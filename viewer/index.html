@@ -1035,6 +1035,7 @@
         }
       },
       reportToServer(message, details = {}) {
+        if (window.__staticClientMode) return;
         try {
           fetch(this.endpoint, {
             method: 'POST',
@@ -1113,6 +1114,15 @@
   <script src="./compare_lab.js?v=1124" defer></script>
   <script src="./viewer_native.js?v=1124" defer></script>
   <script>
+  // Register Service Worker for offline PWA + instant STL/WASM caching on GitHub Pages.
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('./sw.js').catch(function () {});
+    });
+  }
+  </script>
+
+  <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are
   // recorded centrally even when a user just opens the app. Best-effort:
@@ -1120,6 +1130,7 @@
   (function () {
     var q = [];
     function send(entry) {
+      if (window.__staticClientMode) return;
       try {
         entry.url = location.href;
         entry.ua = navigator.userAgent;

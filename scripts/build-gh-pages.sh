@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Builds a self-contained static web bundle for GitHub Pages / offline hosting
+# with zero backend server required (WASM WebGPU viewer + WASM STL slicer worker
+# + Service Worker + cached sample STLs).
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT_DIR="${1:-$REPO_ROOT/dist}"
+WBG_BIN="${WASM_BINDGEN:-$REPO_ROOT/tools/wasm-bindgen/bin/wasm-bindgen}"
+if ! command -v "$WBG_BIN" >/dev/null 2>&1; then
+  WBG_BIN="$(command -v wasm-bindgen || true)"
+fi
+if [ -z "$WBG_BIN" ]; then
+  echo "error: wasm-bindgen CLI not found (set WASM_BINDGEN or run tools/install.sh)" >&2
+  exit 1
+fi
+
+echo "==> Building vectra-layer-viz (wasm32-unknown-unknown --release)..."
+cargo build --manifest-path "$REPO_ROOT/Cargo.toml" \
+  -p vectra-layer-viz --lib --target wasm32-unknown-unknown --release
+
+WASM_PATH="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/wasm32-unknown-unknown/release/vectra_layer_viz.wasm"
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR/pkg" "$OUT_DIR/models"
+
+echo "==> Running wasm-bindgen --target web..."
+"$WBG_BIN" --target web --no-typescript --out-dir "$OUT_DIR/pkg" "$WASM_PATH"
+
+if command -v wasm-opt >/dev/null 2>&1; then
+  echo "==> Optimizing WASM with wasm-opt -Oz..."
+  wasm-opt -Oz --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+    "$OUT_DIR/pkg/vectra_layer_viz_bg.wasm" -o "$OUT_DIR/pkg/vectra_layer_viz_bg.wasm" || true
+fi
+
+echo "==> Copying static viewer assets..."
+for f in \
+  index.html viewer_native.js compare_lab.js vir_worker.js slicer_worker.js \
+  sw.js shots_copy.js manifest.json browserconfig.xml \
+  favicon.ico favicon.svg favicon_16x16.ico favicon_16x16.png \
+  favicon_32x32.ico favicon_32x32.png favicon_48x48.ico favicon_48x48.png \
+  favicon_64x64.ico favicon_128x128.ico favicon_180x180.png favicon_192x192.png \
+  favicon_256x256.ico favicon_512x512.png \
+  apple-touch-icon-180x180.png apple-touch-icon-192x192.png apple-touch-icon-512x512.png; do
+  if [ -f "$REPO_ROOT/viewer/$f" ]; then
+    cp "$REPO_ROOT/viewer/$f" "$OUT_DIR/$f"
+  fi
+done
+
+echo "==> Bundling sample STLs for instant client-side caching..."
+for stl in 3d_benchy.stl calibration_cube.stl; do
+  if [ -f "$REPO_ROOT/tests/fixtures/$stl" ]; then
+    cp "$REPO_ROOT/tests/fixtures/$stl" "$OUT_DIR/models/$stl"
+  fi
+done
+
+COMMIT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo 'static')"
+COMMIT_UTC="$(git -C "$REPO_ROOT" show -s --format=%cI HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+cat > "$OUT_DIR/version.json" <<EOF
+{"commit":"$COMMIT_SHA","commit_utc":"$COMMIT_UTC","mode":"static-wasm"}
+EOF
+
+touch "$OUT_DIR/.nojekyll"
+echo "==> Static bundle ready in $OUT_DIR"
+ls -lh "$OUT_DIR/pkg/vectra_layer_viz_bg.wasm" "$OUT_DIR/models/"

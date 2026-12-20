@@ -3159,6 +3159,7 @@ dependencies = [
  "js-sys",
  "tessera-export",
  "tessera-render",
+ "vectra-cli",
  "vectra-core",
  "wasm-bindgen",
  "wasm-bindgen-futures",

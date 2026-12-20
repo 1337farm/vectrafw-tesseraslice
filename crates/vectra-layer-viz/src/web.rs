@@ -2470,3 +2470,48 @@ pub fn viz_pt_present_now() -> Result<u32, JsValue> {
         Ok(spp)
     })
 }
+
+/// Off-thread Web Worker entrypoint: slices a binary/ASCII STL or 3MF byte
+/// buffer completely client-side using the exact same `vectra_cli` /
+/// `tessera_slicer` streaming pipeline as the local server, emitting JSON
+/// progress lines to `on_progress` and returning
+/// `[vir_u8, layer_count, packet_count, duration_s, filament_m, triangle_count, slice_ms]`.
+///
+/// The returned `Uint8Array` owns a standalone `ArrayBuffer` suitable for
+/// zero-copy `postMessage(..., [vir.buffer])` transfer from `slicer_worker.js`.
+#[wasm_bindgen]
+pub fn viz_worker_slice_stl(
+    stl_bytes: &[u8],
+    intent: &str,
+    on_progress: Option<js_sys::Function>,
+) -> Result<js_sys::Array, JsValue> {
+    let t0 = perf_now_ms();
+    let effective_intent = if intent.trim().is_empty() {
+        "fast prototype, structural"
+    } else {
+        intent
+    };
+    let mut cb = |line: &str| {
+        if let Some(ref f) = on_progress {
+            let _ = f.call1(&JsValue::NULL, &JsValue::from_str(line));
+        }
+    };
+    let report = vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(
+        stl_bytes,
+        effective_intent,
+        Some(&mut cb),
+    )
+    .map_err(|e| err(e))?;
+    let vir_bytes = report.indexed_vir_container();
+    let t1 = perf_now_ms();
+    let vir_u8 = js_sys::Uint8Array::from(vir_bytes.as_slice());
+    let out = js_sys::Array::new_with_length(7);
+    out.set(0, vir_u8.into());
+    out.set(1, JsValue::from(report.layer_count));
+    out.set(2, JsValue::from(report.spline_packets.len() as u32));
+    out.set(3, JsValue::from(report.estimate.total_time_s));
+    out.set(4, JsValue::from(report.estimate.filament_length_mm / 1000.0));
+    out.set(5, JsValue::from(report.triangle_count as u32));
+    out.set(6, JsValue::from(t1 - t0));
+    Ok(out)
+}

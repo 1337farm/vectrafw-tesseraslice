@@ -1367,18 +1367,23 @@
   // tab closes so repeat loads on slow cellular/Tailscale links transfer 0 bytes.
   var IDB_NAME = 'vectra-vir-cache-v1';
   var IDB_STORE = 'virs';
+  var IDB_STL_STORE = 'stls';
   var IDB_MAX_ENTRIES = 8;
+  var IDB_STL_MAX_ENTRIES = 12;
   var _idbPromise = null;
   function openVirIdb() {
     if (_idbPromise) return _idbPromise;
     if (typeof indexedDB === 'undefined') return Promise.resolve(null);
     _idbPromise = new Promise(function (resolve) {
       try {
-        var req = indexedDB.open(IDB_NAME, 1);
+        var req = indexedDB.open(IDB_NAME, 2);
         req.onupgradeneeded = function () {
           var db = req.result;
           if (!db.objectStoreNames.contains(IDB_STORE)) {
             db.createObjectStore(IDB_STORE, { keyPath: 'key' });
+          }
+          if (!db.objectStoreNames.contains(IDB_STL_STORE)) {
+            db.createObjectStore(IDB_STL_STORE, { keyPath: 'key' });
           }
         };
         req.onsuccess = function () { resolve(req.result); };
@@ -1429,6 +1434,125 @@
           }
         };
       } catch (_) {}
+    });
+  }
+  // Persistent IndexedDB LRU cache of raw STL ArrayBuffers so repeated slicing
+  // iterations (e.g. toggling gyroid mode or reloading GitHub Pages) never re-fetch
+  // or re-upload the STL geometry.
+  function idbStlGet(key) {
+    if (!key) return Promise.resolve(null);
+    return openVirIdb().then(function (db) {
+      if (!db || !db.objectStoreNames.contains(IDB_STL_STORE)) return null;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(IDB_STL_STORE, 'readwrite');
+          var st = tx.objectStore(IDB_STL_STORE);
+          var g = st.get(key);
+          g.onsuccess = function () {
+            var rec = g.result;
+            if (rec && rec.ab) {
+              try { rec.ts = Date.now(); st.put(rec); } catch (_) {}
+              resolve({ name: rec.name || 'model.stl', ab: rec.ab });
+            } else {
+              resolve(null);
+            }
+          };
+          g.onerror = function () { resolve(null); };
+        } catch (_) { resolve(null); }
+      });
+    });
+  }
+  function idbStlPut(key, name, ab) {
+    if (!key || !ab) return;
+    openVirIdb().then(function (db) {
+      if (!db || !db.objectStoreNames.contains(IDB_STL_STORE)) return;
+      try {
+        var tx = db.transaction(IDB_STL_STORE, 'readwrite');
+        var st = tx.objectStore(IDB_STL_STORE);
+        st.put({ key: key, name: name || 'model.stl', ab: ab, ts: Date.now() });
+        var allReq = st.getAll();
+        allReq.onsuccess = function () {
+          var rows = allReq.result || [];
+          if (rows.length > IDB_STL_MAX_ENTRIES) {
+            rows.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+            for (var i = 0; i < rows.length - IDB_STL_MAX_ENTRIES; i++) {
+              try { st.delete(rows[i].key); } catch (_) {}
+            }
+          }
+        };
+      } catch (_) {}
+    });
+  }
+
+  // Client-side WASM slicer worker state (used automatically when no local
+  // tools/serve.py backend is present, e.g. self-hosted GitHub Pages).
+  var sliceBackendMode = null; // 'server' | 'wasm' | null (probing)
+  var activeSlicerWorker = null;
+  var wasmSliceJobSeq = 0;
+
+  function cancelWasmSlicerWorker() {
+    if (activeSlicerWorker) {
+      try { activeSlicerWorker.terminate(); } catch (_) {}
+      activeSlicerWorker = null;
+    }
+  }
+
+  function fetchBundledStl(cacheKey, name, urls) {
+    return idbStlGet(cacheKey).then(function (hit) {
+      if (hit && hit.ab) return hit;
+      return fetchFileWithFallbacks(urls, { cache: true }).then(function (r) {
+        var ab = r.buffer;
+        idbStlPut(cacheKey, name, ab);
+        return { name: name, ab: ab };
+      });
+    });
+  }
+
+  function runWasmSliceWorker(stlAb, gyroidMode, label, mySeq) {
+    return new Promise(function (resolve, reject) {
+      if (typeof Worker === 'undefined') {
+        reject(new Error('Web Workers unavailable for client-side WASM slicing'));
+        return;
+      }
+      cancelWasmSlicerWorker();
+      var worker;
+      try {
+        worker = new Worker('./slicer_worker.js', { type: 'module' });
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      activeSlicerWorker = worker;
+      var jobId = ++wasmSliceJobSeq;
+      worker.onmessage = function (ev) {
+        var msg = ev && ev.data;
+        if (!msg || msg.jobId !== jobId) return;
+        if (mySeq !== activeSliceSeq) {
+          cancelWasmSlicerWorker();
+          resolve({ __superseded: true });
+          return;
+        }
+        if (msg.type === 'slice_progress') {
+          showLoading('Slicing ' + label + '\n' + (msg.message || (msg.pct + '%')));
+        } else if (msg.type === 'slice_complete') {
+          cancelWasmSlicerWorker();
+          resolve(msg);
+        } else if (msg.type === 'slice_error') {
+          cancelWasmSlicerWorker();
+          reject(new Error(msg.error || 'WASM slice failed'));
+        }
+      };
+      worker.onerror = function (err) {
+        cancelWasmSlicerWorker();
+        reject(new Error((err && err.message) || 'slicer_worker.js error'));
+      };
+      // Copy buffer before transfer so IndexedDB/caller retains its own ArrayBuffer.
+      var copy = stlAb.slice(0);
+      var pkgUrl = new URL('./pkg/vectra_layer_viz.js', window.location.href).href;
+      worker.postMessage(
+        { type: 'slice_stl', jobId: jobId, stlBuffer: copy, gyroidMode: gyroidMode || 'standard', pkgUrl: pkgUrl },
+        [copy]
+      );
     });
   }
 
@@ -1485,6 +1609,15 @@
         finishAtomicLoad(r.buffer, 'atomic');
       });
     }).catch(function (err) {
+      // Static / GitHub Pages fallback: if no pre-baked benchy.vir is hosted,
+      // automatically slice the cached/bundled 3d_benchy.stl client-side in WASM.
+      if (!virParam && sliceBackendMode !== 'server') {
+        sliceBackendMode = 'wasm';
+        window.__staticClientMode = true;
+        TelemetryLog('info', 'native: no pre-baked benchy.vir found; slicing bundled STL client-side in WASM');
+        sliceAndLoad(null);
+        return;
+      }
       showError('Model fetch failed \u2014 tap for details', 'Model fetch failed: ' + fmtErr3d(err));
       TelemetryLog('error', 'native autoload failed: ' + fmtErr3d(err));
       try {
@@ -2343,6 +2476,7 @@
   var activeSliceEs = null;
 
   function cancelActiveSlice() {
+    cancelWasmSlicerWorker();
     if (activeSliceEs) {
       try { activeSliceEs.close(); } catch (_) {}
       activeSliceEs = null;
@@ -2380,9 +2514,26 @@
     }
     showLoading(isInPlace ? ('Updating ' + label + ' (' + gm0 + ')...') : ('Slicing ' + label + '...'));
     var cacheKey = null;
-    fetch('/api/slice/status').then(function (r) { return r.json(); }).catch(function () { return {}; }).then(function (status) {
+    (sliceBackendMode === 'wasm'
+      ? Promise.resolve({ __wasmMode: true })
+      : fetch('/api/slice/status').then(function (r) {
+          if (!r || !r.ok) return { __wasmMode: true };
+          return r.json().then(function (j) {
+            if (j && (j.cli_fingerprint || j.ready || j.layer_height_mm)) {
+              sliceBackendMode = 'server';
+              return j;
+            }
+            return { __wasmMode: true };
+          });
+        }).catch(function () { return { __wasmMode: true }; })
+    ).then(function (status) {
+      var useWasmSlicer = !!(status && status.__wasmMode);
+      if (useWasmSlicer) {
+        sliceBackendMode = 'wasm';
+        window.__staticClientMode = true;
+      }
       var h = status.layer_height_mm || 0.228;
-      var cliFp = status.cli_fingerprint || lastCliFp || 'unknown';
+      var cliFp = useWasmSlicer ? 'wasm-client-v1' : (status.cli_fingerprint || lastCliFp || 'unknown');
       if (status.cli_fingerprint) lastCliFp = status.cli_fingerprint;
       var modelKey = modelKey0;
       cacheKey = cliFp + '|' + modelKey + '|' + gm0;
@@ -2431,8 +2582,21 @@
           name = file.name;
           chain = file.arrayBuffer().then(function (ab) {
             buf = ab;
+            // Cache user-dropped STL in IndexedDB for instant offline/re-slice iterations.
+            idbStlPut(modelKey, name, ab);
             try { setMeshStats(parseStlMeshStats(ab)); } catch (_) {}
-            return { zb: parseStlZBounds(ab), name: name };
+            return { zb: parseStlZBounds(ab), name: name, ab: ab };
+          });
+        } else if (useWasmSlicer) {
+          chain = fetchBundledStl('default:benchy', '3d_benchy.stl', [
+            './models/3d_benchy.stl',
+            'models/3d_benchy.stl',
+            '../tests/fixtures/3d_benchy.stl',
+            '/tests/fixtures/3d_benchy.stl',
+          ]).then(function (rec) {
+            buf = rec.ab;
+            try { setMeshStats(parseStlMeshStats(rec.ab)); } catch (_) {}
+            return { zb: parseStlZBounds(rec.ab), name: rec.name || 'benchy.stl', ab: rec.ab };
           });
         } else {
           chain = Promise.resolve({ zb: null, name: name });
@@ -2441,6 +2605,13 @@
         return chain.then(function (info) {
           var gmEl = $('sel-gyroid-saddle');
           var gm = (gmEl && gmEl.value) ? gmEl.value : 'standard';
+          if (useWasmSlicer) {
+            var outName = String(info.name || 'slice.stl').replace(/\.(stl|3mf)$/i, '') + '.vir';
+            return runWasmSliceWorker(info.ab || buf, gm, label, mySeq).then(function (res) {
+              if (!res || res.__superseded) return { __superseded: true };
+              return { __wasmResult: true, out_name: outName, ab: res.virBuffer, res: res };
+            });
+          }
           var q = '/api/slice/start?' + (file ? 'name=' + encodeURIComponent(info.name) : 'default=benchy')
             + (gm !== 'standard' ? '&gyroid_mode=' + encodeURIComponent(gm) : '');
           return fetch(q, { method: 'POST', body: buf || undefined }).then(function (r) {
@@ -2460,10 +2631,13 @@
     }).then(function (sj) {
       if (!sj || sj.__clientCacheHit || sj.__superseded || mySeq !== activeSliceSeq) return;
       activeSliceJobId = null;
-      return fetch('/api/slice/result?job=' + encodeURIComponent(sj.job)).then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.arrayBuffer();
-      }).then(function (ab) {
+      var abPromise = sj.__wasmResult
+        ? Promise.resolve(sj.ab)
+        : fetch('/api/slice/result?job=' + encodeURIComponent(sj.job)).then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.arrayBuffer();
+          });
+      return abPromise.then(function (ab) {
         if (cacheKey) {
           clientLruPut(cacheKey, { outName: (sj.out_name || 'slice.vir'), ab: ab });
           idbLruPut(cacheKey, (sj.out_name || 'slice.vir'), ab);
@@ -2477,7 +2651,7 @@
         var sb = $('btn-save-vir');
         if (sb) sb.disabled = false;
         var dt = ((performance.now() - t0) / 1000).toFixed(2);
-        recordSliceDuration(dt, 'Tessera');
+        recordSliceDuration(dt, sj.__wasmResult ? 'Tessera (WASM)' : 'Tessera');
         TelemetryLog('info', 'native sliced ' + label + ' in ' + dt + 's');
       });
     }).catch(function (err) {
@@ -3447,8 +3621,10 @@
     }
     try {
       fetch('/api/version', { cache: 'no-store' }).then(function (r) {
-        if (!r || !r.ok) return null;
-        return r.json();
+        if (r && r.ok) return r.json();
+        return fetch('./version.json', { cache: 'no-store' }).then(function (r2) {
+          return (r2 && r2.ok) ? r2.json() : null;
+        }).catch(function () { return null; });
       }).then(function (v) {
         if (!v || !v.commit || v.commit === 'unknown') { stampFallback(); return; }
         el.textContent = formatBuildStamp(v);
