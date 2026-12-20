@@ -1642,7 +1642,10 @@ pub fn init_with_hdr_samples(
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &[255, 255, 0, 255],
+            // R=255 (ao=1.0 unoccluded); GBA=128 (0.502 -> depth_n_raw≈0, len≈0.007 < 0.15)
+            // so swept_v2.wgsl & realistic_v2.wgsl cleanly fall back to vertex wall_n
+            // during perf_tier >= 2 orbit frames instead of overwriting normals with (+1,-1,+1).
+            &[255, 128, 128, 128],
         )
         .create_view(&wgpu::TextureViewDescriptor::default());
     let editor_dummy_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -3815,16 +3818,27 @@ pub fn encode_v2_frame(
             // upscale straight into `target` with zero `surface.configure()`.
             ensure_fast_pipelines(g);
             ensure_fast_targets(g, tw, th);
-            let fp = g.fast_pipelines.as_ref().expect("fast pipelines");
-            let ft = g.fast_targets.as_ref().expect("fast targets");
-            let qs = record_ts.then(|| g.gpu_timer.as_ref().map(|t| &t.query_set)).flatten();
-            let (sw, sh) = ft.scale_size;
+            let (sw, sh) = g.fast_targets.as_ref().expect("fast targets").scale_size;
             let mut cleared = false;
             for (i, p) in panels.iter().enumerate() {
                 if p.viewport.2 < 1.0 || p.viewport.3 < 1.0 {
                     continue;
                 }
                 let ubo_slot = i.min(1);
+                let draws = swept_bufs.get(i).map(Vec::as_slice).unwrap_or(&[]);
+                let spec = shadow_specs
+                    .get(i)
+                    .copied()
+                    .unwrap_or_else(|| PanelShadowSpec::from_model_dir(
+                        i as u8, None, 0, 0, 0, tessera_render::v2::REALISTIC_KEY_LIGHT_DIR,
+                    ));
+                if prepare_panel_shadow(g, encoder, ubo_slot, p, &spec, draws, true, record_ts) {
+                    g.last_shadow_rebuilt = true;
+                    pass_mask |= crate::pacing::PASS_SHADOW;
+                }
+                let fp = g.fast_pipelines.as_ref().expect("fast pipelines");
+                let ft = g.fast_targets.as_ref().expect("fast targets");
+                let qs = record_ts.then(|| g.gpu_timer.as_ref().map(|t| &t.query_set)).flatten();
                 let is_first = !cleared;
                 cleared = true;
                 let mut pass = begin_v2_color_pass(
@@ -3875,6 +3889,7 @@ pub fn encode_v2_frame(
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            let ft = g.fast_targets.as_ref().expect("fast targets");
             bpass.set_pipeline(&g.blit_pipeline);
             bpass.set_bind_group(0, &ft.blit_bg, &[]);
             bpass.draw(0..3, 0..1);

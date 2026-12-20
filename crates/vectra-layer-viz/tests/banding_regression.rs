@@ -199,3 +199,86 @@ fn slicer_cad_benchy_bow_has_no_banding() {
         12,
     );
 }
+
+fn render_perf_tier_rgb(mode_flag: &str, tier: u8, tag: &str) -> (usize, usize, Vec<u8>) {
+    let bin = env!("CARGO_BIN_EXE_layer-viz-headless");
+    let fixture = repo_root().join("tests/fixtures/3d_benchy_prusa_no_skirt.gcode");
+    let out_ppm = std::env::temp_dir().join(format!(
+        "tessera_orbit_tier_{}_{}_t{}_{}.ppm",
+        tag,
+        mode_flag.trim_start_matches('-'),
+        tier,
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&out_ppm);
+    let tier_str = tier.to_string();
+    let mut cmd = Command::new(bin);
+    cmd.args([
+        fixture.to_str().unwrap(),
+        "--v2",
+        mode_flag,
+        "--perf-tier",
+        &tier_str,
+        "--layer",
+        "160",
+        "--t",
+        "1.0",
+        "--w",
+        "400",
+        "--h",
+        "300",
+        "--spp",
+        "0",
+        "--no-resume",
+        "--out",
+        out_ppm.to_str().unwrap(),
+    ]);
+    if std::env::var_os("VK_ICD_FILENAMES").is_none() {
+        let lvp = PathBuf::from("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json");
+        if lvp.exists() {
+            cmd.env("VK_ICD_FILENAMES", lvp);
+        }
+    }
+    let status = cmd.status().expect("spawn layer-viz-headless");
+    assert!(status.success(), "layer-viz-headless failed for {mode_flag} tier {tier}");
+    let bytes = std::fs::read(&out_ppm).expect("read PPM");
+    let _ = std::fs::remove_file(&out_ppm);
+    parse_ppm_p6(&bytes).expect("parse PPM")
+}
+
+/// Regression test for orbit/touch shading loss in both Slicer (`--editor`) and
+/// Render (`--realistic`) modes when dynamic perf scaling enters Tier 2/3
+/// (skipping GTAO and binding `dummy_ao_view`).
+#[test]
+fn perf_tier_orbit_preserves_shading_slicer_and_fast_photo() {
+    for (name, flag) in [("SlicerCAD", "--editor"), ("FastPhoto", "--realistic")] {
+        let (w0, h0, rgb0) = render_perf_tier_rgb(flag, 0, "base");
+        for tier in [2u8, 3u8] {
+            let (wt, ht, rgbt) = render_perf_tier_rgb(flag, tier, "orbit");
+            assert_eq!((w0, h0), (wt, ht));
+            let sum_abs: u64 = rgb0
+                .iter()
+                .zip(rgbt.iter())
+                .map(|(&a, &b)| a.abs_diff(b) as u64)
+                .sum();
+            let mae = sum_abs as f64 / rgb0.len() as f64;
+            let (mut m_sum, mut m_cnt) = (0u64, 0u64);
+            for (c0, ct) in rgb0.chunks_exact(3).zip(rgbt.chunks_exact(3)) {
+                if c0[0] > c0[1].saturating_add(30) {
+                    m_sum += c0[0].abs_diff(ct[0]) as u64
+                        + c0[1].abs_diff(ct[1]) as u64
+                        + c0[2].abs_diff(ct[2]) as u64;
+                    m_cnt += 3;
+                }
+            }
+            let model_mae = m_sum as f64 / m_cnt.max(1) as f64;
+            let max_full = if tier == 2 { 11.0 } else { 16.0 };
+            let max_model = if tier == 2 { 22.0 } else { 26.0 };
+            eprintln!("[{name}] perf_tier 0 vs {tier}: full MAE = {mae:.2}, model MAE = {model_mae:.2} sRGB");
+            assert!(
+                mae < max_full && model_mae < max_model,
+                "[{name}] perf_tier {tier} shading diverged from tier 0 (full MAE={mae:.2}, model MAE={model_mae:.2}; check dummy_ao_view normal sentinel)"
+            );
+        }
+    }
+}

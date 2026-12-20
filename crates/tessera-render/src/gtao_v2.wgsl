@@ -154,7 +154,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let rev_z = textureLoad(depth_tex, px, 0);
     if (rev_z <= 0.0) {
-        textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 1.0));
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 0.5));
         return;
     }
 
@@ -173,7 +173,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let origin_vs = reconstruct_vs_fast(px_center_f - vp_origin, rev_z, near, near_far, far_minus_near, xy_scale, xy_base);
     let view_len = length(origin_vs);
     if (view_len < 1e-5) {
-        textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 1.0));
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 0.5));
         return;
     }
     let view_dir_vs = -origin_vs / view_len;
@@ -254,7 +254,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let do_micro = micro_sr >= 1.6;
     let do_macro = macro_sr >= 1.6;
     if (!do_micro && !do_macro) {
-        textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 1.0));
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 0.5));
         return;
     }
 

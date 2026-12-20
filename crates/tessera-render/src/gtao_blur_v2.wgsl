@@ -31,7 +31,7 @@ fn cs_bilateral_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let center_rev_z = textureLoad(depth_tex, px, 0);
     if (center_rev_z <= 0.0) {
-        textureStore(out_ao, px, vec4<f32>(1.0, 0.5, 0.5, 1.0));
+        textureStore(out_ao, px, vec4<f32>(1.0, 0.5, 0.5, 0.5));
         return;
     }
 
