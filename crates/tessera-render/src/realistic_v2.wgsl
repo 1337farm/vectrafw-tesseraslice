@@ -561,11 +561,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     var pei_ior = 1.92;
     var chunk_v = vec2<f32>(0.0);
     let n = pei_plate_surface(world.xy, px_mm, &rough, &pei_ao, &pei_ior, &chunk_v);
-    let toksvig_var = clamp(
-        0.15 * smoothstep(0.18, 1.45, px_mm / 0.88) + 0.07 * smoothstep(0.14, 1.25, px_mm / 0.34),
-        0.0,
-        0.22,
-    );
+    // Toksvig variance is already folded into `rough` by `pei_plate_surface`.
     let v_vec = u_globals.camera_pos - world;
     let v = v_vec / max(length(v_vec), 1e-6);
     let ndv = max(dot(n, v), 0.0);
@@ -578,17 +574,17 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let edge_fade = smoothstep(0.0, 1.8, edge_d);
     let chunk_scale = 1.0 + chunk_v.x * 0.08;
     let macro_var = (0.96 + 0.04 * sin(world.x * 0.07) * cos(world.y * 0.06)) * chunk_scale;
-    let base_col = vec3<f32>(0.0155, 0.0134, 0.0092) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
+    let base_col = vec3<f32>(0.052, 0.042, 0.028) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
 
     let f0_coat = pow((pei_ior - 1.0) / (pei_ior + 1.0), 2.0);
     let f0_c = vec3<f32>(f0_coat);
-    let coat_tint = vec3<f32>(1.02, 1.01, 0.94);
+    let coat_tint = vec3<f32>(1.04, 0.96, 0.80);
 
     let cos_path = max(abs(v.z), 0.25);
     let coat_thick = 1.0 + chunk_v.y * 0.09;
-    let pei_amber_trans = exp(-vec3<f32>(0.31, 0.48, 1.00) * ((0.38 + 0.28 / cos_path) * coat_thick));
+    let pei_amber_trans = exp(-vec3<f32>(0.20, 0.34, 0.72) * ((0.32 + 0.22 / cos_path) * coat_thick));
     let silver_steel = vec3<f32>(0.88, 0.90, 0.93);
-    let steel_tint = silver_steel * pei_amber_trans * (0.22 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
+    let steel_tint = silver_steel * pei_amber_trans * (0.42 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
 
     let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
     let ao_s = textureSampleLevel(gtao_tex, lin_sampler, frag_xy / ao_dims, 0.0);
@@ -601,7 +597,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     }
 
     // Exact 2x2 RGSS Toksvig AA + mild footprint floor for PEI coat roughness.
-    let rough_rt = clamp(sqrt(rough * rough + toksvig_var * 0.28 + min(px_mm * px_mm * 0.05, 0.038)), 0.11, 0.48);
+    let rough_rt = clamp(rough, 0.18, 0.44);
 
     // Lobe 1 (top bumped PEI coat) LTC lookup
     var t1_c: vec4<f32>;
