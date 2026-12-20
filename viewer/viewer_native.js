@@ -548,16 +548,16 @@
             if (est > detectedHz) applyDetectedHz(est);
           }
         }
-        // Cap quality-degradation budget at 60 Hz so 90/120 Hz phones keep full-res
-        // 4x MSAA + GTAO (Tier 0/1) at 60 FPS instead of dropping to blocky 0.68x 1x-MSAA.
-        // Reserve Tier 2 (no GTAO) for sustained < 28 FPS and Tier 3 (0.68x) for < 18 FPS.
+        // Cap automatic orbit/drag degradation at Tier 1 (full-res 4x MSAA + fast
+        // 2-slice GTAO + softbox-matched 9-tap PCF) so touch-dragging NEVER drops
+        // into visually degraded Tier 2 (no GTAO/macro-normals) or Tier 3 (0.68x 1x-MSAA).
+        // During manual pointer drag (not playback/inertia), `dt` reflects finger speed
+        // rather than GPU lag, so pace against actual frame work (`cpuMs`) when moving slowly.
         var target = Math.min(detectedHz || 60, 60);
-        var res = stepPerfTier(perfState, dt, cpuMs, target, now);
-        var nextTier = res.tier;
-        if (nextTier > perfState.tier) {
-          if (nextTier >= 3 && !(dt > 55 && cpuMs > 40)) nextTier = 2;
-          if (nextTier >= 2 && !(dt > 36 && cpuMs > 24)) nextTier = 1;
-        }
+        var manualDrag = activePointers > 0 && !playing && !inertiaActive;
+        var sampleDt = manualDrag ? Math.min(dt, Math.max(cpuMs, 1000 / target)) : dt;
+        var res = stepPerfTier(perfState, sampleDt, cpuMs, target, now);
+        var nextTier = Math.min(res.tier, 1);
         perfState.slowStreak = res.slowStreak;
         perfState.fastStreak = res.fastStreak;
         perfState.lastChangeMs = res.lastChangeMs;
