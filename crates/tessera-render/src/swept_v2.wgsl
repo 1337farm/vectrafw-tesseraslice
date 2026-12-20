@@ -222,12 +222,6 @@ fn pbr_neutral_tonemap(color_in: vec3<f32>) -> vec3<f32> {
 
 // Piecewise linear -> sRGB display encode (matches tonemap.wgsl; guards pow
 // against zero/negative inputs for non-sRGB Rgba8Unorm swapchains).
-fn srgb_encode(x_in: vec3<f32>) -> vec3<f32> {
-    let x = max(x_in, vec3<f32>(0.0));
-    let lo = x * 12.92;
-    let hi = vec3<f32>(1.055) * pow(max(x, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(hi, lo, x <= vec3<f32>(0.0031308));
-}
 
 @fragment
 fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {

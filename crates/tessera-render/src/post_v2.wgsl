@@ -96,12 +96,6 @@ fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
     return clamp(agx_inv * pow(max(val, vec3<f32>(1e-6)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-fn srgb_encode(x_in: vec3<f32>) -> vec3<f32> {
-    let x = max(x_in, vec3<f32>(0.0));
-    let lo = x * 12.92;
-    let hi = vec3<f32>(1.055) * pow(max(x, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(hi, lo, x <= vec3<f32>(0.0031308));
-}
 
 fn dither_lsb(px: u32, py: u32) -> f32 {
     var h = (px * 0x85EBCA6Bu) ^ (py * 0xC2B2AE35u);

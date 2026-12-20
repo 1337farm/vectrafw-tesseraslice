@@ -48,7 +48,7 @@ pub const BEAD_V2_WGSL: &str = include_str!("bead_v2.wgsl");
 /// V2 line-preview shader source (CLAIM-1154): same instance buffers as
 /// the bead pass drawn as a LineList (volumetric off = 1px centerlines).
 pub const LINE_V2_WGSL: &str = include_str!("line_v2.wgsl");
-pub const SWEPT_V2_WGSL: &str = include_str!("swept_v2.wgsl");
+pub const SWEPT_V2_WGSL: &str = crate::shader_plugins::SWEPT_V2_COMPOSED_WGSL;
 /// Directional ray-cast shadow map pass shader source.
 pub const SHADOW_V2_WGSL: &str = include_str!("shadow_v2.wgsl");
 /// Shadow map resolution (2048x2048 Depth32Float).
@@ -64,11 +64,11 @@ pub const V2_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Flo
 /// Neutral dark-slate clear color (display 0..1) for Editor Inspection Mode.
 pub const V2_EDITOR_CLEAR_RGB: [f32; 3] = [0.11, 0.12, 0.14];
 /// Tier 2A interactive photorealistic raster shader (HDR `rgba16float` output).
-pub const REALISTIC_V2_WGSL: &str = include_str!("realistic_v2.wgsl");
+pub const REALISTIC_V2_WGSL: &str = crate::shader_plugins::REALISTIC_V2_COMPOSED_WGSL;
 /// Tier 2B settled tiled progressive compute path tracer (`rgba32float` accum).
-pub const PATHTRACE_V2_WGSL: &str = include_str!("pathtrace_v2.wgsl");
+pub const PATHTRACE_V2_WGSL: &str = crate::shader_plugins::PATHTRACE_V2_COMPOSED_WGSL;
 /// Realistic Mode HDR post-process (Bokeh DoF + AgX Punchy + sRGB + dither).
-pub const POST_V2_WGSL: &str = include_str!("post_v2.wgsl");
+pub const POST_V2_WGSL: &str = crate::shader_plugins::POST_V2_COMPOSED_WGSL;
 /// Bilinear fullscreen blit shader for dynamic Tier 3 scaled CAD upscaling
 /// (avoids calling `surface.configure()` mid-interaction).
 pub const BLIT_V2_WGSL: &str = r#"

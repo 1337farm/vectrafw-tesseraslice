@@ -13,6 +13,7 @@ pub mod frustum;
 pub mod instance;
 pub mod sweep;
 pub mod tube;
+pub mod shader_plugins;
 pub mod v2;
 
 pub use defects::{defect_flags, DefectUniforms};
