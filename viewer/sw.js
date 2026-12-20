@@ -1,10 +1,14 @@
 // TesseraSlice Service Worker: enables offline / GitHub Pages / self-hosted static
-// hosting with instant STL model caching and stale-while-revalidate WASM/app-shell
-// updates. Heavy STL slicing runs in `slicer_worker.js` (Dedicated Web Worker),
-// never inside the Service Worker, so long slices are never evicted by browser
-// idle timers.
+// hosting with instant STL model caching and atomic JS+WASM shell updates.
+// Heavy STL slicing runs in `slicer_worker.js` (Dedicated Web Worker), never
+// inside the Service Worker, so long slices are never evicted by browser timers.
+//
+// `scripts/build-gh-pages.sh` stamps `__BUILD_TAG__` with `<commit>-<profile>`
+// on every build. Because `sw.js` is served with `Cache-Control: no-cache`,
+// any new build installs a fresh atomic `SHELL_CACHE` containing the matching
+// HTML/JS/WASM set while preserving `MODEL_CACHE` (cached STLs/VIRs).
 
-const SHELL_CACHE = 'tessera-shell-v1';
+const SHELL_CACHE = 'tessera-shell-__BUILD_TAG__';
 const MODEL_CACHE = 'tessera-models-v1';
 
 const PRECACHE_URLS = [
@@ -14,6 +18,8 @@ const PRECACHE_URLS = [
   './compare_lab.js',
   './vir_worker.js',
   './slicer_worker.js',
+  './pkg/vectra_layer_viz.js',
+  './pkg/vectra_layer_viz_bg.wasm',
   './manifest.json',
 ];
 
@@ -71,17 +77,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for app shell & WASM bundles: instant startup + fresh deploys.
+  // Atomic versioned shell cache: serve from this SW's matched JS+WASM cache first,
+  // populating on miss so a tab never mixes old JS glue with a new WASM binary.
   event.respondWith(
     caches.open(SHELL_CACHE).then(async (cache) => {
       const cached = await cache.match(req);
-      const netPromise = fetch(req).then((resp) => {
-        if (resp && resp.ok) {
-          cache.put(req, resp.clone()).catch(() => {});
-        }
-        return resp;
-      }).catch(() => cached);
-      return cached || netPromise;
+      if (cached) return cached;
+      const resp = await fetch(req);
+      if (resp && resp.ok) {
+        cache.put(req, resp.clone()).catch(() => {});
+      }
+      return resp;
     })
   );
 });

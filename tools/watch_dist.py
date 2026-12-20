@@ -8,12 +8,14 @@ backend slicer server:
   2. File watcher: polls Rust/viewer/STL source mtimes and atomically rebuilds
      `dist/` via `scripts/build-gh-pages.sh` after a short quiet window.
   3. Optional `--serve PORT`: serves `dist/` directly with `application/wasm`
-     MIME support and `Cache-Control: no-cache` on `version.json` / `sw.js`.
+     MIME support, optional HTTPS (`--tls-cert`/`--tls-key`) for WebGPU + Service
+     Workers on LAN/Tailscale IPs, and `Cache-Control: no-cache` on `version.json` / `sw.js`.
 
 Usage:
   python3 tools/watch_dist.py --serve 8080 --git-pull
+  python3 tools/watch_dist.py --serve 8443 --git-pull --tls-cert cert.pem --tls-key key.pem
   python3 tools/watch_dist.py --serve 8080 --dev          # fast dev WASM rebuilds
-  python3 tools/watch_dist.py --git-pull --no-serve       # pair with Caddy/Nginx
+  python3 tools/watch_dist.py --git-pull                  # pair with Caddy/Nginx/Tailscale Serve
   python3 tools/watch_dist.py --once                      # build if stale and exit
   python3 tools/watch_dist.py --once --dry-run            # check staleness only
 """
@@ -24,6 +26,7 @@ import json
 import mimetypes
 import os
 import socketserver
+import ssl
 import subprocess
 import sys
 import threading
@@ -114,7 +117,6 @@ def dist_is_stale(out_dir, snap):
     src_mtime = newest_source_mtime(snap)
     if src_mtime > dist_mtime + 0.5:
         return True, "source files newer than dist/"
-    # Also check git HEAD commit vs version.json commit
     try:
         with open(ver_path, "r", encoding="utf-8") as fh:
             ver = json.load(fh)
@@ -193,7 +195,6 @@ class StaticDistHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def log_message(self, fmt, *args):
-        # Keep daemon stdout focused on rebuild/pull lifecycle events.
         pass
 
 
@@ -202,14 +203,22 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
-def start_static_server(out_dir, host, port, coi=False):
+def start_static_server(out_dir, host, port, coi=False, tls_cert=None, tls_key=None):
     os.makedirs(out_dir, exist_ok=True)
     mimetypes.add_type("application/wasm", ".wasm")
     handler = functools.partial(StaticDistHandler, directory=out_dir, coi=coi)
     srv = ThreadingHTTPServer((host, port), handler)
+    scheme = "http"
+    if tls_cert and tls_key:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=tls_cert, keyfile=tls_key)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        scheme = "https"
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
-    log("serving %s on http://%s:%d (coi=%s)" % (out_dir, host, port, coi))
+    log("serving %s on %s://%s:%d (coi=%s)" % (out_dir, scheme, host, port, coi))
+    if scheme == "http" and host not in ("127.0.0.1", "localhost"):
+        log("tip: WebGPU + Service Workers require HTTPS on remote IPs -> run `tailscale serve --bg %d` or pass --tls-cert/--tls-key" % port)
     return srv
 
 
@@ -222,8 +231,10 @@ def main(argv=None):
     ap.add_argument("--pull-interval", type=float, default=30.0, help="Seconds between git fetch checks")
     ap.add_argument("--interval", type=float, default=2.0, help="Seconds between local mtime polls")
     ap.add_argument("--quiet-period", type=float, default=3.0, help="Debounce window after last file change")
-    ap.add_argument("--serve", type=int, default=0, help="Serve dist/ on this HTTP port (0 = disabled)")
+    ap.add_argument("--serve", type=int, default=0, help="Serve dist/ on this port (0 = disabled)")
     ap.add_argument("--host", default="0.0.0.0", help="Bind address when --serve is enabled")
+    ap.add_argument("--tls-cert", default=None, help="Optional PEM certificate for native HTTPS")
+    ap.add_argument("--tls-key", default=None, help="Optional PEM private key for native HTTPS")
     ap.add_argument("--coi", action="store_true", help="Send COOP/COEP headers for SharedArrayBuffer")
     ap.add_argument("--once", action="store_true", help="Check/build once and exit")
     ap.add_argument("--dry-run", action="store_true", help="Report actions without mutating git or dist/")
@@ -233,7 +244,10 @@ def main(argv=None):
     profile = "dev" if args.dev else "release"
 
     if args.serve > 0 and not args.once:
-        start_static_server(out_dir, args.host, args.serve, coi=args.coi)
+        start_static_server(
+            out_dir, args.host, args.serve, coi=args.coi,
+            tls_cert=args.tls_cert, tls_key=args.tls_key,
+        )
 
     if args.git_pull:
         try_git_pull(args.branch, dry=args.dry_run)

@@ -677,26 +677,62 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     return max(col, vec3<f32>(0.0));
 }
 
+// Reconstruct exact world-space (x, y, z_bed) directly from hardware pixel
+// coordinates `@builtin(position).xy` and `u_globals.view_proj` via a 2x2
+// linear solve on the `z = u_real.params.y` plane. Eliminates mobile-GPU
+// perspective-interpolation seams along the shared diagonal of the 2-triangle
+// 220x220 mm build plate at extreme macro zoom.
+fn plate_world_exact(in_world: vec3<f32>, clip_xyw: vec3<f32>, frag_xy: vec2<f32>) -> vec3<f32> {
+    let ndc_interp = clip_xyw.xy / max(abs(clip_xyw.z), 1e-6);
+    let ao_dims = vec2<f32>(textureDimensions(gtao_tex));
+    var ndc = ndc_interp;
+    if (ao_dims.x > 2.0 && ao_dims.y > 2.0) {
+        let ndc_exact = vec2<f32>(
+            (frag_xy.x / ao_dims.x) * 2.0 - 1.0,
+            1.0 - (frag_xy.y / ao_dims.y) * 2.0,
+        );
+        if (abs(ndc_exact.x - ndc_interp.x) < 0.02 && abs(ndc_exact.y - ndc_interp.y) < 0.02) {
+            ndc = ndc_exact;
+        }
+    }
+    let z = u_real.params.y;
+    let m = u_globals.view_proj;
+    let a00 = m[0].x - ndc.x * m[0].w;
+    let a01 = m[1].x - ndc.x * m[1].w;
+    let b0  = -((m[2].x - ndc.x * m[2].w) * z + (m[3].x - ndc.x * m[3].w));
+    let a10 = m[0].y - ndc.y * m[0].w;
+    let a11 = m[1].y - ndc.y * m[1].w;
+    let b1  = -((m[2].y - ndc.y * m[2].w) * z + (m[3].y - ndc.y * m[3].w));
+    let det = a00 * a11 - a01 * a10;
+    if (abs(det) < 1e-10) {
+        return in_world;
+    }
+    let inv_det = 1.0 / det;
+    return vec3<f32>((b0 * a11 - a01 * b1) * inv_det, (a00 * b1 - b0 * a10) * inv_det, z);
+}
+
 @fragment
 fn fs_plate(in: PlateOut) -> @location(0) vec4<f32> {
-    let dpdx_xy = dpdx(in.world.xy);
-    let dpdy_xy = dpdy(in.world.xy);
+    let world = plate_world_exact(in.world, in.clip_xyw, in.clip_position.xy);
+    let dpdx_xy = dpdx(world.xy);
+    let dpdy_xy = dpdy(world.xy);
     let px_mm = max(length(dpdx_xy), length(dpdy_xy));
-    let edge_d = min(min(in.world.x, 220.0 - in.world.x), min(in.world.y, 220.0 - in.world.y));
+    let edge_d = min(min(world.x, 220.0 - world.x), min(world.y, 220.0 - world.y));
     let edge_fw = max(fwidth(edge_d), 0.14);
-    return vec4<f32>(eval_pei_plate(in.world, dpdx_xy, dpdy_xy, in.clip_position.xy, px_mm, edge_fw, true), 1.0);
+    return vec4<f32>(eval_pei_plate(world, dpdx_xy, dpdy_xy, in.clip_position.xy, px_mm, edge_fw, true), 1.0);
 }
 
 @fragment
 fn fs_plate_display(in: PlateOut) -> @location(0) vec4<f32> {
-    let dpdx_xy = dpdx(in.world.xy);
-    let dpdy_xy = dpdy(in.world.xy);
+    let world = plate_world_exact(in.world, in.clip_xyw, in.clip_position.xy);
+    let dpdx_xy = dpdx(world.xy);
+    let dpdy_xy = dpdy(world.xy);
     let px_mm = max(length(dpdx_xy), length(dpdy_xy));
-    let edge_d = min(min(in.world.x, 220.0 - in.world.x), min(in.world.y, 220.0 - in.world.y));
+    let edge_d = min(min(world.x, 220.0 - world.x), min(world.y, 220.0 - world.y));
     let edge_fw = max(fwidth(edge_d), 0.14);
     let ndc = in.clip_xyw.xy / max(abs(in.clip_xyw.z), 1e-6);
     let puv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let hdr = eval_pei_plate(in.world, dpdx_xy, dpdy_xy, in.clip_position.xy, px_mm, edge_fw, true) * 1.21;
+    let hdr = eval_pei_plate(world, dpdx_xy, dpdy_xy, in.clip_position.xy, px_mm, edge_fw, true) * 1.21;
     return encode_display(hdr, puv, in.clip_position.xy);
 }
 

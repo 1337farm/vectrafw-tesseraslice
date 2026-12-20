@@ -3,8 +3,9 @@
 # servers with zero backend server required (WASM WebGPU viewer + WASM STL slicer
 # worker + Service Worker + cached sample STLs).
 #
-# Uses atomic staging (`<out>.staging.<pid>` -> `<out>`) so a live static server
-# serving `dist/` never sees missing or half-written files during rebuilds.
+# Uses atomic staging (`<out>.staging.<pid>` -> `<out>`) and stamps the commit
+# hash into `sw.js`'s cache key so live browsers never experience JS/WASM
+# version skew or half-written files during rebuilds.
 #
 # Usage:
 #   bash scripts/build-gh-pages.sh [out_dir] [--dev|--release]
@@ -49,6 +50,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Clean any orphaned staging dirs left behind by a prior SIGKILL.
+rm -rf "${OUT_DIR}.staging."* "${OUT_DIR}.prev."* 2>/dev/null || true
 mkdir -p "$STAGE_DIR/pkg" "$STAGE_DIR/models"
 
 echo "==> Running wasm-bindgen --target web..."
@@ -81,10 +84,24 @@ for stl in 3d_benchy.stl calibration_cube.stl; do
   fi
 done
 
+# Optional pre-baked default benchy.vir for instant first-load paint (if present locally).
+if [ -f "${CARGO_TARGET_DIR:-$REPO_ROOT/target}/benchy.vir" ]; then
+  cp "${CARGO_TARGET_DIR:-$REPO_ROOT/target}/benchy.vir" "$STAGE_DIR/benchy.vir"
+fi
+
 COMMIT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo 'static')"
 COMMIT_UTC="$(git -C "$REPO_ROOT" show -s --format=%cI HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+BUILT_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+BUILD_TAG="${COMMIT_SHA}-${PROFILE}"
+
+# Stamp versioned Service Worker cache key so JS + WASM update atomically with zero skew.
+if [ -f "$STAGE_DIR/sw.js" ]; then
+  sed "s/__BUILD_TAG__/${BUILD_TAG}/g" "$STAGE_DIR/sw.js" > "$STAGE_DIR/sw.js.tmp"
+  mv "$STAGE_DIR/sw.js.tmp" "$STAGE_DIR/sw.js"
+fi
+
 cat > "$STAGE_DIR/version.json" <<EOF
-{"commit":"$COMMIT_SHA","commit_utc":"$COMMIT_UTC","mode":"static-wasm","profile":"$PROFILE"}
+{"commit":"$COMMIT_SHA","commit_utc":"$COMMIT_UTC","built_utc":"$BUILT_UTC","build_tag":"$BUILD_TAG","mode":"static-wasm","profile":"$PROFILE"}
 EOF
 
 touch "$STAGE_DIR/.nojekyll"
@@ -97,5 +114,5 @@ fi
 mv "$STAGE_DIR" "$OUT_DIR"
 rm -rf "$PREV_DIR"
 
-echo "==> Static bundle ready in $OUT_DIR ($COMMIT_SHA, $PROFILE)"
+echo "==> Static bundle ready in $OUT_DIR ($BUILD_TAG)"
 ls -lh "$OUT_DIR/pkg/vectra_layer_viz_bg.wasm" "$OUT_DIR/models/"

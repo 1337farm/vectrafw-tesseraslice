@@ -1253,6 +1253,7 @@ where
     // Perf log run boundary: clears the stage table and remembers the label for
     // the artifact. No-op (and no cost) in ship builds.
     begin_run("slice");
+    #[cfg(not(target_arch = "wasm32"))]
     let perf_run_started = std::time::Instant::now();
     let mut total_time_s = 0.0f64;
     let mut total_filament_mm = 0.0f64;
@@ -1447,7 +1448,10 @@ where
         // Bounded sample by default (first 16 layers + last printable layer) to keep
         // memory flat on huge prints. Audit tools set VECTRA_FULL_LAYER_BEADS=1 to get
         // every layer — audit_layer/dump_layer rely on this to inspect middle layers.
+        #[cfg(not(target_arch = "wasm32"))]
         let full_beads = std::env::var_os("VECTRA_FULL_LAYER_BEADS").is_some();
+        #[cfg(target_arch = "wasm32")]
+        let full_beads = false;
         if full_beads || reported_layer_beads.len() < 16 || layer_idx == last_printable_layer {
             reported_layer_beads.push(current_layer);
         }
@@ -1470,14 +1474,27 @@ where
         }
 
         if let Some(ref mut cb) = stage_callback {
-            // Every layer, including an empty one, carries exactly one complete
-            // VPB1 block with its count/length/CRC header intact.
-            let packets_b64 = base64_encode(&tessera_export::encode_packet_block(&layer_packets));
-            let layer_event = format!(
-                "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"packet_encoding\":\"vir-plane-v1\",\"packets_b64\":\"{}\"}}\n",
-                layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, pipeline.last_layer_filament_mm as f64, packets_b64
-            );
-            cb(&layer_event);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                // Every layer, including an empty one, carries exactly one complete
+                // VPB1 block with its count/length/CRC header intact.
+                let packets_b64 = base64_encode(&tessera_export::encode_packet_block(&layer_packets));
+                let layer_event = format!(
+                    "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"packet_encoding\":\"vir-plane-v1\",\"packets_b64\":\"{}\"}}\n",
+                    layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, pipeline.last_layer_filament_mm as f64, packets_b64
+                );
+                cb(&layer_event);
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                // Client-side WASM worker receives the complete .vir container at end of slice;
+                // skip per-layer base64 packet encoding to avoid wasted CPU/RAM in browser workers.
+                let layer_event = format!(
+                    "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3}}}\n",
+                    layer_idx, total_layers, z_layer
+                );
+                cb(&layer_event);
+            }
         }
 
         if writer.is_none() {
@@ -1494,7 +1511,11 @@ where
     // Perf log close-out. `finish_run` is `None` in ship builds, so a release
     // binary prints nothing and writes nothing; the artifact only exists when
     // VECTRA_PERF_LOG names a destination.
-    if let Some(artifact) = finish_run(total_layers, perf_run_started.elapsed().as_secs_f64()) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let perf_elapsed_s = perf_run_started.elapsed().as_secs_f64();
+    #[cfg(target_arch = "wasm32")]
+    let perf_elapsed_s = 0.0f64;
+    if let Some(artifact) = finish_run(total_layers, perf_elapsed_s) {
         if let Some(target) = tessera_slicer::lean_profile::artifact_target() {
             match std::fs::write(&target, &artifact.text) {
                 Ok(()) => eprintln!(

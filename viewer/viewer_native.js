@@ -1487,6 +1487,7 @@
   // Client-side WASM slicer worker state (used automatically when no local
   // tools/serve.py backend is present, e.g. self-hosted GitHub Pages).
   var sliceBackendMode = null; // 'server' | 'wasm' | null (probing)
+  var staticBuildTag = null;
   var activeSlicerWorker = null;
   var wasmSliceJobSeq = 0;
 
@@ -2533,7 +2534,7 @@
         window.__staticClientMode = true;
       }
       var h = status.layer_height_mm || 0.228;
-      var cliFp = useWasmSlicer ? 'wasm-client-v1' : (status.cli_fingerprint || lastCliFp || 'unknown');
+      var cliFp = useWasmSlicer ? ('wasm-' + (staticBuildTag || 'v1')) : (status.cli_fingerprint || lastCliFp || 'unknown');
       if (status.cli_fingerprint) lastCliFp = status.cli_fingerprint;
       var modelKey = modelKey0;
       cacheKey = cliFp + '|' + modelKey + '|' + gm0;
@@ -2687,6 +2688,51 @@
     showLoading('Slicing ' + label + '...');
     var gmEl = $('sel-gyroid-saddle');
     var gm = (gmEl && gmEl.value) ? gmEl.value : 'standard';
+    if (sliceBackendMode === 'wasm') {
+      if (slicer !== 'tessera') {
+        showError('Static mode supports Tessera WASM only', 'External CLI slicers (' + slicer + ') require tools/serve.py');
+        return;
+      }
+      var stlFile = String(modelId || '3d_benchy').replace(/\.stl$/i, '') + '.stl';
+      var mySeq = ++activeSliceSeq;
+      var bKey = 'wasm-' + (staticBuildTag || 'v1') + '|bench:' + stlFile + '|' + gm;
+      var cached = clientLruGet(bKey);
+      if (cached && cached.ab) {
+        loadBytesAsModel(cached.outName, cached.ab);
+        recordSliceDuration(((performance.now() - t0) / 1000).toFixed(2), 'Tessera (cached)');
+        return;
+      }
+      idbLruGet(bKey).then(function (idbHit) {
+        if (idbHit && idbHit.ab) {
+          clientLruPut(bKey, idbHit);
+          loadBytesAsModel(idbHit.outName, idbHit.ab);
+          recordSliceDuration(((performance.now() - t0) / 1000).toFixed(2), 'Tessera (local cache)');
+          return;
+        }
+        return fetchBundledStl('bench:' + stlFile, stlFile, [
+          './models/' + stlFile,
+          'models/' + stlFile,
+          '../tests/fixtures/' + stlFile,
+          '/tests/fixtures/' + stlFile,
+        ]).then(function (rec) {
+          try { setMeshStats(parseStlMeshStats(rec.ab)); } catch (_) {}
+          return runWasmSliceWorker(rec.ab, gm, label, mySeq).then(function (res) {
+            if (!res || res.__superseded) return;
+            var outName = stlFile.replace(/\.stl$/i, '') + '.vir';
+            clientLruPut(bKey, { outName: outName, ab: res.virBuffer });
+            idbLruPut(bKey, outName, res.virBuffer);
+            loadBytesAsModel(outName, res.virBuffer);
+            try { window.lastSliceVir = { name: outName, blob: new Blob([res.virBuffer]) }; } catch (_) {}
+            var sb = $('btn-save-vir');
+            if (sb) sb.disabled = false;
+            recordSliceDuration(((performance.now() - t0) / 1000).toFixed(2), 'Tessera (WASM)');
+          });
+        });
+      }).catch(function (err) {
+        showError('Slice failed \u2014 tap for details', 'WASM benchmark slice failed: ' + err.message);
+      });
+      return;
+    }
     fetch('/api/slice/start?model=' + encodeURIComponent(modelId) + '&slicer=' + encodeURIComponent(slicer)
       + (gm !== 'standard' ? '&gyroid_mode=' + encodeURIComponent(gm) : ''), { method: 'POST' })
       .then(function (r) {
@@ -3628,6 +3674,30 @@
       }).then(function (v) {
         if (!v || !v.commit || v.commit === 'unknown') { stampFallback(); return; }
         el.textContent = formatBuildStamp(v);
+        if (v.mode === 'static-wasm') {
+          var loadedTag = v.build_tag || v.commit;
+          staticBuildTag = loadedTag;
+          setInterval(function () {
+            if (document.visibilityState !== 'visible') return;
+            fetch('./version.json', { cache: 'no-store' }).then(function (r3) {
+              return (r3 && r3.ok) ? r3.json() : null;
+            }).then(function (nv) {
+              if (!nv || !nv.commit) return;
+              var nextTag = nv.build_tag || nv.commit;
+              if (nextTag && nextTag !== loadedTag) {
+                try {
+                  if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+                    navigator.serviceWorker.getRegistration().then(function (reg) { if (reg) reg.update(); });
+                  }
+                } catch (_) {}
+                el.textContent = '\u21bb update ready (' + nv.commit + ') \u2014 tap to reload';
+                el.style.cursor = 'pointer';
+                el.style.color = '#50fa7b';
+                el.onclick = function () { window.location.reload(); };
+              }
+            }).catch(function () {});
+          }, 30000);
+        }
       }).catch(function () { stampFallback(); });
     } catch (_) { stampFallback(); }
   }
