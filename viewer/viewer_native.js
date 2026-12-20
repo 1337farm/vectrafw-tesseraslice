@@ -548,13 +548,21 @@
             if (est > detectedHz) applyDetectedHz(est);
           }
         }
-        var target = detectedHz || 60;
+        // Cap quality-degradation budget at 60 Hz so 90/120 Hz phones keep full-res
+        // 4x MSAA + GTAO (Tier 0/1) at 60 FPS instead of dropping to blocky 0.68x 1x-MSAA.
+        // Reserve Tier 2 (no GTAO) for sustained < 28 FPS and Tier 3 (0.68x) for < 18 FPS.
+        var target = Math.min(detectedHz || 60, 60);
         var res = stepPerfTier(perfState, dt, cpuMs, target, now);
+        var nextTier = res.tier;
+        if (nextTier > perfState.tier) {
+          if (nextTier >= 3 && !(dt > 55 && cpuMs > 40)) nextTier = 2;
+          if (nextTier >= 2 && !(dt > 36 && cpuMs > 24)) nextTier = 1;
+        }
         perfState.slowStreak = res.slowStreak;
         perfState.fastStreak = res.fastStreak;
         perfState.lastChangeMs = res.lastChangeMs;
         perfState.upCooldownMs = res.upCooldownMs;
-        if (res.changed) setPerfTier(res.tier);
+        if (nextTier !== perfState.tier) setPerfTier(nextTier);
       } else if (dt > maxGap) {
         perfState.slowStreak = 0;
         perfState.fastStreak = 0;

@@ -353,14 +353,23 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         return vec2<f32>(sum / 13.0, dist_mm);
     }
     if ((u_real.flags.x & 1u) != 0u) {
-        // Dynamic performance tier >= 1: fast 5-tap hardware PCF during high-FPS motion.
-        let r = u_shadow.params.x * 2.0;
+        // Dynamic performance tier >= 1: fast 9-tap softbox-matched 2-ring PCF
+        // (preserves Tier 0 studio penumbra softness without blocker-search cost,
+        // eliminating the dark hard-edged shadow pop during touch/orbit).
+        let pen_mm = mix(1.6, 7.2, soft_scale);
+        let r_out = clamp(pen_mm / (2.0 * half_ext), u_shadow.params.x * 3.5, u_shadow.params.x * 32.0);
+        let r_in = r_out * 0.45;
+        let d_out = r_out * 0.7071;
         var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
-        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( r,  0.0), cmp_z);
-        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-r,  0.0), cmp_z);
-        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r), cmp_z);
-        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r), cmp_z);
-        return vec2<f32>(sum * 0.2, 2.0);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( r_in,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-r_in,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r_in), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r_in), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( d_out,  d_out), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d_out,  d_out), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( d_out, -d_out), cmp_z);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d_out, -d_out), cmp_z);
+        return vec2<f32>(sum / 9.0, 2.0);
     }
     let phi0 = ign(screen_px) * (2.0 * PI);
     let dir0 = vec2<f32>(cos(phi0), sin(phi0));
@@ -459,13 +468,20 @@ fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: ve
         return vec2<f32>(sum / 13.0, dist_mm);
     }
     if ((u_real.flags.x & 1u) != 0u) {
-        let r = u_rim_shadow.params.x * 2.0;
+        let pen_mm = mix(1.6, 7.2, soft_scale);
+        let r_out = clamp(pen_mm / (2.0 * half_ext), u_rim_shadow.params.x * 3.5, u_rim_shadow.params.x * 32.0);
+        let r_in = r_out * 0.45;
+        let d_out = r_out * 0.7071;
         var sum = textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv, cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( r,  0.0), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-r,  0.0), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r), cmp_z);
-        return vec2<f32>(sum * 0.2, 2.0);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( r_in,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-r_in,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r_in), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r_in), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( d_out,  d_out), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-d_out,  d_out), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( d_out, -d_out), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-d_out, -d_out), cmp_z);
+        return vec2<f32>(sum / 9.0, 2.0);
     }
     let phi0 = ign(screen_px + vec2<f32>(17.3, 9.7)) * (2.0 * PI);
     let dir0 = vec2<f32>(cos(phi0), sin(phi0));
