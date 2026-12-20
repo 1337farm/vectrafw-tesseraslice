@@ -762,8 +762,8 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     var t2_c: vec2<f32>;
     ltc_lookup(rough_rt, ndv, &t1_c, &t2_c);
     let basis_c = ltc_basis(n, v);
-    let far_spec_fade = mix(1.0, 0.57, smoothstep(0.12, 0.36, px_mm));
-    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * (0.79 * far_spec_fade);
+    let far_spec_fade = mix(1.0, 0.64, smoothstep(0.12, 0.36, px_mm));
+    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * (0.86 * far_spec_fade);
     let trans_top = max(1.0 - (f0_coat + (1.0 - f0_coat) * pow(1.0 - ndv, 5.0)), 0.05);
 
     // Lobe 2 (underneath silver spring-steel sheet) LTC lookup
@@ -792,7 +792,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     // Quad 0: Studio Key Softbox (wide 16-tap PCSS shadow map; lit PEI keeps 0.76 AO floor under overhangs)
     let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
     let ks = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[0], false);
-    col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks.x) * sh * mix(0.76, 1.0, ao) * 1.33;
+    col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks.x) * sh * mix(0.72, 1.0, ao) * 1.33;
 
     // Quad 1: Warm Backlight Rim Strip (wide 16-tap PCSS rim shadow map with softbox wrap)
     let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
@@ -823,12 +823,12 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     // warm secondary diffuse & glossy reflection onto the adjacent PEI surface
     // (especially visible in the cast shadow beside the hull, matching PT v30).
     let raw_fil = u_real.filament_color_rough.xyz;
-    let fil_red = vec3<f32>(raw_fil.r * 1.31, raw_fil.g * 1.24, raw_fil.b * 1.24);
-    // Real printed hull reflects both crimson diffuse and neutral-white satin specular sheen onto the shadowed PEI bed.
-    let fil_bounce = mix(fil_red, vec3<f32>(0.68, 0.58, 0.52), 0.24);
-    let shadow_boost = mix(0.08, 2.35, 1.0 - sh);
-    let print_bounce_w = model_occ * shadow_boost * pei_ao * mix(0.14, 1.0, smoothstep(0.24, 0.88, ao)) * mix(0.45, 1.0, edge_fade);
-    col += fil_bounce * (spec_fc * 0.48 + spec_fs * 0.65 + base_col * 4.2) * print_bounce_w;
+    let fil_red = vec3<f32>(raw_fil.r * 1.25, raw_fil.g * 1.25, raw_fil.b * 1.25);
+    // Real printed hull reflects subtle crimson diffuse and neutral-white satin sheen onto adjacent PEI.
+    let fil_bounce = mix(fil_red, vec3<f32>(0.62, 0.58, 0.55), 0.32);
+    let shadow_boost = mix(0.12, 0.78, 1.0 - sh);
+    let print_bounce_w = model_occ * shadow_boost * pei_ao * mix(0.10, 1.0, smoothstep(0.26, 0.88, ao)) * mix(0.45, 1.0, edge_fade);
+    col += fil_bounce * (spec_fc * 0.36 + spec_fs * 0.48 + base_col * 3.0) * print_bounce_w;
 
     // Recessed Tron-like cyan LED perimeter edge glow
     col += eval_pei_edge_glow(world.xy, edge_fw, rough) * mix(0.45, 1.0, ao);
@@ -1059,7 +1059,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let macro_mix = mix(wall_macro_n, geo_n, is_flat_cap);
     let macro_n = macro_mix / max(length(macro_mix), 1e-6);
     // Pixel-footprint bounded 45-deg top-infill relief (recovers crisp gunwale/roof/deck hatch).
-    let top_infill_relief = select(0.0, smoothstep(0.58, 0.16, px_mm_n) * 0.54, is_horiz_role && geo_n.z > 0.70);
+    let top_infill_relief = select(0.0, smoothstep(0.58, 0.16, px_mm_n) * 0.38, is_horiz_role && geo_n.z > 0.70);
     let relief = max(min(smoothstep(0.45, 0.14, n_rate), mix(bead_resolve, 1.0, is_flat_cap)), top_infill_relief);
     let z_above_bed = max(in.world_pos.z - u_real.params.y, 0.0);
     let layer_h = 0.20;
@@ -1097,31 +1097,36 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let mb = fract(sin((lid2_a + 1.0) * 73.1 + 91.3) * 43758.5453) - 0.5;
     let macro_strata = mix(ma, mb, ls2);
 
-    // Scale A: Strictly Nyquist-safe periodic 0.20 mm bead profile (>= 4.5 px/layer,
-    // i.e. close-up zoom / HiDPI inspection -> zero wood-grain Moire at normal distance!).
-    let nyq_periodic = smoothstep(0.045, 0.022, dz_px);
-    let proc_periodic = nyq_periodic * wall_excl_cap * (1.0 - bead_resolve * 0.85);
-    let phase = lz * 6.28318530718;
-    let proc_groove = (0.5 + 0.5 * cos(phase)) * proc_periodic;
-
     let v_vec = u_globals.camera_pos - in.world_pos;
     let v = v_vec / max(length(v_vec), 1e-6);
     let ndv_macro = abs(dot(macro_n, v));
-
-    // Scale B: All-height horizontal FDM strata (aperiodic C1-smooth + Gaussian pixel-footprint
-    // prefilter -> zero wood-grain Moire and zero 1-px Nyquist spikes; matches PT v30's exact
-    // horizontal layer spectrum across bow hull, gunwale, cabin, and chimney from layer 1 to top).
     let r_fine = dz_px / layer_h;
     let r_macro = dz_px / (layer_h * 2.0);
     let fine_pf = exp(-4.0 * r_fine * r_fine);
     let macro_pf = exp(-2.0 * r_macro * r_macro);
-    let strata_vis = wall_excl_cap * smoothstep(0.36, 0.07, dz_px);
     let upright_w = smoothstep(0.32, 0.08, abs(macro_n.z)) * smoothstep(-0.14, 0.04, macro_n.z);
-    let upright_boost = mix(0.36, 1.24, upright_w);
-    let graze_nz_damp = mix(0.12, 1.0, smoothstep(0.24, 0.64, ndv_macro));
-    let graze_alb_damp = mix(0.24, 1.0, smoothstep(0.20, 0.58, ndv_macro));
-    let strata_nz = (layer_jit2 * 0.011 * fine_pf + macro_strata * 0.010 * macro_pf) * strata_vis * upright_boost * graze_nz_damp;
-    let layer_nz = -sin(phase) * 0.16 * proc_periodic + strata_nz;
+    // Upright planar/cylindrical walls (chimney, cabin walls, rear box above bow) have
+    // strictly horizontal Z-contours (zero curved-overhang wood-grain Moire risk).
+    let upright_upper = upright_w * smoothstep(22.5, 26.0, z_above_bed);
+
+    // Scale A: Strictly Nyquist-safe periodic 0.20 mm bead profile:
+    //   - On curved overhangs: gated to >= 4.5 px/layer (dz_px < 0.045 mm, close-up / HiDPI) -> zero wood-grain Moire!
+    //   - On upright upper walls (chimney, cabin): Gaussian prefiltered 0.20 mm bead ridges catch crisp studio highlights.
+    let nyq_closeup = smoothstep(0.038, 0.020, dz_px);
+    let nyq_upright = exp(-1.9 * r_fine * r_fine) * smoothstep(0.18, 0.06, dz_px) * upright_upper * 0.72;
+    let proc_periodic = max(nyq_closeup, nyq_upright) * wall_excl_cap * (1.0 - bead_resolve * 0.85);
+    let phase = lz * 6.28318530718;
+    let proc_groove = (0.5 + 0.5 * cos(phase)) * proc_periodic;
+
+    // Scale B: All-height horizontal FDM strata (aperiodic C1-smooth + Gaussian pixel-footprint
+    // prefilter -> zero wood-grain Moire and zero 1-px Nyquist spikes; matches PT v30's exact
+    // horizontal layer spectrum across bow hull, gunwale, cabin, and chimney from layer 1 to top).
+    let strata_vis = wall_excl_cap * smoothstep(0.36, 0.07, dz_px);
+    let upright_boost = mix(0.24, 0.78, upright_w) * mix(1.0, 1.70, smoothstep(22.5, 26.0, z_above_bed));
+    let graze_nz_damp = mix(0.06, 1.0, smoothstep(0.30, 0.70, ndv_macro));
+    let graze_alb_damp = mix(0.14, 1.0, smoothstep(0.26, 0.64, ndv_macro));
+    let strata_nz = (layer_jit2 * 0.007 * fine_pf + macro_strata * 0.006 * macro_pf) * strata_vis * upright_boost * graze_nz_damp;
+    let layer_nz = -sin(phase) * 0.18 * proc_periodic + strata_nz;
 
     let n_proc = macro_n + vec3<f32>(0.0, 0.0, layer_nz);
     let n_proc_u = n_proc / max(length(n_proc), 1e-6);
@@ -1150,12 +1155,12 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let raw_pla = u_real.filament_color_rough.xyz;
     // Match PT v30 lipstick-crimson albedo headroom (1.31 / 1.24 / 1.24);
     // broad satin sheen now comes physically from the Dual-Lobe Dielectric PLA BSDF below.
-    let strata_alb = (layer_jit * 0.020 * fine_pf + macro_strata * 0.014 * macro_pf) * strata_vis * upright_boost * graze_alb_damp;
-    let strata_rgh = (layer_jit * 0.024 * fine_pf + macro_strata * 0.016 * macro_pf) * strata_vis * upright_boost * graze_alb_damp;
-    var albedo = vec3<f32>(raw_pla.r * 1.31, raw_pla.g * 1.24, raw_pla.b * 1.24)
-        * seam_ao * under_ao * (1.0 + strata_alb + layer_jit * 0.024 * relief);
+    let strata_alb = (layer_jit * 0.014 * fine_pf + macro_strata * 0.010 * macro_pf) * strata_vis * upright_boost * graze_alb_damp;
+    let strata_rgh = (layer_jit * 0.018 * fine_pf + macro_strata * 0.012 * macro_pf) * strata_vis * upright_boost * graze_alb_damp;
+    var albedo = vec3<f32>(raw_pla.r * 1.25, raw_pla.g * 1.25, raw_pla.b * 1.25)
+        * seam_ao * under_ao * (1.0 + strata_alb + layer_jit * 0.008 * relief);
     let spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50));
-    var base_rough = u_real.filament_color_rough.w + 0.085 * groove_pow * relief + 0.055 * proc_groove + strata_rgh + layer_jit * 0.016 * relief;
+    var base_rough = u_real.filament_color_rough.w + 0.085 * groove_pow * relief + 0.055 * proc_groove + strata_rgh + layer_jit * 0.010 * relief;
     let sss_rad = u_real.filament_sss_ior.xyz;
     let ior = u_real.filament_sss_ior.w;
     let f0_s = pow((ior - 1.0) / (ior + 1.0), 2.0);
@@ -1289,10 +1294,10 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao) * (1.0 - recessed_deck));
     let roof_cap = smoothstep(0.72, 0.94, macro_v.z) * (1.0 - recessed_deck);
     let high_roof = roof_cap * smoothstep(24.0, 32.0, z_above_bed);
-    let roof_tone = mix(1.0, 0.87, high_roof);
+    let roof_tone = mix(1.0, 0.81, high_roof);
     let spec_ao_w = spec_tint * (mix(0.24, 1.0, smoothstep(0.18, 0.85, ao)) * deck_occ);
-    let spec_fs1 = spec_f1 * spec_ao_w * (0.95 * mix(1.0, 0.34, roof_cap));
-    let spec_fs2 = spec_f2 * spec_ao_w * (2.05 * mix(1.0, 0.65, roof_cap));
+    let spec_fs1 = spec_f1 * spec_ao_w * (0.95 * mix(1.0, 0.36, roof_cap));
+    let spec_fs2 = spec_f2 * spec_ao_w * (2.05 * mix(1.0, 0.70, roof_cap));
     let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
     let softbox_ao = mix(0.16, 1.0, smoothstep(0.18, 0.84, ao));
     let sh_floor = mix(0.03, 0.22, smoothstep(0.32, 0.78, ao)) * ao;
