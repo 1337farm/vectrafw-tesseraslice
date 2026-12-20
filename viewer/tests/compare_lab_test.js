@@ -71,4 +71,19 @@ assert.ok(/\.clab-actions\s*\{[^}]*flex-wrap:\s*wrap/.test(indexHtml), 'clab-act
 assert.ok(/#clab-stage-canvas\s*\{[^}]*touch-action:\s*none/.test(indexHtml), 'clab-stage-canvas must set touch-action: none for mobile wipe drag');
 assert.ok(compareJs.includes('setPointerCapture') && compareJs.includes('pointercancel'), 'compare_lab.js must use pointer capture and handle pointercancel');
 
+// Regression checks for full-height stage (no nested scrollbar) and synchronous WebGPU capture
+const idxHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const clabJs = fs.readFileSync(path.join(__dirname, '..', 'compare_lab.js'), 'utf8');
+assert.ok(
+  /\.clab-stage-wrap\s*\{[^}]*overflow:\s*visible/.test(idxHtml),
+  '.clab-stage-wrap must use overflow: visible so the stage shows full height without an inner scrollbar',
+);
+assert.ok(
+  /hooks\.renderNow\(\);\s*\n\s*var slMs = [\s\S]*?state\.frames\.slicer = grabCanvasFrame/.test(clabJs),
+  'Slicer capture must call grabCanvasFrame synchronously after hooks.renderNow() before nextFrame()',
+);
+assert.ok(
+  clabJs.includes('hooks.presentPt') && clabJs.includes('if (res.presented)'),
+  'PT capture must grab synchronously on res.presented and fall back to hooks.presentPt() when already converged',
+);
 console.log('compare_lab_test: all assertions passed');

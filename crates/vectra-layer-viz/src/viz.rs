@@ -316,6 +316,8 @@ pub struct PtState {
     pub completed_spp: u32,
     pub tile_idx: u32,
     pub active_tile_size: u32,
+    /// Center-ray auto-focus hit distance (mm) updated whenever the camera moves.
+    pub auto_focus_mm: Option<f32>,
 }
 
 impl Default for PtState {
@@ -334,6 +336,7 @@ impl Default for PtState {
             completed_spp: 0,
             tile_idx: 0,
             active_tile_size: tessera_render::v2::REALISTIC_TILE_SIZE,
+            auto_focus_mm: None,
         }
     }
 }
@@ -370,6 +373,11 @@ impl PtState {
 
     #[inline]
     pub fn focus_distance_mm(&self, camera_dist: f32) -> f32 {
+        if let Some(af) = self.auto_focus_mm {
+            if af.is_finite() && af > 0.5 {
+                return af;
+            }
+        }
         (camera_dist - 0.18 * self.scene_radius).max(1.0)
     }
 
@@ -381,6 +389,82 @@ impl PtState {
             0.0
         }
     }
+
+    /// Distance-adaptive studio aperture: keeps macro close-up inspections
+    /// razor-sharp (zero foreground bokeh smear or Monte Carlo lens grain)
+    /// while preserving subtle natural DoF on wider hero views.
+    #[inline]
+    pub fn effective_aperture_mm(&self, focus_dist: f32) -> f32 {
+        let base = self.aperture_mm();
+        if base <= 0.0 {
+            return 0.0;
+        }
+        let r = self.scene_radius.max(5.0);
+        let lo = 0.85 * r;
+        let hi = 2.40 * r;
+        let t = ((focus_dist - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let smooth = t * t * (3.0 - 2.0 * t);
+        base * smooth
+    }
+}
+
+/// Cast the camera center ray against printed model segments to lock the
+/// focal plane onto the exact visible surface as the user orbits or zooms.
+pub fn compute_auto_focus_mm(
+    model: Option<&crate::model::Model>,
+    cam: &crate::camera::OrbitCamera,
+    layer_idx: usize,
+    printed_mask: u32,
+) -> Option<f32> {
+    let m = model.filter(|m| !m.layers.is_empty())?;
+    let eye = cam.eye();
+    let fwd_raw = [
+        cam.target[0] - eye[0],
+        cam.target[1] - eye[1],
+        cam.target[2] - eye[2],
+    ];
+    let fl = (fwd_raw[0] * fwd_raw[0] + fwd_raw[1] * fwd_raw[1] + fwd_raw[2] * fwd_raw[2]).sqrt();
+    if !fl.is_finite() || fl <= 1e-6 {
+        return None;
+    }
+    let rd = [fwd_raw[0] / fl, fwd_raw[1] / fl, fwd_raw[2] / fl];
+    let li = layer_idx.min(m.layers.len() - 1);
+    let mask = printed_mask & tessera_render::v2::PRINTED_ROLE_MASK;
+    let mut best_t = f32::INFINITY;
+    for layer in &m.layers[..=li] {
+        let z = layer.z;
+        // Quick Z-plane slab check: skip layers whose Z cannot be within cone
+        if rd[2].abs() > 1e-4 {
+            let tz = (z - eye[2]) / rd[2];
+            if tz < 0.5 || tz > best_t + 2.0 {
+                continue;
+            }
+            let px = eye[0] + rd[0] * tz;
+            let py = eye[1] + rd[1] * tz;
+            let pad = (1.8f32).max(0.015 * tz) + 1.0;
+            if px < m.bbox_min[0] - pad || px > m.bbox_max[0] + pad
+                || py < m.bbox_min[1] - pad || py > m.bbox_max[1] + pad
+            {
+                continue;
+            }
+        }
+        for seg in &layer.segs {
+            if !seg.extrude {
+                continue;
+            }
+            let lt = (seg.role as u32).max(1);
+            if lt >= 13 || ((mask >> lt) & 1) == 0 {
+                continue;
+            }
+            let a = [seg.a[0], seg.a[1], z];
+            let b = [seg.b[0], seg.b[1], z];
+            let (t, _pt, d) = ray_segment_closest(eye, rd, a, b);
+            if t > 0.5 && t < best_t && d <= (1.2f32).max(0.010 * t) {
+                best_t = t;
+            }
+        }
+    }
+    if best_t.is_finite() { Some(best_t) } else { None }
 }
 
 /// Lazily allocated HDR (Tier 2A) and `rgba32float` accumulation (Tier 2B) targets.
@@ -3589,7 +3673,7 @@ fn encode_realistic_post_inner(
 ) {
     ensure_realistic_targets(g, tw, th);
     let focus = g.pt.focus_distance_mm(g.camera.dist_mm);
-    let aperture = g.pt.aperture_mm();
+    let aperture = g.pt.effective_aperture_mm(focus);
     let scaled = !is_pathtraced && g.perf_tier >= 3;
     let (sw, sh) = fast_scaled_dims(tw, th);
     let dof_flag = if is_pathtraced {
@@ -3699,7 +3783,10 @@ pub fn encode_pt_step(
     let px_tan = (2.0 / m.proj[1][1].abs().max(1e-4)) / (th as f32);
     let pu = tessera_render::v2::PtUniforms {
         inv_view_proj: m.inv_view_proj,
-        cam_pos_aperture: [eye[0], eye[1], eye[2], g.pt.aperture_mm()],
+        cam_pos_aperture: {
+            let f = g.pt.focus_distance_mm(g.camera.dist_mm);
+            [eye[0], eye[1], eye[2], g.pt.effective_aperture_mm(f)]
+        },
         cam_right_focus: [right[0], right[1], right[2], g.pt.focus_distance_mm(g.camera.dist_mm)],
         cam_up_pad: [up[0], up[1], up[2], px_tan],
         dims_sample: [tw, th, g.pt.completed_spp, g.pt.max_bounces],

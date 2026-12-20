@@ -2006,6 +2006,14 @@ pub fn viz_pt_step() -> Result<String, JsValue> {
             &app.gpu.camera,
             (app.model_gen, app.layer_idx, t_q, printed_mask, tw, th, app.gpu.defects.cache_key()),
         );
+        if app.gpu.pt.completed_spp == 0 && app.gpu.pt.tile_idx == 0 {
+            app.gpu.pt.auto_focus_mm = viz::compute_auto_focus_mm(
+                app.models[0].as_ref(),
+                &app.gpu.camera,
+                app.layer_idx,
+                printed_mask,
+            );
+        }
         if app.gpu.pt.completed_spp >= max_spp {
             return Ok(format!(
                 "{{\"active\":0,\"spp\":{},\"max_spp\":{max_spp},\"presented\":0,\"hud\":\"{}\"}}",
@@ -2425,5 +2433,40 @@ pub fn viz_upload_prebuilt_pt_bvh(
         }
         viz::upload_prebuilt_pt_bvh(&mut app.gpu, key, nodes_bytes, beads_bytes, bead_count)
             .map_err(|e| err(e))
+    })
+}
+
+/// Immediately re-blit the converged PT accumulation buffer to the WebGPU
+/// swapchain so Compare Lab can synchronously capture a non-black PT frame
+/// even when progressive accumulation has already reached target SPP.
+#[wasm_bindgen]
+pub fn viz_pt_present_now() -> Result<u32, JsValue> {
+    APP.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let app = guard.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let spp = app.gpu.pt.completed_spp;
+        if spp == 0 {
+            return Ok(0);
+        }
+        let (tw, th) = (app.config.width.max(1), app.config.height.max(1));
+        if let wgpu::CurrentSurfaceTexture::Success(frame)
+        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) = app.surface.get_current_texture()
+        {
+            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut enc = app.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("pt-present-now-enc"),
+            });
+            let pd = PanelDraw {
+                viewport: (0.0, 0.0, tw as f32, th as f32),
+                instance_count: 1,
+                lod_count: 0,
+                render_flags: app.render_flags,
+                feature_mask: app.feature_mask,
+            };
+            viz::encode_realistic_post(&mut app.gpu, &mut enc, &view, tw, th, &[pd], true);
+            app.gpu.queue.submit(Some(enc.finish()));
+            app.gpu.queue.present(frame);
+        }
+        Ok(spp)
     })
 }

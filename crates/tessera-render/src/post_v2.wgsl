@@ -156,25 +156,27 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
     // dark interior-hull shadows so printed walls look silky instead of speckled.
     let dark_t = 1.0 - smoothstep(0.04, 0.22, c_ll);
     let pla_sat = smoothstep(0.30, 0.72, (center.r - max(center.g, center.b)) / max(center.r, 0.04));
-    // Taper bilateral smoothing as completed_spp (post.dof_params.w) converges:
-    // full strength at 1..16 SPP for clean early previews, tightening smoothly by
-    // 128..256 SPP so fine FDM layer ridges and PEI specular glints stay razor-sharp.
+    // Taper bilateral smoothing rapidly as completed_spp (post.dof_params.w) converges
+    // and weight vertical taps (dy) tightly on PLA so 0.2mm horizontal layer lines are
+    // NEVER smoothed out while Monte Carlo noise still cleans up horizontally.
     let pt_spp = post.dof_params.w;
-    let spp_t = smoothstep(16.0, 224.0, pt_spp);
-    let sig_scale = mix(1.0, 0.34, spp_t);
-    let sig_s = mix(0.82, 1.35, dark_t) * mix(1.0, 0.58, spp_t);
-    let sig_l = (mix(0.032, 0.105, dark_t) + pla_sat * 0.003) * sig_scale;
-    let sig_c = (mix(0.14, 0.26, dark_t) + pla_sat * 0.025) * sig_scale;
+    let spp_t = smoothstep(8.0, 64.0, pt_spp);
+    let sig_scale = mix(0.85, 0.14, spp_t);
+    let sig_s = mix(0.75, 1.15, dark_t) * mix(1.0, 0.45, spp_t);
+    let sig_l = mix(0.022, 0.068, dark_t) * sig_scale;
+    let sig_c = (mix(0.12, 0.22, dark_t) + pla_sat * 0.015) * sig_scale;
     let inv_2sig_s2 = 1.0 / (2.0 * sig_s * sig_s);
     let inv_2sig_l2 = 1.0 / (2.0 * sig_l * sig_l);
     let inv_2sig_c2 = 1.0 / (2.0 * sig_c * sig_c);
+    let y_aniso = mix(1.0, 2.6, pla_sat);
 
     for (var dy = -2; dy <= 2; dy++) {
+        let dy_w = f32(dy) * y_aniso;
         for (var dx = -2; dx <= 2; dx++) {
             if (dx == 0 && dy == 0) {
                 continue;
             }
-            let r2 = f32(dx * dx + dy * dy);
+            let r2 = f32(dx * dx) + dy_w * dy_w;
             let spx = clamp(px + vec2<i32>(dx, dy), vp_min, vp_max);
             let s_raw = max(textureLoad(pt_tex, spx, 0).rgb, vec3<f32>(0.0));
             let s_log = log2(vec3<f32>(1.0) + s_raw);

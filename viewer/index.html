@@ -1791,9 +1791,12 @@
     #clab-progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #00c6ff, #3ce87a); transition: width 0.12s; }
     .clab-body {
       flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 330px; gap: 12px;
-      padding: 12px 14px; overflow: hidden; box-sizing: border-box;
+      padding: 12px 14px; overflow-y: auto; overflow-x: hidden; align-items: start; box-sizing: border-box;
     }
-    @media (max-width: 980px) { .clab-body { grid-template-columns: 1fr; overflow-y: auto; } }
+    @media (max-width: 980px) {
+      .clab-body { grid-template-columns: 1fr; grid-auto-rows: max-content; align-content: start; overflow-y: auto; }
+      .clab-side { overflow: visible; max-height: none; }
+    }
     @media (max-width: 720px) {
       .clab-header { padding: 8px 10px; gap: 6px; }
       .clab-actions { margin-left: 0; width: 100%; justify-content: space-between; }
@@ -1803,15 +1806,16 @@
     }
     .clab-stage-wrap {
       display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
-      background: #0b0f17; border: 1px solid #222e42; border-radius: 8px; padding: 10px; overflow: auto;
+      background: #0b0f17; border: 1px solid #222e42; border-radius: 8px; padding: 10px;
+      overflow: visible; height: auto; max-height: none;
     }
     #clab-stage-canvas {
-      max-width: 100%; height: auto; border-radius: 4px; cursor: ew-resize;
+      display: block; width: 100%; max-width: 100%; height: auto; border-radius: 4px; cursor: ew-resize;
       touch-action: none; user-select: none; -webkit-user-select: none;
     }
     .clab-side {
       display: flex; flex-direction: column; gap: 10px;
-      background: #111824; border: 1px solid #222e42; border-radius: 8px; padding: 10px; overflow-y: auto;
+      background: #111824; border: 1px solid #222e42; border-radius: 8px; padding: 10px; overflow: visible;
     }
     #clab-metrics-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
     .clab-kpi {

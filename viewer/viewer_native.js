@@ -1665,6 +1665,14 @@
             return res;
           } catch (_) { return null; }
         },
+        presentPt: function () {
+          try {
+            if (W && ready && typeof W.viz_pt_present_now === 'function') {
+              return W.viz_pt_present_now() >>> 0;
+            }
+          } catch (_) {}
+          return 0;
+        },
         cancelPt: function () { cancelPtSettle(); }
       });
       if (compareLab) {

@@ -470,42 +470,59 @@
       try {
         setStatus('Capturing 60 FPS Slicer view...', 10);
         hooks.setMode('cad');
+        await nextFrame();
+        if (state.cancelled) return;
         var t0 = performance.now();
         hooks.renderNow();
         var slMs = performance.now() - t0;
-        await nextFrame();
-        if (state.cancelled) return;
+        // Grab synchronously in the same JS turn immediately after WebGPU present
+        // (before the browser composites/discards the WebGPU swapchain buffer).
         state.frames.slicer = grabCanvasFrame('SLICER / CAD (60 FPS)', slMs, 0);
 
         setStatus('Capturing 60 FPS Photo view...', 25);
         hooks.setMode('render');
         hooks.cancelPt();
+        await nextFrame();
+        if (state.cancelled) return;
         var t1 = performance.now();
         hooks.renderNow();
         var phMs = performance.now() - t1;
-        await nextFrame();
-        if (state.cancelled) return;
         state.frames.photo = grabCanvasFrame('FAST PHOTO (60 FPS)', phMs, 0);
 
-        // Step progressive PT to target SPP
+        // Step progressive PT to target SPP, grabbing synchronously whenever a sample presents
         var ptStart = performance.now();
         var spp = 0;
         var guard = 0;
-        var maxSteps = state.targetSpp * 8 + 32;
+        var maxSteps = state.targetSpp * 16 + 64;
+        var lastPtFrame = null;
         while (!state.cancelled && spp < state.targetSpp && guard < maxSteps) {
           guard++;
           var res = hooks.stepPt();
           if (!res) break;
           if (typeof res.spp === 'number') spp = res.spp;
           else if (res.presented) spp++;
+          if (res.presented) {
+            lastPtFrame = grabCanvasFrame('RENDER PHOTO (' + spp + ' SPP)', performance.now() - ptStart, spp);
+          }
           var pct = 25 + Math.round((Math.min(spp, state.targetSpp) / state.targetSpp) * 72);
           setStatus('Path-tracing ground truth: ' + spp + ' / ' + state.targetSpp + ' SPP...', pct);
-          await nextFrame();
           if (!res.active) break;
+          await nextFrame();
         }
         if (state.cancelled) return;
         var ptMs = performance.now() - ptStart;
-        state.frames.pt = grabCanvasFrame('RENDER PHOTO (' + spp + ' SPP)', ptMs, spp);
+        if (!lastPtFrame) {
+          if (typeof hooks.presentPt === 'function') {
+            var pSpp = hooks.presentPt();
+            if (typeof pSpp === 'number' && pSpp > 0) spp = pSpp;
+          }
+          lastPtFrame = grabCanvasFrame('RENDER PHOTO (' + spp + ' SPP)', ptMs, spp);
+        } else {
+          lastPtFrame.ms = ptMs;
+          lastPtFrame.spp = spp;
+          lastPtFrame.label = 'RENDER PHOTO (' + spp + ' SPP)';
+        }
+        state.frames.pt = lastPtFrame;
         setStatus('Ready — Slicer (' + slMs.toFixed(1) + ' ms) | Fast Photo (' + phMs.toFixed(1) + ' ms) | Render Photo ' + spp + ' SPP (' + Math.round(ptMs) + ' ms)', 100);
         renderStage();
       } catch (err) {

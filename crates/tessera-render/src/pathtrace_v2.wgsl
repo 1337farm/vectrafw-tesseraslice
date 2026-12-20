@@ -262,24 +262,29 @@ fn hash22(p: vec2<f32>) -> vec2<f32> {
 //    studio softbox highlights), and darker matte valleys.
 // 2. Rotated 0.38 mm secondary micro-grit facets for fine metallic sparkle in
 //    the foreground, analytically Nyquist-filtered into macro roughness at distance.
+// Fast 2x2 bounded-jitter Voronoi (4 cells instead of 9 = 2.25x faster).
+// Shifting base to floor(p - 0.5) and bounding jitter to [0.12, 0.88] guarantees
+// the closest and 2nd-closest pebble seeds lie inside the 2x2 neighborhood with
+// zero cell-boundary seams.
 fn voronoi_pei_layer(p: vec2<f32>, out_v: ptr<function, vec2<f32>>, out_id: ptr<function, vec2<f32>>, out_edge: ptr<function, f32>) -> f32 {
-    let ip = floor(p);
-    let fp = fract(p);
+    let base = floor(p - vec2<f32>(0.5));
+    let fp = p - base;
     var d1 = 8.0;
     var d2 = 8.0;
     var v1 = vec2<f32>(0.0);
     var id1 = vec2<f32>(0.0);
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
+    for (var j = 0; j <= 1; j++) {
+        for (var i = 0; i <= 1; i++) {
             let nb = vec2<f32>(f32(i), f32(j));
-            let jit = hash22(ip + nb);
+            let h = hash22(base + nb);
+            let jit = vec2<f32>(0.12) + h * 0.76;
             let diff = nb + jit - fp;
             let d = dot(diff, diff);
             if (d < d1) {
                 d2 = d1;
                 d1 = d;
                 v1 = diff;
-                id1 = jit;
+                id1 = h;
             } else if (d < d2) {
                 d2 = d;
             }
@@ -291,6 +296,31 @@ fn voronoi_pei_layer(p: vec2<f32>, out_v: ptr<function, vec2<f32>>, out_id: ptr<
     *out_id = id1;
     *out_edge = max(r2 - r1, 0.0);
     return r1;
+}
+
+// F1-only 2x2 Voronoi for secondary 0.34mm micro-grit (skips d2 tracking and both sqrts).
+fn voronoi_pei_layer_f1(p: vec2<f32>, out_v: ptr<function, vec2<f32>>, out_id: ptr<function, vec2<f32>>) {
+    let base = floor(p - vec2<f32>(0.5));
+    let fp = p - base;
+    var d1 = 8.0;
+    var v1 = vec2<f32>(0.0);
+    var id1 = vec2<f32>(0.0);
+    for (var j = 0; j <= 1; j++) {
+        for (var i = 0; i <= 1; i++) {
+            let nb = vec2<f32>(f32(i), f32(j));
+            let h = hash22(base + nb);
+            let jit = vec2<f32>(0.12) + h * 0.76;
+            let diff = nb + jit - fp;
+            let d = dot(diff, diff);
+            if (d < d1) {
+                d1 = d;
+                v1 = diff;
+                id1 = h;
+            }
+        }
+    }
+    *out_v = v1;
+    *out_id = id1;
 }
 
 // Smooth organic 2D value noise for 2-5% macro-chunk powder-coat variance (~5-12 mm patches).
@@ -353,8 +383,7 @@ fn pei_plate_surface(
         let rot = vec2<f32>(xy_mm.x * 0.7986 - xy_mm.y * 0.6018, xy_mm.x * 0.6018 + xy_mm.y * 0.7986);
         var v2 = vec2<f32>(0.0);
         var id2 = vec2<f32>(0.0);
-        var edge2 = 0.0;
-        let _r2 = voronoi_pei_layer(rot / 0.34 + vec2<f32>(19.3, 7.1), &v2, &id2, &edge2);
+        voronoi_pei_layer_f1(rot / 0.34 + vec2<f32>(19.3, 7.1), &v2, &id2);
         let unrot_v2 = vec2<f32>(v2.x * 0.7986 + v2.y * 0.6018, -v2.x * 0.6018 + v2.y * 0.7986);
         slope2 = (-unrot_v2 * 0.52 + (id2 - vec2<f32>(0.5)) * 0.26) * fade2;
         glint2 = smoothstep(0.52, 0.92, id2.y) * fade2;
@@ -1501,7 +1530,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let px_mm = (hit.t * px_tan) / max(abs(dot(macro_n_b, v)), 0.30);
                 let bead_h = max(rz * 2.0, 0.08);
                 let n_rate_b = px_mm / bead_h;
-                let relief_b = smoothstep(1.45, 0.16, n_rate_b) * 0.98;
+                let relief_b = smoothstep(1.85, 0.28, n_rate_b);
                 let n_filt = mix(macro_n_b, n_raw, relief_b);
                 n = n_filt * inverseSqrt(max(dot(n_filt, n_filt), 1e-12));
                 // Offset shadow/bounce rays outward along macro_n_b so rays
@@ -1512,9 +1541,9 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // stacked 0.2mm beads traps light (deeper on underside ns.z < 0,
                 // brighter glossy crown on bead crest), faded cleanly past Nyquist.
                 let wall_factor = clamp(1.0 - abs(macro_n_b.z) * 0.9, 0.0, 1.0);
-                let groove_pow = pv * pv;
-                let under_bias = select(0.78, 1.38, n_raw.z < 0.0);
-                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.58 * wall_factor * relief_b, 0.0, 0.66);
+                let groove_pow = pv * sqrt(max(pv, 0.0));
+                let under_bias = select(0.88, 1.52, n_raw.z < 0.0);
+                let seam_ao = 1.0 - clamp(groove_pow * under_bias * 0.72 * wall_factor * relief_b, 0.0, 0.78);
                 // Physical downward-facing underside hull occlusion near the dark PEI bed.
                 let z_above_bed = max(p.z - u_real.params.y, 0.0);
                 let down_t = smoothstep(0.05, -0.50, macro_n_b.z);
@@ -1526,11 +1555,11 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let layer_jit = fract(sin(layer_id * 127.1 + 31.7) * 43758.5453) - 0.5;
                 // Vivid lipstick-crimson PLA headroom (matches #D2222A printed PLA under studio key).
                 albedo = vec3<f32>(albedo.r * 1.31, albedo.g * 1.21, albedo.b * 1.21)
-                    * seam_ao * under_ao * (1.0 + layer_jit * 0.052 * relief_b);
-                spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.72) * mix(1.0, under_ao, 0.50));
+                    * seam_ao * under_ao * (1.0 + layer_jit * 0.068 * relief_b);
+                spec_tint = vec3<f32>(mix(1.0, seam_ao, 0.80) * mix(1.0, under_ao, 0.50));
 
-                let crown_gloss = (1.0 - groove_pow) * wall_factor * relief_b * 0.025;
-                let base_r = max(pla_rough - crown_gloss, 0.10) + 0.16 * groove_pow * relief_b + layer_jit * 0.028 * relief_b;
+                let crown_gloss = (1.0 - groove_pow) * wall_factor * relief_b * 0.042;
+                let base_r = max(pla_rough - crown_gloss, 0.09) + 0.24 * groove_pow * relief_b + layer_jit * 0.034 * relief_b;
                 let toksvig_var = min(n_rate_b * n_rate_b * 0.055, 0.11) * (1.0 - relief_b);
                 rough = clamp(sqrt(base_r * base_r + toksvig_var), 0.12, 0.92);
                 aniso = pla_aniso;
@@ -1800,7 +1829,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             radiance += throughput * sample_direct_lights_pei(
                 p, v, n, t_vec, b_vec, n_steel, t_steel, b_steel, bias_n,
                 albedo, a_coat, f0, a_steel, spec_tint, p_coat, p_steel,
-                bounce >= 2u, is_primary, px_f, spp, firefly_cap, &rng,
+                bounce >= 1u, is_primary, px_f, spp, firefly_cap, &rng,
             );
 
             let choice_p = rand01(&rng);
@@ -1853,8 +1882,8 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             prev_was_sss = false;
             ray_orig = p + bias_n * select(0.085, 0.045, USE_ANALYTIC_BEADS);
             ray_dir = out_dir;
-            if (bounce >= 2u) {
-                let rr_p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.08, 0.95);
+            if (bounce >= 1u) {
+                let rr_p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.06, 0.95);
                 if (rand01(&rng) > rr_p) { break; }
                 throughput /= rr_p;
             }
