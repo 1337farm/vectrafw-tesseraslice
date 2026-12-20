@@ -156,9 +156,15 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
     // dark interior-hull shadows so printed walls look silky instead of speckled.
     let dark_t = 1.0 - smoothstep(0.04, 0.22, c_ll);
     let pla_sat = smoothstep(0.30, 0.72, (center.r - max(center.g, center.b)) / max(center.r, 0.04));
-    let sig_s = mix(0.82, 1.35, dark_t);
-    let sig_l = mix(0.032, 0.105, dark_t) + pla_sat * 0.003;
-    let sig_c = mix(0.14, 0.26, dark_t) + pla_sat * 0.025;
+    // Taper bilateral smoothing as completed_spp (post.dof_params.w) converges:
+    // full strength at 1..16 SPP for clean early previews, tightening smoothly by
+    // 128..256 SPP so fine FDM layer ridges and PEI specular glints stay razor-sharp.
+    let pt_spp = post.dof_params.w;
+    let spp_t = smoothstep(16.0, 224.0, pt_spp);
+    let sig_scale = mix(1.0, 0.34, spp_t);
+    let sig_s = mix(0.82, 1.35, dark_t) * mix(1.0, 0.58, spp_t);
+    let sig_l = (mix(0.032, 0.105, dark_t) + pla_sat * 0.003) * sig_scale;
+    let sig_c = (mix(0.14, 0.26, dark_t) + pla_sat * 0.025) * sig_scale;
     let inv_2sig_s2 = 1.0 / (2.0 * sig_s * sig_s);
     let inv_2sig_l2 = 1.0 / (2.0 * sig_l * sig_l);
     let inv_2sig_c2 = 1.0 / (2.0 * sig_c * sig_c);
@@ -182,7 +188,9 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
             w_sum += w;
         }
     }
-    return max(exp2(acc / w_sum) - vec3<f32>(1.0), vec3<f32>(0.0));
+    let denoised = max(exp2(acc / w_sum) - vec3<f32>(1.0), vec3<f32>(0.0));
+    let blend = mix(1.0, 0.55, spp_t);
+    return mix(center, denoised, blend);
 }
 
 

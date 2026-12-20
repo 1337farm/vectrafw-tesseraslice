@@ -741,8 +741,10 @@
   }
   var ptSettleTimer = 0;
   var ptRafId = 0;
+  var ptBgTimer = 0;
   function cancelPtSettle() {
     if (ptSettleTimer) { clearTimeout(ptSettleTimer); ptSettleTimer = 0; }
+    if (ptBgTimer) { clearTimeout(ptBgTimer); ptBgTimer = 0; }
     if (ptRafId && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(ptRafId); ptRafId = 0; }
   }
   function isRenderMode() {
@@ -755,18 +757,28 @@
     if (!isRenderMode()) return;
     ptSettleTimer = setTimeout(function () {
       ptSettleTimer = 0;
+      var scheduleNext = function (fn) {
+        if (typeof document !== 'undefined' && document.hidden) {
+          ptBgTimer = setTimeout(fn, 50);
+        } else if (typeof requestAnimationFrame === 'function') {
+          ptRafId = requestAnimationFrame(fn);
+        } else {
+          ptBgTimer = setTimeout(fn, 16);
+        }
+      };
       var step = function () {
         ptRafId = 0;
+        ptBgTimer = 0;
         if (!W || !ready || playing || !isRenderMode()) return;
         try {
           var res = JSON.parse(W.viz_pt_step());
           if (res.presented && res.hud) { syncHud(res.hud); recordFrame(); }
-          if (res.active && typeof requestAnimationFrame === 'function') ptRafId = requestAnimationFrame(step);
+          if (res.active) scheduleNext(step);
         } catch (err) {
           TelemetryLog('error', 'pt step failed: ' + fmtErr3d(err));
         }
       };
-      if (typeof requestAnimationFrame === 'function') ptRafId = requestAnimationFrame(step);
+      scheduleNext(step);
     }, 180);
   }
   function renderNow() {
@@ -2066,7 +2078,12 @@
 
   function wireForeground() {
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) rePresentForeground();
+      if (!document.hidden) {
+        rePresentForeground();
+        if (isRenderMode()) schedulePtSettle();
+      } else if (ptRafId && isRenderMode()) {
+        schedulePtSettle();
+      }
     });
     window.addEventListener('pageshow', function () { rePresentForeground(); });
     window.addEventListener('vectra-gpu-lost', function () {

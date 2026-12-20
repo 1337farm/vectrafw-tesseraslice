@@ -33,3 +33,7 @@ opt-level = 1
 # vectra-cli is the daily iteration loop). debuginfo stays off (debug = 0).
 debug = 0
 incremental = true
+
+# Optimize BVH construction and mesh flattening in dev/WASM builds.
+[profile.dev.package.tessera-render]
+opt-level = 2

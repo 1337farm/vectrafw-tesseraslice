@@ -112,7 +112,7 @@ pub const REALISTIC_DEFAULT_FOV_DEG: f32 = 30.0;
 /// Default thin-lens aperture f-stop in Realistic Mode.
 pub const REALISTIC_DEFAULT_FSTOP: f32 = 11.0;
 /// Default path-tracer sample cap (dispatches stop once reached to idle GPU).
-pub const REALISTIC_MAX_SPP: u32 = 128;
+pub const REALISTIC_MAX_SPP: u32 = 256;
 /// Default tiled path-tracer tile edge length (px) to stay inside mobile GPU watchdogs.
 pub const REALISTIC_TILE_SIZE: u32 = 160;
 /// Bitmask of true extruded printed filament roles (`1..=12`, excludes travel 0 and chrome 13..=21).

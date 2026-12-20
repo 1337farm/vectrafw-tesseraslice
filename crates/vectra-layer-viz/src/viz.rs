@@ -3455,7 +3455,11 @@ fn encode_realistic_post_inner(
     let aperture = g.pt.aperture_mm();
     let scaled = !is_pathtraced && g.perf_tier >= 3;
     let (sw, sh) = fast_scaled_dims(tw, th);
-    let dof_flag = if is_pathtraced || scaled || !g.pt.dof_enabled || aperture <= 0.0 || g.perf_tier >= 2 {
+    let dof_flag = if is_pathtraced {
+        // Reuse dof_params.w to pass completed_spp into denoise_pt_hdr so bilateral
+        // smoothing tapers down as Monte Carlo samples converge (keeps 64-256 SPP crisp).
+        g.pt.completed_spp as f32
+    } else if scaled || !g.pt.dof_enabled || aperture <= 0.0 || g.perf_tier >= 2 {
         0.0
     } else if g.perf_tier == 1 {
         0.5

@@ -1297,6 +1297,20 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let spp = pt.dims_sample.z;
     let max_bounces = pt.dims_sample.w;
+    let px_i = vec2<i32>(px_u);
+    let aperture = pt.cam_pos_aperture.w;
+    var prev_rgba = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    if (spp > 0u) {
+        prev_rgba = textureLoad(accum_read, px_i, 0);
+        // Lossless adaptive early-out: once 8 (or 16 with DoF) stratified R2 samples
+        // all missed geometry and hit the deterministic studio backdrop (alpha == 0),
+        // skip BVH traversal for this pixel so GPU cores focus on model & plate rays.
+        let bg_skip_spp = select(8u, 16u, aperture > 0.0);
+        if (spp >= bg_skip_spp && prev_rgba.a < 0.5) {
+            textureStore(accum_write, px_i, prev_rgba);
+            return;
+        }
+    }
     var rng = (px_u.y * pt.dims_sample.x + px_u.x) * 1973u + spp * 9277u + 26699u;
     let _warm = pcg_next(&rng);
 
@@ -1309,7 +1323,6 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wn = pt.inv_view_proj * ndc;
     var ray_orig = pt.cam_pos_aperture.xyz;
     var ray_dir = normalize(wn.xyz / wn.w - ray_orig);
-    let aperture = pt.cam_pos_aperture.w;
     if (aperture > 0.0) {
         let focal_pt = ray_orig + ray_dir * pt.cam_right_focus.w;
         let lu = r2_sample(px_f, spp, 11.3);
@@ -1328,6 +1341,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     var throughput = vec3<f32>(1.0);
     var prev_pdf_bsdf = 1.0;
     var prev_was_sss = false;
+    var hit_geo = 0.0;
 
     for (var bounce = 0u; bounce < max_bounces; bounce++) {
         let is_primary = bounce == 0u;
@@ -1362,6 +1376,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             break;
         }
+        hit_geo = 1.0;
 
         let p = ray_orig + ray_dir * hit.t;
         let v = -ray_dir;
@@ -1966,11 +1981,11 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Clamp single-sample NaN/Inf/firefly before temporal accumulation.
     let safe_rad = clamp(select(vec3<f32>(0.0), radiance, all(radiance >= vec3<f32>(0.0)) && all(radiance < vec3<f32>(1e6))), vec3<f32>(0.0), vec3<f32>(14.0));
-    let px_i = vec2<i32>(px_u);
     var out_col = safe_rad;
+    var out_hit = hit_geo;
     if (spp > 0u) {
-        let prev = textureLoad(accum_read, px_i, 0).rgb;
-        out_col = mix(prev, safe_rad, 1.0 / f32(spp + 1u));
+        out_col = mix(prev_rgba.rgb, safe_rad, 1.0 / f32(spp + 1u));
+        out_hit = max(prev_rgba.a, hit_geo);
     }
-    textureStore(accum_write, px_i, vec4<f32>(out_col, 1.0));
+    textureStore(accum_write, px_i, vec4<f32>(out_col, out_hit));
 }
