@@ -76,51 +76,51 @@ fn pei_plate_surface(
     let chunk = pei_chunk_variance(xy_mm);
     *out_chunk = chunk;
 
-    // Multi-scale sintered powder-coat fade weights anchored to pixel footprint.
-    let fade1 = smoothstep(2.1, 0.24, px_mm / 0.26);
-    let fade2 = smoothstep(1.9, 0.20, px_mm / 0.12);
-    let fade3 = smoothstep(1.6, 0.18, px_mm / 0.055);
+    // Coarser sintered powder-coat fade weights anchored to pixel footprint.
+    let fade1 = smoothstep(2.3, 0.24, px_mm / 0.42);
+    let fade2 = smoothstep(2.0, 0.20, px_mm / 0.20);
+    let fade3 = smoothstep(1.7, 0.18, px_mm / 0.095);
 
     // Sub-pixel normal variance (Toksvig / LEADR) for any octave filtered below Nyquist.
     // Prevents isolated white specular fireflies at hero distance while preserving
     // shimmering champagne-gold satin across the entire plate.
-    let sub_var = (1.0 - fade1) * 0.055 + (1.0 - fade2) * 0.042 + (1.0 - fade3) * 0.018;
-    let macro_r = clamp(0.30 + chunk.x * 0.035, 0.24, 0.36);
+    let sub_var = (1.0 - fade1) * 0.048 + (1.0 - fade2) * 0.038 + (1.0 - fade3) * 0.016;
+    let macro_r = clamp(0.34 + chunk.x * 0.035, 0.28, 0.40);
 
     if (fade1 < 0.005) {
-        *out_rough = clamp(sqrt(macro_r * macro_r + sub_var), 0.26, 0.44);
-        *out_ao = 0.90;
-        *out_ior = 1.78;
+        *out_rough = clamp(sqrt(macro_r * macro_r + sub_var), 0.30, 0.48);
+        *out_ao = 0.88;
+        *out_ior = 1.54;
         return vec3<f32>(0.0, 0.0, 1.0);
     }
 
-    // Octave 1: 0.26 mm fused sintered powder-coat clusters with gentle organic warp.
-    let p1 = xy_mm / 0.26;
-    let warp = vec2<f32>(sin(p1.y * 0.38 + 1.3), cos(p1.x * 0.41 - 0.8)) * 0.20;
-    let g1 = pei_shape_grain(pei_noise_grad(p1 + warp), 0.38);
+    // Octave 1: 0.42 mm coarse fused sintered powder-coat bumps with organic warp.
+    let p1 = xy_mm / 0.42;
+    let warp = vec2<f32>(sin(p1.y * 0.38 + 1.3), cos(p1.x * 0.41 - 0.8)) * 0.22;
+    let g1 = pei_shape_grain(pei_noise_grad(p1 + warp), 0.46);
     let h1 = g1.x;
-    let slope1 = g1.yz * (0.62 * fade1 * (1.0 + chunk.x * 0.08));
+    let slope1 = g1.yz * (0.78 * fade1 * (1.0 + chunk.x * 0.08));
 
-    // Octave 2: 0.12 mm rotated 37 deg dense granular micro-facets.
+    // Octave 2: 0.20 mm rotated 37 deg coarse granular micro-facets.
     var slope2 = vec2<f32>(0.0);
     var h2 = 0.5;
     if (fade2 > 0.01) {
         let r2 = vec2<f32>(xy_mm.x * 0.7986 - xy_mm.y * 0.6018, xy_mm.x * 0.6018 + xy_mm.y * 0.7986);
-        let g2 = pei_shape_grain(pei_noise_grad(r2 / 0.12 + vec2<f32>(19.3, 7.1)), 0.52);
+        let g2 = pei_shape_grain(pei_noise_grad(r2 / 0.20 + vec2<f32>(19.3, 7.1)), 0.58);
         h2 = g2.x;
         let ug2 = vec2<f32>(g2.y * 0.7986 + g2.z * 0.6018, -g2.y * 0.6018 + g2.z * 0.7986);
-        slope2 = ug2 * (0.58 * fade2 * (1.0 + chunk.y * 0.07));
+        slope2 = ug2 * (0.68 * fade2 * (1.0 + chunk.y * 0.07));
     }
 
-    // Octave 3: 0.055 mm rotated 71 deg macro-only crystalline powder grit.
+    // Octave 3: 0.095 mm rotated 71 deg macro-only powder grit.
     var slope3 = vec2<f32>(0.0);
     var h3 = 0.5;
     if (fade3 > 0.01) {
         let r3 = vec2<f32>(xy_mm.x * 0.3256 - xy_mm.y * 0.9455, xy_mm.x * 0.9455 + xy_mm.y * 0.3256);
-        let g3 = pei_shape_grain(pei_noise_grad(r3 / 0.055 + vec2<f32>(41.7, 13.9)), 0.45);
+        let g3 = pei_shape_grain(pei_noise_grad(r3 / 0.095 + vec2<f32>(41.7, 13.9)), 0.50);
         h3 = g3.x;
         let ug3 = vec2<f32>(g3.y * 0.3256 + g3.z * 0.9455, -g3.y * 0.9455 + g3.z * 0.3256);
-        slope3 = ug3 * (0.38 * fade3);
+        slope3 = ug3 * (0.44 * fade3);
     }
 
     let slope = -(slope1 + slope2 + slope3);
@@ -133,12 +133,12 @@ fn pei_plate_surface(
     // Uniform satin-metallic powder-coat roughness band (0.18..0.34 micro, Toksvig-widened).
     // No sparse ultra-glossy needle spikes -> dense warm champagne-gold shimmer across the whole sheet.
     let crest = smoothstep(0.45, 0.92, h_comb);
-    let micro_r = mix(0.32, 0.18, crest) + chunk.x * 0.025;
+    let micro_r = mix(0.38, 0.24, crest) + chunk.x * 0.025;
     let base_r = mix(macro_r, micro_r, fade1);
-    *out_rough = clamp(sqrt(base_r * base_r + sub_var), 0.18, 0.44);
+    *out_rough = clamp(sqrt(base_r * base_r + sub_var), 0.24, 0.48);
 
-    // Subtle dielectric-metallic Fresnel lift on grain crowns (1.72..1.90, no harsh 2.08 spikes).
-    *out_ior = mix(1.78, mix(1.72, 1.90, crest), fade1);
+    // Softer dielectric Fresnel (1.48..1.60) cuts white specular glare so warm amber gold dominates.
+    *out_ior = mix(1.54, mix(1.48, 1.60, crest), fade1);
 
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }

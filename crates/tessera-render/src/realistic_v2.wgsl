@@ -574,15 +574,15 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let edge_fade = smoothstep(0.0, 1.8, edge_d);
     let chunk_scale = 1.0 + chunk_v.x * 0.08;
     let macro_var = (0.96 + 0.04 * sin(world.x * 0.07) * cos(world.y * 0.06)) * chunk_scale;
-    let base_col = vec3<f32>(0.052, 0.042, 0.028) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
+    let base_col = vec3<f32>(0.068, 0.046, 0.020) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
 
     let f0_coat = pow((pei_ior - 1.0) / (pei_ior + 1.0), 2.0);
     let f0_c = vec3<f32>(f0_coat);
-    let coat_tint = vec3<f32>(1.04, 0.96, 0.80);
+    let coat_tint = vec3<f32>(1.08, 0.88, 0.58);
 
     let cos_path = max(abs(v.z), 0.25);
     let coat_thick = 1.0 + chunk_v.y * 0.09;
-    let pei_amber_trans = exp(-vec3<f32>(0.20, 0.34, 0.72) * ((0.32 + 0.22 / cos_path) * coat_thick));
+    let pei_amber_trans = exp(-vec3<f32>(0.18, 0.42, 1.15) * ((0.34 + 0.24 / cos_path) * coat_thick));
     let silver_steel = vec3<f32>(0.88, 0.90, 0.93);
     let steel_tint = silver_steel * pei_amber_trans * (0.42 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
 
@@ -597,7 +597,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     }
 
     // Exact 2x2 RGSS Toksvig AA + mild footprint floor for PEI coat roughness.
-    let rough_rt = clamp(rough, 0.18, 0.44);
+    let rough_rt = clamp(rough, 0.24, 0.48);
 
     // Lobe 1 (top bumped PEI coat) LTC lookup
     var t1_c: vec4<f32>;
@@ -605,7 +605,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     ltc_lookup(rough_rt, ndv, &t1_c, &t2_c);
     let basis_c = ltc_basis(n, v);
     let far_spec_fade = mix(1.0, 0.64, smoothstep(0.12, 0.36, px_mm));
-    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * (0.86 * far_spec_fade);
+    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * (0.62 * far_spec_fade);
     let trans_top = max(1.0 - (f0_coat + (1.0 - f0_coat) * pow(1.0 - ndv, 5.0)), 0.05);
 
     // Lobe 2 (underneath silver spring-steel sheet) LTC lookup

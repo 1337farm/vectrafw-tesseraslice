@@ -1523,14 +1523,14 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let chunk_scale = 1.0 + chunk_v.x * 0.08; // +/-4% larger-chunk brightness/thickness variance
             let macro_var = (0.96 + 0.04 * sin(p.x * 0.07) * cos(p.y * 0.06)) * chunk_scale;
             // Deep golden-yellow Ultem PEI internal scatter inside the barely translucent coat.
-            albedo = vec3<f32>(0.052, 0.042, 0.028) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
+            albedo = vec3<f32>(0.068, 0.046, 0.020) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
             ior = pei_ior;
             // Store barely-translucent yellow-gold PEI transmission over the silver
             // spring-steel sheet (low R+G absorption, strong B absorption -> luminous gold;
             // +/-4% optical thickness variance across 5-10mm powder-coat chunks).
             let cos_path = max(abs(v.z), 0.25);
             let coat_thick = 1.0 + chunk_v.y * 0.09;
-            let pei_amber_trans = exp(-vec3<f32>(0.20, 0.34, 0.72) * ((0.32 + 0.22 / cos_path) * coat_thick));
+            let pei_amber_trans = exp(-vec3<f32>(0.18, 0.42, 1.15) * ((0.34 + 0.24 / cos_path) * coat_thick));
             let silver_steel = vec3<f32>(0.88, 0.90, 0.93);
             spec_tint = silver_steel * pei_amber_trans * (0.42 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
             let glow_fw = select(0.35, max(px_mm_p * 0.85, 0.14), is_primary);
@@ -1605,7 +1605,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let g1_v = 1.0 / (1.0 + lam_v);
                 let g2 = 1.0 / (1.0 + lam_v + lam_l);
                 let fc = f_schlick(vdh, f0);
-                throughput *= ((fc * (g2 / g1_v)) / p_coat) * vec3<f32>(1.04, 0.96, 0.80);
+                throughput *= ((fc * (g2 / g1_v)) / p_coat) * vec3<f32>(0.84, 0.69, 0.45);
                 out_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
             } else if (choice_p < p_coat + p_steel) {
                 let vl_s = vec3<f32>(dot(v, t_steel), dot(v, b_steel), max(dot(v, n_steel), 1e-4));
