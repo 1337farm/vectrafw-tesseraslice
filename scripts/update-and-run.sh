@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetch latest `origin/main`, rebuild only what changed (WASM viewer / CLI),
+# Fetch latest `origin/main`, rebuild only what changed or is stale (WASM viewer / CLI),
 # and run (or auto-restart) `tools/serve.py`.
 #
 # Usage:
@@ -27,8 +27,8 @@ Usage: sh scripts/update-and-run.sh [OPTIONS]
 
 Options:
   --watch [SECS]   Keep running and poll origin/main every SECS seconds (default: 15),
-                   auto-pulling, rebuilding changed targets, and restarting serve.py.
-  --no-run         Pull and rebuild changed artifacts, then exit without starting serve.py.
+                   auto-pulling, rebuilding changed/stale targets, and restarting serve.py.
+  --no-run         Pull and rebuild changed/stale artifacts, then exit without starting serve.py.
   --port PORT      Port for tools/serve.py (default: 8081).
   --branch NAME    Git branch to track (default: main).
   --stash          Auto-stash uncommitted changes before fast-forwarding.
@@ -72,14 +72,57 @@ log() {
   printf '[update %s] %s\n' "$(date '+%H:%M:%S')" "$*"
 }
 
+wasm_is_stale() {
+  pkg_wasm="$REPO/viewer/pkg/vectra_layer_viz_bg.wasm"
+  pkg_js="$REPO/viewer/pkg/vectra_layer_viz.js"
+  if [ ! -f "$pkg_wasm" ] || [ ! -f "$pkg_js" ]; then
+    return 0
+  fi
+  # Match tools/serve.py's exact freshness probe (checks target wasm + viewer/pkg).
+  if [ -f "$REPO/tools/check_fresh.py" ]; then
+    if ! python3 "$REPO/tools/check_fresh.py" --web-only >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  # Also catch .wgsl shaders or tessera-render sources newer than viewer/pkg wasm.
+  if [ -n "$(find "$REPO/crates/vectra-layer-viz/src" "$REPO/crates/tessera-render/src" \
+      -type f \( -name '*.rs' -o -name '*.wgsl' \) -newer "$pkg_wasm" 2>/dev/null | head -n 1)" ]; then
+    return 0
+  fi
+  return 1
+}
+
+cli_is_stale() {
+  if [ -f "$REPO/tools/check_fresh.py" ]; then
+    if python3 - "$REPO" << 'PY'
+import json, subprocess, sys
+repo = sys.argv[1]
+p = subprocess.run([sys.executable, repo + "/tools/check_fresh.py", "--json"],
+                   capture_output=True, text=True)
+try:
+    rep = json.loads(p.stdout)
+    sys.exit(0 if rep.get("cli_reasons") else 1)
+except Exception:
+    sys.exit(1)
+PY
+    then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 rebuild_if_needed() {
   old_sha="$1"
   new_sha="$2"
   need_wasm=0
   need_cli=0
 
-  if [ ! -f "$REPO/viewer/pkg/vectra_layer_viz_bg.wasm" ]; then
+  if wasm_is_stale; then
     need_wasm=1
+  fi
+  if cli_is_stale; then
+    need_cli=1
   fi
 
   if [ -n "$old_sha" ] && [ "$old_sha" != "$new_sha" ]; then
@@ -109,9 +152,12 @@ rebuild_if_needed() {
   fi
 }
 
-# Fetch and fast-forward; returns 0 if updated (or initial sync), 10 if already up to date.
+SELF_UPDATED=0
+
+# Fetch and fast-forward; returns 0 if updated, 10 if already up to date.
 pull_update() {
   initial="$1"
+  SELF_UPDATED=0
   git fetch origin "$BRANCH" --prune --quiet
   old_sha="$(git rev-parse HEAD)"
   remote_sha="$(git rev-parse "origin/$BRANCH")"
@@ -141,6 +187,9 @@ pull_update() {
 
   log "Updating $BRANCH: $(git rev-parse --short "$old_sha") -> $(git rev-parse --short "$remote_sha")"
   git merge --ff-only "origin/$BRANCH"
+  if git diff --name-only "$old_sha" "$remote_sha" | grep -qx 'scripts/update-and-run.sh'; then
+    SELF_UPDATED=1
+  fi
   rebuild_if_needed "$old_sha" "$remote_sha"
   return 0
 }
@@ -163,8 +212,27 @@ start_server_bg() {
   SERVER_PID="$!"
 }
 
+reexec_self() {
+  stop_server
+  log "scripts/update-and-run.sh updated; re-executing..."
+  set -- --port "$PORT" --branch "$BRANCH"
+  if [ "$WATCH" -eq 1 ]; then
+    set -- "$@" --watch "$INTERVAL"
+  fi
+  if [ "$NO_RUN" -eq 1 ]; then
+    set -- "$@" --no-run
+  fi
+  if [ "$AUTO_STASH" -eq 1 ]; then
+    set -- "$@" --stash
+  fi
+  exec sh "$REPO/scripts/update-and-run.sh" "$@"
+}
+
 # Initial fetch + sync + rebuild
 pull_update 1 || true
+if [ "$SELF_UPDATED" -eq 1 ]; then
+  reexec_self
+fi
 
 if [ "$NO_RUN" -eq 1 ]; then
   log "Done (--no-run)."
@@ -183,6 +251,9 @@ log "Watching origin/$BRANCH every ${INTERVAL}s for updates (Ctrl-C to stop)..."
 while true; do
   sleep "$INTERVAL"
   if pull_update 0; then
+    if [ "$SELF_UPDATED" -eq 1 ]; then
+      reexec_self
+    fi
     log "Update applied; restarting serve.py..."
     start_server_bg
   elif [ -n "$SERVER_PID" ] && ! kill -0 "$SERVER_PID" 2>/dev/null; then
