@@ -253,7 +253,7 @@ fn render_perf_tier_rgb(mode_flag: &str, tier: u8, tag: &str) -> (usize, usize, 
 fn perf_tier_orbit_preserves_shading_slicer_and_fast_photo() {
     for (name, flag) in [("SlicerCAD", "--editor"), ("FastPhoto", "--realistic")] {
         let (w0, h0, rgb0) = render_perf_tier_rgb(flag, 0, "base");
-        for tier in [2u8, 3u8] {
+        for tier in [1u8, 2u8, 3u8] {
             let (wt, ht, rgbt) = render_perf_tier_rgb(flag, tier, "orbit");
             assert_eq!((w0, h0), (wt, ht));
             let sum_abs: u64 = rgb0
@@ -272,8 +272,8 @@ fn perf_tier_orbit_preserves_shading_slicer_and_fast_photo() {
                 }
             }
             let model_mae = m_sum as f64 / m_cnt.max(1) as f64;
-            let max_full = if tier == 2 { 11.0 } else { 16.0 };
-            let max_model = if tier == 2 { 22.0 } else { 26.0 };
+            let max_full = match tier { 1 => 3.0, 2 => 11.0, _ => 16.0 };
+            let max_model = match tier { 1 => 5.0, 2 => 22.0, _ => 26.0 };
             eprintln!("[{name}] perf_tier 0 vs {tier}: full MAE = {mae:.2}, model MAE = {model_mae:.2} sRGB");
             assert!(
                 mae < max_full && model_mae < max_model,

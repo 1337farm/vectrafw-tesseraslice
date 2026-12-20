@@ -3155,7 +3155,8 @@ fn sync_realistic_ubo(g: &mut VizGpu, shadow_half_extent: f32) {
         g.pt.bed_z_mm,
         shadow_half_extent,
     );
-    ru.flags[0] = u32::from(g.perf_tier >= 1);
+    // Keep full PCSS shadows identical at Tier 0 & Tier 1 so touch/drag never shifts shadows.
+    ru.flags[0] = u32::from(g.perf_tier >= 2);
     let (da, db) = g.defects.to_uniform_vecs();
     ru.defect_a = da;
     ru.defect_b = db;
