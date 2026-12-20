@@ -635,6 +635,12 @@
       }
       if ((rep.flush || gestureDirty) && !playing) {
         scheduleGestureRender();
+      } else if (rep.matched && rep.bucket === 13 && ptActiveLoop && ptStepFn && !playing && activePointers === 0 && isRenderMode()) {
+        // Chain next PT tile immediately on GPU completion (yield 0ms so UI touches preempt)
+        // instead of leaving the GPU idle waiting 16.6ms for the next requestAnimationFrame.
+        if (ptBgTimer) { clearTimeout(ptBgTimer); ptBgTimer = 0; }
+        if (ptRafId && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(ptRafId); ptRafId = 0; }
+        ptBgTimer = setTimeout(ptStepFn, 0);
       }
     } catch (_) {}
   }
@@ -742,7 +748,11 @@
   var ptSettleTimer = 0;
   var ptRafId = 0;
   var ptBgTimer = 0;
+  var ptActiveLoop = false;
+  var ptStepFn = null;
   function cancelPtSettle() {
+    ptActiveLoop = false;
+    ptStepFn = null;
     if (ptSettleTimer) { clearTimeout(ptSettleTimer); ptSettleTimer = 0; }
     if (ptBgTimer) { clearTimeout(ptBgTimer); ptBgTimer = 0; }
     if (ptRafId && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(ptRafId); ptRafId = 0; }
@@ -757,28 +767,42 @@
     if (!isRenderMode()) return;
     ptSettleTimer = setTimeout(function () {
       ptSettleTimer = 0;
-      var scheduleNext = function (fn) {
+      ptActiveLoop = true;
+      var scheduleNext = function (fn, presented) {
         if (typeof document !== 'undefined' && document.hidden) {
-          ptBgTimer = setTimeout(fn, 50);
-        } else if (typeof requestAnimationFrame === 'function') {
+          ptBgTimer = setTimeout(fn, 4);
+        } else if (presented && typeof requestAnimationFrame === 'function') {
           ptRafId = requestAnimationFrame(fn);
         } else {
-          ptBgTimer = setTimeout(fn, 16);
+          // Fallback timer if onGpuDone hasn't already woken the next tile.
+          ptBgTimer = setTimeout(fn, 32);
         }
       };
       var step = function () {
         ptRafId = 0;
         ptBgTimer = 0;
-        if (!W || !ready || playing || !isRenderMode()) return;
+        if (!ptActiveLoop || !W || !ready || playing || activePointers > 0 || !isRenderMode()) {
+          ptActiveLoop = false;
+          ptStepFn = null;
+          return;
+        }
         try {
           var res = JSON.parse(W.viz_pt_step());
           if (res.presented && res.hud) { syncHud(res.hud); recordFrame(); }
-          if (res.active) scheduleNext(step);
+          if (res.active) {
+            scheduleNext(step, !!res.presented);
+          } else {
+            ptActiveLoop = false;
+            ptStepFn = null;
+          }
         } catch (err) {
+          ptActiveLoop = false;
+          ptStepFn = null;
           TelemetryLog('error', 'pt step failed: ' + fmtErr3d(err));
         }
       };
-      scheduleNext(step);
+      ptStepFn = step;
+      scheduleNext(step, true);
     }, 180);
   }
   function renderNow() {
@@ -1513,26 +1537,11 @@
     // Volumetric Fluid Dynamics & Kinodynamics card (CLAIM-1154): checkbox
     // state -> render flags uniform. The nozzle toggle lives on the mask
     // (bits 13+21), so it funnels through applyFeatureFilter instead.
-    var savedPreRealistic = null;
-    var setFovUi = function (deg) {
-      var rng = $('rng-camera-fov'), val = $('val-camera-fov');
-      if (rng) rng.value = String(deg);
-      if (val) val.textContent = deg + '\u00B0';
-    };
     var applyRenderFlags = function () {
       var rlOn = isRenderMode();
-      if (rlOn && !savedPreRealistic) {
-        var rng = $('rng-camera-fov');
-        savedPreRealistic = { fov: rng ? Number(rng.value) || 42 : 42 };
-        setFovUi(30);
-        try { if (W && ready && W.viz_set_fov) W.viz_set_fov(30); } catch (_) {}
-      } else if (!rlOn && savedPreRealistic) {
+      if (!rlOn) {
         cancelPtSettle();
         if (perfState.tier > 0) restoreFullQuality(false);
-        var prevFov = savedPreRealistic.fov;
-        savedPreRealistic = null;
-        setFovUi(prevFov);
-        try { if (W && ready && W.viz_set_fov) W.viz_set_fov(prevFov); } catch (_) {}
       }
       var g = function (id, dflt) { var el = $(id); return el ? !!el.checked : dflt; };
       var st = {

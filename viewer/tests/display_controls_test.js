@@ -132,6 +132,7 @@ check('legacy mode checkboxes removed from markup', !html.includes('chk-editor-m
 check('FOV slider wired to viz_set_fov', /rng-camera-fov[\s\S]{0,250}W\.viz_set_fov/.test(js));
 check('progressive PT step wired to viz_pt_step', /W\.viz_pt_step\(\)/.test(js));
 check('Render toggle preserves brim/skirt/support checkboxes', !/savedPreRealistic = \{\s*support:/.test(js));
+check('Render toggle preserves camera FOV and framing', !/applyRenderFlags[\s\S]{0,400}viz_set_fov/.test(js));
 check('Print Oddities card and default clean preset exist',
   html.includes('id="card-print-defects"') &&
   /class="btn-mini active"\s+data-defect="clean"/.test(html) &&
