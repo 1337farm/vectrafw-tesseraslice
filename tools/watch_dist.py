@@ -139,9 +139,11 @@ def try_git_pull(branch, dry=False):
     remote_sha = (run_cmd(["git", "rev-parse", "origin/" + branch]).stdout or "").strip()
     if not local_sha or not remote_sha or local_sha == remote_sha:
         return False
-    dirty = (run_cmd(["git", "status", "--porcelain"]).stdout or "").strip()
+    dirty = (run_cmd(["git", "status", "--porcelain", "--untracked-files=no"]).stdout or "").strip()
     if dirty:
-        log("origin/%s has new commit %s, skipping auto-pull (dirty working tree)" % (branch, remote_sha[:7]))
+        files = [line.strip() for line in dirty.splitlines() if line.strip()]
+        summary = ", ".join(files[:8]) + (" (+%d more)" % (len(files) - 8) if len(files) > 8 else "")
+        log("origin/%s has new commit %s, skipping auto-pull (dirty tracked files: %s)" % (branch, remote_sha[:7], summary))
         return False
     if dry:
         log("dry-run: would fast-forward %s -> %s" % (local_sha[:7], remote_sha[:7]))
