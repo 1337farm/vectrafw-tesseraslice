@@ -1192,6 +1192,14 @@ pub fn create_pathtrace_pipeline(
     device: &wgpu::Device,
     pt_bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::ComputePipeline {
+    create_pathtrace_pipeline_specialized(device, pt_bgl, true)
+}
+
+pub fn create_pathtrace_pipeline_specialized(
+    device: &wgpu::Device,
+    pt_bgl: &wgpu::BindGroupLayout,
+    use_analytic_beads: bool,
+) -> wgpu::ComputePipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("pathtrace-v2-layout"),
         bind_group_layouts: &[Some(pt_bgl)],
@@ -1201,12 +1209,20 @@ pub fn create_pathtrace_pipeline(
         label: Some("pathtrace-v2"),
         source: wgpu::ShaderSource::Wgsl(PATHTRACE_V2_WGSL.into()),
     });
+    let constants = [("USE_ANALYTIC_BEADS", if use_analytic_beads { 1.0 } else { 0.0 })];
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("pathtrace-v2-pipeline"),
+        label: Some(if use_analytic_beads {
+            "pathtrace-v2-beads-pipeline"
+        } else {
+            "pathtrace-v2-tris-pipeline"
+        }),
         layout: Some(&layout),
         module: &module,
         entry_point: Some("cs_pathtrace"),
-        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        compilation_options: wgpu::PipelineCompilationOptions {
+            constants: &constants,
+            ..Default::default()
+        },
         cache: None,
     })
 }

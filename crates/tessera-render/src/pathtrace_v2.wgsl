@@ -18,6 +18,7 @@
 
 const PI: f32 = 3.14159265359;
 const INF_T: f32 = 1e20;
+override USE_ANALYTIC_BEADS: bool = true;
 
 struct PtUniforms {
     inv_view_proj: mat4x4<f32>,
@@ -65,7 +66,7 @@ struct PtVertex {
 
 struct PtBead {
     a_rxy: vec4<f32>, // xyz = start centerline mm, w = r_xy (width * 0.5)
-    b_rz: vec4<f32>,  // xyz = end centerline mm,   w = r_z  (height * 0.5)
+    b_rz: vec4<f32>,  // xyz = end centerline mm,   w = sz = r_xy / r_z (precomputed)
 };
 
 @group(0) @binding(0) var<uniform> pt: PtUniforms;
@@ -319,6 +320,7 @@ fn pei_plate_surface(
     out_rough: ptr<function, f32>,
     out_ao: ptr<function, f32>,
     out_ior: ptr<function, f32>,
+    out_chunk: ptr<function, vec2<f32>>,
 ) -> vec3<f32> {
     // Primary powder-coated PEI pebble domes: 0.88 mm organic droplets
     // (crisp tactile pebble size while keeping grazing Benchy reflections intact).
@@ -329,6 +331,7 @@ fn pei_plate_surface(
         *out_rough = clamp(0.26 + coarse * 0.05, 0.20, 0.34);
         *out_ao = 1.0;
         *out_ior = 1.92;
+        *out_chunk = pei_chunk_variance(xy_mm);
         return vec3<f32>(0.0, 0.0, 1.0);
     }
     // Organic domain warp breaks Voronoi regularity so powder-coat bumps look baked-on.
@@ -360,6 +363,7 @@ fn pei_plate_surface(
     // Controlled ~24-32 deg dome tilt preserves glossy horizontal reflection of the
     // red Benchy hull while sharp secondary facets catch bright champagne-gold glints.
     let chunk = pei_chunk_variance(xy_mm);
+    *out_chunk = chunk;
     let chunk_bump = 1.0 + chunk.x * 0.09; // +/-4.5% larger-chunk texture amplitude variance
     let dome_slope = (-v1 * 0.64 + (id1 - vec2<f32>(0.5)) * 0.24) * fade1 * chunk_bump;
     let slope = dome_slope + slope2 * (1.0 + chunk.y * 0.08);
@@ -492,7 +496,7 @@ fn intersect_tri_any(orig: vec3<f32>, dir: vec3<f32>, tri_idx: u32, t_max: f32) 
 fn intersect_bead(orig: vec3<f32>, dir: vec3<f32>, bead_idx: u32, t_max: f32, allow_inside: bool) -> f32 {
     let bd = beads[bead_idx];
     let r = bd.a_rxy.w;
-    let sz = r / max(bd.b_rz.w, 1e-4);
+    let sz = bd.b_rz.w;
     let pa = vec3<f32>(bd.a_rxy.x, bd.a_rxy.y, bd.a_rxy.z * sz);
     let pb = vec3<f32>(bd.b_rz.x, bd.b_rz.y, bd.b_rz.z * sz);
     let ro = vec3<f32>(orig.x, orig.y, orig.z * sz);
@@ -516,7 +520,6 @@ fn intersect_bead(orig: vec3<f32>, dir: vec3<f32>, bead_idx: u32, t_max: f32, al
         return INF_T;
     }
 
-    // 1. Front-face entry test (exact for all rays starting outside the capsule).
     if (a > 1e-10 * baba * rd2) {
         let sh = sqrt(h);
         let t_cyl = (-b - sh) / a;
@@ -537,7 +540,6 @@ fn intersect_bead(orig: vec3<f32>, dir: vec3<f32>, bead_idx: u32, t_max: f32, al
                 }
             }
         }
-        // 2. Exit hit for internal Random-Walk SSS rays starting inside the bead.
         if (allow_inside) {
             let t_exit = (-b + sh) / a;
             let y_exit = baoa + t_exit * bard;
@@ -561,7 +563,6 @@ fn intersect_bead(orig: vec3<f32>, dir: vec3<f32>, bead_idx: u32, t_max: f32, al
         return INF_T;
     }
 
-    // Degenerate ray parallel to capsule axis: test nearer (or far for SSS) endcap sphere.
     let oc_near = select(oa - ba, oa, bard > 0.0);
     let bs_n = dot(rd, oc_near);
     let cs_n = dot(oc_near, oc_near) - r2;
@@ -600,8 +601,8 @@ fn eval_bead_surface(
     let a = bd.a_rxy.xyz;
     let b = bd.b_rz.xyz;
     let r = bd.a_rxy.w;
-    let rz = max(bd.b_rz.w, 1e-4);
-    let sz = r / rz;
+    let sz = max(bd.b_rz.w, 1e-4);
+    let rz = r / sz;
     let pa = vec3<f32>(a.x, a.y, a.z * sz);
     let pb = vec3<f32>(b.x, b.y, b.z * sz);
     let ps = vec3<f32>(p.x, p.y, p.z * sz);
@@ -609,11 +610,8 @@ fn eval_bead_surface(
     let baba = max(dot(ba, ba), 1e-10);
     let u = clamp(dot(ps - pa, ba) / baba, 0.0, 1.0);
     let ns = ps - (pa + ba * u);
-    // Exact analytical world-space normal: S^T * grad(g) = (ns.x, ns.y, ns.z * sz).
     let wn = vec3<f32>(ns.x, ns.y, ns.z * sz);
     *out_n = wn * inverseSqrt(max(dot(wn, wn), 1e-12));
-    // Smooth Nyquist macro normal in un-amplified scaled space: damps sub-pixel
-    // vertical groove Z-swing on walls while keeping flat top roofs pointing (0,0,1).
     let mn = vec3<f32>(ns.x, ns.y, ns.z * 0.25);
     *out_macro_n = mn * inverseSqrt(max(dot(mn, mn), 1e-12));
     let seg = b - a;
@@ -668,7 +666,7 @@ fn trace_mesh(orig: vec3<f32>, dir: vec3<f32>, t_max_in: f32, any_hit: bool, all
         var need_pop = false;
         if (cnt > 0u) {
             let first = node.left_or_first;
-            if (pt.flags.y == 1u) {
+            if (USE_ANALYTIC_BEADS) {
                 for (var i = 0u; i < cnt; i++) {
                     let bi = first + i;
                     let t = intersect_bead(orig, dir, bi, best.t, allow_inside);
@@ -802,7 +800,7 @@ fn trace_mesh_any(orig: vec3<f32>, dir: vec3<f32>, t_max: f32) -> bool {
         var need_pop = false;
         if (cnt > 0u) {
             let first = node.left_or_first;
-            if (pt.flags.y == 1u) {
+            if (USE_ANALYTIC_BEADS) {
                 for (var i = 0u; i < cnt; i++) {
                     if (intersect_bead(orig, dir, first + i, t_max, false) < t_max) {
                         return true;
@@ -868,7 +866,9 @@ fn trace_scene_any(orig: vec3<f32>, dir: vec3<f32>, t_max: f32) -> bool {
 // GGX VNDF + Cosine BSDF (Isotropic/Anisotropic-matched, Firefly-Free)
 // ============================================================================
 fn f_schlick(cos_t: f32, f0: f32) -> f32 {
-    return f0 + (1.0 - f0) * pow(clamp(1.0 - cos_t, 0.0, 1.0), 5.0);
+    let x = clamp(1.0 - cos_t, 0.0, 1.0);
+    let x2 = x * x;
+    return f0 + (1.0 - f0) * (x2 * x2 * x);
 }
 
 fn d_ggx_aniso(h: vec3<f32>, ax: f32, ay: f32) -> f32 {
@@ -985,7 +985,7 @@ fn sample_direct_lights(
         let sh_bias = select(
             0.085 + 0.075 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
             0.018 + 0.018 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
-            pt.flags.y == 1u,
+            USE_ANALYTIC_BEADS,
         );
         if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
             continue;
@@ -1072,6 +1072,47 @@ fn eval_pei_dual_bsdf_pdf(
     return brdf_cos;
 }
 
+fn eval_pei_dual_pdf_only(
+    v: vec3<f32>,
+    l: vec3<f32>,
+    n_coat: vec3<f32>,
+    t_coat: vec3<f32>,
+    b_coat: vec3<f32>,
+    n_steel: vec3<f32>,
+    t_steel: vec3<f32>,
+    b_steel: vec3<f32>,
+    a_coat: f32,
+    a_steel: f32,
+    p_coat: f32,
+    p_steel: f32,
+) -> f32 {
+    let p_diff = max(1.0 - p_coat - p_steel, 0.02);
+    var pdf_coat = 0.0;
+    var pdf_steel = 0.0;
+    var pdf_diff = 0.0;
+
+    let vl_c = vec3<f32>(dot(v, t_coat), dot(v, b_coat), dot(v, n_coat));
+    let ll_c = vec3<f32>(dot(l, t_coat), dot(l, b_coat), dot(l, n_coat));
+    if (vl_c.z > 1e-5 && ll_c.z > 1e-5) {
+        let hc = normalize(vl_c + ll_c);
+        let dc = d_ggx_aniso(hc, a_coat, a_coat);
+        let g1_vc = 1.0 / (1.0 + lambda_ggx(vl_c, a_coat, a_coat));
+        pdf_coat = (g1_vc * dc) / max(4.0 * vl_c.z, 1e-6);
+        pdf_diff = ll_c.z / PI;
+    }
+
+    let vl_s = vec3<f32>(dot(v, t_steel), dot(v, b_steel), dot(v, n_steel));
+    let ll_s = vec3<f32>(dot(l, t_steel), dot(l, b_steel), dot(l, n_steel));
+    if (vl_s.z > 1e-5 && ll_s.z > 1e-5) {
+        let hs = normalize(vl_s + ll_s);
+        let ds = d_ggx_aniso(hs, a_steel, a_steel);
+        let g1_vs = 1.0 / (1.0 + lambda_ggx(vl_s, a_steel, a_steel));
+        pdf_steel = (g1_vs * ds) / max(4.0 * vl_s.z, 1e-6);
+    }
+
+    return p_coat * pdf_coat + p_steel * pdf_steel + p_diff * pdf_diff;
+}
+
 fn sample_direct_lights_pei(
     p: vec3<f32>,
     v: vec3<f32>,
@@ -1122,7 +1163,7 @@ fn sample_direct_lights_pei(
         let sh_bias = select(
             0.085 + 0.075 * (1.0 - max(abs(cos_g), 0.0)),
             0.018 + 0.018 * (1.0 - max(abs(cos_g), 0.0)),
-            pt.flags.y == 1u,
+            USE_ANALYTIC_BEADS,
         );
         if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
             continue;
@@ -1216,6 +1257,31 @@ fn eval_pla_dual_bsdf_pdf(
     return (diff + vec3<f32>(spec1 + spec2)) * ll.z;
 }
 
+fn eval_pla_dual_pdf_only(
+    vl: vec3<f32>,
+    ll: vec3<f32>,
+    ax1: f32,
+    ay1: f32,
+    ax2: f32,
+    ay2: f32,
+    p_skin: f32,
+    p_body: f32,
+) -> f32 {
+    if (ll.z <= 1e-5 || vl.z <= 1e-5) {
+        return 0.0;
+    }
+    let p_diff = max(1.0 - p_skin - p_body, 0.05);
+    let h = normalize(vl + ll);
+    let inv_4vz = 1.0 / max(4.0 * vl.z, 1e-6);
+    let d1 = d_ggx_aniso(h, ax1, ay1);
+    let g1v1 = 1.0 / (1.0 + lambda_ggx(vl, ax1, ay1));
+    let pdf1 = (g1v1 * d1) * inv_4vz;
+    let d2 = d_ggx_aniso(h, ax2, ay2);
+    let g1v2 = 1.0 / (1.0 + lambda_ggx(vl, ax2, ay2));
+    let pdf2 = (g1v2 * d2) * inv_4vz;
+    return p_skin * pdf1 + p_body * pdf2 + p_diff * (ll.z / PI);
+}
+
 fn sample_direct_lights_pla(
     p: vec3<f32>,
     n: vec3<f32>,
@@ -1266,7 +1332,7 @@ fn sample_direct_lights_pla(
         let sh_bias = select(
             0.085 + 0.075 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
             0.018 + 0.018 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
-            pt.flags.y == 1u,
+            USE_ANALYTIC_BEADS,
         );
         if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
             continue;
@@ -1306,7 +1372,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         // all missed geometry and hit the deterministic studio backdrop (alpha == 0),
         // skip BVH traversal for this pixel so GPU cores focus on model & plate rays.
         let bg_skip_spp = select(8u, 16u, aperture > 0.0);
-        if (spp >= bg_skip_spp && prev_rgba.a < 0.5) {
+        if (prev_rgba.a < -0.5 || (spp >= bg_skip_spp && prev_rgba.a < 0.5)) {
             textureStore(accum_write, px_i, prev_rgba);
             return;
         }
@@ -1371,6 +1437,33 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (hit.kind == 0u) {
             if (is_primary) {
                 radiance = eval_studio_backdrop(uv);
+                if (spp == 0u) {
+                    let px_tan0 = select(0.001, pt.cam_up_pad.w, pt.cam_up_pad.w > 0.0);
+                    let cam_d = length(pt.cam_pos_aperture.xyz - u_real.scene_center_rad.xyz) + u_real.scene_center_rad.w + 220.0;
+                    let pad = max(px_tan0 * 3.0 * cam_d, 0.5) + aperture * 3.0;
+                    var near_scene = false;
+                    if (abs(ray_dir.z) > 1e-6) {
+                        let tp0 = (u_real.params.y - ray_orig.z) / ray_dir.z;
+                        if (tp0 > 1e-4) {
+                            let hp0 = ray_orig.xy + ray_dir.xy * tp0;
+                            if (hp0.x >= -pad && hp0.x <= 220.0 + pad && hp0.y >= -pad && hp0.y <= 220.0 + pad) {
+                                near_scene = true;
+                            }
+                        }
+                    }
+                    if (!near_scene && pt.flags.x != 0u) {
+                        let r0 = bvh_nodes[0u];
+                        let inv0 = safe_inv_dir(ray_dir);
+                        let oi0 = ray_orig * inv0;
+                        let pv = vec3<f32>(pad);
+                        if (intersect_aabb(oi0, inv0, vec3<f32>(r0.min_x, r0.min_y, r0.min_z) - pv, vec3<f32>(r0.max_x, r0.max_y, r0.max_z) + pv, INF_T) < INF_T) {
+                            near_scene = true;
+                        }
+                    }
+                    if (!near_scene) {
+                        hit_geo = -1.0;
+                    }
+                }
             } else {
                 radiance += throughput * min(eval_studio_env(ray_dir), vec3<f32>(8.0));
             }
@@ -1389,7 +1482,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         var aniso = 0.0;
         var ior = pla_ior;
 
-        if (hit.kind == 1u && pt.flags.y == 1u) {
+        if (hit.kind == 1u && USE_ANALYTIC_BEADS) {
             var n_raw = vec3<f32>(0.0, 0.0, 1.0);
             var macro_n_b = vec3<f32>(0.0, 0.0, 1.0);
             var pv = 0.0;
@@ -1634,17 +1727,18 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let px_mm_p = (hit.t * px_tan_p) / max(abs(v.z), 0.25);
             var pei_ao = 1.0;
             var pei_ior = 1.66;
+            var chunk_v = vec2<f32>(0.0);
             if (is_primary) {
-                n = pei_plate_surface(p.xy, px_mm_p, &rough, &pei_ao, &pei_ior);
+                n = pei_plate_surface(p.xy, px_mm_p, &rough, &pei_ao, &pei_ior, &chunk_v);
             } else {
                 // Indirect bounces skip Voronoi and use macro PEI roughness.
                 n = vec3<f32>(0.0, 0.0, 1.0);
                 rough = 0.34;
+                chunk_v = pei_chunk_variance(p.xy);
             }
             bias_n = vec3<f32>(0.0, 0.0, 1.0);
             let edge_d = min(min(p.x, 220.0 - p.x), min(p.y, 220.0 - p.y));
             let edge_fade = smoothstep(0.0, 1.8, edge_d);
-            let chunk_v = pei_chunk_variance(p.xy);
             let chunk_scale = 1.0 + chunk_v.x * 0.08; // +/-4% larger-chunk brightness/thickness variance
             let macro_var = (0.96 + 0.04 * sin(p.x * 0.07) * cos(p.y * 0.06)) * chunk_scale;
             // Deep golden-yellow Ultem PEI internal scatter inside the barely translucent coat.
@@ -1684,7 +1778,8 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         let alpha = max(rough * rough, 0.004);
         let ax = alpha / aspect;
         let ay = alpha * aspect;
-        let f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
+        let r0_ior = (ior - 1.0) / (ior + 1.0);
+        let f0 = r0_ior * r0_ior;
         let spec_prob = clamp(f_schlick(vl.z, f0) * 2.0 + 0.12, 0.12, 0.90);
 
         // Next-Event Estimation (both lights on first 2 bounces, 1 stochastic light deeper).
@@ -1750,14 +1845,13 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 out_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
             }
             if (dot(out_dir, bias_n) <= 1e-4) { break; }
-            var mix_pdf = 0.0;
-            let _eval = eval_pei_dual_bsdf_pdf(
+            let mix_pdf = eval_pei_dual_pdf_only(
                 v, out_dir, n, t_vec, b_vec, n_steel, t_steel, b_steel,
-                albedo, a_coat, f0, a_steel, spec_tint, p_coat, p_steel, &mix_pdf,
+                a_coat, a_steel, p_coat, p_steel,
             );
             prev_pdf_bsdf = max(mix_pdf, 1e-4);
             prev_was_sss = false;
-            ray_orig = p + bias_n * select(0.085, 0.045, pt.flags.y == 1u);
+            ray_orig = p + bias_n * select(0.085, 0.045, USE_ANALYTIC_BEADS);
             ray_dir = out_dir;
             if (bounce >= 2u) {
                 let rr_p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.08, 0.95);
@@ -1824,13 +1918,12 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let f = f_schlick(vdh, f0);
                 let lobe_w = select(0.44 * (1.0 - 0.56 * f) / p_body, 0.56 / p_skin, pick_skin);
                 throughput *= (f * (g2 / g1_v) * lobe_w) * pla_spec_ao;
-                var mix_pdf_p = 0.0;
-                let _ep = eval_pla_dual_bsdf_pdf(
-                    vl, ll, albedo, pla_spec_ao, ax1, ay1, f0, ax2, ay2, f0, p_skin, p_body, &mix_pdf_p,
+                let mix_pdf_p = eval_pla_dual_pdf_only(
+                    vl, ll, ax1, ay1, ax2, ay2, p_skin, p_body,
                 );
                 prev_pdf_bsdf = max(mix_pdf_p, 1e-4);
                 prev_was_sss = false;
-                ray_orig = p + bias_n * select(0.085, 0.025, pt.flags.y == 1u);
+                ray_orig = p + bias_n * select(0.085, 0.025, USE_ANALYTIC_BEADS);
                 ray_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
             } else {
                 let hl = sample_ggx_vndf(vl, ax, ay, u1, u2);
@@ -1849,7 +1942,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let pdf_spec = (g1_v * d) / max(4.0 * vl.z, 1e-6);
                 prev_pdf_bsdf = mix(ll.z / PI, pdf_spec, spec_prob);
                 prev_was_sss = false;
-                ray_orig = p + bias_n * select(0.085, 0.025, pt.flags.y == 1u);
+                ray_orig = p + bias_n * select(0.085, 0.025, USE_ANALYTIC_BEADS);
                 ray_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
             }
         } else {
@@ -1892,7 +1985,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                         sss_tp *= min(tr / max(pdf_t, 1e-4), vec3<f32>(1.15));
                         let ep = sp + sd * eh.t;
                         var en = vec3<f32>(0.0, 0.0, 1.0);
-                        if (pt.flags.y == 1u) {
+                        if (USE_ANALYTIC_BEADS) {
                             var _en_raw = vec3<f32>(0.0, 0.0, 1.0);
                             var _et = vec3<f32>(1.0, 0.0, 0.0);
                             var _epv = 0.0;
@@ -1920,7 +2013,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                         }
                         let exit_f = f_schlick(max(dot(en, sd), 1e-4), f0);
                         sss_tp *= (1.0 - exit_f);
-                        let exit_eps = select(0.065, 0.015, pt.flags.y == 1u);
+                        let exit_eps = select(0.065, 0.015, USE_ANALYTIC_BEADS);
                         exit_p = ep + en * exit_eps;
                         exit_n = en;
                         exited = true;
@@ -1961,7 +2054,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let pdf_spec = (g1_v * d_ggx_aniso(h, ax, ay)) / max(4.0 * vl.z, 1e-6);
                 prev_pdf_bsdf = mix(ll.z / PI, pdf_spec, spec_prob);
                 prev_was_sss = false;
-                ray_orig = p + bias_n * select(0.085, 0.045, pt.flags.y == 1u);
+                ray_orig = p + bias_n * select(0.085, 0.045, USE_ANALYTIC_BEADS);
                 ray_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
             }
         }

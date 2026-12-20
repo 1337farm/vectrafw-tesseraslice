@@ -1183,6 +1183,80 @@
     return hudText;
   }
 
+
+  // --- Off-thread `.vir` PT SAH BVH Web Worker (zero-copy Transferable) ---
+  var virWorker = null;
+  var virBvhJobId = 0;
+
+  function ensureVirWorker() {
+    if (virWorker) return virWorker;
+    if (typeof Worker !== 'function') return null;
+    try {
+      var w = new Worker('./vir_worker.js', { type: 'module' });
+      w.onmessage = function (ev) {
+        var msg = ev && ev.data;
+        if (!msg) return;
+        if (msg.type === 'bvh_ready') {
+          if (msg.jobId !== virBvhJobId) return;
+          if (!W || !ready || typeof W.viz_upload_prebuilt_pt_bvh !== 'function') return;
+          var tUp0 = performance.now();
+          try {
+            var nodesU8 = new Uint8Array(msg.nodesBuffer);
+            var beadsU8 = new Uint8Array(msg.beadsBuffer);
+            var uploaded = W.viz_upload_prebuilt_pt_bvh(nodesU8, beadsU8, msg.beadCount >>> 0, 0x1ffe);
+            var uploadMs = performance.now() - tUp0;
+            window.__virWorkerStats = {
+              jobId: msg.jobId,
+              beadCount: msg.beadCount >>> 0,
+              layerCount: msg.layerCount >>> 0,
+              nodesBytes: nodesU8.byteLength,
+              beadsBytes: beadsU8.byteLength,
+              parseMs: Math.round(msg.parseMs * 10) / 10,
+              bvhMs: Math.round(msg.bvhMs * 10) / 10,
+              workerTotalMs: Math.round(msg.totalMs * 10) / 10,
+              mainUploadMs: Math.round(uploadMs * 10) / 10,
+              uploadedBeads: uploaded >>> 0,
+            };
+            TelemetryLog(
+              'info',
+              'vir-worker BVH ready: ' + (msg.beadCount >>> 0) + ' beads (worker parse ' +
+              Math.round(msg.parseMs) + 'ms + BVH ' + Math.round(msg.bvhMs) + 'ms, main upload ' +
+              uploadMs.toFixed(1) + 'ms)',
+            );
+          } catch (upErr) {
+            TelemetryLog('warn', 'vir-worker upload skipped: ' + (upErr && upErr.message || upErr));
+          }
+        } else if (msg.type === 'bvh_error') {
+          TelemetryLog('warn', 'vir-worker error: ' + msg.error);
+        }
+      };
+      w.onerror = function (err) {
+        TelemetryLog('warn', 'vir-worker failed: ' + (err && err.message || err));
+      };
+      virWorker = w;
+      return w;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function prebuildVirBvhInWorker(arrayBuffer) {
+    if (!arrayBuffer || arrayBuffer.byteLength < 4) return;
+    if (!W || typeof W.viz_upload_prebuilt_pt_bvh !== 'function') return;
+    var hdr = new Uint8Array(arrayBuffer, 0, 4);
+    if (hdr[0] !== 0x56 || hdr[1] !== 0x49 || hdr[2] !== 0x52 || hdr[3] !== 0x43) return;
+    var w = ensureVirWorker();
+    if (!w) return;
+    var jobId = ++virBvhJobId;
+    var copy = arrayBuffer.slice(0);
+    try {
+      w.postMessage(
+        { type: 'build_bvh', jobId: jobId, virBuffer: copy, printedMask: 0x1ffe, pkgUrl: './pkg/vectra_layer_viz.js' },
+        [copy],
+      );
+    } catch (_) {}
+  }
+
   function loadBytesAsModel(fileName, arrayBuffer) {
     if (!W || !ready) return 'wasm not ready';
     var isVir = /\.vir$/i.test(fileName || '') || (arrayBuffer && arrayBuffer.byteLength >= 4 && String.fromCharCode.apply(null, new Uint8Array(arrayBuffer, 0, 4)) === 'VIRC');
@@ -1196,7 +1270,11 @@
       return new Promise(function (resolve, reject) {
         loadBytesAsModelChunked(fileName, arrayBuffer, function (e, r) {
           if (e) return reject(e);
-          try { resolve(syncHudFromLoad(r.hud)); } catch (ex) { reject(ex); }
+          try {
+            var hudOut = syncHudFromLoad(r.hud);
+            prebuildVirBvhInWorker(arrayBuffer);
+            resolve(hudOut);
+          } catch (ex) { reject(ex); }
         });
       });
     }
@@ -1206,7 +1284,9 @@
     setText('hud-file-name', lastFileName);
     var pill2 = $('hud-file-name-pill');
     if (pill2) pill2.textContent = lastFileName;
-    return syncHudFromLoad(res);
+    var hudOut = syncHudFromLoad(res);
+    if (isVir) prebuildVirBvhInWorker(arrayBuffer);
+    return hudOut;
   }
   window.loadAndDisplayFile = loadBytesAsModel;
 
@@ -1369,6 +1449,7 @@
       var pill = $('hud-file-name-pill');
       if (pill) pill.textContent = lastFileName;
       syncHudFromLoad(res);
+      prebuildVirBvhInWorker(ab);
       if (!virParam) {
         autoloadedDefaultBenchy = true;
         if (lastCliFp) {

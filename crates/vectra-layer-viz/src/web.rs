@@ -2037,7 +2037,9 @@ pub fn viz_pt_step() -> Result<String, JsValue> {
         // while slower mobile GPUs stay on safe 192-256px tiles to keep UI responsive.
         if app.gpu.pt.tile_idx == 0 {
             let last_ms = app.pacer.pt_tile_gpu_ms();
-            app.gpu.pt.active_tile_size = if last_ms > 0.0 && last_ms < 4.5 {
+            app.gpu.pt.active_tile_size = if last_ms > 0.0 && last_ms < 2.2 {
+                1024
+            } else if last_ms > 0.0 && last_ms < 4.5 {
                 512
             } else if last_ms > 0.0 && last_ms < 9.5 {
                 384
@@ -2360,5 +2362,68 @@ pub fn viz_get_defect_flags() -> u32 {
             .as_ref()
             .map(|app| app.gpu.shader_defects().flags[0])
             .unwrap_or(0)
+    })
+}
+
+/// Off-thread Web Worker entrypoint: parses a `.vir` file and builds the
+/// analytic bead SAH BVH completely off the UI thread without touching WebGPU
+/// or `APP`. Returns `[nodes_u8, beads_u8, bead_count, layer_count, parse_ms, bvh_ms]`
+/// where `nodes_u8` and `beads_u8` own standalone `ArrayBuffer`s suitable for
+/// zero-copy `postMessage(..., [nodes.buffer, beads.buffer])` transfer.
+#[wasm_bindgen]
+pub fn viz_worker_build_vir_bvh(bytes: &[u8], printed_mask: u32) -> Result<js_sys::Array, JsValue> {
+    let t0 = perf_now_ms();
+    let model = crate::model::load_vir("worker.vir", bytes).map_err(|e| err(&e))?;
+    let t1 = perf_now_ms();
+    let layer_count = model.layers.len() as u32;
+    let mask = printed_mask & tessera_render::v2::PRINTED_ROLE_MASK;
+    let raw_beads = if model.layers.is_empty() {
+        Vec::new()
+    } else {
+        viz::collect_model_pt_beads(&model, model.layers.len() - 1, 1.0, mask, 0.0, 0.0)
+    };
+    let (nodes, beads) = tessera_render::bvh::build_bead_bvh(&raw_beads, 4);
+    let t2 = perf_now_ms();
+    let bead_count = beads.len() as u32;
+    let nodes_u8 = js_sys::Uint8Array::from(bytemuck::cast_slice::<_, u8>(&nodes));
+    let beads_u8 = js_sys::Uint8Array::from(bytemuck::cast_slice::<_, u8>(&beads));
+    let out = js_sys::Array::new_with_length(6);
+    out.set(0, nodes_u8.into());
+    out.set(1, beads_u8.into());
+    out.set(2, JsValue::from(bead_count));
+    out.set(3, JsValue::from(layer_count));
+    out.set(4, JsValue::from(t1 - t0));
+    out.set(5, JsValue::from(t2 - t1));
+    Ok(out)
+}
+
+/// Main-thread companion to `viz_worker_build_vir_bvh`: uploads pre-built
+/// `BvhNode` and `PtBead` byte buffers directly into WebGPU storage buffers
+/// for the full currently-loaded model (`layer_idx = last`, `t_q = 1000`),
+/// eliminating the synchronous main-thread BVH build stall when entering Photo mode.
+#[wasm_bindgen]
+pub fn viz_upload_prebuilt_pt_bvh(
+    nodes_bytes: &[u8],
+    beads_bytes: &[u8],
+    bead_count: u32,
+    printed_mask: u32,
+) -> Result<u32, JsValue> {
+    APP.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let app = guard.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let Some(m) = app.models[0].as_ref().filter(|m| !m.layers.is_empty()) else {
+            return Err(err("no model loaded"));
+        };
+        if app.gpu.defects.has_geometry() || app.gpu.defects.layer_shift() > 1e-4 {
+            return Ok(0);
+        }
+        let last_layer = m.layers.len() - 1;
+        let mask = printed_mask & tessera_render::v2::PRINTED_ROLE_MASK;
+        let key = (app.model_gen, last_layer, 1000u32, mask, app.gpu.defects.geom_key());
+        if app.gpu.pt_mesh.as_ref().is_some_and(|pm| pm.key == key) {
+            return Ok(bead_count);
+        }
+        viz::upload_prebuilt_pt_bvh(&mut app.gpu, key, nodes_bytes, beads_bytes, bead_count)
+            .map_err(|e| err(e))
     })
 }

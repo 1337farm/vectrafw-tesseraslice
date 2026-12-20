@@ -34,6 +34,15 @@ opt-level = 1
 debug = 0
 incremental = true
 
-# Optimize BVH construction and mesh flattening in dev/WASM builds.
+# Optimize BVH construction, .vir parsing/flattening, and render paths in dev/WASM builds.
 [profile.dev.package.tessera-render]
-opt-level = 2
+opt-level = 3
+
+[profile.dev.package.vectra-layer-viz]
+opt-level = 3
+
+[profile.dev.package.tessera-export]
+opt-level = 3
+
+[profile.dev.package.vectra-core]
+opt-level = 3

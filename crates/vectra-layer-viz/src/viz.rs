@@ -729,6 +729,7 @@ pub struct VizGpu {
     pub editor_bg_pipeline: wgpu::RenderPipeline,
     pub editor_plate_pipeline: wgpu::RenderPipeline,
     pub pt_pipeline: wgpu::ComputePipeline,
+    pub pt_pipeline_tris: wgpu::ComputePipeline,
     pub post_pipeline: wgpu::RenderPipeline,
     pub ltc1_view: wgpu::TextureView,
     pub ltc2_view: wgpu::TextureView,
@@ -1742,7 +1743,8 @@ pub fn init_with_hdr_samples(
     let editor_plate_pipeline = tessera_render::v2::create_editor_plate_pipeline(
         &device, format, cfg.msaa_count(), &tube_bgl, &shadow_bgl, &real_bgl,
     );
-    let pt_pipeline = tessera_render::v2::create_pathtrace_pipeline(&device, &pt_bgl);
+    let pt_pipeline = tessera_render::v2::create_pathtrace_pipeline_specialized(&device, &pt_bgl, true);
+    let pt_pipeline_tris = tessera_render::v2::create_pathtrace_pipeline_specialized(&device, &pt_bgl, false);
     let post_pipeline = tessera_render::v2::create_post_pipeline(&device, format, &post_bgl);
     let init_real = tessera_render::v2::RealisticUniforms::studio(def_center, 30.0, 0.0, def_he);
     let mut init_real_bytes = [0u8; REAL_UBO_BYTES];
@@ -1847,6 +1849,7 @@ pub fn init_with_hdr_samples(
         editor_bg_pipeline,
         editor_plate_pipeline,
         pt_pipeline,
+        pt_pipeline_tris,
         post_pipeline,
         ltc1_view,
         ltc2_view,
@@ -3271,6 +3274,152 @@ fn ensure_pt_bgs(g: &mut VizGpu) {
     rt.pt_bgs_key = Some(mesh.key);
 }
 
+/// Extract analytic `PtBead` primitives directly from a parsed `Model` without
+/// allocating intermediate sweep `Instance` vectors. Shared by `ensure_pt_mesh`
+/// and the off-thread `.vir` Web Worker so both produce bit-identical BVHs.
+pub fn collect_model_pt_beads(
+    m: &crate::model::Model,
+    layer_idx: usize,
+    t_frac: f32,
+    printed_mask: u32,
+    shift: f32,
+    bed_z: f32,
+) -> Vec<tessera_render::bvh::PtBead> {
+    if m.layers.is_empty() {
+        return Vec::new();
+    }
+    let li = layer_idx.min(m.layers.len() - 1);
+    let est_segs: usize = m.layers[..=li].iter().map(|l| l.segs.len()).sum();
+    let mut raw_beads = Vec::with_capacity(est_segs);
+    const VERTICAL_OVERLAP: f32 = 1.02;
+    for layer in &m.layers[..li] {
+        let z = layer.z;
+        for seg in &layer.segs {
+            if !seg.extrude {
+                continue;
+            }
+            let lt = (seg.role as u32).max(1);
+            if lt >= 13 || ((printed_mask >> lt) & 1) == 0 {
+                continue;
+            }
+            let dx = seg.b[0] - seg.a[0];
+            let dy = seg.b[1] - seg.a[1];
+            if dx * dx + dy * dy < 1e-12 {
+                continue;
+            }
+            let w = if seg.width_mm > 0.01 { seg.width_mm } else { 0.42 };
+            let h = if seg.height_mm > 0.01 { seg.height_mm } else { 0.2 };
+            let r_xy = w.max(0.05) * 0.5;
+            let r_z = (h * VERTICAL_OVERLAP).max(0.02) * 0.5;
+            raw_beads.push(tessera_render::bvh::PtBead::new(
+                [seg.a[0], seg.a[1], z],
+                [seg.b[0], seg.b[1], z],
+                r_xy,
+                r_z,
+            ));
+        }
+    }
+    if t_frac >= 0.9999 {
+        let layer = &m.layers[li];
+        let z = layer.z;
+        for seg in &layer.segs {
+            if !seg.extrude {
+                continue;
+            }
+            let lt = (seg.role as u32).max(1);
+            if lt >= 13 || ((printed_mask >> lt) & 1) == 0 {
+                continue;
+            }
+            let dx = seg.b[0] - seg.a[0];
+            let dy = seg.b[1] - seg.a[1];
+            if dx * dx + dy * dy < 1e-12 {
+                continue;
+            }
+            let w = if seg.width_mm > 0.01 { seg.width_mm } else { 0.42 };
+            let h = if seg.height_mm > 0.01 { seg.height_mm } else { 0.2 };
+            let r_xy = w.max(0.05) * 0.5;
+            let r_z = (h * VERTICAL_OVERLAP).max(0.02) * 0.5;
+            raw_beads.push(tessera_render::bvh::PtBead::new(
+                [seg.a[0], seg.a[1], z],
+                [seg.b[0], seg.b[1], z],
+                r_xy,
+                r_z,
+            ));
+        }
+    } else {
+        let role = HeatSpec::role();
+        let suffix = suffix_instances(m, li, t_frac, &role);
+        tessera_render::sweep::collect_pt_beads(&suffix, printed_mask, &mut raw_beads);
+    }
+    if shift > 1e-4 {
+        for b in &mut raw_beads {
+            let [dax, day] = tessera_render::v2::layer_shift_xy(b.a_rxy[2], bed_z, shift);
+            b.a_rxy[0] += dax;
+            b.a_rxy[1] += day;
+            let [dbx, dby] = tessera_render::v2::layer_shift_xy(b.b_rz[2], bed_z, shift);
+            b.b_rz[0] += dbx;
+            b.b_rz[1] += dby;
+        }
+    }
+    raw_beads
+}
+
+/// Upload pre-built analytic bead BVH buffers (e.g. from the off-thread `.vir`
+/// Web Worker) directly into GPU storage buffers without rebuilding on the main thread.
+pub fn upload_prebuilt_pt_bvh(
+    g: &mut VizGpu,
+    key: PtMeshKey,
+    nodes_bytes: &[u8],
+    beads_bytes: &[u8],
+    bead_count: u32,
+) -> Result<u32, &'static str> {
+    let node_stride = std::mem::size_of::<tessera_render::bvh::BvhNode>();
+    let bead_stride = std::mem::size_of::<tessera_render::bvh::PtBead>();
+    if nodes_bytes.is_empty() || nodes_bytes.len() % node_stride != 0 {
+        return Err("invalid prebuilt BVH nodes buffer size");
+    }
+    if bead_count > 0 && beads_bytes.len() != (bead_count as usize) * bead_stride {
+        return Err("invalid prebuilt BVH beads buffer size");
+    }
+    let dummy_idx = [0u32; 3];
+    let dummy_vert = [tessera_render::bvh::PtVertex::default(); 1];
+    let dummy_bead = [tessera_render::bvh::PtBead::default(); 1];
+    let has_prims = bead_count > 0;
+    let nodes_buf = upload_buffer_chunked(
+        &g.device, &g.queue, "pt-bvh-nodes", wgpu::BufferUsages::STORAGE, nodes_bytes,
+    );
+    let indices_buf = upload_buffer_chunked(
+        &g.device, &g.queue, "pt-bvh-indices", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&dummy_idx),
+    );
+    let verts_buf = upload_buffer_chunked(
+        &g.device, &g.queue, "pt-bvh-verts", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&dummy_vert),
+    );
+    let beads_slice = if has_prims {
+        beads_bytes
+    } else {
+        bytemuck::cast_slice(&dummy_bead)
+    };
+    let beads_buf = upload_buffer_chunked(
+        &g.device, &g.queue, "pt-bvh-beads", wgpu::BufferUsages::STORAGE, beads_slice,
+    );
+    g.pt_mesh = Some(PtMeshGpu {
+        key,
+        nodes_buf,
+        indices_buf,
+        verts_buf,
+        beads_buf,
+        has_tris: has_prims,
+        prim_mode: 1u32,
+        tri_count: bead_count,
+    });
+    if let Some(rt) = g.realistic_targets.as_mut() {
+        rt.pt_bgs = None;
+        rt.pt_bgs_key = None;
+    }
+    g.pt.reset();
+    Ok(bead_count)
+}
+
 /// Lazily build and upload the printed-only flat-BVH mesh for Tier 2B path tracing.
 /// Returns the triangle count on completion (drops all CPU `Vec`s immediately).
 pub fn ensure_pt_mesh(
@@ -3292,33 +3441,18 @@ pub fn ensure_pt_mesh(
 
     let (nodes_buf, indices_buf, verts_buf, beads_buf, has_tris, prim_mode, tri_count) =
         if use_analytic_beads {
-            let mut raw_beads = Vec::new();
-            if let Some(m) = model.filter(|m| !m.layers.is_empty()) {
-                let li = layer_idx.min(m.layers.len() - 1);
-                let role = HeatSpec::role();
-                let mut tmp = Prefix::default();
-                for layer in &m.layers[..li] {
-                    tmp.lod.clear();
-                    tmp.hero.clear();
-                    append_layer_instances(&mut tmp, core::slice::from_ref(layer), &role);
-                    tessera_render::sweep::collect_pt_beads(&tmp.lod, printed_mask, &mut raw_beads);
-                    tessera_render::sweep::collect_pt_beads(&tmp.hero, printed_mask, &mut raw_beads);
-                }
-                let suffix = suffix_instances(m, li, t_frac, &role);
-                tessera_render::sweep::collect_pt_beads(&suffix, printed_mask, &mut raw_beads);
-                let shift = g.defects.layer_shift();
-                let bed_z = g.pt.bed_z_mm;
-                if shift > 1e-4 {
-                    for b in &mut raw_beads {
-                        let [dax, day] = tessera_render::v2::layer_shift_xy(b.a_rxy[2], bed_z, shift);
-                        b.a_rxy[0] += dax;
-                        b.a_rxy[1] += day;
-                        let [dbx, dby] = tessera_render::v2::layer_shift_xy(b.b_rz[2], bed_z, shift);
-                        b.b_rz[0] += dbx;
-                        b.b_rz[1] += dby;
-                    }
-                }
-            }
+            let raw_beads = if let Some(m) = model.filter(|m| !m.layers.is_empty()) {
+                collect_model_pt_beads(
+                    m,
+                    layer_idx,
+                    t_frac,
+                    printed_mask,
+                    g.defects.layer_shift(),
+                    g.pt.bed_z_mm,
+                )
+            } else {
+                Vec::new()
+            };
             let (nodes, beads) = tessera_render::bvh::build_bead_bvh(&raw_beads, 4);
             drop(raw_beads);
             let bead_count = beads.len() as u32;
@@ -3589,7 +3723,8 @@ pub fn encode_pt_step(
             label: Some("layer-viz-pathtrace"),
             timestamp_writes: cp_ts(qs, 0),
         });
-        cp.set_pipeline(&g.pt_pipeline);
+        let active_pt_pipe = if prim_mode == 1 { &g.pt_pipeline } else { &g.pt_pipeline_tris };
+        cp.set_pipeline(active_pt_pipe);
         cp.set_bind_group(0, pt_bg, &[]);
         cp.dispatch_workgroups((tx_end - tx).div_ceil(8), (ty_end - ty).div_ceil(8), 1);
     }

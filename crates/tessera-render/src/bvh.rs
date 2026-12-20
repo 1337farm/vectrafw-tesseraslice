@@ -63,18 +63,27 @@ pub struct PtBead {
 }
 
 impl PtBead {
+    /// Stores `[ax, ay, az, r_xy]` and `[bx, by, bz, sz = r_xy / r_z]` so the GPU
+    /// never divides per ray-bead test while preserving exact 3D capsule precision.
     #[inline]
     pub fn new(a: [f32; 3], b: [f32; 3], r_xy: f32, r_z: f32) -> Self {
+        let rxy = r_xy.max(0.025);
+        let rz = r_z.max(0.01);
         Self {
-            a_rxy: [a[0], a[1], a[2], r_xy.max(0.025)],
-            b_rz: [b[0], b[1], b[2], r_z.max(0.01)],
+            a_rxy: [a[0], a[1], a[2], rxy],
+            b_rz: [b[0], b[1], b[2], rxy / rz],
         }
+    }
+
+    #[inline]
+    pub fn r_z(self) -> f32 {
+        self.a_rxy[3] / self.b_rz[3].max(1e-4)
     }
 
     #[inline]
     pub fn aabb(self) -> ([f32; 3], [f32; 3]) {
         let rxy = self.a_rxy[3];
-        let rz = self.b_rz[3];
+        let rz = self.r_z();
         (
             [
                 self.a_rxy[0].min(self.b_rz[0]) - rxy,
@@ -276,47 +285,67 @@ fn build_bvh_from_refs(refs: &mut [PrimRef], max_leaf_prims: usize) -> Vec<BvhNo
             let mut best_split_pos = 0.0f32;
             let mut found_split = false;
 
+            let mut bin_min = [[[f32::INFINITY; 3]; BINS]; 3];
+            let mut bin_max = [[[f32::NEG_INFINITY; 3]; BINS]; 3];
+            let mut bin_cnt = [[0u32; BINS]; 3];
+            let mut scale = [0.0f32; 3];
+            let mut active = [false; 3];
             for axis in 0..3usize {
-                if extent[axis] <= 1e-6 {
-                    continue;
+                if extent[axis] > 1e-6 {
+                    scale[axis] = (BINS as f32) / extent[axis];
+                    active[axis] = true;
                 }
-                let mut bin_min = [[f32::INFINITY; 3]; BINS];
-                let mut bin_max = [[f32::NEG_INFINITY; 3]; BINS];
-                let mut bin_cnt = [0u32; BINS];
-                let scale = (BINS as f32) / extent[axis];
-                let origin = cmin[axis];
+            }
+            if active[0] || active[1] || active[2] {
                 for r in slice.iter() {
-                    let b = (((r.centroid[axis] - origin) * scale) as usize).min(BINS - 1);
-                    bin_cnt[b] += 1;
-                    grow_aabb(&mut bin_min[b], &mut bin_max[b], r.bmin, r.bmax);
-                }
-                let mut left_area = [0.0f32; BINS - 1];
-                let mut left_cnt = [0u32; BINS - 1];
-                let (mut lmin, mut lmax) = empty_aabb();
-                let mut lsum = 0u32;
-                for i in 0..BINS - 1 {
-                    lsum += bin_cnt[i];
-                    if bin_cnt[i] > 0 {
-                        grow_aabb(&mut lmin, &mut lmax, bin_min[i], bin_max[i]);
+                    if active[0] {
+                        let b = (((r.centroid[0] - cmin[0]) * scale[0]) as usize).min(BINS - 1);
+                        bin_cnt[0][b] += 1;
+                        grow_aabb(&mut bin_min[0][b], &mut bin_max[0][b], r.bmin, r.bmax);
                     }
-                    left_cnt[i] = lsum;
-                    left_area[i] = if lsum > 0 { half_area(lmin, lmax) } else { 0.0 };
-                }
-                let (mut rmin, mut rmax) = empty_aabb();
-                let mut rsum = 0u32;
-                for i in (1..BINS).rev() {
-                    rsum += bin_cnt[i];
-                    if bin_cnt[i] > 0 {
-                        grow_aabb(&mut rmin, &mut rmax, bin_min[i], bin_max[i]);
+                    if active[1] {
+                        let b = (((r.centroid[1] - cmin[1]) * scale[1]) as usize).min(BINS - 1);
+                        bin_cnt[1][b] += 1;
+                        grow_aabb(&mut bin_min[1][b], &mut bin_max[1][b], r.bmin, r.bmax);
                     }
-                    let lc = left_cnt[i - 1];
-                    if lc > 0 && rsum > 0 {
-                        let cost = left_area[i - 1] * (lc as f32) + half_area(rmin, rmax) * (rsum as f32);
-                        if cost < best_cost {
-                            best_cost = cost;
-                            best_axis = axis;
-                            best_split_pos = origin + (i as f32) / scale;
-                            found_split = true;
+                    if active[2] {
+                        let b = (((r.centroid[2] - cmin[2]) * scale[2]) as usize).min(BINS - 1);
+                        bin_cnt[2][b] += 1;
+                        grow_aabb(&mut bin_min[2][b], &mut bin_max[2][b], r.bmin, r.bmax);
+                    }
+                }
+                for axis in 0..3usize {
+                    if !active[axis] {
+                        continue;
+                    }
+                    let mut left_area = [0.0f32; BINS - 1];
+                    let mut left_cnt = [0u32; BINS - 1];
+                    let (mut lmin, mut lmax) = empty_aabb();
+                    let mut lsum = 0u32;
+                    for i in 0..BINS - 1 {
+                        lsum += bin_cnt[axis][i];
+                        if bin_cnt[axis][i] > 0 {
+                            grow_aabb(&mut lmin, &mut lmax, bin_min[axis][i], bin_max[axis][i]);
+                        }
+                        left_cnt[i] = lsum;
+                        left_area[i] = if lsum > 0 { half_area(lmin, lmax) } else { 0.0 };
+                    }
+                    let (mut rmin, mut rmax) = empty_aabb();
+                    let mut rsum = 0u32;
+                    for i in (1..BINS).rev() {
+                        rsum += bin_cnt[axis][i];
+                        if bin_cnt[axis][i] > 0 {
+                            grow_aabb(&mut rmin, &mut rmax, bin_min[axis][i], bin_max[axis][i]);
+                        }
+                        let lc = left_cnt[i - 1];
+                        if lc > 0 && rsum > 0 {
+                            let cost = left_area[i - 1] * (lc as f32) + half_area(rmin, rmax) * (rsum as f32);
+                            if cost < best_cost {
+                                best_cost = cost;
+                                best_axis = axis;
+                                best_split_pos = cmin[axis] + (i as f32) / scale[axis];
+                                found_split = true;
+                            }
                         }
                     }
                 }
