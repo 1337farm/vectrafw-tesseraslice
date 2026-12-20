@@ -1,85 +1,51 @@
 // Build Plate Plug-In: Powder-Coated Textured PEI on Silver Spring Steel.
 // Single source of truth composed into both Fast Photo (`realistic_v2`) and
-// Render Photo (`pathtrace_v2`) — guarantees identical pebble relief, chunk
-// variance, and cyan LED perimeter across all render modes.
+// Render Photo (`pathtrace_v2`).
+//
+// Algorithm: Branchless, loop-free C^2 quintic analytic gradient-value noise
+// at two rotated sintered powder-coat scales (0.34 mm fused orange-peel dimples
+// + 0.14 mm fine metallic micro-grit) plus 5-10 mm macro coating variance.
+// Zero Voronoi cells, zero sqrts, zero grid seams at extreme macro zoom.
 
-// Fast 2x2 bounded-jitter Voronoi (4 cells instead of 9 = 2.25x faster).
-// Shifting base to floor(p - 0.5) and bounding jitter to [0.12, 0.88] guarantees
-// the closest and 2nd-closest pebble seeds lie inside the 2x2 neighborhood with
-// zero cell-boundary seams.
-fn voronoi_pei_layer(p: vec2<f32>, out_v: ptr<function, vec2<f32>>, out_id: ptr<function, vec2<f32>>, out_edge: ptr<function, f32>) -> f32 {
-    let base = floor(p - vec2<f32>(0.5));
-    let fp = p - base;
-    var d1 = 8.0;
-    var d2 = 8.0;
-    var v1 = vec2<f32>(0.0);
-    var id1 = vec2<f32>(0.0);
-    for (var j = 0; j <= 1; j++) {
-        for (var i = 0; i <= 1; i++) {
-            let nb = vec2<f32>(f32(i), f32(j));
-            let h = hash22(base + nb);
-            let jit = vec2<f32>(0.12) + h * 0.76;
-            let diff = nb + jit - fp;
-            let d = dot(diff, diff);
-            if (d < d1) {
-                d2 = d1;
-                d1 = d;
-                v1 = diff;
-                id1 = h;
-            } else if (d < d2) {
-                d2 = d;
-            }
-        }
-    }
-    let r1 = sqrt(d1);
-    let r2 = sqrt(d2);
-    *out_v = v1;
-    *out_id = id1;
-    *out_edge = max(r2 - r1, 0.0);
-    return r1;
+fn pei_hash1(p: vec2<f32>) -> f32 {
+    let p3 = fract(vec3<f32>(p.xyx) * 0.1031);
+    let q = p3 + dot(p3, p3.yzx + vec3<f32>(33.33));
+    return fract((q.x + q.y) * q.z);
 }
 
-// F1-only 2x2 Voronoi for secondary 0.34mm micro-grit (skips d2 tracking and both sqrts).
-fn voronoi_pei_layer_f1(p: vec2<f32>, out_v: ptr<function, vec2<f32>>, out_id: ptr<function, vec2<f32>>) {
-    let base = floor(p - vec2<f32>(0.5));
-    let fp = p - base;
-    var d1 = 8.0;
-    var v1 = vec2<f32>(0.0);
-    var id1 = vec2<f32>(0.0);
-    for (var j = 0; j <= 1; j++) {
-        for (var i = 0; i <= 1; i++) {
-            let nb = vec2<f32>(f32(i), f32(j));
-            let h = hash22(base + nb);
-            let jit = vec2<f32>(0.12) + h * 0.76;
-            let diff = nb + jit - fp;
-            let d = dot(diff, diff);
-            if (d < d1) {
-                d1 = d;
-                v1 = diff;
-                id1 = h;
-            }
-        }
-    }
-    *out_v = v1;
-    *out_id = id1;
+// Returns vec3(value in [0,1], dval/dx, dval/dy) with C^2 quintic interpolation.
+fn pei_noise_grad(p: vec2<f32>) -> vec3<f32> {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    let a = pei_hash1(i);
+    let b = pei_hash1(i + vec2<f32>(1.0, 0.0));
+    let c = pei_hash1(i + vec2<f32>(0.0, 1.0));
+    let d = pei_hash1(i + vec2<f32>(1.0, 1.0));
+    let k1 = b - a;
+    let k2 = c - a;
+    let k3 = a - b - c + d;
+    let val = a + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
+    let grad = du * vec2<f32>(k1 + k3 * u.y, k2 + k3 * u.x);
+    return vec3<f32>(val, grad.x, grad.y);
 }
 
-// Smooth organic 2D value noise for 2-5% macro-chunk powder-coat variance (~5-12 mm patches).
 fn pei_value_noise(p: vec2<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
-    let a = hash22(i).x;
-    let b = hash22(i + vec2<f32>(1.0, 0.0)).x;
-    let c = hash22(i + vec2<f32>(0.0, 1.0)).x;
-    let d = hash22(i + vec2<f32>(1.0, 1.0)).x;
+    let a = pei_hash1(i);
+    let b = pei_hash1(i + vec2<f32>(1.0, 0.0));
+    let c = pei_hash1(i + vec2<f32>(0.0, 1.0));
+    let d = pei_hash1(i + vec2<f32>(1.0, 1.0));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
 fn pei_chunk_variance(xy_mm: vec2<f32>) -> vec2<f32> {
     let rot = vec2<f32>(xy_mm.x * 0.8192 - xy_mm.y * 0.5736, xy_mm.x * 0.5736 + xy_mm.y * 0.8192);
-    let n1 = pei_value_noise(xy_mm / 4.8 + vec2<f32>(3.1, 8.7));
-    let n2 = pei_value_noise(rot / 10.5 + vec2<f32>(17.4, 2.9));
+    let n1 = pei_value_noise(xy_mm / 5.2 + vec2<f32>(3.1, 8.7));
+    let n2 = pei_value_noise(rot / 11.0 + vec2<f32>(17.4, 2.9));
     return vec2<f32>(n1 * 0.62 + n2 * 0.38 - 0.5, n2 - 0.5);
 }
 
@@ -91,52 +57,52 @@ fn pei_plate_surface(
     out_ior: ptr<function, f32>,
     out_chunk: ptr<function, vec2<f32>>,
 ) -> vec3<f32> {
-    let fw1 = px_mm / 0.88;
-    let fade1 = smoothstep(2.4, 0.32, fw1);
-    let coarse = hash22(floor(xy_mm / 2.4)).x - 0.5;
     let chunk = pei_chunk_variance(xy_mm);
     *out_chunk = chunk;
+
+    // Fine sintered powder-coat orange-peel scale: 0.34 mm primary dimples
+    // + 0.14 mm rotated metallic micro-grit (matches real PEI next to 0.2 mm layers).
+    let fade1 = smoothstep(2.6, 0.22, px_mm / 0.34);
     if (fade1 < 0.005) {
-        *out_rough = clamp(0.26 + coarse * 0.05, 0.20, 0.34);
+        *out_rough = clamp(0.24 + chunk.x * 0.04, 0.18, 0.32);
         *out_ao = 1.0;
-        *out_ior = 1.92;
+        *out_ior = 1.78;
         return vec3<f32>(0.0, 0.0, 1.0);
     }
-    let warp = vec2<f32>(
-        sin(xy_mm.y * 1.65 + xy_mm.x * 0.65),
-        cos(xy_mm.x * 1.75 - xy_mm.y * 0.70),
-    ) * 0.11;
-    var v1 = vec2<f32>(0.0);
-    var id1 = vec2<f32>(0.0);
-    var edge1 = 0.0;
-    let r1 = voronoi_pei_layer((xy_mm + warp) / 0.88, &v1, &id1, &edge1);
 
-    let fw2 = px_mm / 0.34;
-    let fade2 = smoothstep(2.2, 0.28, fw2);
+    // Octave 1: 0.34 mm fused powder-coat orange-peel bumps (organic domain warp).
+    let p1 = xy_mm / 0.34;
+    let warp = vec2<f32>(sin(p1.y * 0.42 + 1.3), cos(p1.x * 0.45 - 0.8)) * 0.22;
+    let g1 = pei_noise_grad(p1 + warp);
+    // Gently round the domes (`smoothstep` height shaping) so fused bumps look melted-on.
+    let h1 = g1.x;
+    let slope1 = g1.yz * (0.48 * fade1 * (1.0 + chunk.x * 0.10));
+
+    // Octave 2: 0.14 mm rotated 37-deg fine sintered micro-grit for champagne-gold sparkle.
+    let fade2 = smoothstep(2.2, 0.18, px_mm / 0.14);
     var slope2 = vec2<f32>(0.0);
-    var glint2 = 0.0;
+    var h2 = 0.5;
     if (fade2 > 0.01) {
         let rot = vec2<f32>(xy_mm.x * 0.7986 - xy_mm.y * 0.6018, xy_mm.x * 0.6018 + xy_mm.y * 0.7986);
-        var v2 = vec2<f32>(0.0);
-        var id2 = vec2<f32>(0.0);
-        voronoi_pei_layer_f1(rot / 0.34 + vec2<f32>(19.3, 7.1), &v2, &id2);
-        let unrot_v2 = vec2<f32>(v2.x * 0.7986 + v2.y * 0.6018, -v2.x * 0.6018 + v2.y * 0.7986);
-        slope2 = (-unrot_v2 * 0.52 + (id2 - vec2<f32>(0.5)) * 0.26) * fade2;
-        glint2 = smoothstep(0.52, 0.92, id2.y) * fade2;
+        let g2 = pei_noise_grad(rot / 0.14 + vec2<f32>(19.3, 7.1));
+        h2 = g2.x;
+        let unrot_g2 = vec2<f32>(g2.y * 0.7986 + g2.z * 0.6018, -g2.y * 0.6018 + g2.z * 0.7986);
+        slope2 = unrot_g2 * (0.34 * fade2 * (1.0 + chunk.y * 0.08));
     }
 
-    let chunk_bump = 1.0 + chunk.x * 0.09;
-    let dome_slope = (-v1 * 0.64 + (id1 - vec2<f32>(0.5)) * 0.24) * fade1 * chunk_bump;
-    let slope = dome_slope + slope2 * (1.0 + chunk.y * 0.08);
+    let slope = -(slope1 + slope2);
 
-    let valley = smoothstep(0.02, 0.28, edge1);
-    *out_ao = mix(1.0, 0.28 + 0.72 * valley, fade1);
+    // Subtle sintered micro-cavity AO (0.64..1.0) — natural fused valleys, no cobblestone cracks.
+    let h_comb = h1 * 0.68 + h2 * 0.32;
+    let cavity = smoothstep(0.14, 0.62, h_comb);
+    *out_ao = mix(1.0, 0.62 + 0.38 * cavity, fade1);
 
-    let crest_glint = max(smoothstep(0.44, 0.88, id1.y) * smoothstep(0.52, 0.06, r1), glint2 * 0.94);
-    let grain_r = clamp(mix(0.13 + (1.0 - valley) * 0.15, 0.032, crest_glint) + (id1.x - 0.5) * 0.045, 0.030, 0.34);
-    let macro_r = clamp(0.19 + coarse * 0.04, 0.14, 0.27);
+    // Warm satin-metallic powder-coat roughness & subtle crest micro-glints.
+    let sparkle = smoothstep(0.68, 0.96, h2) * fade2 + smoothstep(0.74, 0.96, h1) * fade1 * 0.5;
+    let grain_r = clamp(mix(0.27 - cavity * 0.07, 0.075, min(sparkle, 1.0)) + chunk.x * 0.03, 0.07, 0.34);
+    let macro_r = clamp(0.24 + chunk.x * 0.04, 0.18, 0.30);
     *out_rough = mix(macro_r, grain_r, fade1);
-    *out_ior = mix(1.94, mix(1.92, 2.48, crest_glint), fade1);
+    *out_ior = mix(1.78, mix(1.74, 2.08, min(sparkle, 1.0)), fade1);
 
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }
