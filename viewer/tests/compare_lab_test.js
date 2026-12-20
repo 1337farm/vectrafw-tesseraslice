@@ -62,4 +62,13 @@ assert.ok(Math.abs(computeLuma(255, 255, 255) - 255) < 1e-4);
 
 assert.deepStrictEqual(TRIPTYCH_ORDER, ['slicer', 'photo', 'pt']);
 
+
+const fs = require('fs');
+const path = require('path');
+const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const compareJs = fs.readFileSync(path.join(__dirname, '..', 'compare_lab.js'), 'utf8');
+assert.ok(/\.clab-actions\s*\{[^}]*flex-wrap:\s*wrap/.test(indexHtml), 'clab-actions must wrap on narrow screens');
+assert.ok(/#clab-stage-canvas\s*\{[^}]*touch-action:\s*none/.test(indexHtml), 'clab-stage-canvas must set touch-action: none for mobile wipe drag');
+assert.ok(compareJs.includes('setPointerCapture') && compareJs.includes('pointercancel'), 'compare_lab.js must use pointer capture and handle pointercancel');
+
 console.log('compare_lab_test: all assertions passed');

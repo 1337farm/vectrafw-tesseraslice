@@ -14,7 +14,7 @@ const js = fs.readFileSync(path.join(repo, 'viewer', 'viewer_native.js'), 'utf8'
 // Harness that executes viewer_native.js's real pointerdown / pointermove /
 // pointerup / recordPerfSample / scheduleGestureRender / setPerfTier logic
 // over a simulated 1-second slow touch drag on a 120 Hz mobile device.
-function runSlowTouchDragScenario({ gpuMs, dragMs = 1000, stepMs = 50, detectedHz = 120 }) {
+function runSlowTouchDragScenario({ gpuMs, dragMs = 1000, stepMs = 50, detectedHz = 120, renderMode = false }) {
   let now = 1000;
   let nextTimerId = 1;
   const timers = new Map();
@@ -76,6 +76,7 @@ function runSlowTouchDragScenario({ gpuMs, dragMs = 1000, stepMs = 50, detectedH
       addEventListener() {},
       getElementById(id) {
         if (id === 'native-canvas') return canvas;
+        if (id === 'btn-mode-render') return { classList: { contains: (c) => c === 'active' && !!renderMode } };
         return null;
       },
       querySelectorAll() { return []; },
@@ -199,11 +200,26 @@ function check(name, cond, detail) {
   else { failures++; console.error('FAIL -', name, detail || ''); }
 }
 
-// Test across realistic mobile & desktop GPU frame times during a 1s slow touch drag:
+// 1. Slicer view: stays pure Full quality (Tier 0) throughout slow 1s touch drag
 for (const cfg of [
-  { label: 'fast GPU (10ms) slow 1s drag @ 120Hz', gpuMs: 10, stepMs: 50, detectedHz: 120 },
-  { label: 'mobile GPU (28ms) slow 1s drag @ 120Hz', gpuMs: 28, stepMs: 50, detectedHz: 120 },
-  { label: 'heavy mobile GPU (45ms) slow 1s drag @ 120Hz', gpuMs: 45, stepMs: 55, detectedHz: 120 },
+  { label: 'Slicer fast GPU (10ms) slow 1s drag @ 120Hz', gpuMs: 10, stepMs: 50, detectedHz: 120, renderMode: false },
+  { label: 'Slicer mobile GPU (28ms) slow 1s drag @ 120Hz', gpuMs: 28, stepMs: 50, detectedHz: 120, renderMode: false },
+  { label: 'Slicer heavy mobile GPU (45ms) slow 1s drag @ 120Hz', gpuMs: 45, stepMs: 55, detectedHz: 120, renderMode: false },
+]) {
+  const res = runSlowTouchDragScenario(cfg);
+  check(`${cfg.label}: actually rendered frames (${res.renders})`, res.renders >= 10, `(renders=${res.renders})`);
+  check(
+    `${cfg.label}: stays pure Full Tier 0 (no drag quality drop)`,
+    res.maxTierSeen === 0,
+    `(maxTierSeen=${res.maxTierSeen}, history=${JSON.stringify(res.tierHistory)})`
+  );
+}
+
+// 2. Render view: caps automatic degradation at Tier 1 (never drops to Tier 2/3)
+for (const cfg of [
+  { label: 'Render fast GPU (10ms) slow 1s drag @ 120Hz', gpuMs: 10, stepMs: 50, detectedHz: 120, renderMode: true },
+  { label: 'Render mobile GPU (28ms) slow 1s drag @ 120Hz', gpuMs: 28, stepMs: 50, detectedHz: 120, renderMode: true },
+  { label: 'Render heavy mobile GPU (45ms) slow 1s drag @ 120Hz', gpuMs: 45, stepMs: 55, detectedHz: 120, renderMode: true },
 ]) {
   const res = runSlowTouchDragScenario(cfg);
   check(`${cfg.label}: actually rendered frames (${res.renders})`, res.renders >= 10, `(renders=${res.renders})`);

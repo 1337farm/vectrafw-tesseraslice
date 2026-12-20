@@ -364,6 +364,7 @@
       renderMetricsPanel(m, fa, fb);
 
       if (elWipeWrap) elWipeWrap.style.display = state.tab === 'wipe' ? 'flex' : 'none';
+      elStage.style.touchAction = state.tab === 'wipe' ? 'none' : 'auto';
       if (!fa || !fb) return;
 
       var ctx = elStage.getContext('2d');
@@ -385,13 +386,28 @@
         ctx.drawImage(fb.canvas, 0, hdr);
         ctx.restore();
 
-        // Crisp draggable divider line
+        // Crisp draggable divider line + touch-friendly center grip pill
         ctx.strokeStyle = '#00e5ff';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(splitX + 0.5, 0);
         ctx.lineTo(splitX + 0.5, h + hdr);
         ctx.stroke();
+        var cy = hdr + Math.round(h * 0.5);
+        ctx.save();
+        ctx.fillStyle = 'rgba(12, 22, 34, 0.92)';
+        ctx.strokeStyle = '#00e5ff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(splitX + 0.5, cy, 16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#00e5ff';
+        ctx.font = '700 13px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('◂▸', splitX + 0.5, cy + 0.5);
+        ctx.restore();
       } else if (state.tab === 'triptych') {
         var fSl = state.frames.slicer, fPh = state.frames.photo, fPt = state.frames.pt;
         if (!fSl || !fPh || !fPt) return;
@@ -550,27 +566,53 @@
         renderStage();
       });
     }
-    // Interactive canvas drag for split-screen wipe
+    // Interactive canvas drag for split-screen wipe (mouse + touch via pointer capture)
     if (elStage) {
       var dragging = false;
-      var updateWipeFromPointer = function (ev) {
+      var dragPointerId = null;
+      var updateWipeFromClientX = function (clientX) {
         if (state.tab !== 'wipe') return;
         var rect = elStage.getBoundingClientRect();
         if (!rect.width) return;
-        var t = Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / rect.width));
+        var t = Math.max(0.05, Math.min(0.95, (clientX - rect.left) / rect.width));
         state.wipePos = t;
         if (elWipe) elWipe.value = String(Math.round(t * 100));
         renderStage();
       };
+      var endDrag = function (ev) {
+        if (!dragging) return;
+        if (ev && dragPointerId != null && ev.pointerId != null && ev.pointerId !== dragPointerId) return;
+        if (dragPointerId != null && elStage.releasePointerCapture) {
+          try { elStage.releasePointerCapture(dragPointerId); } catch (_) {}
+        }
+        dragging = false;
+        dragPointerId = null;
+      };
       elStage.addEventListener('pointerdown', function (ev) {
         if (state.tab !== 'wipe') return;
+        ev.preventDefault();
         dragging = true;
-        updateWipeFromPointer(ev);
+        dragPointerId = ev.pointerId != null ? ev.pointerId : null;
+        if (dragPointerId != null && elStage.setPointerCapture) {
+          try { elStage.setPointerCapture(dragPointerId); } catch (_) {}
+        }
+        updateWipeFromClientX(ev.clientX);
       });
+      elStage.addEventListener('pointermove', function (ev) {
+        if (!dragging) return;
+        if (dragPointerId != null && ev.pointerId != null && ev.pointerId !== dragPointerId) return;
+        ev.preventDefault();
+        updateWipeFromClientX(ev.clientX);
+      });
+      elStage.addEventListener('pointerup', endDrag);
+      elStage.addEventListener('pointercancel', endDrag);
       window.addEventListener('pointermove', function (ev) {
-        if (dragging) updateWipeFromPointer(ev);
+        if (!dragging) return;
+        if (dragPointerId != null && ev.pointerId != null && ev.pointerId !== dragPointerId) return;
+        updateWipeFromClientX(ev.clientX);
       });
-      window.addEventListener('pointerup', function () { dragging = false; });
+      window.addEventListener('pointerup', endDrag);
+      window.addEventListener('pointercancel', endDrag);
     }
 
     var tabBtns = modal.querySelectorAll('[data-clab-tab]');

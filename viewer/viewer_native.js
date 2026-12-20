@@ -548,21 +548,27 @@
             if (est > detectedHz) applyDetectedHz(est);
           }
         }
-        // Cap automatic orbit/drag degradation at Tier 1 (full-res 4x MSAA + fast
-        // 2-slice GTAO + softbox-matched 9-tap PCF) so touch-dragging NEVER drops
-        // into visually degraded Tier 2 (no GTAO/macro-normals) or Tier 3 (0.68x 1x-MSAA).
+        // Slicer view stays at pure Full quality (Tier 0) during touch-drag, inertia,
+        // and playback so rotating never shifts GTAO or shading. Render mode caps
+        // automatic degradation at Tier 1 (full-res 4x MSAA + identical 16-tap PCSS).
         // During manual pointer drag (not playback/inertia), `dt` reflects finger speed
         // rather than GPU lag, so pace against actual frame work (`cpuMs`) when moving slowly.
-        var target = Math.min(detectedHz || 60, 60);
-        var manualDrag = activePointers > 0 && !playing && !inertiaActive;
-        var sampleDt = manualDrag ? Math.min(dt, Math.max(cpuMs, 1000 / target)) : dt;
-        var res = stepPerfTier(perfState, sampleDt, cpuMs, target, now);
-        var nextTier = Math.min(res.tier, 1);
-        perfState.slowStreak = res.slowStreak;
-        perfState.fastStreak = res.fastStreak;
-        perfState.lastChangeMs = res.lastChangeMs;
-        perfState.upCooldownMs = res.upCooldownMs;
-        if (nextTier !== perfState.tier) setPerfTier(nextTier);
+        if (!isRenderMode()) {
+          perfState.slowStreak = 0;
+          perfState.fastStreak = 0;
+          if (perfState.tier !== 0) setPerfTier(0);
+        } else {
+          var target = Math.min(detectedHz || 60, 60);
+          var manualDrag = activePointers > 0 && !playing && !inertiaActive;
+          var sampleDt = manualDrag ? Math.min(dt, Math.max(cpuMs, 1000 / target)) : dt;
+          var res = stepPerfTier(perfState, sampleDt, cpuMs, target, now);
+          var nextTier = Math.min(res.tier, 1);
+          perfState.slowStreak = res.slowStreak;
+          perfState.fastStreak = res.fastStreak;
+          perfState.lastChangeMs = res.lastChangeMs;
+          perfState.upCooldownMs = res.upCooldownMs;
+          if (nextTier !== perfState.tier) setPerfTier(nextTier);
+        }
       } else if (dt > maxGap) {
         perfState.slowStreak = 0;
         perfState.fastStreak = 0;
@@ -1510,6 +1516,7 @@
         try { if (W && ready && W.viz_set_fov) W.viz_set_fov(30); } catch (_) {}
       } else if (!rlOn && savedPreRealistic) {
         cancelPtSettle();
+        if (perfState.tier > 0) restoreFullQuality(false);
         var prevFov = savedPreRealistic.fov;
         savedPreRealistic = null;
         setFovUi(prevFov);
