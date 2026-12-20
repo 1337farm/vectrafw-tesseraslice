@@ -23,11 +23,22 @@ const PRECACHE_URLS = [
   './manifest.json',
 ];
 
+function broadcastLog(msg) {
+  self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+    for (const c of clients) {
+      try { c.postMessage({ type: 'sw_log', msg }); } catch (_) {}
+    }
+  }).catch(() => {});
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(SHELL_CACHE).then((cache) =>
       Promise.allSettled(PRECACHE_URLS.map((u) => cache.add(u)))
-    ).then(() => self.skipWaiting())
+    ).then(() => {
+      broadcastLog('[SW] Installed atomic shell cache: ' + SHELL_CACHE);
+      return self.skipWaiting();
+    })
   );
 });
 
@@ -36,7 +47,10 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(keys.filter((k) => !keep.has(k)).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    ).then(() => {
+      broadcastLog('[SW] Active (' + SHELL_CACHE + '); preserved ' + MODEL_CACHE);
+      return self.clients.claim();
+    })
   );
 });
 
@@ -63,13 +77,18 @@ self.addEventListener('fetch', (event) => {
 
   // Cache-first for STL / 3MF / VIR model assets so repeated slicing & reloads are instant.
   if (isModelAsset(url.pathname)) {
+    const shortName = url.pathname.split('/').pop() || url.pathname;
     event.respondWith(
       caches.open(MODEL_CACHE).then(async (cache) => {
         const cached = await cache.match(req);
-        if (cached) return cached;
+        if (cached) {
+          broadcastLog('[SW] Model cache HIT: ' + shortName);
+          return cached;
+        }
         const resp = await fetch(req);
         if (resp && resp.ok) {
           cache.put(req, resp.clone()).catch(() => {});
+          broadcastLog('[SW] Model fetched & cached: ' + shortName);
         }
         return resp;
       })
@@ -79,13 +98,18 @@ self.addEventListener('fetch', (event) => {
 
   // Atomic versioned shell cache: serve from this SW's matched JS+WASM cache first,
   // populating on miss so a tab never mixes old JS glue with a new WASM binary.
+  const isWasm = url.pathname.endsWith('.wasm');
   event.respondWith(
     caches.open(SHELL_CACHE).then(async (cache) => {
       const cached = await cache.match(req);
-      if (cached) return cached;
+      if (cached) {
+        if (isWasm) broadcastLog('[SW] WASM cache HIT: ' + (url.pathname.split('/').pop() || 'wasm'));
+        return cached;
+      }
       const resp = await fetch(req);
       if (resp && resp.ok) {
         cache.put(req, resp.clone()).catch(() => {});
+        if (isWasm) broadcastLog('[SW] WASM fetched & cached: ' + (url.pathname.split('/').pop() || 'wasm'));
       }
       return resp;
     })

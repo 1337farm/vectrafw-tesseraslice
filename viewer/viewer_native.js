@@ -1498,12 +1498,33 @@
     }
   }
 
+  function fmtMb(bytes) {
+    var n = Number(bytes) || 0;
+    return n >= 1048576 ? ((n / 1048576).toFixed(2) + ' MB') : ((n / 1024).toFixed(0) + ' KB');
+  }
+
+  // Forward Service Worker cache/lifecycle events directly to the UI log console.
+  try {
+    if (navigator.serviceWorker && navigator.serviceWorker.addEventListener) {
+      navigator.serviceWorker.addEventListener('message', function (ev) {
+        if (ev && ev.data && ev.data.type === 'sw_log' && ev.data.msg) {
+          TelemetryLog('info', String(ev.data.msg));
+        }
+      });
+    }
+  } catch (_) {}
+
   function fetchBundledStl(cacheKey, name, urls) {
     return idbStlGet(cacheKey).then(function (hit) {
-      if (hit && hit.ab) return hit;
+      if (hit && hit.ab) {
+        TelemetryLog('info', '[STL Cache] HIT (IndexedDB): ' + (hit.name || name) + ' (' + fmtMb(hit.ab.byteLength) + ')');
+        return hit;
+      }
+      TelemetryLog('info', '[STL Cache] MISS: fetching ' + name + '...');
       return fetchFileWithFallbacks(urls, { cache: true }).then(function (r) {
         var ab = r.buffer;
         idbStlPut(cacheKey, name, ab);
+        TelemetryLog('info', '[STL Cache] Cached in IndexedDB: ' + name + ' (' + fmtMb(ab.byteLength) + ') from ' + r.path);
         return { name: name, ab: ab };
       });
     });
@@ -1525,6 +1546,7 @@
       }
       activeSlicerWorker = worker;
       var jobId = ++wasmSliceJobSeq;
+      TelemetryLog('info', '[WASM Slicer] Starting client-side slice: ' + label + ' (' + (gyroidMode || 'standard') + ', ' + fmtMb(stlAb.byteLength) + ')');
       worker.onmessage = function (ev) {
         var msg = ev && ev.data;
         if (!msg || msg.jobId !== jobId) return;
@@ -1537,6 +1559,7 @@
           showLoading('Slicing ' + label + '\n' + (msg.message || (msg.pct + '%')));
         } else if (msg.type === 'slice_complete') {
           cancelWasmSlicerWorker();
+          TelemetryLog('info', '[WASM Slicer] Done: ' + (msg.totalLayers || 0) + ' layers, ' + (msg.totalPackets || 0) + ' packets, ' + ((msg.totalMs || 0) / 1000).toFixed(2) + 's (' + fmtMb(msg.virBuffer && msg.virBuffer.byteLength) + ' .vir)');
           resolve(msg);
         } else if (msg.type === 'slice_error') {
           cancelWasmSlicerWorker();
@@ -1584,16 +1607,42 @@
           if (sourceLabel !== 'idb') idbLruPut(stdKey, name, ab);
         }
       }
+      var loadTotalS = (coldT0 ? ((performance.now() - coldT0) / 1000).toFixed(2) : '?');
       stage3d('slot-ok', name + ' -> ' + sourceLabel + ' maxLayer=' + maxLayer);
-      TelemetryLog('info', 'native: loaded ' + name + ' (' + sourceLabel + ')');
+      TelemetryLog('info', '[Startup] Loaded ' + name + ' (' + sourceLabel + ', ' + fmtMb(ab.byteLength) + ', ' + (maxLayer + 1) + ' layers) in ' + loadTotalS + 's');
     };
     var fpReady = virParam
       ? Promise.resolve(null)
-      : (lastCliFp ? Promise.resolve(lastCliFp) : fetch('/api/slice/status').then(function (r) { return r.ok ? r.json() : null; }).then(function (st) {
-          if (st && st.cli_fingerprint) lastCliFp = st.cli_fingerprint;
-          if (st && st.default_stl_info && st.default_stl_info.mesh) setMeshStats(st.default_stl_info.mesh);
+      : (lastCliFp ? Promise.resolve(lastCliFp) : fetch('/api/slice/status').then(function (r) {
+          if (r && r.ok) return r.json();
+          return null;
+        }).then(function (st) {
+          if (st && (st.cli_fingerprint || st.ready || st.layer_height_mm)) {
+            sliceBackendMode = 'server';
+            if (st.cli_fingerprint) lastCliFp = st.cli_fingerprint;
+            if (st.default_stl_info && st.default_stl_info.mesh) setMeshStats(st.default_stl_info.mesh);
+            TelemetryLog('info', '[Backend] Connected to local server (/api/slice/*)');
+            return lastCliFp;
+          }
+          // Static / self-hosted mode: resolve build tag from ./version.json so IndexedDB
+          // .vir cache works on every reload and auto-invalidates on new dist/ builds.
+          sliceBackendMode = 'wasm';
+          window.__staticClientMode = true;
+          return fetch('./version.json', { cache: 'no-store' }).then(function (vr) {
+            return (vr && vr.ok) ? vr.json() : null;
+          }).catch(function () { return null; }).then(function (v) {
+            staticBuildTag = (v && (v.build_tag || v.commit)) || staticBuildTag || 'v1';
+            lastCliFp = 'wasm-' + staticBuildTag;
+            TelemetryLog('info', '[Backend] Static client-side WASM mode (' + lastCliFp + ')');
+            return lastCliFp;
+          });
+        }).catch(function () {
+          sliceBackendMode = 'wasm';
+          window.__staticClientMode = true;
+          lastCliFp = 'wasm-' + (staticBuildTag || 'v1');
+          TelemetryLog('info', '[Backend] Static client-side WASM mode (' + lastCliFp + ')');
           return lastCliFp;
-        }).catch(function () { return null; }));
+        }));
     fpReady.then(function (fp) {
       if (!virParam && fp) {
         return idbLruGet(fp + '|default:benchy|standard');
@@ -1601,9 +1650,11 @@
       return null;
     }).then(function (idbHit) {
       if (idbHit && idbHit.ab) {
+        TelemetryLog('info', '[VIR Cache] HIT (IndexedDB): ' + name + ' (' + fmtMb(idbHit.ab.byteLength) + ')');
         finishAtomicLoad(idbHit.ab, 'idb');
         return;
       }
+      TelemetryLog('info', '[VIR Cache] MISS: downloading ' + name + '...');
       showLoading('Downloading ' + name + '...');
       return fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
         stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
@@ -2585,6 +2636,7 @@
             buf = ab;
             // Cache user-dropped STL in IndexedDB for instant offline/re-slice iterations.
             idbStlPut(modelKey, name, ab);
+            TelemetryLog('info', '[STL Cache] Saved user STL to IndexedDB: ' + name + ' (' + fmtMb(ab.byteLength) + ')');
             try { setMeshStats(parseStlMeshStats(ab)); } catch (_) {}
             return { zb: parseStlZBounds(ab), name: name, ab: ab };
           });
