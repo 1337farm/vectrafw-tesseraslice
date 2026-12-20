@@ -1521,7 +1521,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let edge_d = min(min(p.x, 220.0 - p.x), min(p.y, 220.0 - p.y));
             let edge_fade = smoothstep(0.0, 1.8, edge_d);
             let chunk_scale = 1.0 + chunk_v.x * 0.08; // +/-4% larger-chunk brightness/thickness variance
-            let macro_var = (0.96 + 0.04 * sin(p.x * 0.07) * cos(p.y * 0.06)) * chunk_scale;
+            let macro_var = chunk_scale;
             // Deep golden-yellow Ultem PEI internal scatter inside the barely translucent coat.
             albedo = vec3<f32>(0.068, 0.046, 0.020) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
             ior = pei_ior;

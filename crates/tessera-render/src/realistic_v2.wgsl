@@ -573,7 +573,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let edge_d = min(min(world.x, 220.0 - world.x), min(world.y, 220.0 - world.y));
     let edge_fade = smoothstep(0.0, 1.8, edge_d);
     let chunk_scale = 1.0 + chunk_v.x * 0.08;
-    let macro_var = (0.96 + 0.04 * sin(world.x * 0.07) * cos(world.y * 0.06)) * chunk_scale;
+    let macro_var = chunk_scale;
     let base_col = vec3<f32>(0.068, 0.046, 0.020) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
 
     let f0_coat = pow((pei_ior - 1.0) / (pei_ior + 1.0), 2.0);

@@ -992,7 +992,7 @@
     (function poll() {
       var r;
       try {
-        r = JSON.parse(W.viz_load_slot_poll(0, 16, lid));
+        r = JSON.parse(W.viz_load_slot_poll(0, 10, lid));
       } catch (e) { return done(e); }
       // A newer load superseded this loop (stale id): stop silently — the
       // winning loop owns the badge and the completion ping from here on.
@@ -1002,7 +1002,9 @@
         setTimeout(poll, 0);
         return;
       }
-      try { TelemetryLog('error', 'cold-start chunked-parse ' + Math.round(performance.now() - tP0) + 'ms (' + r.layers + ' layers)'); } catch (_) {}
+      var chunkedMs = 0;
+      try { chunkedMs = Math.round(performance.now() - tP0); } catch (_) {}
+      r._chunkedMs = chunkedMs;
       done(null, r);
     })();
   }
@@ -1301,9 +1303,60 @@
     TelemetryLog('error', text);
   };
 
+  // Early parallel prefetch: resolve backend mode (local server vs static WASM)
+  // and read cached default benchy.vir from IndexedDB while WASM + WebGPU boot.
+  var _earlyFpPromise = null;
+  var _earlyIdbPromise = null;
+  function resolveBackendFingerprint() {
+    if (_earlyFpPromise) return _earlyFpPromise;
+    if (lastCliFp) {
+      _earlyFpPromise = Promise.resolve(lastCliFp);
+      return _earlyFpPromise;
+    }
+    _earlyFpPromise = fetch('/api/slice/status').then(function (r) {
+      if (r && r.ok) return r.json();
+      return null;
+    }).then(function (st) {
+      if (st && (st.cli_fingerprint || st.ready || st.layer_height_mm)) {
+        sliceBackendMode = 'server';
+        if (st.cli_fingerprint) lastCliFp = st.cli_fingerprint;
+        if (st.default_stl_info && st.default_stl_info.mesh) setMeshStats(st.default_stl_info.mesh);
+        TelemetryLog('info', '[Backend] Connected to local server (/api/slice/*)');
+        return lastCliFp;
+      }
+      // Static / self-hosted mode: resolve build tag from ./version.json so IndexedDB
+      // .vir cache works on every reload and auto-invalidates on new dist/ builds.
+      sliceBackendMode = 'wasm';
+      window.__staticClientMode = true;
+      return fetch('./version.json', { cache: 'no-store' }).then(function (vr) {
+        return (vr && vr.ok) ? vr.json() : null;
+      }).catch(function () { return null; }).then(function (v) {
+        staticBuildTag = (v && (v.build_tag || v.commit)) || staticBuildTag || 'v1';
+        lastCliFp = 'wasm-' + staticBuildTag;
+        TelemetryLog('info', '[Backend] Static client-side WASM mode (' + lastCliFp + ')');
+        return lastCliFp;
+      });
+    }).catch(function () {
+      sliceBackendMode = 'wasm';
+      window.__staticClientMode = true;
+      lastCliFp = 'wasm-' + (staticBuildTag || 'v1');
+      TelemetryLog('info', '[Backend] Static client-side WASM mode (' + lastCliFp + ')');
+      return lastCliFp;
+    });
+    return _earlyFpPromise;
+  }
+
   // --- WASM boot: dynamic import of the regenerated pkg, then GPU init ---
   function boot() {
     showLoading('Loading native renderer...');
+    // Overlap fingerprint + IndexedDB lookup with WASM compile & WebGPU init.
+    var virParamEarly = null;
+    try { virParamEarly = new URLSearchParams(window.location.search).get('vir'); } catch (_) {}
+    if (!virParamEarly) {
+      _earlyIdbPromise = resolveBackendFingerprint().then(function (fp) {
+        return fp ? idbLruGet(fp + '|default:benchy|standard') : null;
+      }).catch(function () { return null; });
+    }
     var bootFailed = function (e) {
       hideBootVeil();
       var detail = e && (e.message || e) || e;
@@ -1321,23 +1374,10 @@
     }).then(function (info) {
       ready = true;
       try { coldGpuMs = Math.round(performance.now() - coldT0); } catch (_) {}
-      TelemetryLog('info', 'native wgpu backend ready: ' + info);
+      TelemetryLog('info', '[Startup] WebGPU + WASM ready in ' + coldGpuMs + 'ms (' + info + ')');
       window.__nativeWasm = W;
       try { if (W.viz_set_gpu_done_cb) W.viz_set_gpu_done_cb(onGpuDone); } catch (_) {}
       updatePerfLabel();
-      // CLAIM-1115: ?v2=1 selects the plate-only probe renderer (no PBR,
-      // no tonemap) so the phone can discriminate surface/present faults
-      // from scene-content faults. Set before first present.
-      // v2 swept-tube renderer is now the sole render path.
-      fetch('/api/slice/status').then(function (r) { return r.ok ? r.json() : null; }).then(function (st) {
-        if (st && st.cli_fingerprint) {
-          lastCliFp = st.cli_fingerprint;
-          if (autoloadedDefaultBenchy) {
-            try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, lastCliFp + '|default:benchy|standard'); } catch (_) {}
-          }
-        }
-        if (st && st.default_stl_info && st.default_stl_info.mesh) setMeshStats(st.default_stl_info.mesh);
-      }).catch(function () {});
       // Phone-probe clear override: ?clear=magenta|red|lime|blue|white|r,g,b
       // replaces the frame clear color (both pipelines) so a present fault
       // (screen stays black) reads differently from a content fault (the
@@ -1587,78 +1627,62 @@
     var name = virParam ? String(virParam).split('/').pop() : 'benchy.vir';
     showLoading('Checking local cache for ' + name + '...');
     stage3d('autoload-start', name + ' via [' + paths.join(', ') + ']');
-    var finishAtomicLoad = function (ab, sourceLabel) {
-      showLoading('Loading ' + name + ' into GPU...');
+    var finishNonBlockingLoad = function (ab, sourceLabel) {
+      showLoading('Loading ' + name + '...');
       stage3d('slot-begin', name);
+      var onLoaded = function (hudStr, chunkedMs) {
+        lastFileName = name || lastFileName;
+        setText('hud-file-name', lastFileName);
+        var pill = $('hud-file-name-pill');
+        if (pill) pill.textContent = lastFileName;
+        syncHudFromLoad(hudStr);
+        // Defer BVH worker copy by 1 macrotask so the first Benchy frame presents immediately.
+        setTimeout(function () { prebuildVirBvhInWorker(ab); }, 0);
+        if (!virParam) {
+          autoloadedDefaultBenchy = true;
+          if (lastCliFp) {
+            var stdKey = lastCliFp + '|default:benchy|standard';
+            try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, stdKey); } catch (_) {}
+            clientLruPut(stdKey, { outName: name, ab: ab });
+            if (sourceLabel !== 'idb') idbLruPut(stdKey, name, ab);
+          }
+        }
+        var loadTotalS = (coldT0 ? ((performance.now() - coldT0) / 1000).toFixed(2) : '?');
+        var parseInfo = (typeof chunkedMs === 'number' && chunkedMs > 0) ? (', chunked parse+sweep ' + chunkedMs + 'ms') : '';
+        stage3d('slot-ok', name + ' -> ' + sourceLabel + ' maxLayer=' + maxLayer);
+        TelemetryLog('info', '[Startup] Loaded ' + name + ' (' + sourceLabel + ', ' + fmtMb(ab.byteLength) + ', ' + (maxLayer + 1) + ' layers' + parseInfo + ') in ' + loadTotalS + 's');
+      };
+      var isVir = /\.vir$/i.test(name || '') || (ab && ab.byteLength >= 4 && String.fromCharCode.apply(null, new Uint8Array(ab, 0, 4)) === 'VIRC');
+      if (isVir && W && W.viz_load_slot_begin && W.viz_load_slot_poll) {
+        return new Promise(function (resolve, reject) {
+          loadBytesAsModelChunked(name, ab, function (err, r) {
+            if (err) return reject(err);
+            onLoaded(r && r.hud, r && r._chunkedMs);
+            resolve();
+          });
+        });
+      }
       var bytes = new Uint8Array(ab);
       var res = W.viz_load_slot(0, name || 'stream.vir', bytes);
-      lastFileName = name || lastFileName;
-      setText('hud-file-name', lastFileName);
-      var pill = $('hud-file-name-pill');
-      if (pill) pill.textContent = lastFileName;
-      syncHudFromLoad(res);
-      prebuildVirBvhInWorker(ab);
-      if (!virParam) {
-        autoloadedDefaultBenchy = true;
-        if (lastCliFp) {
-          var stdKey = lastCliFp + '|default:benchy|standard';
-          try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, stdKey); } catch (_) {}
-          clientLruPut(stdKey, { outName: name, ab: ab });
-          if (sourceLabel !== 'idb') idbLruPut(stdKey, name, ab);
-        }
-      }
-      var loadTotalS = (coldT0 ? ((performance.now() - coldT0) / 1000).toFixed(2) : '?');
-      stage3d('slot-ok', name + ' -> ' + sourceLabel + ' maxLayer=' + maxLayer);
-      TelemetryLog('info', '[Startup] Loaded ' + name + ' (' + sourceLabel + ', ' + fmtMb(ab.byteLength) + ', ' + (maxLayer + 1) + ' layers) in ' + loadTotalS + 's');
+      onLoaded(res, 0);
+      return Promise.resolve();
     };
-    var fpReady = virParam
+    var idbReady = virParam
       ? Promise.resolve(null)
-      : (lastCliFp ? Promise.resolve(lastCliFp) : fetch('/api/slice/status').then(function (r) {
-          if (r && r.ok) return r.json();
-          return null;
-        }).then(function (st) {
-          if (st && (st.cli_fingerprint || st.ready || st.layer_height_mm)) {
-            sliceBackendMode = 'server';
-            if (st.cli_fingerprint) lastCliFp = st.cli_fingerprint;
-            if (st.default_stl_info && st.default_stl_info.mesh) setMeshStats(st.default_stl_info.mesh);
-            TelemetryLog('info', '[Backend] Connected to local server (/api/slice/*)');
-            return lastCliFp;
-          }
-          // Static / self-hosted mode: resolve build tag from ./version.json so IndexedDB
-          // .vir cache works on every reload and auto-invalidates on new dist/ builds.
-          sliceBackendMode = 'wasm';
-          window.__staticClientMode = true;
-          return fetch('./version.json', { cache: 'no-store' }).then(function (vr) {
-            return (vr && vr.ok) ? vr.json() : null;
-          }).catch(function () { return null; }).then(function (v) {
-            staticBuildTag = (v && (v.build_tag || v.commit)) || staticBuildTag || 'v1';
-            lastCliFp = 'wasm-' + staticBuildTag;
-            TelemetryLog('info', '[Backend] Static client-side WASM mode (' + lastCliFp + ')');
-            return lastCliFp;
-          });
-        }).catch(function () {
-          sliceBackendMode = 'wasm';
-          window.__staticClientMode = true;
-          lastCliFp = 'wasm-' + (staticBuildTag || 'v1');
-          TelemetryLog('info', '[Backend] Static client-side WASM mode (' + lastCliFp + ')');
-          return lastCliFp;
+      : (_earlyIdbPromise ? _earlyIdbPromise : resolveBackendFingerprint().then(function (fp) {
+          return fp ? idbLruGet(fp + '|default:benchy|standard') : null;
         }));
-    fpReady.then(function (fp) {
-      if (!virParam && fp) {
-        return idbLruGet(fp + '|default:benchy|standard');
-      }
-      return null;
-    }).then(function (idbHit) {
+    _earlyIdbPromise = null;
+    idbReady.then(function (idbHit) {
       if (idbHit && idbHit.ab) {
         TelemetryLog('info', '[VIR Cache] HIT (IndexedDB): ' + name + ' (' + fmtMb(idbHit.ab.byteLength) + ')');
-        finishAtomicLoad(idbHit.ab, 'idb');
-        return;
+        return finishNonBlockingLoad(idbHit.ab, 'idb');
       }
       TelemetryLog('info', '[VIR Cache] MISS: downloading ' + name + '...');
       showLoading('Downloading ' + name + '...');
       return fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
         stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
-        finishAtomicLoad(r.buffer, 'atomic');
+        return finishNonBlockingLoad(r.buffer, 'network');
       });
     }).catch(function (err) {
       // Static / GitHub Pages fallback: if no pre-baked benchy.vir is hosted,

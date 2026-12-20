@@ -171,6 +171,41 @@ struct PendingVir {
     /// Running elevation for bead widths across polls (z of layer
     /// `next - 1`, 0.0 before layer 0) — same role as the stream's.
     prev_z_mm: f32,
+    /// Incrementally swept mesh buffers built per chunked poll so the final
+    /// render never freezes the main thread sweeping all layers at once.
+    heat_key: (u8, u32, u32),
+    swept_verts: Vec<tessera_render::sweep::SweptVertex>,
+    swept_indices: Vec<u32>,
+    layer_idx_end: Vec<u32>,
+}
+
+fn sweep_layers_into(
+    layers: &[Layer],
+    heat: &viz::HeatSpec,
+    all_verts: &mut Vec<tessera_render::sweep::SweptVertex>,
+    all_indices: &mut Vec<u32>,
+    layer_idx_end: &mut Vec<u32>,
+) {
+    let mut tmp_prefix = viz::Prefix::default();
+    for layer in layers {
+        tmp_prefix.lod.clear();
+        tmp_prefix.hero.clear();
+        viz::append_layer_instances(&mut tmp_prefix, core::slice::from_ref(layer), heat);
+        // Emit outer walls (`hero`) before inner infill (`lod`) so Early-Z rejects
+        // hidden interior beads on every layer with zero extra draw calls.
+        for slice in [&tmp_prefix.hero[..], &tmp_prefix.lod[..]] {
+            if slice.is_empty() {
+                continue;
+            }
+            let (lv, li) = tessera_render::sweep::sweep_segments_to_mesh(slice, 4);
+            if !li.is_empty() {
+                let base_v = all_verts.len() as u32;
+                all_verts.extend_from_slice(&lv);
+                all_indices.extend(li.into_iter().map(|idx| base_v + idx));
+            }
+        }
+        layer_idx_end.push(all_indices.len() as u32);
+    }
 }
 
 struct PendingStream {
@@ -619,31 +654,13 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     let mut all_verts = Vec::new();
                     let mut all_indices = Vec::new();
                     let mut layer_idx_end = Vec::with_capacity(m.layers.len());
-                    let mut tmp_prefix = viz::Prefix::default();
-                    for layer in &m.layers {
-                        tmp_prefix.lod.clear();
-                        tmp_prefix.hero.clear();
-                        viz::append_layer_instances(
-                            &mut tmp_prefix,
-                            core::slice::from_ref(layer),
-                            &app.heat,
-                        );
-                        // Emit outer walls (`hero`) before inner infill (`lod`) so Early-Z rejects
-                        // hidden interior beads on every layer with zero extra draw calls.
-                        for slice in [&tmp_prefix.hero[..], &tmp_prefix.lod[..]] {
-                            if slice.is_empty() {
-                                continue;
-                            }
-                            let (lv, li) =
-                                tessera_render::sweep::sweep_segments_to_mesh(slice, 4);
-                            if !li.is_empty() {
-                                let base_v = all_verts.len() as u32;
-                                all_verts.extend_from_slice(&lv);
-                                all_indices.extend(li.into_iter().map(|idx| base_v + idx));
-                            }
-                        }
-                        layer_idx_end.push(all_indices.len() as u32);
-                    }
+                    sweep_layers_into(
+                        &m.layers,
+                        &app.heat,
+                        &mut all_verts,
+                        &mut all_indices,
+                        &mut layer_idx_end,
+                    );
                     if !all_indices.is_empty() {
                         let vb = viz::upload_buffer_chunked(
                             &app.gpu.device,
@@ -1143,6 +1160,18 @@ fn append_parsed_layers(
     total: u32,
     done: bool,
 ) -> Result<String, JsValue> {
+    append_parsed_layers_with_swept(app, slot, recs, loaded, total, done, None)
+}
+
+fn append_parsed_layers_with_swept(
+    app: &mut App,
+    slot: usize,
+    recs: Vec<Layer>,
+    loaded: u32,
+    total: u32,
+    done: bool,
+    pre_swept: Option<((u8, u32, u32), Vec<tessera_render::sweep::SweptVertex>, Vec<u32>, Vec<u32>)>,
+) -> Result<String, JsValue> {
     let prev_layer_idx = app.layer_idx;
     let new_layer_idx = loaded.saturating_sub(1) as usize;
     let (n, dur, monotonic) = {
@@ -1168,10 +1197,37 @@ fn append_parsed_layers(
         app.prefix_keys[slot] = None;
         app.prefix_dirty_from[slot] = 0;
     }
-    // Defer ModelSweptCache build + GPU upload until the stream seals
-    // (`done == true`) so streaming load is strictly O(N) instead of O(N^2)
-    // quadratic re-sweeps on every network chunk.
+    // Defer ModelSweptCache GPU upload + final render until `done == true`
+    // so chunked/streaming loads never do O(N^2) re-sweeps per chunk.
+    // When chunked poll pre-swept every layer incrementally, upload those
+    // buffers directly here so `render(app)` skips the monolithic CPU sweep.
     if done {
+        if let Some((heat_key, all_verts, all_indices, layer_idx_end)) = pre_swept {
+            if !all_indices.is_empty() && layer_idx_end.len() == n {
+                let vb = viz::upload_buffer_chunked(
+                    &app.gpu.device,
+                    &app.gpu.queue,
+                    "swept-model-vb",
+                    wgpu::BufferUsages::VERTEX,
+                    bytemuck::cast_slice(&all_verts),
+                );
+                let ib = viz::upload_buffer_chunked(
+                    &app.gpu.device,
+                    &app.gpu.queue,
+                    "swept-model-ib",
+                    wgpu::BufferUsages::INDEX,
+                    bytemuck::cast_slice(&all_indices),
+                );
+                app.model_swept[slot] = Some(ModelSweptCache {
+                    model_gen: app.model_gen,
+                    layer_count: n,
+                    heat_key,
+                    vb,
+                    ib,
+                    layer_idx_end,
+                });
+            }
+        }
         render(app)?;
     }
     Ok(format!(
@@ -1204,12 +1260,19 @@ pub fn viz_load_slot_begin(slot: u32, name: String, bytes: &[u8]) -> Result<Stri
             name,
             ..Default::default()
         });
+        app.model_swept[slot] = None;
         app.model_gen = app.model_gen.wrapping_add(1);
         app.prefix_keys[slot] = None;
+        app.content_keys[slot] = None;
         app.prefix_dirty_from[slot] = 0;
         app.layer_idx = 0;
         app.t_frac = 0.0;
         render(app)?;
+        let heat_key = (
+            app.heat.mode,
+            app.heat.amb_c.to_bits(),
+            app.heat.noz_c.to_bits(),
+        );
         let gen = NEXT_GEN.with(|g| {
             let gen = g.get();
             g.set(gen.wrapping_add(1));
@@ -1223,6 +1286,10 @@ pub fn viz_load_slot_begin(slot: u32, name: String, bytes: &[u8]) -> Result<Stri
                 next: 0,
                 total,
                 prev_z_mm: 0.0,
+                heat_key,
+                swept_verts: Vec::new(),
+                swept_indices: Vec::new(),
+                layer_idx_end: Vec::with_capacity(total as usize),
             })
         });
         // A superseded stream must not keep pushing into this slot.
@@ -1291,7 +1358,38 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
                 let slot = pend.slot;
                 pend.next = loaded;
                 pend.prev_z_mm = prev_out;
-                let json = append_parsed_layers(app, slot, recs, loaded, total, done)?;
+                let cur_heat_key = (
+                    app.heat.mode,
+                    app.heat.amb_c.to_bits(),
+                    app.heat.noz_c.to_bits(),
+                );
+                if pend.heat_key == cur_heat_key {
+                    sweep_layers_into(
+                        &recs,
+                        &app.heat,
+                        &mut pend.swept_verts,
+                        &mut pend.swept_indices,
+                        &mut pend.layer_idx_end,
+                    );
+                } else {
+                    // Heat mode changed mid-load; discard partial sweep so render() rebuilds cleanly.
+                    pend.swept_verts.clear();
+                    pend.swept_indices.clear();
+                    pend.layer_idx_end.clear();
+                }
+                let pre_swept = if done && pend.heat_key == cur_heat_key && !pend.swept_indices.is_empty() {
+                    Some((
+                        pend.heat_key,
+                        core::mem::take(&mut pend.swept_verts),
+                        core::mem::take(&mut pend.swept_indices),
+                        core::mem::take(&mut pend.layer_idx_end),
+                    ))
+                } else {
+                    None
+                };
+                let json = append_parsed_layers_with_swept(
+                    app, slot, recs, loaded, total, done, pre_swept,
+                )?;
                 if done {
                     *p = None;
                 }
