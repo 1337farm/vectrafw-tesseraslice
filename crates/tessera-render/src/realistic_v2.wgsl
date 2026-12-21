@@ -551,39 +551,28 @@ fn vs_plate(@location(0) pos: vec3<f32>) -> PlateOut {
 }
 
 fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32, use_shadow: bool) -> vec3<f32> {
-    // Anisotropic 2x2 Rotated-Grid Supersampling (RGSS) over the exact pixel
-    // footprint (dpdx_xy, dpdy_xy) when foreshortened (px_mm > 0.35 mm), paired
-    // with exact Toksvig normal-length roughness widening. Eliminates rotational
-    // shimmering across the foreshortened back half of the plate while keeping
-    // consistent warm lighting from front edge to back edge.
-    var rough = 0.22;
-    var pei_ao = 1.0;
-    var pei_ior = 1.54;
-    var chunk_v = vec2<f32>(0.0);
-    var n = vec3<f32>(0.0, 0.0, 1.0);
-    var toksvig_var = 0.0;
-    if (px_mm > 0.35) {
-        // Use half the footprint as the per-tap Nyquist scale since 2x2 RGSS halves sample spacing.
-        let sub_px = px_mm * 0.55;
-        var r0 = 0.22; var a0 = 1.0; var i0 = 1.54; var c0 = vec2<f32>(0.0);
-        var r1 = 0.22; var a1 = 1.0; var i1 = 1.54; var c1 = vec2<f32>(0.0);
-        var r2 = 0.22; var a2 = 1.0; var i2 = 1.54; var c2 = vec2<f32>(0.0);
-        var r3 = 0.22; var a3 = 1.0; var i3 = 1.54; var c3 = vec2<f32>(0.0);
-        let n0 = pei_plate_surface(world.xy + dpdx_xy *  0.375 + dpdy_xy *  0.125, sub_px, &r0, &a0, &i0, &c0);
-        let n1 = pei_plate_surface(world.xy + dpdx_xy * -0.125 + dpdy_xy *  0.375, sub_px, &r1, &a1, &i1, &c1);
-        let n2 = pei_plate_surface(world.xy + dpdx_xy * -0.375 + dpdy_xy * -0.125, sub_px, &r2, &a2, &i2, &c2);
-        let n3 = pei_plate_surface(world.xy + dpdx_xy *  0.125 + dpdy_xy * -0.375, sub_px, &r3, &a3, &i3, &c3);
-        let n_avg = (n0 + n1 + n2 + n3) * 0.25;
-        let n_len = length(n_avg);
-        n = n_avg / max(n_len, 1e-5);
-        toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.48, 0.0, 0.16);
-        rough = (r0 + r1 + r2 + r3) * 0.25;
-        pei_ao = (a0 + a1 + a2 + a3) * 0.25;
-        pei_ior = (i0 + i1 + i2 + i3) * 0.25;
-        chunk_v = (c0 + c1 + c2 + c3) * 0.25;
-    } else {
-        n = pei_plate_surface(world.xy, px_mm, &rough, &pei_ao, &pei_ior, &chunk_v);
-    }
+    // Unconditional anisotropic 2x2 Rotated-Grid Supersampling (RGSS) over the
+    // exact pixel footprint (dpdx_xy, dpdy_xy), paired with exact Toksvig
+    // normal-length roughness widening. Unconditional evaluation removes any
+    // px_mm branch line across the plate while naturally converging to zero
+    // Toksvig variance up close and smooth anti-shimmer AA at grazing angles.
+    let sub_px = px_mm * 0.55;
+    var r0 = 0.22; var a0 = 1.0; var i0 = 1.54; var c0 = vec2<f32>(0.0);
+    var r1 = 0.22; var a1 = 1.0; var i1 = 1.54; var c1 = vec2<f32>(0.0);
+    var r2 = 0.22; var a2 = 1.0; var i2 = 1.54; var c2 = vec2<f32>(0.0);
+    var r3 = 0.22; var a3 = 1.0; var i3 = 1.54; var c3 = vec2<f32>(0.0);
+    let n0 = pei_plate_surface(world.xy + dpdx_xy *  0.375 + dpdy_xy *  0.125, sub_px, &r0, &a0, &i0, &c0);
+    let n1 = pei_plate_surface(world.xy + dpdx_xy * -0.125 + dpdy_xy *  0.375, sub_px, &r1, &a1, &i1, &c1);
+    let n2 = pei_plate_surface(world.xy + dpdx_xy * -0.375 + dpdy_xy * -0.125, sub_px, &r2, &a2, &i2, &c2);
+    let n3 = pei_plate_surface(world.xy + dpdx_xy *  0.125 + dpdy_xy * -0.375, sub_px, &r3, &a3, &i3, &c3);
+    let n_avg = (n0 + n1 + n2 + n3) * 0.25;
+    let n_len = length(n_avg);
+    let n = n_avg / max(n_len, 1e-5);
+    let toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.48, 0.0, 0.16);
+    let rough = (r0 + r1 + r2 + r3) * 0.25;
+    let pei_ao = (a0 + a1 + a2 + a3) * 0.25;
+    let pei_ior = (i0 + i1 + i2 + i3) * 0.25;
+    let chunk_v = (c0 + c1 + c2 + c3) * 0.25;
     let v_vec = u_globals.camera_pos - world;
     let v = v_vec / max(length(v_vec), 1e-6);
     let ndv = max(dot(n, v), 0.0);
