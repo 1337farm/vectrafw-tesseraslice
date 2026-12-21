@@ -90,4 +90,9 @@ assert.ok(
   clabJs.includes('hooks.resetPt()') && /hooks\.resetPt\(\)[\s\S]*?hooks\.renderNow\(\);[\s\S]*?state\.frames\.photo = grabCanvasFrame/.test(clabJs),
   'Fast Photo capture must reset cached PT accumulation before renderNow() so Split Wipe does not compare PT vs PT',
 );
+assert.ok(/id="clab-wipe-slider"[^>]*min="0"[^>]*max="100"/.test(idxHtml), 'wipe slider must span full 0..100 range');
+assert.ok(clabJs.includes('Math.max(0.0, Math.min(1.0,') && !clabJs.includes('Math.max(0.05, Math.min(0.95,'), 'wipePos must clamp to [0, 1] edge-to-edge');
+assert.ok(idxHtml.includes('id="clab-swap-btn"') && idxHtml.includes('id="clab-wipe-bottom-tab"') && idxHtml.includes('<svg'), 'bottom wipe handle tab must include phone-style swap icon button');
+assert.ok(clabJs.includes('state.swapSides') && idxHtml.includes('id="clab-chk-diff"') && idxHtml.includes('id="clab-chk-zones"'), 'Split Wipe must expose independent visual diff and diff boxes toggles plus swapSides');
+assert.ok(/state\.showDiff && m && m\.heatmapRgba[\s\S]*?state\.showZones && m/.test(clabJs), 'Visual Diff overlay and Diff Boxes must render independently layered on Split Wipe');
 console.log('compare_lab_test: all assertions passed');

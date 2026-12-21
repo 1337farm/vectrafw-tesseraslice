@@ -1824,6 +1824,27 @@
       display: block; width: 100%; max-width: 100%; height: auto; border-radius: 4px; cursor: ew-resize;
       touch-action: none; user-select: none; -webkit-user-select: none;
     }
+    .clab-stage-box {
+      position: relative; width: 100%; max-width: 100%;
+    }
+    #clab-wipe-bottom-tab {
+      position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+      display: none; align-items: center; gap: 4px;
+      padding: 3px 6px; border-radius: 999px;
+      background: rgba(12, 22, 34, 0.92); border: 1.5px solid #00e5ff;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55); z-index: 4;
+      pointer-events: auto;
+    }
+    #clab-wipe-bottom-tab.visible { display: inline-flex; }
+    #clab-swap-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+      height: 28px; padding: 0 8px; border: none; border-radius: 999px;
+      background: transparent; color: #00e5ff; font-size: 11px; font-weight: 700;
+      cursor: pointer; touch-action: manipulation; white-space: nowrap;
+    }
+    #clab-swap-btn:hover { background: rgba(0, 229, 255, 0.16); }
+    #clab-swap-btn:active { transform: scale(0.95); }
+    #clab-swap-btn svg { width: 15px; height: 15px; flex: 0 0 auto; }
     .clab-side {
       display: flex; flex-direction: column; gap: 10px;
       background: #111824; border: 1px solid #222e42; border-radius: 8px; padding: 10px; overflow: visible;
@@ -1860,12 +1881,15 @@
         <option value="128">PT 128 SPP (Ultra)</option>
         <option value="256">PT 256 SPP (Reference)</option>
       </select>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:#b8c9de;cursor:pointer;">
-        <input type="checkbox" id="clab-chk-zones" checked> 16-Zone Grid
+      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:#b8c9de;cursor:pointer;" title="Overlay 3x signed visual diff heatmap on top of Split Wipe">
+        <input type="checkbox" id="clab-chk-diff"> Visual Diff
+      </label>
+      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:#b8c9de;cursor:pointer;" title="Overlay rectangles highlighting differing zones">
+        <input type="checkbox" id="clab-chk-zones" checked> Diff Boxes
       </label>
       <div id="clab-wipe-wrap" style="display:flex;align-items:center;gap:6px;font-size:12px;color:#b8c9de;">
         <span>Wipe</span>
-        <input type="range" id="clab-wipe-slider" min="5" max="95" value="50" style="width:110px;">
+        <input type="range" id="clab-wipe-slider" min="0" max="100" value="50" style="width:110px;">
       </div>
       <div class="clab-actions">
         <span id="clab-status">Ready</span>
@@ -1879,7 +1903,20 @@
     <div class="clab-progress"><div id="clab-progress-bar"></div></div>
     <div class="clab-body">
       <div class="clab-stage-wrap">
-        <canvas id="clab-stage-canvas"></canvas>
+        <div class="clab-stage-box">
+          <canvas id="clab-stage-canvas"></canvas>
+          <div id="clab-wipe-bottom-tab" aria-label="Split wipe handle controls">
+            <button type="button" id="clab-swap-btn" title="Swap left/right swipe-over image" aria-label="Swap left and right images">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17 2l4 4-4 4"></path>
+                <path d="M3 11v-1a4 4 0 0 1 4-4h14"></path>
+                <path d="M7 22l-4-4 4-4"></path>
+                <path d="M21 13v1a4 4 0 0 1-4 4H3"></path>
+              </svg>
+              <span>Swap</span>
+            </button>
+          </div>
+        </div>
       </div>
       <div class="clab-side">
         <div style="font-size:12px;font-weight:700;color:#dce9f8;">Objective Parity Metrics</div>

@@ -219,6 +219,8 @@
       tab: 'wipe',        // 'wipe' | 'triptych' | 'diff'
       pair: 'pt_vs_photo', // 'pt_vs_photo' | 'pt_vs_slicer' | 'photo_vs_slicer'
       wipePos: 0.5,
+      swapSides: false,
+      showDiff: false,
       showZones: true,
       frames: {
         pt: null,     // { canvas, rgba, w, h, ms, spp, label }
@@ -237,7 +239,10 @@
     var elPair = document.getElementById('clab-pair-select');
     var elWipe = document.getElementById('clab-wipe-slider');
     var elWipeWrap = document.getElementById('clab-wipe-wrap');
+    var elDiffChk = document.getElementById('clab-chk-diff');
     var elZonesChk = document.getElementById('clab-chk-zones');
+    var elWipeBottomTab = document.getElementById('clab-wipe-bottom-tab');
+    var elSwapBtn = document.getElementById('clab-swap-btn');
 
     function setStatus(txt, pct) {
       if (elStatus) elStatus.textContent = txt;
@@ -271,9 +276,12 @@
     }
 
     function activePairFrames() {
-      if (state.pair === 'pt_vs_slicer') return [state.frames.pt, state.frames.slicer, 'pt_vs_slicer'];
-      if (state.pair === 'photo_vs_slicer') return [state.frames.photo, state.frames.slicer, 'photo_vs_slicer'];
-      return [state.frames.pt, state.frames.photo, 'pt_vs_photo'];
+      var pair;
+      if (state.pair === 'pt_vs_slicer') pair = [state.frames.pt, state.frames.slicer, 'pt_vs_slicer'];
+      else if (state.pair === 'photo_vs_slicer') pair = [state.frames.photo, state.frames.slicer, 'photo_vs_slicer'];
+      else pair = [state.frames.pt, state.frames.photo, 'pt_vs_photo'];
+      if (state.swapSides) return [pair[1], pair[0], pair[2] + '_swap'];
+      return pair;
     }
 
     function ensureMetrics(key, a, b) {
@@ -364,6 +372,17 @@
       renderMetricsPanel(m, fa, fb);
 
       if (elWipeWrap) elWipeWrap.style.display = state.tab === 'wipe' ? 'flex' : 'none';
+      if (elWipeBottomTab) {
+        var showTab = state.tab === 'wipe' && !!(fa && fb);
+        elWipeBottomTab.classList.toggle('visible', showTab);
+        if (showTab) {
+          var pct = Math.max(0, Math.min(100, state.wipePos * 100));
+          elWipeBottomTab.style.left = pct.toFixed(2) + '%';
+          // Keep the floating bottom handle pill inside the frame at 0% and 100%
+          var tx = pct < 12 ? 0 : (pct > 88 ? -100 : -50);
+          elWipeBottomTab.style.transform = 'translateX(' + tx + '%)';
+        }
+      }
       elStage.style.touchAction = state.tab === 'wipe' ? 'none' : 'auto';
       if (!fa || !fb) return;
 
@@ -375,16 +394,36 @@
         elStage.width = w;
         elStage.height = h + hdr;
         var splitX = Math.round(w * state.wipePos);
-        drawBanner(ctx, 0, 0, Math.max(splitX, 1), hdr, 'LEFT: ' + fa.label, fa.ms.toFixed(0) + ' ms' + (fa.spp ? ' (' + fa.spp + ' SPP)' : ''), '#5ab0ff');
-        drawBanner(ctx, splitX, 0, Math.max(w - splitX, 1), hdr, 'RIGHT: ' + fb.label, fb.ms.toFixed(1) + ' ms  |  Zone |dL|=' + (m ? m.zoneMeanAbsDl.toFixed(2) : '-'), '#3ce87a');
+        if (splitX > 0) {
+          drawBanner(ctx, 0, 0, splitX, hdr, 'LEFT: ' + fa.label, fa.ms.toFixed(0) + ' ms' + (fa.spp ? ' (' + fa.spp + ' SPP)' : ''), '#5ab0ff');
+        }
+        if (splitX < w) {
+          drawBanner(ctx, splitX, 0, w - splitX, hdr, 'RIGHT: ' + fb.label, fb.ms.toFixed(1) + ' ms  |  Zone |dL|=' + (m ? m.zoneMeanAbsDl.toFixed(2) : '-'), '#3ce87a');
+        }
 
         ctx.drawImage(fa.canvas, 0, hdr);
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(splitX, hdr, w - splitX, h);
-        ctx.clip();
-        ctx.drawImage(fb.canvas, 0, hdr);
-        ctx.restore();
+        if (splitX < w) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(splitX, hdr, w - splitX, h);
+          ctx.clip();
+          ctx.drawImage(fb.canvas, 0, hdr);
+          ctx.restore();
+        }
+        // Independent layered overlays on Split Wipe: visual diff heatmap & diff rectangles
+        if (state.showDiff && m && m.heatmapRgba) {
+          var ovCanvas = document.createElement('canvas');
+          ovCanvas.width = w;
+          ovCanvas.height = h;
+          ovCanvas.getContext('2d').putImageData(new ImageData(m.heatmapRgba, w, h), 0, 0);
+          ctx.save();
+          ctx.globalAlpha = 0.55;
+          ctx.drawImage(ovCanvas, 0, hdr);
+          ctx.restore();
+        }
+        if (state.showZones && m) {
+          drawZonesOverlay(ctx, 0, hdr, m);
+        }
 
         // Crisp draggable divider line + touch-friendly center grip pill
         ctx.strokeStyle = '#00e5ff';
@@ -574,13 +613,30 @@
     }
     if (elWipe) {
       elWipe.addEventListener('input', function () {
-        state.wipePos = Math.max(0.05, Math.min(0.95, Number(elWipe.value) / 100));
+        state.wipePos = Math.max(0.0, Math.min(1.0, Number(elWipe.value) / 100));
+        renderStage();
+      });
+    }
+    if (elDiffChk) {
+      elDiffChk.addEventListener('change', function () {
+        state.showDiff = !!elDiffChk.checked;
         renderStage();
       });
     }
     if (elZonesChk) {
       elZonesChk.addEventListener('change', function () {
         state.showZones = !!elZonesChk.checked;
+        renderStage();
+      });
+    }
+    if (elSwapBtn) {
+      elSwapBtn.addEventListener('pointerdown', function (ev) {
+        ev.stopPropagation();
+      });
+      elSwapBtn.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        state.swapSides = !state.swapSides;
         renderStage();
       });
     }
@@ -592,7 +648,7 @@
         if (state.tab !== 'wipe') return;
         var rect = elStage.getBoundingClientRect();
         if (!rect.width) return;
-        var t = Math.max(0.05, Math.min(0.95, (clientX - rect.left) / rect.width));
+        var t = Math.max(0.0, Math.min(1.0, (clientX - rect.left) / rect.width));
         state.wipePos = t;
         if (elWipe) elWipe.value = String(Math.round(t * 100));
         renderStage();
