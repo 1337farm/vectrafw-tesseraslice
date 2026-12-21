@@ -1115,7 +1115,7 @@ mod audit_cli_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock must be after epoch")
             .as_nanos();
-        let root = Path::new("/tmp/opencode").join(format!(
+        let root = std::env::temp_dir().join(format!(
             "vectra-cli-write-error-{}-{}",
             std::process::id(),
             unique

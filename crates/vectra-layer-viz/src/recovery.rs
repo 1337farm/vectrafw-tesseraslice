@@ -95,7 +95,7 @@ pub fn state_dir() -> PathBuf {
                 p
             })
         });
-    let mut p = base.unwrap_or_else(|| PathBuf::from("/tmp/opencode"));
+    let mut p = base.unwrap_or_else(std::env::temp_dir);
     p.push("layer-viz-headless");
     p
 }

@@ -491,7 +491,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock must be after epoch")
             .as_nanos();
-        let path = Path::new("/tmp/opencode").join(format!(
+        let path = std::env::temp_dir().join(format!(
             "vectra-twin-invalid-{}-{}.stl",
             std::process::id(),
             unique
