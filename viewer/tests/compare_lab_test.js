@@ -9,17 +9,19 @@ const {
   compareImageBuffers,
 } = require('../compare_lab.js');
 
-// 1. Identical images -> 0 MAE, 0 bias, all 16 zones green, 0 flaws
-{
-  const w = 16, h = 16;
+function makeSolid(w, h, r, g = r, b = r) {
   const buf = new Uint8ClampedArray(w * h * 4);
   for (let i = 0; i < w * h; i++) {
-    buf[i * 4] = 120;
-    buf[i * 4 + 1] = 80;
-    buf[i * 4 + 2] = 60;
-    buf[i * 4 + 3] = 255;
+    const o = i * 4;
+    buf[o] = r; buf[o + 1] = g; buf[o + 2] = b; buf[o + 3] = 255;
   }
-  const m = compareImageBuffers(buf, buf, w, h);
+  return buf;
+}
+
+// 1. Identical images -> 0 MAE, 0 bias, all 16 zones green, 0 flaws
+{
+  const buf = makeSolid(16, 16, 120, 80, 60);
+  const m = compareImageBuffers(buf, buf, 16, 16);
   assert.strictEqual(m.fullMae, 0);
   assert.strictEqual(m.signedBias, 0);
   assert.strictEqual(m.greenCount, 16);
@@ -31,14 +33,7 @@ const {
 
 // 2. Uniform +20 luma shift -> +20 signed bias, 20 MAE, all 16 zones red, red-orange heatmap
 {
-  const w = 8, h = 8;
-  const a = new Uint8ClampedArray(w * h * 4);
-  const b = new Uint8ClampedArray(w * h * 4);
-  for (let i = 0; i < w * h; i++) {
-    a[i * 4] = 50; a[i * 4 + 1] = 50; a[i * 4 + 2] = 50; a[i * 4 + 3] = 255;
-    b[i * 4] = 70; b[i * 4 + 1] = 70; b[i * 4 + 2] = 70; b[i * 4 + 3] = 255;
-  }
-  const m = compareImageBuffers(a, b, w, h);
+  const m = compareImageBuffers(makeSolid(8, 8, 50), makeSolid(8, 8, 70), 8, 8);
   assert.ok(Math.abs(m.fullMae - 20) < 1e-4);
   assert.ok(Math.abs(m.signedBias - 20) < 1e-4);
   assert.strictEqual(m.redCount, 16);
@@ -48,14 +43,7 @@ const {
 
 // 3. Negative -10 shift -> yellow zones, cyan-blue heatmap
 {
-  const w = 8, h = 8;
-  const a = new Uint8ClampedArray(w * h * 4);
-  const b = new Uint8ClampedArray(w * h * 4);
-  for (let i = 0; i < w * h; i++) {
-    a[i * 4] = 100; a[i * 4 + 1] = 100; a[i * 4 + 2] = 100; a[i * 4 + 3] = 255;
-    b[i * 4] = 90;  b[i * 4 + 1] = 90;  b[i * 4 + 2] = 90;  b[i * 4 + 3] = 255;
-  }
-  const m = compareImageBuffers(a, b, w, h);
+  const m = compareImageBuffers(makeSolid(8, 8, 100), makeSolid(8, 8, 90), 8, 8);
   assert.ok(Math.abs(m.signedBias + 10) < 1e-4);
   assert.strictEqual(m.yellowCount, 16);
   assert.strictEqual(m.heatmapRgba[0], 0);  // 0 red
@@ -64,14 +52,8 @@ const {
 
 // 4. Fine 8x8 spatial zone grid (64 zones)
 {
-  const w = 64, h = 64;
-  const a = new Uint8ClampedArray(w * h * 4);
-  const b = new Uint8ClampedArray(w * h * 4);
-  for (let i = 0; i < w * h; i++) {
-    a[i * 4] = 100; a[i * 4 + 1] = 100; a[i * 4 + 2] = 100; a[i * 4 + 3] = 255;
-    b[i * 4] = 100; b[i * 4 + 1] = 100; b[i * 4 + 2] = 100; b[i * 4 + 3] = 255;
-  }
-  const m = compareImageBuffers(a, b, w, h, { gridCols: 8, gridRows: 8 });
+  const buf = makeSolid(64, 64, 100);
+  const m = compareImageBuffers(buf, buf, 64, 64, { gridCols: 8, gridRows: 8 });
   assert.strictEqual(m.zones.length, 64);
   assert.strictEqual(m.greenCount, 64);
 }
@@ -79,15 +61,7 @@ const {
 // 5. CV flaw detection & structural feature classification: shadow, grain, bokeh_spot, color_drift
 {
   const w = 128, h = 128;
-  const makePair = (bg) => {
-    const a = new Uint8ClampedArray(w * h * 4);
-    const b = new Uint8ClampedArray(w * h * 4);
-    for (let i = 0; i < w * h; i++) {
-      a[i * 4] = bg; a[i * 4 + 1] = bg; a[i * 4 + 2] = bg; a[i * 4 + 3] = 255;
-      b[i * 4] = bg; b[i * 4 + 1] = bg; b[i * 4 + 2] = bg; b[i * 4 + 3] = 255;
-    }
-    return { a, b };
-  };
+  const makePair = (bg) => ({ a: makeSolid(w, h, bg), b: makeSolid(w, h, bg) });
   const setPx = (buf, x, y, r, g, b) => {
     const o = (y * w + x) * 4;
     buf[o] = r; buf[o + 1] = g; buf[o + 2] = b; buf[o + 3] = 255;

@@ -687,6 +687,21 @@
       ctx.fillText(sub, x + 12, y + 36);
     }
 
+    function drawLabelPill(ctx, x, y, text, color, opts) {
+      var padX = opts.padX || 3;
+      var w = opts.maxWidth ? Math.min(opts.maxWidth, ctx.measureText(text).width + padX * 2) : ctx.measureText(text).width + padX * 2;
+      if (w <= 14) return;
+      ctx.fillStyle = opts.bg || 'rgba(10, 15, 22, 0.82)';
+      ctx.fillRect(x, y, w, opts.h);
+      if (opts.border) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, opts.h - 1);
+      }
+      ctx.fillStyle = color;
+      ctx.fillText(text, x + padX, y + opts.textY);
+    }
+
     function drawZonesOverlay(ctx, ox, oy, m) {
       if (!state.showZones || !m) return;
       ctx.save();
@@ -705,13 +720,10 @@
         ctx.strokeStyle = col;
         ctx.lineWidth = 1.25;
         ctx.strokeRect(ox + z.x0 + 0.75, oy + z.y0 + 0.75, zw - 1.5, zh - 1.5);
-        var txt = z.id + ' ' + fmtSigned(z.dL, 1);
-        var tw = Math.min(zw - 4, ctx.measureText(txt).width + 6);
-        if (tw > 14 && zh >= 14) {
-          ctx.fillStyle = 'rgba(10, 15, 22, 0.80)';
-          ctx.fillRect(ox + z.x0 + 2, oy + z.y0 + 2, tw, 12);
-          ctx.fillStyle = col;
-          ctx.fillText(txt, ox + z.x0 + 4, oy + z.y0 + 11);
+        if (zh >= 14) {
+          drawLabelPill(ctx, ox + z.x0 + 2, oy + z.y0 + 2, z.id + ' ' + fmtSigned(z.dL, 1), col, {
+            padX: 2, h: 12, textY: 9, maxWidth: zw - 4, bg: 'rgba(10, 15, 22, 0.80)'
+          });
         }
       }
       ctx.restore();
@@ -723,7 +735,6 @@
       ctx.font = '700 10px ui-monospace, SFMono-Regular, monospace';
       for (var i = 0; i < m.flaws.length; i++) {
         var f = m.flaws[i];
-        // 1. Exact pixel-blob translucent highlight underneath the structural outline
         if (f.cells && f.cells.length) {
           ctx.save();
           ctx.fillStyle = f.color;
@@ -734,7 +745,6 @@
           }
           ctx.restore();
         }
-        // 2. Exact tight outline: circle for compact bokeh/spot artifacts, tight rect otherwise
         ctx.save();
         ctx.strokeStyle = f.color;
         ctx.lineWidth = 1.75;
@@ -748,19 +758,14 @@
         }
         ctx.restore();
 
-        // 3. Compact structural feature label pill
         var tag = f.id + ' ' + f.label + ' ' + fmtSigned(f.meanDl, 1);
         var tw = ctx.measureText(tag).width + 8;
         var lx = Math.max(ox + 2, Math.min(ox + m.width - tw - 2, ox + f.x0));
         var ly = oy + f.y0 - 16;
         if (ly < oy + 2) ly = Math.min(oy + m.height - 16, oy + f.y0 + 2);
-        ctx.fillStyle = 'rgba(10, 15, 22, 0.86)';
-        ctx.fillRect(lx, ly, tw, 14);
-        ctx.strokeStyle = f.color;
-        ctx.lineWidth = 1;
-        ctx.strokeRect(lx + 0.5, ly + 0.5, tw - 1, 13);
-        ctx.fillStyle = f.color;
-        ctx.fillText(tag, lx + 4, ly + 10.5);
+        drawLabelPill(ctx, lx, ly, tag, f.color, {
+          padX: 4, h: 14, textY: 10.5, border: true, bg: 'rgba(10, 15, 22, 0.86)'
+        });
       }
       ctx.restore();
     }
@@ -775,13 +780,16 @@
       }
       var maeBadge = badgeForDelta(m.zoneMeanAbsDl);
       var flawCount = m.flaws ? m.flaws.length : 0;
+      var kpi = function (lbl, val, style) {
+        return '<div class="clab-kpi"><span class="clab-kpi-lbl">' + lbl + '</span><span class="clab-kpi-val"' + (style ? ' style="' + style + '"' : '') + '>' + val + '</span></div>';
+      };
       elSummary.innerHTML =
-        '<div class="clab-kpi"><span class="clab-kpi-lbl">' + m.zones.length + '-Zone Mean |dL|</span><span class="clab-kpi-val" style="color:' + badgeColor(maeBadge) + '">' + m.zoneMeanAbsDl.toFixed(2) + '</span></div>' +
-        '<div class="clab-kpi"><span class="clab-kpi-lbl">Full-Frame MAE</span><span class="clab-kpi-val">' + m.fullMae.toFixed(2) + '</span></div>' +
-        '<div class="clab-kpi"><span class="clab-kpi-lbl">Signed Bias</span><span class="clab-kpi-val">' + fmtSigned(m.signedBias, 2) + '</span></div>' +
-        '<div class="clab-kpi"><span class="clab-kpi-lbl">PSNR / Flaws</span><span class="clab-kpi-val">' + m.psnrDb.toFixed(1) + ' dB / ' + flawCount + '</span></div>' +
-        '<div class="clab-kpi"><span class="clab-kpi-lbl">Zones Pass/Warn/Fail</span><span class="clab-kpi-val"><span style="color:#3ce87a">' + m.greenCount + '</span> / <span style="color:#facd41">' + m.yellowCount + '</span> / <span style="color:#ff5864">' + m.redCount + '</span></span></div>' +
-        '<div class="clab-kpi"><span class="clab-kpi-lbl">Frame Time (A vs B)</span><span class="clab-kpi-val">' + a.ms.toFixed(0) + ' ms vs ' + b.ms.toFixed(1) + ' ms</span></div>';
+        kpi(m.zones.length + '-Zone Mean |dL|', m.zoneMeanAbsDl.toFixed(2), 'color:' + badgeColor(maeBadge)) +
+        kpi('Full-Frame MAE', m.fullMae.toFixed(2)) +
+        kpi('Signed Bias', fmtSigned(m.signedBias, 2)) +
+        kpi('PSNR / Flaws', m.psnrDb.toFixed(1) + ' dB / ' + flawCount) +
+        kpi('Zones Pass/Warn/Fail', '<span style="color:#3ce87a">' + m.greenCount + '</span> / <span style="color:#facd41">' + m.yellowCount + '</span> / <span style="color:#ff5864">' + m.redCount + '</span>') +
+        kpi('Frame Time (A vs B)', a.ms.toFixed(0) + ' ms vs ' + b.ms.toFixed(1) + ' ms');
 
       if (elFlawTable) {
         if (!flawCount) {
@@ -1047,11 +1055,11 @@
     }
 
     // Wire UI controls
-    var btnClose = document.getElementById('clab-btn-close');
+    var btnClose = byId('clab-btn-close');
     if (btnClose) btnClose.addEventListener('click', close);
-    var btnRecap = document.getElementById('clab-btn-recapture');
+    var btnRecap = byId('clab-btn-recapture');
     if (btnRecap) btnRecap.addEventListener('click', runCapture);
-    var btnExport = document.getElementById('clab-btn-export');
+    var btnExport = byId('clab-btn-export');
     if (btnExport) {
       btnExport.addEventListener('click', function () {
         if (!elStage || !elStage.width) return;
@@ -1073,24 +1081,16 @@
         renderStage();
       });
     }
-    if (elDiffChk) {
-      elDiffChk.addEventListener('change', function () {
-        state.showDiff = !!elDiffChk.checked;
+    var bindToggle = function (el, key) {
+      if (!el) return;
+      el.addEventListener('change', function () {
+        state[key] = !!el.checked;
         renderStage();
       });
-    }
-    if (elZonesChk) {
-      elZonesChk.addEventListener('change', function () {
-        state.showZones = !!elZonesChk.checked;
-        renderStage();
-      });
-    }
-    if (elFlawsChk) {
-      elFlawsChk.addEventListener('change', function () {
-        state.showFlaws = !!elFlawsChk.checked;
-        renderStage();
-      });
-    }
+    };
+    bindToggle(elDiffChk, 'showDiff');
+    bindToggle(elZonesChk, 'showZones');
+    bindToggle(elFlawsChk, 'showFlaws');
     if (elCopyFlaws) {
       elCopyFlaws.addEventListener('click', function () {
         var pairInfo = activePairFrames();
