@@ -10,7 +10,7 @@ struct ShadowUniforms {
     light_view_proj: mat4x4<f32>,
     // .x = texel_size (1/2048), .y = depth_bias, .z = normal_bias_mm, .w = enabled (1.0/0.0)
     params: vec4<f32>,
-    // .x = feature_visibility bitmask, .y = quantized layer_shift u16, .z = bed_z_mm bits
+    // .x = feature_visibility bitmask, .y = quantized layer_shift u16, .z = bed_z_mm bits, .w = realistic mode (1/0)
     flags: vec4<u32>,
 };
 
@@ -43,7 +43,8 @@ fn vs_shadow(v: ShadowVertexInput) -> @builtin(position) vec4<f32> {
     // Only extruded print beads (1..=12) and Render-only defect meshes (22/23)
     // cast shadows; clip travels (0), nozzle furniture (13/14), chrome (15..=21),
     // and masked roles before rasterization.
-    let is_defect = v.line_type == 22u || v.line_type == 23u;
+    let is_realistic = u_shadow.flags.w != 0u;
+    let is_defect = is_realistic && (v.line_type == 22u || v.line_type == 23u);
     if (!is_defect && (v.line_type == 0u || v.line_type >= 13u || ((u_shadow.flags.x >> v.line_type) & 1u) == 0u)) {
         return vec4<f32>(0.0, 0.0, 2.0, 1.0);
     }
@@ -53,7 +54,7 @@ fn vs_shadow(v: ShadowVertexInput) -> @builtin(position) vec4<f32> {
         wp.x += sh.x;
         wp.y += sh.y;
     }
-    if (!is_defect && u_defects.flags.x != 0u) {
+    if (!is_realistic && !is_defect && u_defects.flags.x != 0u) {
         let def_v = apply_defect_vertex_displacement(
             wp,
             v.normal,

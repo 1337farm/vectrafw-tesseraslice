@@ -784,7 +784,6 @@ pub struct VizGpu {
     pub shadow_bgl: wgpu::BindGroupLayout,
     pub shadow_key: Option<ShadowCacheKey>,
     shadow_ubo_bytes: [Option<[u8; SHADOW_UBO_BYTES]>; 2],
-    rim_shadow_ubo_bytes: [Option<[u8; SHADOW_UBO_BYTES]>; 2],
     /// Editor Inspection Mode (Phase 1): 1x Reversed-Z G-Buffer, dual-scale
     /// GTAO + bilateral blur compute pipelines, 2-panel uniform slots, and a
     /// 1x1 white dummy AO bind group for Studio Mode.
@@ -1908,7 +1907,6 @@ pub fn init_with_hdr_samples(
         shadow_bgl,
         shadow_key: None,
         shadow_ubo_bytes: [Some(init_shadow_bytes), Some(init_shadow_bytes)],
-        rim_shadow_ubo_bytes: [Some(init_shadow_bytes), Some(init_shadow_bytes)],
         editor_bgl,
         gtao_bgl,
         gtao_blur_bgl,
@@ -1964,8 +1962,11 @@ pub fn init_with_hdr_samples(
 
 impl VizGpu {
     pub fn set_shader_defects(&mut self, d: tessera_render::defects::DefectUniforms) {
-        self.shader_defects = d;
-        self.queue.write_buffer(&self.shader_defects_buf, 0, bytemuck::bytes_of(&d));
+        if bytemuck::bytes_of(&self.shader_defects) != bytemuck::bytes_of(&d) {
+            self.shader_defects = d;
+            self.queue.write_buffer(&self.shader_defects_buf, 0, bytemuck::bytes_of(&d));
+            self.shadow_key = None;
+        }
     }
 
     pub fn shader_defects(&self) -> &tessera_render::defects::DefectUniforms {
@@ -2839,35 +2840,20 @@ fn prepare_panel_shadow(
         shadow_u.flags[1] = shift_q as u32;
         shadow_u.flags[2] = g.pt.bed_z_mm.to_bits();
     }
+    shadow_u.flags[3] = u32::from(realistic);
     let mut ubo_bytes = [0u8; SHADOW_UBO_BYTES];
     ubo_bytes.copy_from_slice(bytemuck::bytes_of(&shadow_u));
     if g.shadow_ubo_bytes[ubo_slot] != Some(ubo_bytes) {
         g.queue.write_buffer(&g.shadow_ubos[ubo_slot], 0, &ubo_bytes);
         g.shadow_ubo_bytes[ubo_slot] = Some(ubo_bytes);
     }
-    let mut rim_shadow_u = tessera_render::v2::ShadowUniforms::new_with_dir(
-        spec.center,
-        spec.half_extent,
-        mask,
-        shadow_enabled && realistic,
-        tessera_render::v2::REALISTIC_RIM_LIGHT_DIR,
-    );
-    if shift_q != 0 {
-        rim_shadow_u.flags[1] = shift_q as u32;
-        rim_shadow_u.flags[2] = g.pt.bed_z_mm.to_bits();
-    }
-    let mut rim_ubo_bytes = [0u8; SHADOW_UBO_BYTES];
-    rim_ubo_bytes.copy_from_slice(bytemuck::bytes_of(&rim_shadow_u));
-    if g.rim_shadow_ubo_bytes[ubo_slot] != Some(rim_ubo_bytes) {
-        g.queue.write_buffer(&g.rim_shadow_ubos[ubo_slot], 0, &rim_ubo_bytes);
-        g.rim_shadow_ubo_bytes[ubo_slot] = Some(rim_ubo_bytes);
-    }
+    let dir_tag = u8::from(realistic || editor_on) | (u8::from(realistic) << 1);
     let mut next_key = ShadowCacheKey::build_with_dir(
         spec,
         mask,
         non_empty_draws,
         total_indices,
-        u8::from(realistic),
+        dir_tag,
     );
     next_key.defect_shift_q = shift_q;
     if should_rebuild_shadow(shadow_enabled, g.shadow_key, next_key) {
@@ -2892,28 +2878,6 @@ fn prepare_panel_shadow(
         spass.set_bind_group(3, &g.shader_defects_bg, &[]);
         draw_swept_list(&mut spass, draws);
         drop(spass);
-        if realistic {
-            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("layer-viz-rim-shadow-pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &g.rim_shadow_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            rpass.set_pipeline(&g.shadow_pipeline);
-            rpass.set_bind_group(0, &g.rim_shadow_pass_bgs[ubo_slot], &[]);
-            rpass.set_bind_group(3, &g.shader_defects_bg, &[]);
-            draw_swept_list(&mut rpass, draws);
-            drop(rpass);
-        }
         g.shadow_key = Some(next_key);
         return true;
     }
@@ -4065,7 +4029,7 @@ pub fn encode_v2_frame(
                     .unwrap_or_else(|| PanelShadowSpec::from_model_dir(
                         i as u8, None, 0, 0, 0, tessera_render::v2::REALISTIC_KEY_LIGHT_DIR,
                     ));
-                if prepare_panel_shadow(g, encoder, ubo_slot, p, &spec, draws, true, record_ts) {
+                if prepare_panel_shadow(g, encoder, ubo_slot, p, &spec, draws, false, record_ts) {
                     g.last_shadow_rebuilt = true;
                     pass_mask |= crate::pacing::PASS_SHADOW;
                 }
@@ -4159,7 +4123,7 @@ pub fn encode_v2_frame(
                         PanelShadowSpec::from_model(i as u8, None, 0, 0, 0)
                     }
                 });
-            if prepare_panel_shadow(g, encoder, ubo_slot, p, &spec, draws, editor_on, record_ts) {
+            if prepare_panel_shadow(g, encoder, ubo_slot, p, &spec, draws, false, record_ts) {
                 g.last_shadow_rebuilt = true;
                 pass_mask |= crate::pacing::PASS_SHADOW;
             }

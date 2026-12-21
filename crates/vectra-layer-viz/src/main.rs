@@ -118,6 +118,7 @@ fn run() -> i32 {
                 || a == "--v2"
                 || a == "--fit-all"
                 || a == "--editor"
+                || a == "--lines"
                 || a == "--realistic"
                 || a == "--keep-helpers"
                 || a == "--hide-helpers"
@@ -164,6 +165,7 @@ fn run() -> i32 {
     let v2 = args.iter().any(|a| a == "--v2") || realistic;
     let focus_model = !args.iter().any(|a| a == "--fit-all");
     let editor = !realistic && args.iter().any(|a| a == "--editor");
+    let lines_only = args.iter().any(|a| a == "--lines");
     let opt_arg = |name: &str| -> Option<String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
     };
@@ -171,6 +173,13 @@ fn run() -> i32 {
         .and_then(|s| s.parse().ok())
         .unwrap_or(if realistic { 16 } else { 0 });
     let fov_deg: Option<f32> = opt_arg("--fov").and_then(|s| s.parse().ok());
+    let cli_feature_mask: Option<u32> = opt_arg("--feature-mask").and_then(|s| {
+        if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            s.parse().ok()
+        }
+    });
     let f_stop: f32 = opt_arg("--fstop")
         .and_then(|s| s.parse().ok())
         .unwrap_or(tessera_render::v2::REALISTIC_DEFAULT_FSTOP);
@@ -570,6 +579,16 @@ fn run() -> i32 {
     if editor {
         for p in &mut panels {
             p.render_flags |= Panel::RENDER_EDITOR;
+        }
+    }
+    if lines_only {
+        for p in &mut panels {
+            p.render_flags |= Panel::RENDER_LINES;
+        }
+    }
+    if let Some(m) = cli_feature_mask {
+        for p in &mut panels {
+            p.feature_mask = m;
         }
     }
     if realistic {
