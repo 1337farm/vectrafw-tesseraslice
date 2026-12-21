@@ -66,44 +66,7 @@ fn ign(pixel: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(0.06711056 * pixel.x + 0.00583715 * pixel.y));
 }
 
-// AgX tone mapping with subtle Punchy look (smooth specular highlight roll-off).
-fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
-    // Gentler 55% AgX inset matrix preserves vivid primary-red highlight headroom
-    // (reaching sRGB ~242 without salmon/milky G+B bleed) while keeping neutral & gold PEI identical.
-    let agx_mat = mat3x3<f32>(
-        vec3<f32>(0.9606198, 0.0105820, 0.0105939),
-        vec3<f32>(0.0196084, 0.9696172, 0.0196084),
-        vec3<f32>(0.0198060, 0.0197915, 0.9697857),
-    );
-    let agx_inv = mat3x3<f32>(
-        vec3<f32>( 1.0414519, -0.0111384, -0.0111516),
-        vec3<f32>(-0.0206395,  1.0319814, -0.0206405),
-        vec3<f32>(-0.0208484, -0.0208334,  1.0318046),
-    );
-    let min_ev = -12.47393;
-    let max_ev = 2.95;
-    var val = agx_mat * max(linear_in, vec3<f32>(1e-6));
-    val = clamp((log2(val) - min_ev) / (max_ev - min_ev), vec3<f32>(0.0), vec3<f32>(1.0));
-    let x2 = val * val;
-    let x4 = x2 * x2;
-    val = 15.5 * x4 * x2 - 40.14 * x4 * val + 31.96 * x4 - 6.868 * x2 * val + 0.4298 * x2 + 0.1191 * val - 0.00232;
-    val = clamp(val, vec3<f32>(0.0), vec3<f32>(1.0));
-    // Punchy photographic look in AgX log-encoded space (preserves deep ruby crimson
-    // saturation without salmon washout while keeping specular highlights silky).
-    val = pow(max(val, vec3<f32>(1e-6)), vec3<f32>(1.23));
-    let luma = dot(val, vec3<f32>(0.2126, 0.7152, 0.0722));
-    val = clamp(vec3<f32>(luma) + 1.10 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
-    return clamp(agx_inv * pow(max(val, vec3<f32>(1e-6)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-
-fn dither_lsb(px: u32, py: u32) -> f32 {
-    var h = (px * 0x85EBCA6Bu) ^ (py * 0xC2B2AE35u);
-    h = h ^ (h >> 13u);
-    h = h * 0x5BD1E995u;
-    h = h ^ (h >> 15u);
-    return (f32(h >> 8u) / 16777216.0 - 0.5) / 255.0;
-}
+// AgX Punchy tone mapping & dither_lsb shared via shaders/color_display.wgsl.
 
 // Edge-preserving HDR firefly suppression + 5x5 log-space bilateral denoiser
 // for progressive path-traced frames. Eliminates residual Monte Carlo grain

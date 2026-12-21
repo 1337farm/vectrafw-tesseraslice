@@ -331,118 +331,58 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
 
     let ndv = max(dot(n_eff, v), 0.0);
 
-    // Slicer View (formerly CAD/Editor): photorealistic studio key/rim lighting,
-    // dual-scale GTAO, soft cast shadow, satin PLA specular, and 25% AgX Punchy
-    // tone mapping matching Photo view identically — differing only in layer role
-    // colors, travel lines, and nozzle.
-    if ((u_editor.flags.x & 1u) != 0u) {
-        let combined_ao = clamp(ao_rgba_n.r * def_ao, 0.14, 1.0);
-        // Studio Key & Rim directions hoisted for slope-scaled overhang shadow bias.
-        let lk = normalize(vec3<f32>(-112.0, -200.0, 278.0));
-        let lr = normalize(vec3<f32>(135.0, 175.0, 248.0));
-        let lf = normalize(vec3<f32>(220.0, -120.0, 145.0));
-        let slope_k_ed = 1.0 - clamp(dot(macro_n, lk), 0.0, 1.0);
-        let slope_r_ed = 1.0 - clamp(dot(macro_n, lr), 0.0, 1.0);
-        let sh_ed = sample_shadow(in.world_pos, macro_n, slope_k_ed, lk);
+    // Unified Slicer View studio lighting (matches Fast Photo key light + AgX Punchy
+    // tone curve while preserving slicer role colors, travel lines, and nozzle).
+    const LK: vec3<f32> = vec3<f32>(-0.3108378, -0.5550675, 0.7715438);
+    const LR: vec3<f32> = vec3<f32>(0.4063869, 0.5267979, 0.7465478);
+    const LF: vec3<f32> = vec3<f32>(0.7598641, -0.4144713, 0.5008195);
+    let combined_ao = clamp(ao_rgba_n.r * def_ao, 0.14, 1.0);
+    let ndl_k = max(dot(n_eff, LK), 0.0);
+    let ndl_r = max(dot(n_eff, LR), 0.0);
+    let ndl_f = max(dot(n_eff, LF), 0.0);
 
-        // Inter-layer weld seam micro-AO + smooth macro-slope underside occlusion (uses damped
-        // macro_n.z, never raw per-bead n_eff.z, eliminating concentric black bow rings).
-        let top_face = smoothstep(0.35, 0.78, macro_n.z);
-        let wall_f = clamp(1.0 - abs(macro_n.z) * 0.9, 0.0, 1.0) * (1.0 - top_face * 0.85);
-        let pv_e = clamp(abs(n_raw.z), 0.0, 1.0);
-        let seam_ao = 1.0 - clamp(pv_e * pv_e * pv_e * select(0.75, 1.22, n_raw.z < 0.0) * 0.32 * wall_f * relief, 0.0, 0.40);
-        let z_above = max(in.world_pos.z, 0.0);
-        let down_t = smoothstep(-0.18, -0.58, macro_n.z) * (1.0 - smoothstep(2.0, 14.0, z_above));
-        let under_ao = mix(1.0, 0.76, down_t);
-        let overhang_env = mix(1.0, 0.84, down_t);
-        let micro_fade = relief * exp(-max(vl - 80.0, 0.0) * 0.006);
-        let cavity = 1.0 + clamp(raw_curvature * 0.28, -0.5, 0.5) * micro_fade * u_editor.cavity_strength;
-
-        let albedo_s = clamp(def_albedo, vec3<f32>(0.02), vec3<f32>(0.95)) * seam_ao * under_ao;
-
-        // Studio Key/Rim/Fill directions hoisted above for slope-scaled shadow bias
-        let ndl_k = max(dot(n_eff, lk), 0.0);
-        let ndl_r = max(dot(n_eff, lr), 0.0);
-        let ndl_f = max(dot(n_eff, lf), 0.0);
-
-        // Direct key light is shadowed purely by the world-space shadow map `sh_ed`
-        // (never by view-dependent screen-space GTAO, which would drag dark shadows
-        // across Benchy as the camera orbits). Gentle AO modulates only indirect/fill.
-        let gentle_ao = mix(0.60, 1.0, combined_ao);
-        let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.06, 1.0, sh_ed) * 1.42);
-        let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * 0.34 * gentle_ao);
-        let fill_irr = vec3<f32>(0.55, 0.57, 0.62) * (ndl_f * 0.28 * gentle_ao * overhang_env);
-        let hemi = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
-        let down_face_ed = smoothstep(0.05, -0.55, macro_n.z) * smoothstep(1.5, 5.5, z_above) * (1.0 - smoothstep(16.0, 24.0, z_above));
-        let amb_irr = (mix(vec3<f32>(0.13, 0.14, 0.16), vec3<f32>(0.26, 0.30, 0.36), hemi) + vec3<f32>(0.14, 0.13, 0.12) * down_face_ed) * gentle_ao * overhang_env;
-
-        // Satin PLA dielectric specular (IOR 1.49 -> F0=0.039) with Toksvig AA
-        let hk = normalize(lk + v);
-        let hr = normalize(lr + v);
-        let f0_ed = 0.039 + 0.22 * pow(1.0 - ndv, 4.5);
-        let aa_r = clamp(max(n_var * 0.85 + (1.0 - relief) * 0.55, (def_rough - 0.16) * 1.1), 0.0, 1.0);
-        let s_exp = mix(48.0, 12.0, aa_r);
-        let s_gain = mix(0.95, 0.28, aa_r) * mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50);
-        let spec_k = vec3<f32>(1.00, 0.97, 0.94) * (pow(max(dot(n_eff, hk), 0.0), s_exp) * sh_ed * s_gain * f0_ed * 2.2);
-        let spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * s_gain * f0_ed * 0.45);
-
-        let linear_col = albedo_s * (key_irr + rim_irr + fill_irr + amb_irr) * cavity + spec_k + spec_r;
-        // 25% AgX Punchy tone mapping (matches Photo view identically)
-        let agx_mat = mat3x3<f32>(
-            vec3<f32>(0.9606198, 0.0105820, 0.0105939),
-            vec3<f32>(0.0196084, 0.9696172, 0.0196084),
-            vec3<f32>(0.0198060, 0.0197915, 0.9697857),
-        );
-        let agx_inv = mat3x3<f32>(
-            vec3<f32>( 1.0414519, -0.0111384, -0.0111516),
-            vec3<f32>(-0.0206395,  1.0319814, -0.0206405),
-            vec3<f32>(-0.0208484, -0.0208334,  1.0318046),
-        );
-        var val = agx_mat * max(linear_col, vec3<f32>(1e-6));
-        val = clamp((log2(val) - (-12.47393)) / (2.95 - (-12.47393)), vec3<f32>(0.0), vec3<f32>(1.0));
-        let x2 = val * val;
-        let x4 = x2 * x2;
-        val = 15.5 * x4 * x2 - 40.14 * x4 * val + 31.96 * x4 - 6.868 * x2 * val + 0.4298 * x2 + 0.1191 * val - 0.00232;
-        val = pow(clamp(val, vec3<f32>(1e-6), vec3<f32>(1.0)), vec3<f32>(1.23));
-        let luma = dot(val, vec3<f32>(0.2126, 0.7152, 0.0722));
-        val = clamp(vec3<f32>(luma) + 1.10 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
-        let mapped = clamp(agx_inv * pow(max(val, vec3<f32>(1e-6)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
-        return vec4<f32>(srgb_encode(mapped), 1.0);
+    // Skip all 9 hardware PCF shadow fetches on fragments facing away from the key light.
+    var sh_ed = 0.0;
+    if (ndl_k > 0.001) {
+        let slope_k_ed = 1.0 - clamp(dot(macro_n, LK), 0.0, 1.0);
+        sh_ed = sample_shadow(in.world_pos, macro_n, slope_k_ed, LK);
     }
 
-    // 1. Real ray-cast directional soft shadow from 2048x2048 light depth map.
-    //    Bias along `macro_n` (not raw ±62 deg corner normals) so bead tops on
-    //    overhangs are pushed outward instead of upward into the layer above.
-    let l_key = normalize(vec3<f32>(0.42, -0.52, 0.74));
-    let shadow = sample_shadow(in.world_pos, macro_n, 1.0 - clamp(dot(macro_n, l_key), 0.0, 1.0), l_key);
+    // Inter-layer weld seam micro-AO + smooth macro-slope underside occlusion (uses damped
+    // macro_n.z, never raw per-bead n_eff.z, eliminating concentric black bow rings).
+    let top_face = smoothstep(0.35, 0.78, macro_n.z);
+    let wall_f = clamp(1.0 - abs(macro_n.z) * 0.9, 0.0, 1.0) * (1.0 - top_face * 0.85);
+    let pv_e = clamp(abs(n_raw.z), 0.0, 1.0);
+    let seam_ao = 1.0 - clamp(pv_e * pv_e * pv_e * select(0.75, 1.22, n_raw.z < 0.0) * 0.32 * wall_f * relief, 0.0, 0.40);
+    let z_above = max(in.world_pos.z, 0.0);
+    let down_t = smoothstep(-0.18, -0.58, macro_n.z) * (1.0 - smoothstep(2.0, 14.0, z_above));
+    let under_ao = mix(1.0, 0.76, down_t);
+    let overhang_env = mix(1.0, 0.84, down_t);
+    let micro_fade = relief * exp(-max(vl - 80.0, 0.0) * 0.006);
+    let cavity = 1.0 + clamp(raw_curvature * 0.28, -0.5, 0.5) * micro_fade * u_editor.cavity_strength;
 
-    // 2. Clean 3-point studio lighting (balanced linear ambient for explicit
-    //    sRGB output so undersides stay legible without washing out shadows).
-    let ndl_key = max(dot(n_eff, l_key), 0.0);
-    let key_light = vec3<f32>(1.04, 1.00, 0.95) * (ndl_key * shadow * 0.72);
+    let albedo_s = clamp(def_albedo, vec3<f32>(0.02), vec3<f32>(0.95)) * seam_ao * under_ao;
 
-    //    - Soft sky-to-bed hemisphere ambient (undersides get warm-neutral bed
-    //      bounce instead of turning black).
-    let hemi_t = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
-    let hemi_light = mix(vec3<f32>(0.14, 0.16, 0.20), vec3<f32>(0.28, 0.31, 0.36), hemi_t);
+    // Direct key light is shadowed purely by the world-space shadow map `sh_ed`;
+    // gentle AO modulates only indirect/fill lighting.
+    let gentle_ao = mix(0.60, 1.0, combined_ao);
+    let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.06, 1.0, sh_ed) * 1.42);
+    let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * 0.34 * gentle_ao);
+    let fill_irr = vec3<f32>(0.55, 0.57, 0.62) * (ndl_f * 0.28 * gentle_ao * overhang_env);
+    let hemi = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
+    let down_face_ed = smoothstep(0.05, -0.55, macro_n.z) * smoothstep(1.5, 5.5, z_above) * (1.0 - smoothstep(16.0, 24.0, z_above));
+    let amb_irr = (mix(vec3<f32>(0.13, 0.14, 0.16), vec3<f32>(0.26, 0.30, 0.36), hemi) + vec3<f32>(0.14, 0.13, 0.12) * down_face_ed) * gentle_ao * overhang_env;
 
-    //    - Subtle cool back-rim fill to keep silhouettes & gyroid waves crisp
-    let l_rim = normalize(vec3<f32>(-0.62, 0.58, 0.42));
-    let ndl_rim = max(dot(n_eff, l_rim), 0.0);
-    let rim_light = vec3<f32>(0.18, 0.22, 0.28) * (ndl_rim * 0.28);
+    // Satin PLA dielectric specular (IOR 1.49 -> F0=0.039) with Toksvig AA
+    let hk = normalize(LK + v);
+    let hr = normalize(LR + v);
+    let f0_ed = 0.039 + 0.22 * pow(1.0 - ndv, 4.5);
+    let aa_r = clamp(max(n_var * 0.85 + (1.0 - relief) * 0.55, (def_rough - 0.16) * 1.1), 0.0, 1.0);
+    let s_exp = mix(48.0, 12.0, aa_r);
+    let s_gain = mix(0.95, 0.28, aa_r) * mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50);
+    let spec_k = vec3<f32>(1.00, 0.97, 0.94) * (pow(max(dot(n_eff, hk), 0.0), s_exp) * sh_ed * s_gain * f0_ed * 2.2);
+    let spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * s_gain * f0_ed * 0.45);
 
-    // 3. Satin PLA/PETG specular highlight with Toksvig-style variance AA
-    //    (widens and softens the lobe as per-pixel normal variance rises, and
-    //    stays masked by real shadow so occluded areas never glint).
-    let h_key = normalize(l_key + v);
-    let ndh = max(dot(n_eff, h_key), 0.0);
-    let fresnel = 0.04 + 0.20 * pow(1.0 - ndv, 4.0);
-    let aa_rough = clamp(max(n_var * 0.9 + (1.0 - relief) * 0.65, (def_rough - 0.20) * 1.15), 0.0, 1.0);
-    let spec_exp = mix(42.0, 10.0, aa_rough);
-    let spec_gain = mix(1.0, 0.30, aa_rough);
-    let specular = vec3<f32>(1.0, 0.99, 0.96) * (pow(ndh, spec_exp) * shadow * spec_gain * (0.20 + fresnel * 0.6));
-
-    var lit = def_albedo * (key_light + hemi_light + rim_light) * def_ao + specular * mix(0.35, 1.0, def_ao);
-    lit = lit / (vec3<f32>(1.0) + max(lit - vec3<f32>(0.88), vec3<f32>(0.0)) * 0.5);
-    return vec4<f32>(srgb_encode(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
+    let linear_col = albedo_s * (key_irr + rim_irr + fill_irr + amb_irr) * cavity + spec_k + spec_r;
+    return vec4<f32>(srgb_encode(agx_punchy_tonemap(linear_col)), 1.0);
 }

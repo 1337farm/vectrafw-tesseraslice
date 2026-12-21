@@ -290,8 +290,8 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         let sign_n = select(-1.0, 1.0, dot(ortho_dir_vs, proj_normal) >= 0.0);
         let cos_norm = clamp(dot(proj_normal, view_dir_vs) / proj_normal_len, -1.0, 1.0);
         let n_ang = sign_n * acos(cos_norm);
-        let cos_n = cos(n_ang);
-        let sin_n = sin(n_ang);
+        let cos_n = cos_norm;
+        let sin_n = sign_n * sqrt(max(1.0 - cos_norm * cos_norm, 0.0));
         let macro_min_occ = 0.65;
         if (do_micro) {
             vis_micro += trace_horizon_scale(
@@ -412,7 +412,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     // studio Key Softbox direction): grounds the print keel-to-PEI contact seam
     // and deepens tight cabin/deck recesses where 2048px PCSS shadow bias leaks,
     // while using a >2.5-layer bias on filament so curved bow beads never self-shadow.
-    let key_dir_ws = normalize(vec3<f32>(-112.0, -200.0, 278.0));
+    const key_dir_ws: vec3<f32> = vec3<f32>(-0.3108378, -0.5550675, 0.7715438);
     var key_dir_vs = (gtao.view * vec4<f32>(key_dir_ws, 0.0)).xyz;
     key_dir_vs = key_dir_vs / max(length(key_dir_vs), 1e-6);
     var contact_vis = 1.0;

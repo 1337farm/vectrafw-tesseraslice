@@ -328,27 +328,53 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d_out, -d_out), cmp_z);
         return vec2<f32>(sum / 9.0, 2.0);
     }
+    const VOGEL_8: array<vec2<f32>, 8> = array<vec2<f32>, 8>(
+        vec2<f32>(0.2500000, 0.0000000),
+        vec2<f32>(-0.3192901, 0.2924959),
+        vec2<f32>(0.0488725, -0.5568765),
+        vec2<f32>(0.4024445, 0.5249176),
+        vec2<f32>(-0.7385351, -0.1306365),
+        vec2<f32>(0.6996049, -0.4450314),
+        vec2<f32>(-0.2340042, 0.8704838),
+        vec2<f32>(-0.4462713, -0.8592682),
+    );
+    const VOGEL_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
+        vec2<f32>(0.1767767, 0.0000000),
+        vec2<f32>(-0.2257722, 0.2068258),
+        vec2<f32>(0.0345581, -0.3937712),
+        vec2<f32>(0.2845712, 0.3711728),
+        vec2<f32>(-0.5222232, -0.0923739),
+        vec2<f32>(0.4946954, -0.3146847),
+        vec2<f32>(-0.1654659, 0.6155250),
+        vec2<f32>(-0.3155615, -0.6075944),
+        vec2<f32>(0.6846422, 0.2500302),
+        vec2<f32>(-0.7122561, 0.2940090),
+        vec2<f32>(0.3433545, -0.7337286),
+        vec2<f32>(0.2537302, 0.8089320),
+        vec2<f32>(-0.7647459, -0.4431859),
+        vec2<f32>(0.8971340, -0.1972324),
+        vec2<f32>(-0.5475069, 0.7787722),
+        vec2<f32>(-0.1264868, -0.9760897),
+    );
     let phi0 = ign(screen_px) * (2.0 * PI);
-    let dir0 = vec2<f32>(cos(phi0), sin(phi0));
-    const CG: f32 = -0.73736888; // cos(golden_angle)
-    const SG: f32 =  0.67549029; // sin(golden_angle)
+    let c0 = cos(phi0);
+    let s0 = sin(phi0);
+    let rot = mat2x2<f32>(vec2<f32>(c0, s0), vec2<f32>(-s0, c0));
 
-    // 1. Blocker search (8 taps over softbox angular footprint).
+    // 1. Blocker search (8 precomputed Vogel-disk taps, zero runtime sqrt).
     let search_mm = mix(1.4, 12.0, soft_scale);
     let search_uv = clamp(search_mm / (2.0 * half_ext), u_shadow.params.x * 2.5, u_shadow.params.x * 48.0);
+    let rot_search = rot * search_uv;
     var blocker_sum = 0.0;
     var blockers = 0.0;
-    var d_b = dir0;
     for (var i = 0u; i < 8u; i++) {
-        let r = sqrt((f32(i) + 0.5) * 0.125) * search_uv;
-        let suv = uv + d_b * r;
+        let suv = uv + rot_search * VOGEL_8[i];
         let spx = clamp(vec2<i32>(suv * dims), vec2<i32>(0), max_px);
         let sd = textureLoad(shadow_map, spx, 0);
         if (sd < cmp_z) {
             blocker_sum += sd;
             blockers += 1.0;
         }
-        d_b = vec2<f32>(d_b.x * CG - d_b.y * SG, d_b.x * SG + d_b.y * CG);
     }
     if (blockers < 0.5) {
         return vec2<f32>(1.0, 100.0);
@@ -360,14 +386,11 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.25, 0.25, pen_max);
     let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 1.4, u_shadow.params.x * 46.0);
 
-    // 2. 16-tap rotated Vogel-disk hardware PCF.
+    // 2. 16-tap precomputed Vogel-disk hardware PCF (zero runtime sqrt).
+    let rot_filter = rot * filter_uv;
     var vis = 0.0;
-    var d_p = dir0;
     for (var i = 0u; i < 16u; i++) {
-        let r = sqrt((f32(i) + 0.5) * 0.0625) * filter_uv;
-        let suv = uv + d_p * r;
-        vis += textureSampleCompareLevel(shadow_map, shadow_sampler, suv, cmp_z);
-        d_p = vec2<f32>(d_p.x * CG - d_p.y * SG, d_p.x * SG + d_p.y * CG);
+        vis += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + rot_filter * VOGEL_16[i], cmp_z);
     }
     return vec2<f32>(vis * 0.0625, receiver_dist_mm);
 }
@@ -1028,43 +1051,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
 }
 
-// Display-output tone mapping (matches `post_v2.wgsl` identically so CAD Mode's
-// backdrop and PEI plate render directly to `Rgba8Unorm` with zero visual pop
-// when toggling between CAD and Render).
-fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
-    let agx_mat = mat3x3<f32>(
-        vec3<f32>(0.9606198, 0.0105820, 0.0105939),
-        vec3<f32>(0.0196084, 0.9696172, 0.0196084),
-        vec3<f32>(0.0198060, 0.0197915, 0.9697857),
-    );
-    let agx_inv = mat3x3<f32>(
-        vec3<f32>( 1.0414519, -0.0111384, -0.0111516),
-        vec3<f32>(-0.0206395,  1.0319814, -0.0206405),
-        vec3<f32>(-0.0208484, -0.0208334,  1.0318046),
-    );
-    let min_ev = -12.47393;
-    let max_ev = 2.95;
-    var val = agx_mat * max(linear_in, vec3<f32>(1e-6));
-    val = clamp((log2(val) - min_ev) / (max_ev - min_ev), vec3<f32>(0.0), vec3<f32>(1.0));
-    let x2 = val * val;
-    let x4 = x2 * x2;
-    val = 15.5 * x4 * x2 - 40.14 * x4 * val + 31.96 * x4 - 6.868 * x2 * val + 0.4298 * x2 + 0.1191 * val - 0.00232;
-    val = clamp(val, vec3<f32>(0.0), vec3<f32>(1.0));
-    val = pow(max(val, vec3<f32>(1e-6)), vec3<f32>(1.23));
-    let luma = dot(val, vec3<f32>(0.2126, 0.7152, 0.0722));
-    val = clamp(vec3<f32>(luma) + 1.10 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
-    return clamp(agx_inv * pow(max(val, vec3<f32>(1e-6)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-
-fn dither_lsb(px: u32, py: u32) -> f32 {
-    var h = (px * 0x85EBCA6Bu) ^ (py * 0xC2B2AE35u);
-    h = h ^ (h >> 13u);
-    h = h * 0x5BD1E995u;
-    h = h ^ (h >> 15u);
-    return (f32(h >> 8u) / 16777216.0 - 0.5) / 255.0;
-}
-
+// Display-output tone mapping + dither shared via shaders/color_display.wgsl.
 fn encode_display(hdr: vec3<f32>, puv: vec2<f32>, frag_xy: vec2<f32>) -> vec4<f32> {
     let vd = (puv - vec2<f32>(0.5)) * 1.414;
     let vig = 1.0 - dot(vd, vd) * 0.14;

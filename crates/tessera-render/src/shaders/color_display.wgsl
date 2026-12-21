@@ -1,9 +1,42 @@
-// Shared linear -> sRGB display encoding utility.
-// Composed into Slicer (`swept_v2`), Fast Photo (`realistic_v2`), and Post (`post_v2`).
+// Shared linear -> sRGB display encoding, AgX Punchy tone mapping, and 8-bit LSB dither.
+// Composed into Slicer (`swept_v2`), Fast Photo (`realistic_v2`), and Post (`post_v2`)
+// so every display output path shares one identical tone curve and dither kernel.
 
 fn srgb_encode(x_in: vec3<f32>) -> vec3<f32> {
     let x = max(x_in, vec3<f32>(0.0));
     let lo = x * 12.92;
     let hi = vec3<f32>(1.055) * pow(max(x, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
     return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
+// AgX tone mapping with subtle Punchy look (smooth specular highlight roll-off).
+fn agx_punchy_tonemap(linear_in: vec3<f32>) -> vec3<f32> {
+    const AGX_MAT: mat3x3<f32> = mat3x3<f32>(
+        vec3<f32>(0.9606198, 0.0105820, 0.0105939),
+        vec3<f32>(0.0196084, 0.9696172, 0.0196084),
+        vec3<f32>(0.0198060, 0.0197915, 0.9697857),
+    );
+    const AGX_INV: mat3x3<f32> = mat3x3<f32>(
+        vec3<f32>( 1.0414519, -0.0111384, -0.0111516),
+        vec3<f32>(-0.0206395,  1.0319814, -0.0206405),
+        vec3<f32>(-0.0208484, -0.0208334,  1.0318046),
+    );
+    const MIN_EV: f32 = -12.47393;
+    const INV_EV_RANGE: f32 = 1.0 / (2.95 - (-12.47393));
+    var val = AGX_MAT * max(linear_in, vec3<f32>(1e-6));
+    val = clamp((log2(val) - MIN_EV) * INV_EV_RANGE, vec3<f32>(0.0), vec3<f32>(1.0));
+    // Horner evaluation of the 6th-order AgX sigmoid polynomial (6 FMAs).
+    val = (((((15.5 * val - 40.14) * val + 31.96) * val - 6.868) * val + 0.4298) * val + 0.1191) * val - 0.00232;
+    val = pow(clamp(val, vec3<f32>(1e-6), vec3<f32>(1.0)), vec3<f32>(1.23));
+    let luma = dot(val, vec3<f32>(0.2126, 0.7152, 0.0722));
+    val = clamp(vec3<f32>(luma) + 1.10 * (val - vec3<f32>(luma)), vec3<f32>(0.0), vec3<f32>(1.0));
+    return clamp(AGX_INV * pow(max(val, vec3<f32>(1e-6)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn dither_lsb(px: u32, py: u32) -> f32 {
+    var h = (px * 0x85EBCA6Bu) ^ (py * 0xC2B2AE35u);
+    h = h ^ (h >> 13u);
+    h = h * 0x5BD1E995u;
+    h = h ^ (h >> 15u);
+    return (f32(h >> 8u) * (1.0 / 16777216.0) - 0.5) * (1.0 / 255.0);
 }
