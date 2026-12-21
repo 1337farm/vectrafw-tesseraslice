@@ -551,17 +551,39 @@ fn vs_plate(@location(0) pos: vec3<f32>) -> PlateOut {
 }
 
 fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32, use_shadow: bool) -> vec3<f32> {
-    // 2x2 Rotated-Grid Supersampling (RGSS) over the pixel footprint on the PEI bed:
-    // eliminates 1x Voronoi sparkle aliasing and computes exact sub-pixel normal variance
-    // Single-tap 2x2 Voronoi + analytical Toksvig AA roughness widening (9x fewer
-    // Voronoi evaluations & 7x fewer hashes than 4x RGSS 3x3 Voronoi, matching
-    // path-traced PEI pebble sparkle without frame-rate spikes on mobile GPUs).
+    // Anisotropic 2x2 Rotated-Grid Supersampling (RGSS) over the exact pixel
+    // footprint (dpdx_xy, dpdy_xy) when foreshortened (px_mm > 0.35 mm), paired
+    // with exact Toksvig normal-length roughness widening. Eliminates rotational
+    // shimmering across the foreshortened back half of the plate while keeping
+    // consistent warm lighting from front edge to back edge.
     var rough = 0.22;
     var pei_ao = 1.0;
-    var pei_ior = 1.92;
+    var pei_ior = 1.54;
     var chunk_v = vec2<f32>(0.0);
-    let n = pei_plate_surface(world.xy, px_mm, &rough, &pei_ao, &pei_ior, &chunk_v);
-    // Toksvig variance is already folded into `rough` by `pei_plate_surface`.
+    var n = vec3<f32>(0.0, 0.0, 1.0);
+    var toksvig_var = 0.0;
+    if (px_mm > 0.35) {
+        // Use half the footprint as the per-tap Nyquist scale since 2x2 RGSS halves sample spacing.
+        let sub_px = px_mm * 0.55;
+        var r0 = 0.22; var a0 = 1.0; var i0 = 1.54; var c0 = vec2<f32>(0.0);
+        var r1 = 0.22; var a1 = 1.0; var i1 = 1.54; var c1 = vec2<f32>(0.0);
+        var r2 = 0.22; var a2 = 1.0; var i2 = 1.54; var c2 = vec2<f32>(0.0);
+        var r3 = 0.22; var a3 = 1.0; var i3 = 1.54; var c3 = vec2<f32>(0.0);
+        let n0 = pei_plate_surface(world.xy + dpdx_xy *  0.375 + dpdy_xy *  0.125, sub_px, &r0, &a0, &i0, &c0);
+        let n1 = pei_plate_surface(world.xy + dpdx_xy * -0.125 + dpdy_xy *  0.375, sub_px, &r1, &a1, &i1, &c1);
+        let n2 = pei_plate_surface(world.xy + dpdx_xy * -0.375 + dpdy_xy * -0.125, sub_px, &r2, &a2, &i2, &c2);
+        let n3 = pei_plate_surface(world.xy + dpdx_xy *  0.125 + dpdy_xy * -0.375, sub_px, &r3, &a3, &i3, &c3);
+        let n_avg = (n0 + n1 + n2 + n3) * 0.25;
+        let n_len = length(n_avg);
+        n = n_avg / max(n_len, 1e-5);
+        toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.48, 0.0, 0.16);
+        rough = (r0 + r1 + r2 + r3) * 0.25;
+        pei_ao = (a0 + a1 + a2 + a3) * 0.25;
+        pei_ior = (i0 + i1 + i2 + i3) * 0.25;
+        chunk_v = (c0 + c1 + c2 + c3) * 0.25;
+    } else {
+        n = pei_plate_surface(world.xy, px_mm, &rough, &pei_ao, &pei_ior, &chunk_v);
+    }
     let v_vec = u_globals.camera_pos - world;
     let v = v_vec / max(length(v_vec), 1e-6);
     let ndv = max(dot(n, v), 0.0);
@@ -597,15 +619,14 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     }
 
     // Exact 2x2 RGSS Toksvig AA + mild footprint floor for PEI coat roughness.
-    let rough_rt = clamp(rough, 0.24, 0.48);
+    let rough_rt = clamp(sqrt(rough * rough + toksvig_var), 0.24, 0.56);
 
     // Lobe 1 (top bumped PEI coat) LTC lookup
     var t1_c: vec4<f32>;
     var t2_c: vec2<f32>;
     ltc_lookup(rough_rt, ndv, &t1_c, &t2_c);
     let basis_c = ltc_basis(n, v);
-    let far_spec_fade = mix(1.0, 0.82, smoothstep(0.40, 1.80, px_mm));
-    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * (0.62 * far_spec_fade);
+    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * 0.62;
     let trans_top = max(1.0 - (f0_coat + (1.0 - f0_coat) * pow(1.0 - ndv, 5.0)), 0.05);
 
     // Lobe 2 (underneath silver spring-steel sheet) LTC lookup

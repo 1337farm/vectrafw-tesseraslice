@@ -111,7 +111,7 @@ fn pei_plate_surface(
     // so it NEVER aliases into rotating strips and stays richly textured zoomed out.
     // Medium (0.54 mm) & fine (0.25 mm) octaves fade cleanly to 0.0 before Nyquist
     // so they never create rotating Moire strips at overview distance.
-    let fade1 = smoothstep(1.85, 0.55, px_mm / 1.18);
+    let fade1 = smoothstep(1.35, 0.50, px_mm / 1.18);
     let fade2 = smoothstep(0.95, 0.24, px_mm / 0.54);
     let fade3 = smoothstep(0.90, 0.22, px_mm / 0.25);
 
@@ -152,7 +152,7 @@ fn pei_plate_surface(
     let w3 = 0.14 * fade3;
     let h_comb = (h1 * w1 + h2 * w2 + h3 * w3) / max(w1 + w2 + w3, 1e-4);
     let cavity = smoothstep(0.12, 0.72, h_comb);
-    *out_ao = mix(0.90, 0.52 + 0.48 * cavity, fade1);
+    *out_ao = mix(0.76, 0.52 + 0.48 * cavity, fade1);
 
     // Warm satin-metallic powder-coat roughness band (0.24..0.38 micro, Toksvig-widened).
     let crest = smoothstep(0.45, 0.92, h_comb);
