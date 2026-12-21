@@ -2758,7 +2758,8 @@ mod tests {
         assert!(!REALISTIC_V2_WGSL.contains("cos(ang)"));
         assert!(REALISTIC_V2_WGSL.contains("fn pei_simplex01_val("));
         assert!(REALISTIC_V2_WGSL.contains("pei_plate_surface_with_chunk("));
-        assert!(REALISTIC_V2_WGSL.contains("if (sh > 1e-4)"));
+        assert!(REALISTIC_V2_WGSL.contains("if (key_vis > 1e-4)"));
+        assert!(REALISTIC_V2_WGSL.contains("fn sample_plate_overhang_ao"));
         assert!(REALISTIC_V2_WGSL.contains("fn ltc_eval_quad_spec("));
     }
 }
