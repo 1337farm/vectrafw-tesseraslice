@@ -604,7 +604,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     var t2_c: vec2<f32>;
     ltc_lookup(rough_rt, ndv, &t1_c, &t2_c);
     let basis_c = ltc_basis(n, v);
-    let far_spec_fade = mix(1.0, 0.64, smoothstep(0.12, 0.36, px_mm));
+    let far_spec_fade = mix(1.0, 0.82, smoothstep(0.40, 1.80, px_mm));
     let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * (0.62 * far_spec_fade);
     let trans_top = max(1.0 - (f0_coat + (1.0 - f0_coat) * pow(1.0 - ndv, 5.0)), 0.05);
 
