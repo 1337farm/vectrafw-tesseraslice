@@ -335,6 +335,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let cz = linear_depth_mm(textureLoad(depth_tex, px, 0));
             let c_coc = signed_coc_px(cz);
             let max_r = abs(c_coc);
+            let sharp_hdr = fxaa_hdr(px, vp_min, vp_max, center_col) * depth_rim_definition(px, vp_min, vp_max);
             if (max_r > 0.35) {
                 let phi0 = ign(vec2<f32>(px)) * (2.0 * PI);
                 var dir = vec2<f32>(cos(phi0), sin(phi0));
@@ -342,8 +343,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 const SG: f32 =  0.67549029; // sin(golden_angle)
                 let tap_count = select(8u, 16u, post.dof_params.w > 0.75);
                 let inv_taps = 1.0 / f32(tap_count);
-                var sum_c = center_col;
-                var sum_w = 1.0;
+                let cl = max(dot(center_col, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
+                let cw = 1.0 / (1.0 + cl * 2.25);
+                var sum_c = center_col * cw;
+                var sum_w = cw;
                 for (var i = 0u; i < tap_count; i++) {
                     let frac = sqrt((f32(i) + 0.5) * inv_taps);
                     let r = frac * max_r;
@@ -359,16 +362,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                     if (w <= 1e-4) {
                         continue;
                     }
-                    // Slight HDR specular bokeh highlight lift.
+                    // Karis luma-weighted HDR gather prevents Jensen's-inequality
+                    // brightness inflation on high-variance speckled PEI corners.
                     let scol = textureLoad(hdr_tex, spx, 0).rgb;
                     let sl = max(dot(scol, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
-                    let kw = w / (1.0 + sl * 1.15);
+                    let kw = w / (1.0 + sl * 2.25);
                     sum_c += scol * kw;
                     sum_w += kw;
                 }
-                hdr = sum_c / sum_w;
+                let bokeh_hdr = sum_c / sum_w;
+                let dof_blend = smoothstep(0.35, 1.80, max_r);
+                hdr = mix(sharp_hdr, bokeh_hdr, dof_blend);
             } else {
-                hdr = fxaa_hdr(px, vp_min, vp_max, center_col) * depth_rim_definition(px, vp_min, vp_max);
+                hdr = sharp_hdr;
             }
         } else {
             hdr = fxaa_hdr(px, vp_min, vp_max, center_col) * depth_rim_definition(px, vp_min, vp_max);
