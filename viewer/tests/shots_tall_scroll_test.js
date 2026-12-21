@@ -21,15 +21,9 @@ var IMG_DIR = path.join(REPO, 'tools', 'shots', 'img');
 var NOTES_DIR = path.join(REPO, 'tools', 'shots', 'notes');
 var IMG = 'scratch_tall_scroll.png';
 // Tall portrait scratch frame (120x960) mirroring 20906.jpg's orientation.
-var writeScratchPngTo = require('./shots_test_helper').writeScratchPngTo;
-function removeScratchPng() {
-  var fs = require('fs');
-  try {
-    if (fs.existsSync(path.join(IMG_DIR, IMG))) fs.unlinkSync(path.join(IMG_DIR, IMG));
-    var sc = path.join(NOTES_DIR, IMG + '.json');
-    if (fs.existsSync(sc)) fs.unlinkSync(sc);
-  } catch (e) { /* best effort */ }
-}
+var _shotsHelper = require('./shots_test_helper');
+var writeScratchPngTo = _shotsHelper.writeScratchPngTo;
+function removeScratchPng() { _shotsHelper.removeScratchFiles(IMG); }
 var PORT = 18247;
 
 var REQ_TIMEOUT_MS = 5000;
@@ -53,22 +47,8 @@ function httpGet(p) {
     req.on('error', reject);
   });
 }
-function scriptBlocks(html) {
-  var out = [], pos = 0;
-  while (true) {
-    var a = html.indexOf('<script>', pos);
-    if (a < 0) break;
-    var b = html.indexOf('</script>', a);
-    if (b < 0) break;
-    out.push(html.slice(a + 8, b));
-    pos = b + 9;
-  }
-  return out;
-}
-function styleText(html) {
-  var m = html.match(/<style>([\s\S]*?)<\/style>/);
-  return m ? m[1] : '';
-}
+var scriptBlocks = _shotsHelper.scriptBlocks;
+var styleText = _shotsHelper.styleText;
 // Final winning declarations for an exact selector (later rule wins).
 function resolveDecls(css, exactSel) {
   var props = {};

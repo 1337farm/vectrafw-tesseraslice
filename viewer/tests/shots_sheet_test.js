@@ -22,7 +22,8 @@ var IMG_DIR = path.join(REPO, 'tools', 'shots', 'img');
 var NOTES_DIR = path.join(REPO, 'tools', 'shots', 'notes');
 var IMG = 'scratch_sheet.png';
 var IMG_EMPTY = 'scratch_sheet_empty.png';
-var writeScratchPngTo = require('./shots_test_helper').writeScratchPngTo;
+var _shotsHelper = require('./shots_test_helper');
+var writeScratchPngTo = _shotsHelper.writeScratchPngTo;
 function removeScratchPng() {
   var fs = require('fs');
   try {
@@ -36,58 +37,11 @@ function removeScratchPng() {
 var PORT = 18248;
 
 var REQ_TIMEOUT_MS = 5000;
-function httpGet(p) {
-  return new Promise(function (resolve, reject) {
-    var req = http.get({ host: '127.0.0.1', port: PORT, path: p }, function (r) {
-      var b = '';
-      r.on('data', function (c) { b += c; });
-      r.on('end', function () { resolve({ status: r.statusCode, text: b }); });
-    });
-    req.setTimeout(REQ_TIMEOUT_MS, function () {
-      req.destroy(new Error('httpGet timeout: GET ' + p));
-    });
-    req.on('error', reject);
-  });
-}
-function httpPost(p, fields) {
-  return new Promise(function (resolve, reject) {
-    var body = Object.keys(fields).map(function (k) {
-      return encodeURIComponent(k) + '=' + encodeURIComponent(fields[k]);
-    }).join('&');
-    var req = http.request({
-      host: '127.0.0.1', port: PORT, path: p, method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded',
-        'Content-Length': Buffer.byteLength(body),
-        'X-Requested-With': 'fetch' }
-    }, function (r) {
-      var b = '';
-      r.on('data', function (c) { b += c; });
-      r.on('end', function () { resolve({ status: r.statusCode, text: b }); });
-    });
-    req.setTimeout(REQ_TIMEOUT_MS, function () {
-      req.destroy(new Error('httpPost timeout: POST ' + p));
-    });
-    req.on('error', reject);
-    req.write(body);
-    req.end();
-  });
-}
-function scriptBlocks(html) {
-  var out = [], pos = 0;
-  while (true) {
-    var a = html.indexOf('<script>', pos);
-    if (a < 0) break;
-    var b = html.indexOf('</script>', a);
-    if (b < 0) break;
-    out.push(html.slice(a + 8, b));
-    pos = b + 9;
-  }
-  return out;
-}
-function styleText(html) {
-  var m = html.match(/<style>([\s\S]*?)<\/style>/);
-  return m ? m[1] : '';
-}
+var _httpClient = _shotsHelper.createHttpClient(PORT, REQ_TIMEOUT_MS);
+var httpGet = _httpClient.httpGet;
+var httpPost = _httpClient.httpPost;
+var scriptBlocks = _shotsHelper.scriptBlocks;
+var styleText = _shotsHelper.styleText;
 
 var failures = 0;
 function check(name, cond) {

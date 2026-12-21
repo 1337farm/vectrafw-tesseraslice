@@ -41,7 +41,6 @@ pub fn mat4_mul(a: &Mat4, b: &Mat4) -> Mat4 {
 }
 
 /// Transform a point (`w = 1`) by a column-major matrix.
-#[allow(dead_code)]
 pub fn mat4_transform_point(m: &Mat4, p: [f32; 3]) -> [f32; 4] {
     [
         m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],

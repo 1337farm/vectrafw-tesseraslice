@@ -24,15 +24,9 @@ var IMG = 'scratch_noscroll.png';
 // signature + IHDR + zlib IDAT + IEND; 160x120 RGB noise, tens of KB so the
 // served-bytes assertions hold) so a deleted gallery fixture can no longer red
 // the gate. Removed in the finally below along with any mark sidecar.
-var writeScratchPngTo = require('./shots_test_helper').writeScratchPngTo;
-function removeScratchPng() {
-  var fs = require('fs');
-  try {
-    if (fs.existsSync(path.join(IMG_DIR, IMG))) fs.unlinkSync(path.join(IMG_DIR, IMG));
-    var sc = path.join(NOTES_DIR, IMG + '.json');
-    if (fs.existsSync(sc)) fs.unlinkSync(sc);
-  } catch (e) { /* best effort */ }
-}
+var _shotsHelper = require('./shots_test_helper');
+var writeScratchPngTo = _shotsHelper.writeScratchPngTo;
+function removeScratchPng() { _shotsHelper.removeScratchFiles(IMG); }
 var PORT = 18246;
 
 // CLAIM-1055: hang hardening shared by the live suites — every request
@@ -41,39 +35,11 @@ var PORT = 18246;
 // stderr tail prints on ready-failure; a pre-flight probe fails fast on a
 // squatted fixed port; proc.kill() runs on every exit path (finally below).
 var REQ_TIMEOUT_MS = 5000;
-var _srvErrTail = [];
-function _rememberStderr(chunk) {
-  var parts = String(chunk).split('\n');
-  for (var _i = 0; _i < parts.length; _i++) _srvErrTail.push(parts[_i]);
-  while (_srvErrTail.length > 20) _srvErrTail.shift();
-}
-function _dumpStderrTail() {
-  if (_srvErrTail.length) {
-    console.error('[serve stderr, last ' + _srvErrTail.length + ' lines]');
-    console.error(_srvErrTail.join('\n'));
-  } else console.error('[serve stderr: empty]');
-}
-function _squatHint() {
-  var pid = '';
-  try {
-    pid = String(cp.execFileSync('lsof', ['-ti', ':' + PORT],
-      { stdio: ['ignore', 'pipe', 'ignore'] })).trim();
-  } catch (e) { /* lsof absent or no match — hint stays generic */ }
-  return pid ? 'kill ' + pid.split(/\s+/)[0] + '  (lsof -ti :' + PORT + ')'
-             : 'lsof -ti :' + PORT + ' | xargs kill';
-}
-// Pre-flight: if something already answers the fixed port, fail fast with an
-// actionable message instead of testing against a stale server.
-function _probePortSquatter() {
-  return new Promise(function (resolve) {
-    var req = http.get({ host: '127.0.0.1', port: PORT, path: '/shots/' }, function (res) {
-      res.resume();
-      resolve(true);
-    });
-    req.setTimeout(2000, function () { req.destroy(); resolve(false); });
-    req.on('error', function () { resolve(false); });
-  });
-}
+var _srvGuards = _shotsHelper.createServerGuards(PORT);
+var _rememberStderr = _srvGuards.rememberStderr;
+var _dumpStderrTail = _srvGuards.dumpStderrTail;
+var _squatHint = _srvGuards.squatHint;
+var _probePortSquatter = _srvGuards.probePortSquatter;
 
 var failures = 0;
 function check(name, cond) {
@@ -95,22 +61,8 @@ function httpGet(p) {
     req.on('error', reject);
   });
 }
-function scriptBlocks(html) {
-  var out = [], pos = 0;
-  while (true) {
-    var a = html.indexOf('<script>', pos);
-    if (a < 0) break;
-    var b = html.indexOf('</script>', a);
-    if (b < 0) break;
-    out.push(html.slice(a + 8, b));
-    pos = b + 9;
-  }
-  return out;
-}
-function styleText(html) {
-  var m = html.match(/<style>([\s\S]*?)<\/style>/);
-  return m ? m[1] : '';
-}
+var scriptBlocks = _shotsHelper.scriptBlocks;
+var styleText = _shotsHelper.styleText;
 
 // CLAIM-1059: resolve the FINAL winning declarations for an exact selector
 // from the served CSS, honoring the `overflow` shorthand (a later
