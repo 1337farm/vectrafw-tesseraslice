@@ -804,7 +804,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     if (key_vis > 1e-4) {
         let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
         let ks = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[0]);
-        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * key_vis * 0.96;
+        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks * 1.24) * key_vis * 1.00;
     }
 
     // Quad 1: Warm Backlight Rim Strip — 220x150 mm strip PCSS shadow from `rim_shadow_map`.
@@ -819,7 +819,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     for (var b = 0u; b < 2u; b++) {
         let bc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.bounce[b], false);
         let bs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.bounce[b]);
-        col += u_real.bounce[b].emission.xyz * (0.10 * amb_ao) * (trans_top * base_col * bc.y + (spec_fc * bc.x + spec_fs * bs) * bounce_spec_occ);
+        col += u_real.bounce[b].emission.xyz * (0.14 * amb_ao) * (trans_top * base_col * bc.y + (spec_fc * bc.x + spec_fs * bs) * bounce_spec_occ);
     }
 
     // Studio environment IBL: occluded by true 3D hemisphere + overhang contact AO
@@ -1285,7 +1285,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
         let b_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.bounce[b], false);
         let b_spec_b = select(0.0, ltc_eval_quad_spec(in.world_pos, basis, t1_b, u_real.bounce[b]), b_res.x + b_res.y > 1e-6);
         let b_spec = spec_fs1 * b_res.x + spec_fs2 * b_spec_b;
-        col += u_real.bounce[b].emission.xyz * (0.09 * mix(0.30, 1.0, ao) * overhang_env) * (kd * albedo * b_res.y + b_spec);
+        col += u_real.bounce[b].emission.xyz * (0.15 * mix(0.38, 1.0, ao) * overhang_env) * (kd * albedo * b_res.y + b_spec);
     }
 
     // Virtual enclosure bounce fill & studio IBL (with warm PEI floor bounce on downward normals).

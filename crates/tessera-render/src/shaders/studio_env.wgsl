@@ -16,7 +16,7 @@ fn eval_studio_backdrop(uv: vec2<f32>) -> vec3<f32> {
     // Restrained cool horizon separation behind the build plate (photographic parity).
     let hy = (uv.y - 0.54) * 4.0;
     let hx = (uv.x - 0.50) * 1.35;
-    col += vec3<f32>(0.002, 0.014, 0.026) * exp(-(hy * hy + hx * hx));
+    col += vec3<f32>(0.001, 0.005, 0.010) * exp(-(hy * hy + hx * hx));
     return col;
 }
 
