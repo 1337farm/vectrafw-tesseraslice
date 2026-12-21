@@ -354,8 +354,8 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         // Dynamic performance tier >= 1: fast 9-tap softbox-matched 2-ring PCF
         // (preserves Tier 0 studio penumbra softness without blocker-search cost,
         // eliminating the dark hard-edged shadow pop during touch/orbit).
-        let pen_mm = mix(1.6, 7.2, soft_scale);
-        let r_out = clamp(pen_mm / (2.0 * half_ext), u_shadow.params.x * 3.5, u_shadow.params.x * 32.0);
+        let pen_mm = mix(1.8, 10.0, soft_scale);
+        let r_out = clamp(pen_mm / (2.0 * half_ext), u_shadow.params.x * 3.5, 0.12);
         let r_in = r_out * 0.45;
         let d_out = r_out * 0.7071;
         var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
@@ -403,8 +403,9 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     let rot = mat2x2<f32>(vec2<f32>(c0, s0), vec2<f32>(-s0, c0));
 
     // 1. Blocker search (8 precomputed Vogel-disk taps, zero runtime sqrt).
-    let search_mm = mix(1.4, 12.0, soft_scale);
-    let search_uv = clamp(search_mm / (2.0 * half_ext), u_shadow.params.x * 2.5, u_shadow.params.x * 48.0);
+    // Radius matches the physical 290 mm Studio Key Softbox at ~360 mm distance.
+    let search_mm = mix(1.8, 15.0, soft_scale);
+    let search_uv = clamp(search_mm / (2.0 * half_ext), u_shadow.params.x * 2.5, 0.18);
     let rot_search = rot * search_uv;
     var blocker_sum = 0.0;
     var blockers = 0.0;
@@ -422,10 +423,10 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     }
     let avg_blocker = blocker_sum / blockers;
     let receiver_dist_mm = max((cmp_z - avg_blocker) * depth_range, 0.0);
-    let pen_slope = mix(0.14, 0.42, soft_scale);
-    let pen_max = mix(2.2, 9.5, soft_scale);
-    let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.25, 0.25, pen_max);
-    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 1.4, u_shadow.params.x * 46.0);
+    let pen_slope = mix(0.18, 0.52, soft_scale);
+    let pen_max = mix(2.4, 14.0, soft_scale);
+    let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.30, 0.30, pen_max);
+    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 1.4, 0.16);
 
     // 2. 16-tap precomputed Vogel-disk hardware PCF (zero runtime sqrt).
     let rot_filter = rot * filter_uv;

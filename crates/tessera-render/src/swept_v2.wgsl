@@ -182,18 +182,19 @@ fn sample_shadow(world_pos: vec3<f32>, n: vec3<f32>, slope_t: f32, light_dir: ve
         return 1.0;
     }
     let cmp_z = ndc.z - u_shadow.params.y * (1.0 + 2.4 * slope_t);
-    let r = u_shadow.params.x * 2.6;
+    let r1 = u_shadow.params.x * 2.4;
+    let r2 = u_shadow.params.x * 5.2;
+    let d2 = r2 * 0.7071;
     var sum = 0.0;
     sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
-    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( r,  0.0), cmp_z);
-    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-r,  0.0), cmp_z);
-    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r), cmp_z);
-    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r), cmp_z);
-    let d = r * 0.7071;
-    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( d,  d), cmp_z);
-    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d,  d), cmp_z);
-    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( d, -d), cmp_z);
-    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d, -d), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( r1,  0.0), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-r1,  0.0), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r1), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r1), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( d2,  d2), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d2,  d2), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>( d2, -d2), cmp_z);
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-d2, -d2), cmp_z);
     return sum / 9.0;
 }
 

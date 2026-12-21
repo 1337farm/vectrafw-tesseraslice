@@ -2794,6 +2794,8 @@
         return fetchBundledStl('bench:' + stlFile, stlFile, [
           './models/' + stlFile,
           'models/' + stlFile,
+          '../tests/fixtures/benchmark_models/' + stlFile,
+          '/tests/fixtures/benchmark_models/' + stlFile,
           '../tests/fixtures/' + stlFile,
           '/tests/fixtures/' + stlFile,
         ]).then(function (rec) {

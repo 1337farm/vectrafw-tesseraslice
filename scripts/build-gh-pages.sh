@@ -77,12 +77,17 @@ for f in \
   fi
 done
 
-echo "==> Bundling sample STLs for instant client-side caching..."
+echo "==> Bundling sample & benchmark STLs for instant client-side caching..."
 for stl in 3d_benchy.stl calibration_cube.stl; do
   if [ -f "$REPO_ROOT/tests/fixtures/$stl" ]; then
     cp "$REPO_ROOT/tests/fixtures/$stl" "$STAGE_DIR/models/$stl"
   fi
 done
+if [ -d "$REPO_ROOT/tests/fixtures/benchmark_models" ]; then
+  for stl_path in "$REPO_ROOT/tests/fixtures/benchmark_models"/*.stl; do
+    [ -f "$stl_path" ] && cp "$stl_path" "$STAGE_DIR/models/$(basename "$stl_path")"
+  done
+fi
 
 # Optional pre-baked default benchy.vir for instant first-load paint (if present locally).
 if [ -f "${CARGO_TARGET_DIR:-$REPO_ROOT/target}/benchy.vir" ]; then
