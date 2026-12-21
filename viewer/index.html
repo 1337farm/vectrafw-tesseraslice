@@ -1111,7 +1111,7 @@
        (generated three.js bundle, tube_shader.js, main.js, wgpu_bridge.js)
        was deleted; see CLAIM-1140. -->
   <script src="./shots_copy.js" defer></script>
-  <script src="./compare_lab.js?v=1128" defer></script>
+  <script src="./compare_lab.js?v=1129" defer></script>
   <script src="./viewer_native.js?v=1128" defer></script>
   <script>
   // Register Service Worker for offline PWA + instant STL/WASM caching on GitHub Pages.
@@ -1898,14 +1898,14 @@
       padding: 2px; border-radius: 999px;
       background: rgba(12, 22, 34, 0.90); border: 1px solid #00e5ff;
       box-shadow: 0 1px 6px rgba(0, 0, 0, 0.55); z-index: 4;
-      pointer-events: auto;
+      pointer-events: auto; touch-action: none;
     }
     #clab-wipe-bottom-tab.visible { display: inline-flex; }
     #clab-swap-btn {
       display: inline-flex; align-items: center; justify-content: center;
       width: 22px; height: 22px; padding: 0; border: none; border-radius: 50%;
       background: transparent; color: #00e5ff;
-      cursor: pointer; touch-action: manipulation;
+      cursor: pointer; touch-action: none;
     }
     #clab-swap-btn:hover { background: rgba(0, 229, 255, 0.18); }
     #clab-swap-btn:active { transform: scale(0.92); }
@@ -1956,10 +1956,6 @@
       <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:#b8c9de;cursor:pointer;" title="Outline exact CV-detected flaw regions (shadow, grain, bokeh/spot, edge/DoF, color)">
         <input type="checkbox" id="clab-chk-flaws" checked> Flaw Outlines
       </label>
-      <div id="clab-wipe-wrap" style="display:flex;align-items:center;gap:6px;font-size:12px;color:#b8c9de;">
-        <span>Wipe</span>
-        <input type="range" id="clab-wipe-slider" min="0" max="100" value="50" style="width:110px;">
-      </div>
       <div class="clab-actions">
         <span id="clab-status">Ready</span>
         <div class="clab-btn-row">

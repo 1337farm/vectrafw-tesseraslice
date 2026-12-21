@@ -595,8 +595,6 @@
     var elTable = byId('clab-zone-tbody');
     var elSpp = byId('clab-spp-select');
     var elPair = byId('clab-pair-select');
-    var elWipe = byId('clab-wipe-slider');
-    var elWipeWrap = byId('clab-wipe-wrap');
     var elDiffChk = byId('clab-chk-diff');
     var elZonesChk = byId('clab-chk-zones');
     var elFlawsChk = byId('clab-chk-flaws');
@@ -835,7 +833,6 @@
       var m = ensureMetrics(key, fa, fb);
       renderMetricsPanel(m, fa, fb);
 
-      if (elWipeWrap) elWipeWrap.style.display = state.tab === 'wipe' ? 'flex' : 'none';
       if (elWipeBottomTab) {
         var showTab = state.tab === 'wipe' && !!(fa && fb);
         elWipeBottomTab.classList.toggle('visible', showTab);
@@ -1086,12 +1083,6 @@
         renderStage();
       });
     }
-    if (elWipe) {
-      elWipe.addEventListener('input', function () {
-        state.wipePos = Math.max(0.0, Math.min(1.0, Number(elWipe.value) / 100));
-        renderStage();
-      });
-    }
     var bindToggle = function (el, key) {
       if (!el) return;
       el.addEventListener('change', function () {
@@ -1141,30 +1132,91 @@
         }
       });
     }
-    if (elSwapBtn) {
-      elSwapBtn.addEventListener('pointerdown', function (ev) {
+    var updateWipeFromClientX = function (clientX) {
+      if (!elStage || state.tab !== 'wipe') return;
+      var rect = elStage.getBoundingClientRect();
+      if (!rect.width) return;
+      state.wipePos = Math.max(0.0, Math.min(1.0, (clientX - rect.left) / rect.width));
+      renderStage();
+    };
+    // Bottom wipe handle / swap button: drag moves the wipe bar, clean tap flips sides
+    var swapHandleTarget = elWipeBottomTab || elSwapBtn;
+    if (swapHandleTarget) {
+      var handleActive = false;
+      var handlePointerId = null;
+      var handleStartX = 0;
+      var handleStartY = 0;
+      var handleMoved = false;
+      var handleStartedOnSwap = false;
+      var suppressSwapClick = false;
+      var clearHandleDrag = function () {
+        if (handlePointerId != null && swapHandleTarget.releasePointerCapture) {
+          try { swapHandleTarget.releasePointerCapture(handlePointerId); } catch (_) {}
+        }
+        handleActive = false;
+        handlePointerId = null;
+        handleMoved = false;
+        handleStartedOnSwap = false;
+      };
+      swapHandleTarget.addEventListener('pointerdown', function (ev) {
+        if (state.tab !== 'wipe') return;
         ev.stopPropagation();
+        handleActive = true;
+        handlePointerId = ev.pointerId != null ? ev.pointerId : null;
+        handleStartX = ev.clientX;
+        handleStartY = ev.clientY;
+        handleMoved = false;
+        handleStartedOnSwap = !!(elSwapBtn && (ev.target === elSwapBtn || elSwapBtn.contains(ev.target)));
+        suppressSwapClick = false;
+        if (handlePointerId != null && swapHandleTarget.setPointerCapture) {
+          try { swapHandleTarget.setPointerCapture(handlePointerId); } catch (_) {}
+        }
       });
-      elSwapBtn.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        state.swapSides = !state.swapSides;
-        renderStage();
+      swapHandleTarget.addEventListener('pointermove', function (ev) {
+        if (!handleActive) return;
+        if (handlePointerId != null && ev.pointerId != null && ev.pointerId !== handlePointerId) return;
+        if (!handleMoved && Math.hypot(ev.clientX - handleStartX, ev.clientY - handleStartY) > 4) {
+          handleMoved = true;
+        }
+        if (handleMoved) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          updateWipeFromClientX(ev.clientX);
+        }
       });
+      swapHandleTarget.addEventListener('pointerup', function (ev) {
+        if (!handleActive) return;
+        if (handlePointerId != null && ev.pointerId != null && ev.pointerId !== handlePointerId) return;
+        var wasMoved = handleMoved;
+        var wasSwapTap = !wasMoved && handleStartedOnSwap;
+        clearHandleDrag();
+        if (wasMoved || wasSwapTap) {
+          suppressSwapClick = true;
+        }
+        if (wasSwapTap) {
+          state.swapSides = !state.swapSides;
+          renderStage();
+        }
+      });
+      swapHandleTarget.addEventListener('pointercancel', clearHandleDrag);
+      if (elSwapBtn) {
+        elSwapBtn.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (suppressSwapClick) {
+            suppressSwapClick = false;
+            return;
+          }
+          // Keyboard activation (Enter/Space) fires click without pointerdown
+          state.swapSides = !state.swapSides;
+          renderStage();
+        });
+      }
     }
     // Interactive canvas drag for split-screen wipe (mouse + touch via pointer capture)
     if (elStage) {
       var dragging = false;
       var dragPointerId = null;
-      var updateWipeFromClientX = function (clientX) {
-        if (state.tab !== 'wipe') return;
-        var rect = elStage.getBoundingClientRect();
-        if (!rect.width) return;
-        var t = Math.max(0.0, Math.min(1.0, (clientX - rect.left) / rect.width));
-        state.wipePos = t;
-        if (elWipe) elWipe.value = String(Math.round(t * 100));
-        renderStage();
-      };
       var endDrag = function (ev) {
         if (!dragging) return;
         if (ev && dragPointerId != null && ev.pointerId != null && ev.pointerId !== dragPointerId) return;

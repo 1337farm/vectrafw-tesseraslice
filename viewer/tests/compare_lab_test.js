@@ -162,7 +162,9 @@ assert.ok(
   clabJs.includes('hooks.resetPt()') && /hooks\.resetPt\(\)[\s\S]*?hooks\.renderNow\(\);[\s\S]*?state\.frames\.photo = grabCanvasFrame/.test(clabJs),
   'Fast Photo capture must reset cached PT accumulation before renderNow() so Split Wipe does not compare PT vs PT',
 );
-assert.ok(/id="clab-wipe-slider"[^>]*min="0"[^>]*max="100"/.test(idxHtml), 'wipe slider must span full 0..100 range');
+assert.ok(!idxHtml.includes('id="clab-wipe-slider"') && !idxHtml.includes('id="clab-wipe-wrap"') && !clabJs.includes('clab-wipe-slider'), 'redundant toolbar wipe slider must be removed');
+assert.ok(clabJs.includes('handleMoved') && clabJs.includes('Math.hypot') && clabJs.includes('suppressSwapClick'), 'swap button/handle must drag wipe bar on move and only swap on clean tap');
+assert.ok(/#clab-wipe-bottom-tab\s*\{[^}]*touch-action:\s*none/.test(idxHtml) && /#clab-swap-btn\s*\{[^}]*touch-action:\s*none/.test(idxHtml), 'wipe handle and swap button must set touch-action: none for smooth drag');
 assert.ok(clabJs.includes('Math.max(0.0, Math.min(1.0,') && !clabJs.includes('Math.max(0.05, Math.min(0.95,'), 'wipePos must clamp to [0, 1] edge-to-edge');
 assert.ok(idxHtml.includes('id="clab-swap-btn"') && idxHtml.includes('id="clab-wipe-bottom-tab"') && idxHtml.includes('<svg'), 'bottom wipe handle tab must include phone-style swap icon button');
 assert.ok(/#clab-swap-btn\s*\{[^}]*width:\s*22px;\s*height:\s*22px/.test(idxHtml), 'swap button must be compact 22x22 icon-only button');
