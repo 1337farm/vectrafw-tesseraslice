@@ -597,9 +597,9 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let silver_steel = vec3<f32>(0.88, 0.90, 0.93);
     let steel_tint = silver_steel * pei_amber_trans * (0.42 * pei_ao * macro_var * mix(0.45, 1.0, edge_fade));
 
-    let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
-    let ao_s = textureSampleLevel(gtao_tex, lin_sampler, frag_xy / ao_dims, 0.0);
-    let ao = clamp(ao_s.r, 0.14, 1.0);
+    // Single world-space PCSS shadow from the Studio Key Softbox (no view-dependent
+    // screen-space GTAO shadow on the flat PEI plate, which otherwise swings behind
+    // the print as a second shadow and darkens heavily at low grazing angles).
     var sh = 1.0;
     if (use_shadow) {
         sh = sample_pcss_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false, 1.0, 0.0, vec3<f32>(0.0, 0.0, 1.0)).x;
@@ -636,53 +636,49 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let r_occ = sr * 0.59;
     let model_occ = clamp((r_occ * r_occ) / (d_m * d_m) * (0.45 + 0.55 * cos_m), 0.0, 0.72);
     let solid_ao = 1.0 - model_occ;
-    let amb_ao = mix(min(ao, solid_ao), ao * solid_ao, 0.08);
+    // Pure world-space analytical hemisphere AO (100% invariant to camera angle).
+    let amb_ao = mix(0.55, 1.0, solid_ao);
 
     var col = vec3<f32>(0.0);
-    // Quad 0: Studio Key Softbox (wide 16-tap PCSS shadow map; lit PEI keeps 0.76 AO floor under overhangs)
+    // Quad 0: Studio Key Softbox — sole cast shadow on the PEI plate (pure world-space PCSS).
     let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
     let ks = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[0], false);
-    col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks.x) * sh * mix(0.72, 1.0, ao) * 1.33;
+    col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks.x) * sh * 1.33;
 
-    // Quad 1: Warm Backlight Rim Strip — illuminates the plate softly without
-    // casting a second competing silhouette shadow (single-key-shadow studio look;
-    // rim light still highlights the printed model and keeps grounded contact AO).
+    // Quad 1: Warm Backlight Rim Strip — gentle unshadowed studio fill on the plate
+    // (rim light still highlights the printed model without casting a second shadow).
     let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
     let rs = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[1], false);
-    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs.x) * mix(0.32, 1.0, amb_ao) * 0.48;
+    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs.x) * mix(0.68, 1.0, solid_ao) * 0.44;
 
-    // Legacy front contact-collar lift removed: Screen-Space Contact Shadows +
-    // physical print-to-PEI crimson bounce below handle keel contact accurately.
-
-    // Passive Bounce Cards (occluded by print hemisphere solid_ao)
+    // Passive Bounce Cards (occluded only by view-invariant world-space solid_ao)
     for (var b = 0u; b < 2u; b++) {
         let bc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.bounce[b], false);
         let bs = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.bounce[b], false);
-        col += u_real.bounce[b].emission.xyz * (0.09 * mix(0.28, 1.0, amb_ao)) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs.x);
+        col += u_real.bounce[b].emission.xyz * (0.09 * amb_ao) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs.x);
     }
 
-    // Studio environment IBL (occluded by print hemisphere solid_ao so sky doesn't wash out soft shadows)
+    // Studio environment IBL (view-angle-consistent specular occlusion so shadows
+    // never turn pitch black at low grazing camera angles).
     let refl_c = reflect(-v, n);
     let refl_s = reflect(-v, n_steel);
     let env_c = mix(eval_studio_env(refl_c), eval_studio_env(n), rough_rt * rough_rt * 0.85);
     let env_s = mix(eval_studio_env(refl_s), eval_studio_env(n_steel), 0.12);
     let env_diff = eval_studio_env(n);
-    let spec_occ = clamp(pow(ndv + amb_ao, exp2(-16.0 * rough_rt - 1.0)) - 1.0 + amb_ao, 0.10, 1.0);
+    let spec_occ = mix(0.48, 1.0, amb_ao);
     col += trans_top * base_col * env_diff * amb_ao + (spec_fc * env_c + spec_fs * env_s) * spec_occ;
 
     // Physical print-to-PEI color bounce: the studio-lit filament hull radiates
-    // warm secondary diffuse & glossy reflection onto the adjacent PEI surface
-    // (especially visible in the cast shadow beside the hull, matching PT v30).
+    // warm secondary diffuse & glossy reflection onto the adjacent PEI surface.
     let raw_fil = u_real.filament_color_rough.xyz;
     let fil_red = vec3<f32>(raw_fil.r * 1.25, raw_fil.g * 1.25, raw_fil.b * 1.25);
-    // Real printed hull reflects subtle crimson diffuse and neutral-white satin sheen onto adjacent PEI.
     let fil_bounce = mix(fil_red, vec3<f32>(0.62, 0.58, 0.55), 0.32);
     let shadow_boost = mix(0.12, 0.78, 1.0 - sh);
-    let print_bounce_w = model_occ * shadow_boost * pei_ao * mix(0.10, 1.0, smoothstep(0.26, 0.88, ao)) * mix(0.45, 1.0, edge_fade);
+    let print_bounce_w = model_occ * shadow_boost * pei_ao * mix(0.45, 1.0, edge_fade);
     col += fil_bounce * (spec_fc * 0.36 + spec_fs * 0.48 + base_col * 3.0) * print_bounce_w;
 
     // Recessed Tron-like cyan LED perimeter edge glow
-    col += eval_pei_edge_glow(world.xy, edge_fw, rough) * mix(0.45, 1.0, ao);
+    col += eval_pei_edge_glow(world.xy, edge_fw, rough);
     return max(col, vec3<f32>(0.0));
 }
 
