@@ -709,7 +709,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let n_avg = (n0 + n1 + n2 + n3) * 0.25;
     let n_len = length(n_avg);
     let n = n_avg / max(n_len, 1e-5);
-    let toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.12, 0.0, 0.04);
+    let toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.28, 0.0, 0.10);
     let rough = (r0 + r1 + r2 + r3) * 0.25;
     let pei_ao = (a0 + a1 + a2 + a3) * 0.25;
     let pei_ior = (i0 + i1 + i2 + i3) * 0.25;
@@ -748,7 +748,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     }
 
     // Exact 2x2 RGSS Toksvig AA + mild footprint floor for PEI coat roughness.
-    let rough_rt = clamp(sqrt(rough * rough + toksvig_var), 0.12, 0.32);
+    let rough_rt = clamp(sqrt(rough * rough + toksvig_var), 0.18, 0.42);
 
     // Lobe 1 (top bumped PEI coat) LTC lookup
     var t1_c: vec4<f32>;
@@ -763,10 +763,10 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let ndv_s = max(dot(n_steel, v), 0.0);
     var t1_s: vec4<f32>;
     var t2_s: vec2<f32>;
-    ltc_lookup(0.21, ndv_s, &t1_s, &t2_s);
+    ltc_lookup(0.28, ndv_s, &t1_s, &t2_s);
     let basis_s = ltc_basis(n_steel, v);
     let f0_s = vec3<f32>(0.64);
-    let spec_fs = (f0_s * t2_s.x + (vec3<f32>(1.0) - f0_s) * t2_s.y) * (trans_top * steel_tint) * 1.78;
+    let spec_fs = (f0_s * t2_s.x + (vec3<f32>(1.0) - f0_s) * t2_s.y) * (trans_top * steel_tint) * 1.20;
 
     // Analytical broad solid-angle hemisphere occlusion + exact 3D vertical-probe
     // overhang occlusion directly under the hull/brim (100% world-space, camera-invariant).
@@ -792,8 +792,8 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     // 2-view visual hull overhang occlusion has zero false positives in Key/Rim
     // cast shadows, so apply it directly under overhangs on all sides.
     let overhang_vis = hull_ao;
-    let hemi_ao = solid_ao * mix(0.24, 1.0, overhang_vis);
-    let amb_ao = mix(0.24, 1.0, hemi_ao) * mix(1.0, 0.48, refl_hit);
+    let hemi_ao = solid_ao * mix(0.18, 1.0, overhang_vis);
+    let amb_ao = mix(0.18, 1.0, hemi_ao) * mix(1.0, 0.40, refl_hit);
 
     // Effective Key & Rim visibilities: softbox PCSS shadow combined with tight hull overhang contact.
     let key_vis = sh * mix(0.30, 1.0, overhang_vis);
@@ -804,14 +804,14 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     if (key_vis > 1e-4) {
         let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
         let ks = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[0]);
-        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * key_vis * 1.24;
+        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * key_vis * 0.96;
     }
 
     // Quad 1: Warm Backlight Rim Strip — 220x150 mm strip PCSS shadow from `rim_shadow_map`.
     if (rim_vis > 1e-4) {
         let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
         let rs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[1]);
-        col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs) * rim_vis * 1.18;
+        col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs) * rim_vis * 0.96;
     }
 
     // Passive Bounce Cards (occluded by world-space hemisphere, overhang, & glossy reflection occlusion)
@@ -831,7 +831,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let env_c = mix(eval_studio_env(refl_c), env_diff, rough_rt * rough_rt * 0.85);
     let env_s = mix(eval_studio_env(refl_s), eval_studio_env(n_steel), 0.12);
     let coat_ind_ratio = vec3<f32>(0.90, 0.848, 0.757);
-    let env_sky_occ = mix(0.22, 0.68, smoothstep(0.54, 0.86, max(v.z, 0.0)));
+    let env_sky_occ = mix(0.16, 0.62, smoothstep(0.56, 0.84, max(v.z, 0.0)));
     let spec_occ = mix(0.36, 0.94, hemi_ao) * mix(1.0, 0.10, refl_hit) * env_sky_occ;
     col += trans_top * base_col * env_diff * amb_ao * 0.85 + (spec_fc * coat_ind_ratio * env_c + spec_fs * env_s) * spec_occ;
 
