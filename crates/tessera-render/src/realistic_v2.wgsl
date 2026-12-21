@@ -357,8 +357,8 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         // Dynamic performance tier >= 1: fast 9-tap softbox-matched 2-ring PCF
         // (preserves Tier 0 studio penumbra softness without blocker-search cost,
         // eliminating the dark hard-edged shadow pop during touch/orbit).
-        let pen_mm = mix(1.8, 8.5, soft_scale);
-        let r_out = clamp(pen_mm / (2.0 * half_ext), u_shadow.params.x * 3.5, 0.10);
+        let pen_mm = mix(0.55, 1.40, soft_scale);
+        let r_out = clamp(pen_mm / (2.0 * half_ext), u_shadow.params.x * 1.15, 0.025);
         let r_in = r_out * 0.45;
         let d_out = r_out * 0.7071;
         var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
@@ -431,10 +431,10 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     // geometry feathers out to the full 290 mm softbox penumbra.
     let eff_blocker = mix(avg_blocker, max_blocker, 0.78);
     let receiver_dist_mm = max((cmp_z - eff_blocker) * depth_range, 0.0);
-    let pen_slope = mix(0.18, 0.42, soft_scale);
-    let pen_max = mix(2.4, 15.0, soft_scale);
-    let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.35, 0.35, pen_max);
-    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 1.4, 0.16);
+    let pen_slope = mix(0.025, 0.045, soft_scale);
+    let pen_max = mix(0.75, 1.65, soft_scale);
+    let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.12, 0.12, pen_max);
+    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 0.90, 0.025);
 
     // 2. 16-tap precomputed Vogel-disk hardware PCF (zero runtime sqrt).
     let rot_filter = rot * filter_uv;
@@ -589,8 +589,8 @@ fn sample_rim_pcss_shadow(world_pos: vec3<f32>, screen_px: vec2<f32>) -> f32 {
     let avg_blocker = blocker_sum / blockers;
     let eff_blocker = mix(avg_blocker, max_blocker, 0.78);
     let receiver_dist_mm = max((cmp_z - eff_blocker) * depth_range, 0.0);
-    let penumbra_mm = clamp(receiver_dist_mm * 0.32 + 0.35, 0.35, 11.5);
-    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), rim_texel * 1.4, 0.13);
+    let penumbra_mm = clamp(receiver_dist_mm * 0.040 + 0.12, 0.12, 1.45);
+    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), rim_texel * 0.90, 0.022);
 
     let rot_filter = rot * filter_uv;
     var vis = 0.0;
