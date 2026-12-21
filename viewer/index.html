@@ -1152,7 +1152,7 @@
        was deleted; see CLAIM-1140. -->
   <script src="./shots_copy.js" defer></script>
   <script src="./compare_lab.js?v=1129" defer></script>
-  <script src="./viewer_native.js?v=1129" defer></script>
+  <script src="./viewer_native.js?v=1130" defer></script>
   <script>
   // Register Service Worker for offline PWA + instant STL/WASM caching on GitHub Pages.
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
@@ -1652,7 +1652,7 @@
         <div class="card">
           <div class="card-title">Camera Angles & Projections</div>
           <div class="btn-group">
-            <button class="btn-mini" id="cam-iso">Isometric</button>
+            <button class="btn-mini" id="cam-iso" title="Isometric camera angle (45° yaw, ~35° pitch); pair with 0° Orthographic for true isometric">Isometric</button>
             <button class="btn-mini" id="cam-dimetric">Dimetric</button>
             <button class="btn-mini" id="cam-trimetric">Trimetric</button>
             <button class="btn-mini" id="cam-top">Top (XY)</button>
@@ -1724,7 +1724,7 @@
                   <button type="button" class="fov-preset-btn" data-fov-preset="42" style="top:30%; color:#6ec8ff;"><strong style="font-family:monospace;">42°</strong> CAD wide (~31 mm)</button>
                   <button type="button" class="fov-preset-btn" data-fov-preset="30" style="top:50%; color:#3ce87a;"><strong style="font-family:monospace;">30°</strong> Shared default (~45 mm)</button>
                   <button type="button" class="fov-preset-btn" data-fov-preset="20" style="top:66.67%; color:#c4b5fd;"><strong style="font-family:monospace;">20°</strong> Telephoto (~68 mm)</button>
-                  <button type="button" class="fov-preset-btn" data-fov-preset="0" style="top:100%; color:#facd41;"><strong style="font-family:monospace;">0°</strong> Isometric / Ortho (15° min)</button>
+                  <button type="button" class="fov-preset-btn" data-fov-preset="0" style="top:100%; color:#facd41;" title="Parallel orthographic projection (0° FOV, no perspective convergence)"><strong style="font-family:monospace;">0°</strong> Orthographic (parallel)</button>
                 </div>
               </div>
             </div>

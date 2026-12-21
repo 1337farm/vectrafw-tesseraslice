@@ -184,6 +184,40 @@ pub fn perspective_reversed_z(fov_y_deg: f32, aspect: f32, near: f32, far: f32) 
     ]
 }
 
+/// Canonical reference FOV (degrees) used to map `OrbitCamera::dist_mm` to the
+/// orthographic viewport half-height (`dist_mm * tan(15°)`), so zooming,
+/// panning, `fit_to_bbox`, and toggling `0°` <-> perspective stay continuous.
+pub const ORTHO_REF_FOV_DEG: f32 = 30.0;
+
+/// WebGPU orthographic projection (right-handed `-Z` forward, depth `0..1`):
+/// maps `y in [-half_h, +half_h]`, `x in [-half_h*aspect, +half_h*aspect]`,
+/// `-near -> 0.0`, `-far -> 1.0`.
+pub fn ortho(half_h: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let hh = half_h.max(1e-4);
+    let a = aspect.max(1e-6);
+    let denom = (far - near).max(1e-6);
+    [
+        [1.0 / (hh * a), 0.0, 0.0, 0.0],
+        [0.0, 1.0 / hh, 0.0, 0.0],
+        [0.0, 0.0, -1.0 / denom, 0.0],
+        [0.0, 0.0, -near / denom, 1.0],
+    ]
+}
+
+/// Reversed-Z WebGPU orthographic projection (right-handed `-Z` forward):
+/// maps `-near -> 1.0` and `-far -> 0.0`.
+pub fn ortho_reversed_z(half_h: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let hh = half_h.max(1e-4);
+    let a = aspect.max(1e-6);
+    let denom = (far - near).max(1e-6);
+    [
+        [1.0 / (hh * a), 0.0, 0.0, 0.0],
+        [0.0, 1.0 / hh, 0.0, 0.0],
+        [0.0, 0.0, 1.0 / denom, 0.0],
+        [0.0, 0.0, far / denom, 1.0],
+    ]
+}
+
 /// Camera matrices for the v2 Reversed-Z render + GTAO passes.
 #[derive(Clone, Copy, Debug)]
 pub struct V2Matrices {
@@ -312,13 +346,29 @@ impl OrbitCamera {
     /// `dx_px > 0` (drag right) moves the target along `-right`;
     /// `dy_px > 0` (drag down) moves it along `+up` (scene follows finger).
     /// Scale: `world_per_px = 2 * dist * tan(fov_y/2) / viewport_h_px`.
+    /// True when the camera uses parallel orthographic projection (`fov_y_deg == 0`).
+    pub fn is_ortho(&self) -> bool {
+        self.fov_y_deg <= 0.0
+    }
+
+    /// Effective half-FOV tangent used to convert `dist_mm` into visible
+    /// vertical half-height at the target plane (uses `ORTHO_REF_FOV_DEG` in ortho).
+    pub fn effective_half_tan(&self) -> f32 {
+        let deg = if self.is_ortho() { ORTHO_REF_FOV_DEG } else { self.fov_y_deg };
+        (0.5 * deg.to_radians()).tan().max(1e-6)
+    }
+
+    /// Visible vertical half-height (mm) at the target plane.
+    pub fn half_height_mm(&self) -> f32 {
+        (self.dist_mm * self.effective_half_tan()).max(1e-3)
+    }
+
     pub fn pan(&mut self, dx_px: f32, dy_px: f32, viewport_h_px: f32) {
         let h = viewport_h_px.max(1.0);
         if !dx_px.is_finite() || !dy_px.is_finite() {
             return;
         }
-        let half = (0.5 * self.fov_y_deg.to_radians()).tan().max(1e-6);
-        let s = 2.0 * self.dist_mm * half / h;
+        let s = 2.0 * self.half_height_mm() / h;
         let (r, u) = self.basis_right_up();
         for a in 0..3 {
             self.target[a] += (-dx_px * s) * r[a] + (dy_px * s) * u[a];
@@ -430,7 +480,7 @@ impl OrbitCamera {
         let cz = 0.5 * (min[2] + max[2]);
         self.target = [cx, cy, cz];
         let r = 0.5 * ((max[0] - min[0]).max(max[1] - min[1]).max(max[2] - min[2]));
-        let half_fov = (0.5 * self.fov_y_deg.to_radians()).tan().max(1e-6);
+        let half_fov = self.effective_half_tan();
         self.dist_mm = ((r / half_fov) * 1.2).clamp(5.0, 20000.0);
         self.near_mm = (self.dist_mm * 0.01).clamp(0.1, 100.0);
         self.far_mm = (self.dist_mm * 20.0).clamp(100.0, 60000.0);
@@ -441,20 +491,23 @@ impl OrbitCamera {
         look_at(self.eye(), self.target, [0.0, 0.0, 1.0])
     }
 
-    /// Set vertical field of view in degrees (clamped to `15..=75`, ignores non-finite).
-    /// Dolly-compensates `dist_mm` so `dist_mm * tan(fov_y / 2)` stays constant —
-    /// changing FOV shifts perspective distortion without zooming the target in or out.
+    /// Set vertical field of view in degrees (`0.0` = true orthographic,
+    /// `1.0..=75.0` = perspective; values `<= 0.5` snap to `0.0`; ignores non-finite).
+    /// Dolly-compensates `dist_mm` so `half_height_mm()` stays constant —
+    /// changing FOV (including entering/leaving `0°` orthographic) shifts
+    /// perspective distortion without zooming the target in or out.
     pub fn set_fov_deg(&mut self, fov_deg: f32) {
         if !fov_deg.is_finite() {
             return;
         }
-        let next_fov = fov_deg.clamp(15.0, 75.0);
-        let old_tan = (0.5 * self.fov_y_deg.to_radians()).tan().max(1e-6);
-        let new_tan = (0.5 * next_fov.to_radians()).tan().max(1e-6);
+        let clamped = fov_deg.clamp(0.0, 75.0);
+        let next_fov = if clamped <= 0.5 { 0.0 } else { clamped.max(1.0) };
+        let old_tan = self.effective_half_tan();
+        self.fov_y_deg = next_fov;
+        let new_tan = self.effective_half_tan();
         self.dist_mm = (self.dist_mm * (old_tan / new_tan)).clamp(5.0, 20000.0);
         self.near_mm = (self.dist_mm * 0.01).clamp(0.1, 100.0);
         self.far_mm = (self.dist_mm * 20.0).clamp(100.0, 60000.0);
-        self.fov_y_deg = next_fov;
     }
 
     /// Near/far clip planes (mm) for the v2 Reversed-Z depth buffer.
@@ -473,7 +526,11 @@ impl OrbitCamera {
         ];
         let (near, far) = self.v2_near_far();
         let view = self.view_matrix();
-        let proj = perspective_reversed_z(self.fov_y_deg, aspect, near, far);
+        let proj = if self.is_ortho() {
+            ortho_reversed_z(self.half_height_mm(), aspect, near, far)
+        } else {
+            perspective_reversed_z(self.fov_y_deg, aspect, near, far)
+        };
         let inv_proj = mat4_inverse(&proj).unwrap_or(IDENTITY);
         let view_proj = mat4_mul(&proj, &view);
         let inv_view_proj = mat4_inverse(&view_proj).unwrap_or(IDENTITY);
@@ -491,7 +548,11 @@ impl OrbitCamera {
     /// Column-major `proj * view` for [`tessera_render::Globals::view_proj`].
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let view = self.view_matrix();
-        let proj = perspective(self.fov_y_deg, aspect, self.near_mm, self.far_mm);
+        let proj = if self.is_ortho() {
+            ortho(self.half_height_mm(), aspect, self.near_mm, self.far_mm)
+        } else {
+            perspective(self.fov_y_deg, aspect, self.near_mm, self.far_mm)
+        };
         mat4_mul(&proj, &view)
     }
 }
@@ -634,7 +695,12 @@ mod tests {
         cam.set_fov_deg(f32::NAN);
         assert_eq!(cam.fov_y_deg, 30.0);
         cam.set_fov_deg(5.0);
-        assert_eq!(cam.fov_y_deg, 15.0);
+        assert_eq!(cam.fov_y_deg, 5.0);
+        cam.set_fov_deg(0.0);
+        assert_eq!(cam.fov_y_deg, 0.0);
+        assert!(cam.is_ortho());
+        cam.set_fov_deg(-10.0);
+        assert_eq!(cam.fov_y_deg, 0.0);
     }
 
     #[test]
@@ -830,5 +896,36 @@ mod tests {
         assert!(c.target.iter().all(|v| v.is_finite()));
         c.pinch_move(0.2, 0.1, 1.5); // real move applies
         assert_ne!(c.target, t0);
+    }
+
+    #[test]
+    fn ortho_zero_fov_preserves_framing_and_casts_parallel_rays() {
+        let mut cam = OrbitCamera {
+            dist_mm: 240.0,
+            fov_y_deg: 30.0,
+            ..Default::default()
+        };
+        let hh_before = cam.half_height_mm();
+        cam.set_fov_deg(0.0);
+        assert!(cam.is_ortho());
+        assert!(approx(cam.half_height_mm(), hh_before));
+
+        // Reversed-Z ortho maps -near -> 1.0 and -far -> 0.0 with w == 1.0
+        let m = cam.v2_matrices(16.0 / 9.0);
+        assert!(approx(m.proj[3][3], 1.0));
+        let cn = mat4_transform_point(&m.proj, [0.0, 0.0, -m.near]);
+        let cf = mat4_transform_point(&m.proj, [0.0, 0.0, -m.far]);
+        assert!(approx(cn[2] / cn[3], 1.0));
+        assert!(approx(cf[2] / cf[3], 0.0));
+
+        // Unprojected rays at two different NDC corners must be parallel (identical rd)
+        let (_, rd_a) = cam.unproject_ray(-0.6, 0.4, 1.5).unwrap();
+        let (_, rd_b) = cam.unproject_ray(0.7, -0.5, 1.5).unwrap();
+        assert!(approx(rd_a[0], rd_b[0]) && approx(rd_a[1], rd_b[1]) && approx(rd_a[2], rd_b[2]));
+
+        // Returning to perspective preserves framing without jump
+        cam.set_fov_deg(42.0);
+        assert!(!cam.is_ortho());
+        assert!(approx(cam.half_height_mm(), hh_before));
     }
 }

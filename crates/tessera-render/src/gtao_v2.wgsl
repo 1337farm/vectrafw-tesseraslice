@@ -43,13 +43,19 @@ fn reconstruct_vs_fast(
     px_rel: vec2<f32>,
     rev_z: f32,
     near: f32,
+    far: f32,
     near_far: f32,
     far_minus_near: f32,
     xy_scale: vec2<f32>,
     xy_base: vec2<f32>,
+    is_ortho: bool,
 ) -> vec3<f32> {
-    let z_mm = near_far / max(rev_z * far_minus_near + near, 1e-6);
-    let xy = (px_rel * xy_scale + xy_base) * z_mm;
+    let z_mm = select(
+        near_far / max(rev_z * far_minus_near + near, 1e-6),
+        far - rev_z * far_minus_near,
+        is_ortho,
+    );
+    let xy = (px_rel * xy_scale + xy_base) * select(z_mm, 1.0, is_ortho);
     return vec3<f32>(xy.x, xy.y, -z_mm);
 }
 
@@ -68,10 +74,12 @@ fn trace_horizon_scale(
     vp_min: vec2<i32>,
     vp_max: vec2<i32>,
     near: f32,
+    far: f32,
     near_far: f32,
     far_minus_near: f32,
     xy_scale: vec2<f32>,
     xy_base: vec2<f32>,
+    is_ortho: bool,
     slice_dir_2d: vec2<f32>,
     proj_normal_len: f32,
     n: f32,
@@ -100,7 +108,7 @@ fn trace_horizon_scale(
         let px1 = clamp(vec2<i32>(floor(px_center_f + px_off)), vp_min, vp_max);
         let d1 = textureLoad(depth_tex, px1, 0);
         if (d1 > 0.0) {
-            let delta1 = reconstruct_vs_fast(vec2<f32>(px1) + half_minus_orig, d1, near, near_far, far_minus_near, xy_scale, xy_base) - origin_vs;
+            let delta1 = reconstruct_vs_fast(vec2<f32>(px1) + half_minus_orig, d1, near, far, near_far, far_minus_near, xy_scale, xy_base, is_ortho) - origin_vs;
             let len2 = dot(delta1, delta1);
             if (len2 > 1e-8 && len2 < max_len2) {
                 let inv_len = inverseSqrt(len2);
@@ -115,7 +123,7 @@ fn trace_horizon_scale(
         let px2 = clamp(vec2<i32>(floor(px_center_f - px_off)), vp_min, vp_max);
         let d2 = textureLoad(depth_tex, px2, 0);
         if (d2 > 0.0) {
-            let delta2 = reconstruct_vs_fast(vec2<f32>(px2) + half_minus_orig, d2, near, near_far, far_minus_near, xy_scale, xy_base) - origin_vs;
+            let delta2 = reconstruct_vs_fast(vec2<f32>(px2) + half_minus_orig, d2, near, far, near_far, far_minus_near, xy_scale, xy_base, is_ortho) - origin_vs;
             let len2 = dot(delta2, delta2);
             if (len2 > 1e-8 && len2 < max_len2) {
                 let inv_len = inverseSqrt(len2);
@@ -162,6 +170,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let far = gtao.depth_params.y;
     let near_far = near * far;
     let far_minus_near = far - near;
+    let is_ortho = abs(gtao.proj[3][3]) > 0.5;
     let inv_fx = 1.0 / select(1e-6, gtao.proj[0][0], abs(gtao.proj[0][0]) > 1e-6);
     let inv_fy = 1.0 / select(1e-6, gtao.proj[1][1], abs(gtao.proj[1][1]) > 1e-6);
     let vp_origin = gtao.vp_rect.xy;
@@ -170,13 +179,13 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let xy_base = vec2<f32>(-inv_fx, inv_fy);
 
     let px_center_f = vec2<f32>(px) + vec2<f32>(0.5);
-    let origin_vs = reconstruct_vs_fast(px_center_f - vp_origin, rev_z, near, near_far, far_minus_near, xy_scale, xy_base);
+    let origin_vs = reconstruct_vs_fast(px_center_f - vp_origin, rev_z, near, far, near_far, far_minus_near, xy_scale, xy_base, is_ortho);
     let view_len = length(origin_vs);
     if (view_len < 1e-5) {
         textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 0.5));
         return;
     }
-    let view_dir_vs = -origin_vs / view_len;
+    let view_dir_vs = select(-origin_vs / view_len, vec3<f32>(0.0, 0.0, 1.0), is_ortho);
 
     let n_sample = textureLoad(world_normal_tex, px, 0);
     let mat_w = n_sample.w;
@@ -210,8 +219,8 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         let sd = textureLoad(world_normal_tex, px_d, 0);
         var bridged = false;
         if (du > 0.0 && dd > 0.0 && su.w >= 0.5 && sd.w >= 0.5) {
-            let pu = reconstruct_vs_fast(vec2<f32>(px_u) + vec2<f32>(0.5) - vp_origin, du, near, near_far, far_minus_near, xy_scale, xy_base);
-            let pd = reconstruct_vs_fast(vec2<f32>(px_d) + vec2<f32>(0.5) - vp_origin, dd, near, near_far, far_minus_near, xy_scale, xy_base);
+            let pu = reconstruct_vs_fast(vec2<f32>(px_u) + vec2<f32>(0.5) - vp_origin, du, near, far, near_far, far_minus_near, xy_scale, xy_base, is_ortho);
+            let pd = reconstruct_vs_fast(vec2<f32>(px_d) + vec2<f32>(0.5) - vp_origin, dd, near, far, near_far, far_minus_near, xy_scale, xy_base, is_ortho);
             if (abs(pu.z - origin_vs.z) < max_dz && abs(pd.z - origin_vs.z) < max_dz) {
                 let nu = su.xyz / max(length(su.xyz), 1e-6);
                 let nd = sd.xyz / max(length(sd.xyz), 1e-6);
@@ -231,8 +240,8 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
             let sl = textureLoad(world_normal_tex, px_l, 0);
             let sr = textureLoad(world_normal_tex, px_r, 0);
             if (dl > 0.0 && dr > 0.0 && sl.w >= 0.5 && sr.w >= 0.5) {
-                let pl = reconstruct_vs_fast(vec2<f32>(px_l) + vec2<f32>(0.5) - vp_origin, dl, near, near_far, far_minus_near, xy_scale, xy_base);
-                let pr = reconstruct_vs_fast(vec2<f32>(px_r) + vec2<f32>(0.5) - vp_origin, dr, near, near_far, far_minus_near, xy_scale, xy_base);
+                let pl = reconstruct_vs_fast(vec2<f32>(px_l) + vec2<f32>(0.5) - vp_origin, dl, near, far, near_far, far_minus_near, xy_scale, xy_base, is_ortho);
+                let pr = reconstruct_vs_fast(vec2<f32>(px_r) + vec2<f32>(0.5) - vp_origin, dr, near, far, near_far, far_minus_near, xy_scale, xy_base, is_ortho);
                 if (abs(pl.z - origin_vs.z) < max_dz && abs(pr.z - origin_vs.z) < max_dz) {
                     let nl = sl.xyz / max(length(sl.xyz), 1e-6);
                     let nr = sr.xyz / max(length(sr.xyz), 1e-6);
@@ -254,7 +263,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let biased_origin = base_origin_vs + normal_vs * max(-base_origin_vs.z * 0.0005, 0.01);
     let dist_z = max(-biased_origin.z, near);
-    let px_per_mm = (abs(gtao.proj[1][1]) * 0.5 * gtao.vp_rect.w) / dist_z;
+    let px_per_mm = (abs(gtao.proj[1][1]) * 0.5 * gtao.vp_rect.w) / select(dist_z, 1.0, is_ortho);
     let micro_sr = clamp(gtao.radii.z * px_per_mm, 1.5, 160.0);
     let macro_sr = clamp(gtao.radii.w * px_per_mm, 1.5, 160.0);
     let do_micro = micro_sr >= 1.6 && mat_w > 1.02;
@@ -296,7 +305,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (do_micro) {
             vis_micro += trace_horizon_scale(
                 biased_origin, view_dir_vs, px_center_f, vp_origin, vp_min, vp_max,
-                near, near_far, far_minus_near, xy_scale, xy_base,
+                near, far, near_far, far_minus_near, xy_scale, xy_base, is_ortho,
                 slice_dir, proj_normal_len, n_ang, cos_n, sin_n,
                 gtao.radii.z, micro_sr, noise.y, micro_steps, 0.0,
             );
@@ -304,7 +313,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (do_macro) {
             vis_macro += trace_horizon_scale(
                 biased_origin, view_dir_vs, px_center_f, vp_origin, vp_min, vp_max,
-                near, near_far, far_minus_near, xy_scale, xy_base,
+                near, far, near_far, far_minus_near, xy_scale, xy_base, is_ortho,
                 slice_dir, proj_normal_len, n_ang, cos_n, sin_n,
                 gtao.radii.w, macro_sr, noise.y, macro_steps, macro_min_occ,
             );
@@ -367,10 +376,12 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
                     vec2<f32>(spx) + half_minus_orig,
                     max(sd, 1e-6),
                     near,
+                    far,
                     near_far,
                     far_minus_near,
                     xy_scale,
                     xy_base,
+                    is_ortho,
                 );
                 let step_z = abs(sp_vs.z - prev_z);
                 if (step_z > step_lim || abs(sp_vs.z - origin_vs.z) > dz_max) {
@@ -451,7 +462,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             let sp_vs = reconstruct_vs_fast(
                 vec2<f32>(spx) + half_minus_orig_cs,
-                sd, near, near_far, far_minus_near, xy_scale, xy_base,
+                sd, near, far, near_far, far_minus_near, xy_scale, xy_base, is_ortho,
             );
             // In right-handed view space (-Z forward), closer occluder has larger sp_vs.z.
             let dz = sp_vs.z - ray_vs.z;

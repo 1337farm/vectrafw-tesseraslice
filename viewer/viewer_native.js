@@ -2044,7 +2044,7 @@
       }
       var valEl = $('val-camera-fov');
       if (valEl) {
-        valEl.textContent = d < 15 ? (d + '° (15°)') : (d + '°');
+        valEl.textContent = d === 0 ? '0° Ortho' : (d + '°');
         if (valEl.style) valEl.style.color = handleCol;
       }
       var tick = $('fov-default-tick');
@@ -2057,8 +2057,7 @@
       var raw = Number(deg);
       var d = Math.max(0, Math.min(60, Math.round(isFinite(raw) ? raw : defaultFovDeg())));
       setFovUi(d);
-      var engineDeg = Math.max(15, d);
-      try { if (W && ready && W.viz_set_fov) syncHud(W.viz_set_fov(engineDeg)); schedulePtSettle(); } catch (_) {}
+      try { if (W && ready && W.viz_set_fov) syncHud(W.viz_set_fov(d)); schedulePtSettle(); } catch (_) {}
     }
     var fovRng = $('rng-camera-fov');
     if (fovRng && !fovRng.__nativeWired) {

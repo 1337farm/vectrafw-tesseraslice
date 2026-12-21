@@ -27,7 +27,7 @@ struct PtUniforms {
     cam_up_pad: vec4<f32>,       // xyz = camUp, w = pxTan (2*tan(fovY/2)/vp_h)
     dims_sample: vec4<u32>,      // [vp_w, vp_h, sample_index, max_bounces]
     tile_rect: vec4<u32>,        // [tile_min_x, tile_min_y, tile_end_x, tile_end_y]
-    flags: vec4<u32>,            // [has_bvh (0/1), prim_mode (0=tris, 1=analytic beads), 0, 0]
+    flags: vec4<u32>,            // [has_bvh (0/1), prim_mode (0=tris, 1=analytic beads), is_ortho (0/1), 0]
 };
 
 struct AreaQuadLight {
@@ -1166,10 +1166,16 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px_f = vec2<f32>(px_u);
     let jit = r2_sample(px_f, spp, 0.0);
     let uv = (px_f + vec2<f32>(0.5 + tent_warp(jit.x), 0.5 + tent_warp(jit.y))) / dims_f;
-    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, 1.0, 1.0); // Reversed-Z near = 1
-    let wn = pt.inv_view_proj * ndc;
+    let ndc_xy = vec2<f32>(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
+    let is_ortho = pt.flags.z != 0u;
+    let wn = pt.inv_view_proj * vec4<f32>(ndc_xy, 1.0, 1.0); // Reversed-Z near = 1
     var ray_orig = pt.cam_pos_aperture.xyz;
     var ray_dir = normalize(wn.xyz / wn.w - ray_orig);
+    if (is_ortho) {
+        let wf = pt.inv_view_proj * vec4<f32>(ndc_xy, 0.0, 1.0); // Reversed-Z far = 0
+        ray_orig = wn.xyz / wn.w;
+        ray_dir = normalize(wf.xyz / wf.w - ray_orig);
+    }
     if (aperture > 0.0) {
         let focal_pt = ray_orig + ray_dir * pt.cam_right_focus.w;
         let lu = r2_sample(px_f, spp, 11.3);

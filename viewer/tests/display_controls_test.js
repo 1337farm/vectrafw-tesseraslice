@@ -129,6 +129,8 @@ check('Slicer button is active on boot', /class="btn-mini active"\s+id="btn-mode
 check('Photo button is inactive on boot', /class="btn-mini"\s+id="btn-mode-render"[^>]*>Photo<\/button>/.test(html));
 check('legacy mode checkboxes removed from markup', !html.includes('chk-editor-mode') && !html.includes('chk-realistic-mode'));
 
+check('0° FOV passes directly to viz_set_fov as true Orthographic (no 15° clamp)',
+  html.includes('Orthographic (parallel)') && !js.includes('Math.max(15, d)') && js.includes("'0° Ortho'"));
 check('FOV slider wired to viz_set_fov', /function applyFov[\s\S]{0,400}W\.viz_set_fov/.test(js) && /rng-camera-fov[\s\S]{0,250}applyFov/.test(js));
 check('progressive PT step wired to viz_pt_step', /W\.viz_pt_step\(\)/.test(js));
 check('Render toggle preserves brim/skirt/support checkboxes', !/savedPreRealistic = \{\s*support:/.test(js));

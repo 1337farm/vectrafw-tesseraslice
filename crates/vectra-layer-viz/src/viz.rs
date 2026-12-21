@@ -3585,20 +3585,26 @@ pub fn encode_pt_step(
     let m = g.camera.v2_matrices(tw as f32 / th as f32);
     let eye = g.camera.eye();
     let (right, up) = g.camera.basis_right_up();
+    let is_ortho = g.camera.is_ortho();
     // Exact vertical world-space radians per pixel (`2 * tan(fov_y / 2) / th`)
     // so `pathtrace_v2.wgsl` mirrors `724f97d`'s Nyquist bead-normal AA filter.
-    let px_tan = (2.0 / m.proj[1][1].abs().max(1e-4)) / (th as f32);
+    let px_tan = if is_ortho {
+        (2.0 * g.camera.half_height_mm()) / ((th as f32) * g.camera.dist_mm.max(1.0))
+    } else {
+        (2.0 / m.proj[1][1].abs().max(1e-4)) / (th as f32)
+    };
     let pu = tessera_render::v2::PtUniforms {
         inv_view_proj: m.inv_view_proj,
         cam_pos_aperture: {
             let f = g.pt.focus_distance_mm(g.camera.dist_mm);
-            [eye[0], eye[1], eye[2], g.pt.effective_aperture_mm(f)]
+            let ap = if is_ortho { 0.0 } else { g.pt.effective_aperture_mm(f) };
+            [eye[0], eye[1], eye[2], ap]
         },
         cam_right_focus: [right[0], right[1], right[2], g.pt.focus_distance_mm(g.camera.dist_mm)],
         cam_up_pad: [up[0], up[1], up[2], px_tan],
         dims_sample: [tw, th, g.pt.completed_spp, g.pt.max_bounces],
         tile_rect: [tx, ty, tx_end, ty_end],
-        flags: [u32::from(has_tris), prim_mode, 0, 0],
+        flags: [u32::from(has_tris), prim_mode, u32::from(is_ortho), 0],
     };
     g.queue.write_buffer(&g.pt_ubo, 0, bytemuck::bytes_of(&pu));
     let read_idx = g.pt.read_idx.min(1);
