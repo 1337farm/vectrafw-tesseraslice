@@ -2030,7 +2030,7 @@
       0: '#facd41'
     };
     function defaultFovDeg() {
-      return isRenderMode() ? 30 : 42;
+      return 30;
     }
     function setFovUi(deg) {
       var def = defaultFovDeg();

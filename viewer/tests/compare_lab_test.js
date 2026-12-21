@@ -171,4 +171,5 @@ assert.ok(/state\.showDiff && m && m\.heatmapRgba[\s\S]*?state\.showZones && m[\
 assert.ok(clabJs.includes('gridCols: 8') && clabJs.includes('gridRows: 8'), 'Compare Lab UI must use fine-tuned 8x8 spatial zone grid');
 assert.ok(idxHtml.includes('id="clab-btn-copy-flaws"') && idxHtml.includes('id="clab-flaw-tbody"'), 'Sidebar must expose structured CV flaw table and Copy JSON export');
 
+assert.ok(idxHtml.includes('data-clab-tab="side"') && clabJs.includes("state.tab === 'side'"), 'Compare Lab must expose raw Side-by-Side tab without diff colors');
 console.log('compare_lab_test: all assertions passed');

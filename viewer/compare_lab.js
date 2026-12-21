@@ -913,6 +913,17 @@
         ctx.textBaseline = 'middle';
         ctx.fillText('◂▸', splitX + 0.5, cy + 0.5);
         ctx.restore();
+      } else if (state.tab === 'side') {
+        // Pure raw side-by-side view (respects Swap sides, zero diff color overlays)
+        var sw = fa.w, sh = fa.h;
+        elStage.width = sw * 2 + 4;
+        elStage.height = sh + hdr;
+        ctx.fillStyle = '#0b0f17';
+        ctx.fillRect(0, 0, elStage.width, elStage.height);
+        drawBanner(ctx, 0, 0, sw, hdr, 'LEFT (RAW): ' + fa.label, fa.ms.toFixed(1) + ' ms' + (fa.spp ? ' (' + fa.spp + ' SPP)' : ''), '#5ab0ff');
+        drawBanner(ctx, sw + 4, 0, sw, hdr, 'RIGHT (RAW): ' + fb.label, fb.ms.toFixed(1) + ' ms' + (fb.spp ? ' (' + fb.spp + ' SPP)' : ''), '#3ce87a');
+        ctx.drawImage(fa.canvas, 0, hdr);
+        ctx.drawImage(fb.canvas, sw + 4, hdr);
       } else if (state.tab === 'triptych') {
         var fSl = state.frames.slicer, fPh = state.frames.photo, fPt = state.frames.pt;
         if (!fSl || !fPh || !fPt) return;
