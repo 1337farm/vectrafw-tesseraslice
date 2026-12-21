@@ -182,8 +182,8 @@ fn sample_shadow(world_pos: vec3<f32>, n: vec3<f32>, slope_t: f32, light_dir: ve
         return 1.0;
     }
     let cmp_z = ndc.z - u_shadow.params.y * (1.0 + 2.4 * slope_t);
-    let r1 = u_shadow.params.x * 2.4;
-    let r2 = u_shadow.params.x * 5.2;
+    let r1 = u_shadow.params.x * 10.0;
+    let r2 = u_shadow.params.x * 24.0;
     let d2 = r2 * 0.7071;
     var sum = 0.0;
     sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);

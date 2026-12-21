@@ -325,11 +325,12 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         return vec2<f32>(select(1.0, 0.0, sd < cmp_z), dist_mm);
     }
     if (soft_scale < 0.5) {
-        // Print self-shadowing: noise-free 2-ring 13-tap deterministic softbox PCF
-        // (softens 0.2mm hawsehole/overhang staircase steps without IGN stipple).
-        let r1 = u_shadow.params.x * 2.4;
+        // Print self-shadowing: world-mm 2-ring 13-tap studio softbox PCF so chimney/cabin
+        // shadows on the roof and deck feather smoothly like Render Photo PT instead of
+        // carving a razor-sharp 0.2mm cutout.
+        let r1 = clamp(0.65 / (2.0 * half_ext), u_shadow.params.x * 6.0, 0.015);
         let d1 = r1 * 0.7071;
-        let r2 = u_shadow.params.x * 5.2;
+        let r2 = clamp(1.60 / (2.0 * half_ext), u_shadow.params.x * 14.0, 0.036);
         let a2 = r2 * 0.9239;
         let b2 = r2 * 0.3827;
         var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
@@ -354,8 +355,8 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         // Dynamic performance tier >= 1: fast 9-tap softbox-matched 2-ring PCF
         // (preserves Tier 0 studio penumbra softness without blocker-search cost,
         // eliminating the dark hard-edged shadow pop during touch/orbit).
-        let pen_mm = mix(1.8, 10.0, soft_scale);
-        let r_out = clamp(pen_mm / (2.0 * half_ext), u_shadow.params.x * 3.5, 0.12);
+        let pen_mm = mix(1.8, 7.5, soft_scale);
+        let r_out = clamp(pen_mm / (2.0 * half_ext), u_shadow.params.x * 3.5, 0.09);
         let r_in = r_out * 0.45;
         let d_out = r_out * 0.7071;
         var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
@@ -404,8 +405,8 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
 
     // 1. Blocker search (8 precomputed Vogel-disk taps, zero runtime sqrt).
     // Radius matches the physical 290 mm Studio Key Softbox at ~360 mm distance.
-    let search_mm = mix(1.8, 15.0, soft_scale);
-    let search_uv = clamp(search_mm / (2.0 * half_ext), u_shadow.params.x * 2.5, 0.18);
+    let search_mm = mix(1.8, 9.5, soft_scale);
+    let search_uv = clamp(search_mm / (2.0 * half_ext), u_shadow.params.x * 2.5, 0.11);
     let rot_search = rot * search_uv;
     var blocker_sum = 0.0;
     var blockers = 0.0;
@@ -423,10 +424,10 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     }
     let avg_blocker = blocker_sum / blockers;
     let receiver_dist_mm = max((cmp_z - avg_blocker) * depth_range, 0.0);
-    let pen_slope = mix(0.18, 0.52, soft_scale);
-    let pen_max = mix(2.4, 14.0, soft_scale);
+    let pen_slope = mix(0.18, 0.36, soft_scale);
+    let pen_max = mix(2.4, 8.5, soft_scale);
     let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.30, 0.30, pen_max);
-    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 1.4, 0.16);
+    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 1.4, 0.10);
 
     // 2. 16-tap precomputed Vogel-disk hardware PCF (zero runtime sqrt).
     let rot_filter = rot * filter_uv;
@@ -1037,7 +1038,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // Keep direct key light driven by world-space shadow map `sh` (not view-dependent
     // screen-space GTAO) so shadows on Benchy never slide when orbiting the camera.
     let softbox_ao = mix(0.78, 1.0, smoothstep(0.18, 0.84, ao));
-    let sh_floor = 0.08 * mix(0.55, 1.0, ao);
+    let sh_floor = 0.16 * mix(0.55, 1.0, ao);
     let key_vis = mix(sh_floor, softbox_ao, sh) * roof_tone;
     let k_spec = spec_fs1 * k_res.x + spec_fs2 * k_res_b.x;
     col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.48) + k_spec) * key_vis + k_sss * mix(0.25, 1.0, ao));
