@@ -674,11 +674,7 @@ fn run() -> i32 {
             g.defects = defects;
         }
         let t_q = (t_frac.clamp(0.0, 1.0) * 100_000.0) as u32;
-        let light_dir = if realistic || editor {
-            tessera_render::v2::REALISTIC_KEY_LIGHT_DIR
-        } else {
-            tessera_render::v2::KEY_LIGHT_DIR
-        };
+        let light_dir = tessera_render::v2::active_key_light_dir(realistic || editor);
         let shadow_specs: Vec<viz::PanelShadowSpec> = match &m2 {
             Some(m2) => vec![
                 viz::PanelShadowSpec::from_model_dir(0, Some(&m1), 1, layer_idx, t_q, light_dir),

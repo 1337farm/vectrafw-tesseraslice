@@ -104,10 +104,76 @@ pub const LTC_LUT_BYTES: &[u8] = include_bytes!("ltc_lut.bin");
 pub const LTC_LUT_SIZE: u32 = 32;
 /// HDR offscreen render format for Tier 2A Realistic Preview.
 pub const V2_HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// Grazing Key Softbox direction in Z-up world space (Realistic Mode shadow map).
-pub const REALISTIC_KEY_LIGHT_DIR: [f32; 3] = [-112.0, -200.0, 278.0];
-/// Studio rim backlight direction in Z-up world coordinates (matches `RealisticUniforms::studio` rim quad).
-pub const REALISTIC_RIM_LIGHT_DIR: [f32; 3] = [135.0, 175.0, 248.0];
+/// Single source of truth for studio area light geometry and flux-calibrated emission.
+#[derive(Clone, Copy, Debug)]
+pub struct StudioLightSpec {
+    /// Offset from `(center.x, center.y, bed_z_mm)` in mm.
+    pub offset: [f32; 3],
+    /// Full quad width and height in mm.
+    pub width: f32,
+    pub height: f32,
+    /// Linear RGB radiance (emission for emissive lights, diffuse albedo for bounce cards).
+    pub emission: [f32; 3],
+    pub two_sided: bool,
+}
+
+/// Primary gridded key softbox (~10.1 deg angular diameter; crisp porthole/window shadows).
+pub const STUDIO_KEY_LIGHT: StudioLightSpec = StudioLightSpec {
+    offset: [-112.0, -200.0, 278.0],
+    width: 64.0,
+    height: 64.0,
+    emission: [161.7 * 1.0, 161.7 * 0.98, 161.7 * 0.95],
+    two_sided: false,
+};
+/// Secondary rim backlight strip (separates dark/glossy edges from background).
+pub const STUDIO_RIM_LIGHT: StudioLightSpec = StudioLightSpec {
+    offset: [135.0, 175.0, 248.0],
+    width: 52.0,
+    height: 36.0,
+    emission: [37.5 * 1.0, 37.5 * 0.94, 37.5 * 0.86],
+    two_sided: false,
+};
+/// Low-energy side bounce fill card.
+pub const STUDIO_FILL_CARD: StudioLightSpec = StudioLightSpec {
+    offset: [220.0, -120.0, 145.0],
+    width: 320.0,
+    height: 320.0,
+    emission: [0.28, 0.28, 0.30],
+    two_sided: true,
+};
+/// Overhead diffuse ceiling bounce card.
+pub const STUDIO_CEIL_CARD: StudioLightSpec = StudioLightSpec {
+    offset: [0.0, 0.0, 420.0],
+    width: 450.0,
+    height: 450.0,
+    emission: [0.24, 0.24, 0.26],
+    two_sided: true,
+};
+
+/// Grazing Key Softbox direction in Z-up world space (derived from `STUDIO_KEY_LIGHT`).
+pub const REALISTIC_KEY_LIGHT_DIR: [f32; 3] = STUDIO_KEY_LIGHT.offset;
+/// Studio rim backlight direction in Z-up world space (derived from `STUDIO_RIM_LIGHT`).
+pub const REALISTIC_RIM_LIGHT_DIR: [f32; 3] = STUDIO_RIM_LIGHT.offset;
+
+/// Anchor a `StudioLightSpec` offset around `(center.x, center.y, bed_z_mm)`.
+#[inline]
+pub fn studio_light_pos(spec: StudioLightSpec, center: [f32; 3], bed_z_mm: f32) -> [f32; 3] {
+    [
+        center[0] + spec.offset[0],
+        center[1] + spec.offset[1],
+        bed_z_mm + spec.offset[2],
+    ]
+}
+
+/// Shared key light direction selector for all rendering flows (Slicer/Editor, Fast Photo, PT).
+#[inline]
+pub fn active_key_light_dir(use_studio: bool) -> [f32; 3] {
+    if use_studio {
+        REALISTIC_KEY_LIGHT_DIR
+    } else {
+        KEY_LIGHT_DIR
+    }
+}
 /// Default photographic lens vertical FOV (deg) in Realistic Mode (vs 42 deg CAD).
 pub const REALISTIC_DEFAULT_FOV_DEG: f32 = 30.0;
 /// Default thin-lens aperture f-stop in Realistic Mode.
@@ -436,41 +502,21 @@ impl RealisticUniforms {
     /// with uniform Deep Satin Crimson PLA (`#B51F28` linear `[0.46, 0.014, 0.021]`).
     pub fn studio(center: [f32; 3], radius_mm: f32, bed_z_mm: f32, shadow_half_extent: f32) -> Self {
         let (cx, cy, cz) = (center[0], center[1], center[2].max(bed_z_mm + 20.0));
-        // Tightened gridded key softbox (64x64 mm, ~10 deg angular diameter) & strip rim (52x36 mm)
-        // with inverse-area emission scaling to preserve exact radiant power (flux).
-        // Gives crisp porthole/window shadows (~2.6 mm penumbra at 11 mm) with soft photographic roll-off.
-        let key = AreaQuadLight::aimed(
-            [cx - 112.0, cy - 200.0, bed_z_mm + 278.0],
-            [cx, cy, cz],
-            64.0,
-            64.0,
-            [161.7 * 1.0, 161.7 * 0.98, 161.7 * 0.95],
-            false,
-        );
-        let rim = AreaQuadLight::aimed(
-            [cx + 135.0, cy + 175.0, bed_z_mm + 248.0],
-            [cx, cy, cz],
-            52.0,
-            36.0,
-            [37.5 * 1.0, 37.5 * 0.94, 37.5 * 0.86],
-            false,
-        );
-        let fill_card = AreaQuadLight::aimed(
-            [cx + 220.0, cy - 120.0, bed_z_mm + 145.0],
-            [cx, cy, cz],
-            320.0,
-            320.0,
-            [0.28, 0.28, 0.30],
-            true,
-        );
-        let ceil_card = AreaQuadLight::aimed(
-            [cx, cy, bed_z_mm + 420.0],
-            [cx, cy, bed_z_mm],
-            450.0,
-            450.0,
-            [0.24, 0.24, 0.26],
-            true,
-        );
+        let make = |spec: StudioLightSpec, target: [f32; 3]| {
+            AreaQuadLight::aimed(
+                studio_light_pos(spec, center, bed_z_mm),
+                target,
+                spec.width,
+                spec.height,
+                spec.emission,
+                spec.two_sided,
+            )
+        };
+        let aim = [cx, cy, cz];
+        let key = make(STUDIO_KEY_LIGHT, aim);
+        let rim = make(STUDIO_RIM_LIGHT, aim);
+        let fill_card = make(STUDIO_FILL_CARD, aim);
+        let ceil_card = make(STUDIO_CEIL_CARD, [cx, cy, bed_z_mm]);
         Self {
             lights: [key, rim],
             bounce: [fill_card, ceil_card],
@@ -631,16 +677,8 @@ impl ShadowUniforms {
         enabled: bool,
     ) -> Self {
         let (depth_bias_ndc, normal_bias_mm) = shadow_biases(half_extent);
-        let key_pos = [
-            center[0] + REALISTIC_KEY_LIGHT_DIR[0],
-            center[1] + REALISTIC_KEY_LIGHT_DIR[1],
-            bed_z_mm + REALISTIC_KEY_LIGHT_DIR[2],
-        ];
-        let rim_pos = [
-            center[0] + REALISTIC_RIM_LIGHT_DIR[0],
-            center[1] + REALISTIC_RIM_LIGHT_DIR[1],
-            bed_z_mm + REALISTIC_RIM_LIGHT_DIR[2],
-        ];
+        let key_pos = studio_light_pos(STUDIO_KEY_LIGHT, center, bed_z_mm);
+        let rim_pos = studio_light_pos(STUDIO_RIM_LIGHT, center, bed_z_mm);
         let target = [center[0], center[1], center[2].max(bed_z_mm + 16.0)];
         Self {
             light_view_proj: build_studio_perspective_light_view_proj(

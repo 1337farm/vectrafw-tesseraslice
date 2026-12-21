@@ -1461,7 +1461,7 @@ pub fn init_with_hdr_samples(
         ..Default::default()
     });
     let (def_center, def_he) = tessera_render::v2::SHADOW_DEFAULT_BOUNDS;
-    let init_shadow = tessera_render::v2::ShadowUniforms::new(def_center, def_he, u32::MAX, false);
+    let init_shadow = tessera_render::v2::ShadowUniforms::new_studio_perspective(def_center, def_he, 0.0, u32::MAX, false);
     let mut init_shadow_bytes = [0u8; SHADOW_UBO_BYTES];
     init_shadow_bytes.copy_from_slice(bytemuck::bytes_of(&init_shadow));
     let make_shadow_ubo = |label: &str| {
