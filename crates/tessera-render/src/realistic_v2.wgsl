@@ -247,6 +247,47 @@ fn ltc_eval_quad_triple(
     return vec3<f32>(spec, diff, back);
 }
 
+// Specular-only LTC form factor for secondary lobes (e.g. PEI spring-steel undercoat)
+// that discard diffuse and back-face integrals, saving a full 5-edge polygon integration.
+fn ltc_eval_quad_spec(
+    p: vec3<f32>,
+    basis: mat3x3<f32>,
+    t1: vec4<f32>,
+    quad: AreaQuadLight,
+) -> f32 {
+    let to_light = quad.pos_hw.xyz - p;
+    if (quad.n_pad.w < 0.5 && dot(to_light, quad.n_pad.xyz) >= 0.0) {
+        return 0.0;
+    }
+    let du = quad.u_hh.xyz * quad.pos_hw.w;
+    let dv = quad.v_area.xyz * quad.u_hh.w;
+    let r0 = basis * (to_light - du - dv);
+    let r1 = basis * (to_light + du - dv);
+    let r2 = basis * (to_light + du + dv);
+    let r3 = basis * (to_light - du + dv);
+    if (!(r0.z >= 0.0 || r1.z >= 0.0 || r2.z >= 0.0 || r3.z >= 0.0)) {
+        return 0.0;
+    }
+    let surf = clip_quad_z(r0, r1, r2, r3);
+    if (surf.n < 3u) {
+        return 0.0;
+    }
+    let mp = Poly5(
+        apply_minv(t1, surf.c0),
+        apply_minv(t1, surf.c1),
+        apply_minv(t1, surf.c2),
+        select(vec3<f32>(0.0, 0.0, 1.0), apply_minv(t1, surf.c3), surf.n >= 4u),
+        select(vec3<f32>(0.0, 0.0, 1.0), apply_minv(t1, surf.c4), surf.n >= 5u),
+        surf.n,
+    );
+    if (mp.c0.z >= 0.0 && mp.c1.z >= 0.0 && mp.c2.z >= 0.0 && mp.c3.z >= 0.0 && mp.c4.z >= 0.0) {
+        return integrate_poly5(mp);
+    } else if (mp.n <= 4u) {
+        return integrate_poly5(clip_quad_z(mp.c0, mp.c1, mp.c2, select(mp.c2, mp.c3, mp.n == 4u)));
+    }
+    return clip_and_integrate_poly5(mp);
+}
+
 fn ltc_lookup(roughness: f32, ndotv: f32, out_t1: ptr<function, vec4<f32>>, out_t2: ptr<function, vec2<f32>>) {
     let r = clamp(roughness, 0.04, 1.0);
     let nv = clamp(ndotv, 0.0, 1.0);
@@ -468,14 +509,17 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     // px_mm branch line across the plate while naturally converging to zero
     // Toksvig variance up close and smooth anti-shimmer AA at grazing angles.
     let sub_px = px_mm * 0.55;
-    var r0 = 0.22; var a0 = 1.0; var i0 = 1.54; var c0 = vec2<f32>(0.0);
-    var r1 = 0.22; var a1 = 1.0; var i1 = 1.54; var c1 = vec2<f32>(0.0);
-    var r2 = 0.22; var a2 = 1.0; var i2 = 1.54; var c2 = vec2<f32>(0.0);
-    var r3 = 0.22; var a3 = 1.0; var i3 = 1.54; var c3 = vec2<f32>(0.0);
-    let n0 = pei_plate_surface(world.xy + dpdx_xy *  0.375 + dpdy_xy *  0.125, sub_px, &r0, &a0, &i0, &c0);
-    let n1 = pei_plate_surface(world.xy + dpdx_xy * -0.125 + dpdy_xy *  0.375, sub_px, &r1, &a1, &i1, &c1);
-    let n2 = pei_plate_surface(world.xy + dpdx_xy * -0.375 + dpdy_xy * -0.125, sub_px, &r2, &a2, &i2, &c2);
-    let n3 = pei_plate_surface(world.xy + dpdx_xy *  0.125 + dpdy_xy * -0.375, sub_px, &r3, &a3, &i3, &c3);
+    // Macro powder-coat sheen variance has 9-19 mm wavelength -> constant across a
+    // single pixel footprint; evaluate once instead of 4x across 2x2 RGSS taps.
+    let chunk_v = pei_chunk_variance(world.xy);
+    var r0 = 0.22; var a0 = 1.0; var i0 = 1.54;
+    var r1 = 0.22; var a1 = 1.0; var i1 = 1.54;
+    var r2 = 0.22; var a2 = 1.0; var i2 = 1.54;
+    var r3 = 0.22; var a3 = 1.0; var i3 = 1.54;
+    let n0 = pei_plate_surface_with_chunk(world.xy + dpdx_xy *  0.375 + dpdy_xy *  0.125, sub_px, chunk_v, &r0, &a0, &i0);
+    let n1 = pei_plate_surface_with_chunk(world.xy + dpdx_xy * -0.125 + dpdy_xy *  0.375, sub_px, chunk_v, &r1, &a1, &i1);
+    let n2 = pei_plate_surface_with_chunk(world.xy + dpdx_xy * -0.375 + dpdy_xy * -0.125, sub_px, chunk_v, &r2, &a2, &i2);
+    let n3 = pei_plate_surface_with_chunk(world.xy + dpdx_xy *  0.125 + dpdy_xy * -0.375, sub_px, chunk_v, &r3, &a3, &i3);
     let n_avg = (n0 + n1 + n2 + n3) * 0.25;
     let n_len = length(n_avg);
     let n = n_avg / max(n_len, 1e-5);
@@ -483,7 +527,6 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let rough = (r0 + r1 + r2 + r3) * 0.25;
     let pei_ao = (a0 + a1 + a2 + a3) * 0.25;
     let pei_ior = (i0 + i1 + i2 + i3) * 0.25;
-    let chunk_v = (c0 + c1 + c2 + c3) * 0.25;
     let v_vec = u_globals.camera_pos - world;
     let v = v_vec / max(length(v_vec), 1e-6);
     let ndv = max(dot(n, v), 0.0);
@@ -552,30 +595,32 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
 
     var col = vec3<f32>(0.0);
     // Quad 0: Studio Key Softbox — sole cast shadow on the PEI plate (pure world-space PCSS).
-    let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
-    let ks = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[0], false);
-    col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks.x) * sh * 1.33;
+    if (sh > 1e-4) {
+        let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
+        let ks = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[0]);
+        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * sh * 1.33;
+    }
 
     // Quad 1: Warm Backlight Rim Strip — gentle unshadowed studio fill on the plate
     // (rim light still highlights the printed model without casting a second shadow).
     let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
-    let rs = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[1], false);
-    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs.x) * mix(0.68, 1.0, solid_ao) * 0.44;
+    let rs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[1]);
+    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs) * mix(0.68, 1.0, solid_ao) * 0.44;
 
     // Passive Bounce Cards (occluded only by view-invariant world-space solid_ao)
     for (var b = 0u; b < 2u; b++) {
         let bc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.bounce[b], false);
-        let bs = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.bounce[b], false);
-        col += u_real.bounce[b].emission.xyz * (0.09 * amb_ao) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs.x);
+        let bs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.bounce[b]);
+        col += u_real.bounce[b].emission.xyz * (0.09 * amb_ao) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs);
     }
 
     // Studio environment IBL (view-angle-consistent specular occlusion so shadows
     // never turn pitch black at low grazing camera angles).
     let refl_c = reflect(-v, n);
     let refl_s = reflect(-v, n_steel);
-    let env_c = mix(eval_studio_env(refl_c), eval_studio_env(n), rough_rt * rough_rt * 0.85);
-    let env_s = mix(eval_studio_env(refl_s), eval_studio_env(n_steel), 0.12);
     let env_diff = eval_studio_env(n);
+    let env_c = mix(eval_studio_env(refl_c), env_diff, rough_rt * rough_rt * 0.85);
+    let env_s = mix(eval_studio_env(refl_s), eval_studio_env(n_steel), 0.12);
     let spec_occ = mix(0.48, 1.0, amb_ao);
     col += trans_top * base_col * env_diff * amb_ao + (spec_fc * env_c + spec_fs * env_s) * spec_occ;
 

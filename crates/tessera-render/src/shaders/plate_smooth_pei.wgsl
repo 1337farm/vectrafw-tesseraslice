@@ -1,12 +1,29 @@
 // Build Plate Plug-In: Smooth Satin PEI Sheet.
 // Implements the exact same WGSL plug-in interface as `plate_pei.wgsl`
-// (`pei_chunk_variance`, `pei_plate_surface`, `eval_pei_edge_glow`) so any
-// render mode can swap build plates with zero transport-shader changes.
+// (`pei_chunk_variance`, `pei_plate_surface_with_chunk`, `pei_plate_surface`,
+// `eval_pei_edge_glow`) so any render mode can swap build plates with zero
+// transport-shader changes.
 
 fn pei_chunk_variance(xy_mm: vec2<f32>) -> vec2<f32> {
     let n1 = sin(xy_mm.x * 0.14 + xy_mm.y * 0.09) * 0.15;
     let n2 = cos(xy_mm.x * 0.08 - xy_mm.y * 0.12) * 0.15;
     return vec2<f32>(n1, n2);
+}
+
+fn pei_plate_surface_with_chunk(
+    xy_mm: vec2<f32>,
+    px_mm: f32,
+    chunk: vec2<f32>,
+    out_rough: ptr<function, f32>,
+    out_ao: ptr<function, f32>,
+    out_ior: ptr<function, f32>,
+) -> vec3<f32> {
+    let fade = smoothstep(1.6, 0.15, px_mm);
+    let micro = (hash22(floor(xy_mm * 3.0)) - vec2<f32>(0.5)) * (0.018 * fade);
+    *out_ao = 1.0;
+    *out_rough = clamp(0.085 + chunk.x * 0.02, 0.05, 0.14);
+    *out_ior = 1.66;
+    return normalize(vec3<f32>(micro.x, micro.y, 1.0));
 }
 
 fn pei_plate_surface(
@@ -19,12 +36,7 @@ fn pei_plate_surface(
 ) -> vec3<f32> {
     let chunk = pei_chunk_variance(xy_mm);
     *out_chunk = chunk;
-    let fade = smoothstep(1.6, 0.15, px_mm);
-    let micro = (hash22(floor(xy_mm * 3.0)) - vec2<f32>(0.5)) * (0.018 * fade);
-    *out_ao = 1.0;
-    *out_rough = clamp(0.085 + chunk.x * 0.02, 0.05, 0.14);
-    *out_ior = 1.66;
-    return normalize(vec3<f32>(micro.x, micro.y, 1.0));
+    return pei_plate_surface_with_chunk(xy_mm, px_mm, chunk, out_rough, out_ao, out_ior);
 }
 
 fn eval_pei_edge_glow(xy_mm: vec2<f32>, edge_fw: f32, rough: f32) -> vec3<f32> {

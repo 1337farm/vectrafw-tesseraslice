@@ -14,7 +14,7 @@
 //     unresolved energy folded smoothly into Toksvig roughness.
 
 // True 2D integer hash (PCG-style) -> unit gradient vector in [-1, 1]^2.
-// Immune to mobile-GPU f32 fract() correlation streaks across 220 mm beds.
+// Pure-ALU inverseSqrt (zero runtime cos/sin, zero dynamic const-array stack spill).
 fn pei_grad2(p: vec2<f32>) -> vec2<f32> {
     let ip = vec2<i32>(p);
     var x = bitcast<u32>(ip.x) * 1664525u + 1013904223u;
@@ -23,8 +23,38 @@ fn pei_grad2(p: vec2<f32>) -> vec2<f32> {
     y ^= x * 2246822519u;
     x = (x ^ (x >> 13u)) * 3266489917u;
     let h = x ^ (x >> 16u) ^ y;
-    let ang = f32(h & 0xFFFFu) * (6.28318530718 / 65536.0);
-    return vec2<f32>(cos(ang), sin(ang));
+    let gx = f32(i32(h & 0xFFu) - 128) + 0.5;
+    let gy = f32(i32((h >> 8u) & 0xFFu) - 128) + 0.5;
+    return vec2<f32>(gx, gy) * inverseSqrt(gx * gx + gy * gy);
+}
+
+// Value-only 2D Simplex Gradient Noise mapped to [0, 1] (skips t^3 & gradient math).
+fn pei_simplex01_val(p: vec2<f32>) -> f32 {
+    const K1: f32 = 0.366025404; // (sqrt(3) - 1) / 2
+    const K2: f32 = 0.211324865; // (3 - sqrt(3)) / 6
+
+    let i = floor(p + (p.x + p.y) * K1);
+    let a = p - i + (i.x + i.y) * K2;
+    let o = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), a.x > a.y);
+    let b = a - o + K2;
+    let c = a - 1.0 + 2.0 * K2;
+
+    let t0 = max(0.5 - dot(a, a), 0.0);
+    let t1 = max(0.5 - dot(b, b), 0.0);
+    let t2 = max(0.5 - dot(c, c), 0.0);
+
+    let t0_2 = t0 * t0;
+    let t1_2 = t1 * t1;
+    let t2_2 = t2 * t2;
+    let t0_4 = t0_2 * t0_2;
+    let t1_4 = t1_2 * t1_2;
+    let t2_4 = t2_2 * t2_2;
+
+    let d0 = dot(pei_grad2(i), a);
+    let d1 = dot(pei_grad2(i + o), b);
+    let d2 = dot(pei_grad2(i + vec2<f32>(1.0, 1.0)), c);
+
+    return clamp(0.5 + 35.0 * (t0_4 * d0 + t1_4 * d1 + t2_4 * d2), 0.0, 1.0);
 }
 
 // 2D Analytic Simplex Gradient Noise mapped to [0, 1] with exact derivatives:
@@ -73,8 +103,8 @@ fn pei_simplex01(p: vec2<f32>) -> vec3<f32> {
 // Broad isotropic powder-coat sheen variance (zero periodic sin/cos or float hash).
 fn pei_chunk_variance(xy_mm: vec2<f32>) -> vec2<f32> {
     let rot = vec2<f32>(xy_mm.x * 0.8192 - xy_mm.y * 0.5736, xy_mm.x * 0.5736 + xy_mm.y * 0.8192);
-    let n1 = pei_simplex01(xy_mm / 9.0 + vec2<f32>(3.1, 8.7)).x;
-    let n2 = pei_simplex01(rot / 19.0 + vec2<f32>(17.4, 2.9)).x;
+    let n1 = pei_simplex01_val(xy_mm * (1.0 / 9.0) + vec2<f32>(3.1, 8.7));
+    let n2 = pei_simplex01_val(rot * (1.0 / 19.0) + vec2<f32>(17.4, 2.9));
     return vec2<f32>(n1 * 0.62 + n2 * 0.38 - 0.5, n2 - 0.5);
 }
 
@@ -89,31 +119,28 @@ fn pei_shape_grain(ng: vec3<f32>, pinch: f32) -> vec3<f32> {
     return vec3<f32>(h, ng.y * dh_dv, ng.z * dh_dv);
 }
 
-fn pei_eval_rotated(xy_mm: vec2<f32>, scale_mm: f32, ca: f32, sa: f32, ofs: vec2<f32>, pinch: f32) -> vec3<f32> {
+fn pei_eval_rotated(xy_mm: vec2<f32>, inv_scale: f32, ca: f32, sa: f32, ofs: vec2<f32>, pinch: f32) -> vec3<f32> {
     let r = vec2<f32>(xy_mm.x * ca - xy_mm.y * sa, xy_mm.x * sa + xy_mm.y * ca);
-    let g = pei_shape_grain(pei_simplex01(r / scale_mm + ofs), pinch);
+    let g = pei_shape_grain(pei_simplex01(r * inv_scale + ofs), pinch);
     let ug = vec2<f32>(g.y * ca + g.z * sa, -g.y * sa + g.z * ca);
     return vec3<f32>(g.x, ug.x, ug.y);
 }
 
-fn pei_plate_surface(
+fn pei_plate_surface_with_chunk(
     xy_mm: vec2<f32>,
     px_mm: f32,
+    chunk: vec2<f32>,
     out_rough: ptr<function, f32>,
     out_ao: ptr<function, f32>,
     out_ior: ptr<function, f32>,
-    out_chunk: ptr<function, vec2<f32>>,
 ) -> vec3<f32> {
-    let chunk = pei_chunk_variance(xy_mm);
-    *out_chunk = chunk;
-
     // Coarse base stays above Nyquist at full-bed phone zoom (px_mm ~ 0.45-0.55 mm)
     // so it NEVER aliases into rotating strips and stays richly textured zoomed out.
     // Medium (0.54 mm) & fine (0.25 mm) octaves fade cleanly to 0.0 before Nyquist
     // so they never create rotating Moire strips at overview distance.
-    let fade1 = smoothstep(1.35, 0.50, px_mm / 1.18);
-    let fade2 = smoothstep(0.95, 0.24, px_mm / 0.54);
-    let fade3 = smoothstep(0.90, 0.22, px_mm / 0.25);
+    let fade1 = smoothstep(1.35, 0.50, px_mm * (1.0 / 1.18));
+    let fade2 = smoothstep(0.95, 0.24, px_mm * (1.0 / 0.54));
+    let fade3 = smoothstep(0.90, 0.22, px_mm * 4.0);
 
     // Unified Toksvig roughness widening for any sub-Nyquist fine octaves.
     let sub_var = (1.0 - fade1) * 0.040 + (1.0 - fade2) * 0.030 + (1.0 - fade3) * 0.014;
@@ -121,16 +148,20 @@ fn pei_plate_surface(
 
     // Coarse Base: incommensurate dual-Simplex pair (1.32 mm @ 17 deg + 1.04 mm @ 49 deg)
     // breaks the 60-degree Simplex lattice axes -> zero directional strips when rotating.
-    let g1a = pei_eval_rotated(xy_mm, 1.32, 0.9563, 0.2924, vec2<f32>(11.3, 27.9), 0.50);
-    let g1b = pei_eval_rotated(xy_mm, 1.04, 0.6561, 0.7547, vec2<f32>(43.7, 17.1), 0.50);
-    let h1 = g1a.x * 0.56 + g1b.x * 0.44;
-    let slope1 = (g1a.yz * 0.58 + g1b.yz * 0.48) * (fade1 * (1.0 + chunk.x * 0.08));
+    var slope1 = vec2<f32>(0.0);
+    var h1 = 0.5;
+    if (fade1 > 0.01) {
+        let g1a = pei_eval_rotated(xy_mm, 1.0 / 1.32, 0.9563, 0.2924, vec2<f32>(11.3, 27.9), 0.50);
+        let g1b = pei_eval_rotated(xy_mm, 1.0 / 1.04, 0.6561, 0.7547, vec2<f32>(43.7, 17.1), 0.50);
+        h1 = g1a.x * 0.56 + g1b.x * 0.44;
+        slope1 = (g1a.yz * 0.58 + g1b.yz * 0.48) * (fade1 * (1.0 + chunk.x * 0.08));
+    }
 
     // Octave 2: 0.54 mm medium sintered facets (113 deg), strictly Nyquist-faded to 0.
     var slope2 = vec2<f32>(0.0);
     var h2 = 0.5;
     if (fade2 > 0.01) {
-        let g2 = pei_eval_rotated(xy_mm, 0.54, -0.3907, 0.9205, vec2<f32>(71.3, 39.7), 0.54);
+        let g2 = pei_eval_rotated(xy_mm, 1.0 / 0.54, -0.3907, 0.9205, vec2<f32>(71.3, 39.7), 0.54);
         h2 = g2.x;
         slope2 = g2.yz * (0.64 * fade2 * (1.0 + chunk.y * 0.07));
     }
@@ -139,7 +170,7 @@ fn pei_plate_surface(
     var slope3 = vec2<f32>(0.0);
     var h3 = 0.5;
     if (fade3 > 0.01) {
-        let g3 = pei_eval_rotated(xy_mm, 0.25, -0.9455, 0.3256, vec2<f32>(109.7, 63.1), 0.46);
+        let g3 = pei_eval_rotated(xy_mm, 4.0, -0.9455, 0.3256, vec2<f32>(109.7, 63.1), 0.46);
         h3 = g3.x;
         slope3 = g3.yz * (0.38 * fade3);
     }
@@ -164,6 +195,19 @@ fn pei_plate_surface(
     *out_ior = mix(1.54, mix(1.48, 1.60, crest), fade1);
 
     return normalize(vec3<f32>(slope.x, slope.y, 1.0));
+}
+
+fn pei_plate_surface(
+    xy_mm: vec2<f32>,
+    px_mm: f32,
+    out_rough: ptr<function, f32>,
+    out_ao: ptr<function, f32>,
+    out_ior: ptr<function, f32>,
+    out_chunk: ptr<function, vec2<f32>>,
+) -> vec3<f32> {
+    let chunk = pei_chunk_variance(xy_mm);
+    *out_chunk = chunk;
+    return pei_plate_surface_with_chunk(xy_mm, px_mm, chunk, out_rough, out_ao, out_ior);
 }
 
 // Recessed Tron-like cyan LED perimeter edge glow.

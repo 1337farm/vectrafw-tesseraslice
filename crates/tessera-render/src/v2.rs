@@ -2680,4 +2680,85 @@ mod tests {
         assert!(GTAO_BLUR_V2_WGSL.contains("var sum_ao = tile_ao[c_idx];"));
         assert!(REALISTIC_V2_WGSL.contains("let depth_n_raw = ao_s.gba * 2.0 - vec3<f32>(1.0);"));
     }
+
+    #[test]
+    fn all_composed_v2_shaders_parse_and_validate_with_naga() {
+        let composed_shadow = crate::defects::composed_shadow_v2_wgsl();
+        let composed_swept = crate::defects::composed_swept_v2_wgsl();
+        let shaders: [(&str, &str); 11] = [
+            ("shadow_v2.wgsl", composed_shadow.as_str()),
+            ("gbuffer_v2.wgsl", GBUFFER_V2_WGSL),
+            ("gtao_v2.wgsl", GTAO_V2_WGSL),
+            ("gtao_blur_v2.wgsl", GTAO_BLUR_V2_WGSL),
+            ("swept_v2.wgsl", composed_swept.as_str()),
+            ("realistic_v2.wgsl", REALISTIC_V2_WGSL),
+            ("pathtrace_v2.wgsl", PATHTRACE_V2_WGSL),
+            ("post_v2.wgsl", POST_V2_WGSL),
+            ("plate_v2.wgsl", PLATE_V2_WGSL),
+            ("bead_v2.wgsl", BEAD_V2_WGSL),
+            ("line_v2.wgsl", LINE_V2_WGSL),
+        ];
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        for (name, src) in shaders {
+            let module = naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("naga WGSL parse failed for {name}: {}", e.emit_to_string(src)));
+            validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("naga WGSL validation failed for {name}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn bare_metal_shader_sharing_and_hot_path_contracts() {
+        // bead_common.wgsl single-source composition (no duplicate local definitions).
+        for (name, src) in [
+            ("shadow_v2.wgsl", crate::defects::composed_shadow_v2_wgsl()),
+            ("gbuffer_v2.wgsl", GBUFFER_V2_WGSL.to_string()),
+            ("swept_v2.wgsl", crate::defects::composed_swept_v2_wgsl()),
+            ("realistic_v2.wgsl", REALISTIC_V2_WGSL.to_string()),
+        ] {
+            assert_eq!(
+                src.matches("fn layer_shift_xy(").count(),
+                1,
+                "{name} must have exactly one layer_shift_xy from bead_common.wgsl"
+            );
+        }
+        // color_display.wgsl single-source composition for AgX + dither.
+        for (name, src) in [
+            ("swept_v2.wgsl", crate::defects::composed_swept_v2_wgsl()),
+            ("realistic_v2.wgsl", REALISTIC_V2_WGSL.to_string()),
+            ("post_v2.wgsl", POST_V2_WGSL.to_string()),
+        ] {
+            assert_eq!(
+                src.matches("fn agx_punchy_tonemap(").count(),
+                1,
+                "{name} must have exactly one agx_punchy_tonemap from color_display.wgsl"
+            );
+            assert_eq!(
+                src.matches("fn dither_lsb(").count(),
+                1,
+                "{name} must have exactly one dither_lsb from color_display.wgsl"
+            );
+        }
+        // Workgroup shared-memory tiling in gtao_blur_v2.wgsl.
+        assert!(GTAO_BLUR_V2_WGSL.contains("var<workgroup> tile_ao"));
+        assert!(GTAO_BLUR_V2_WGSL.contains("var<workgroup> tile_z"));
+        assert!(GTAO_BLUR_V2_WGSL.contains("workgroupBarrier()"));
+        // Shadow gating in swept_v2.wgsl & precomputed Vogel disk LUTs in realistic_v2.wgsl.
+        assert!(SWEPT_V2_WGSL.contains("if (ndl_k > 0.001)"));
+        assert!(REALISTIC_V2_WGSL.contains("const VOGEL_8:"));
+        assert!(REALISTIC_V2_WGSL.contains("const VOGEL_16:"));
+        // Cross-mode bare-metal speedups: micro-AO fade gating, trig-free PEI LUT & value-only chunk noise.
+        assert!(GTAO_V2_WGSL.contains("let do_micro = micro_sr >= 1.6 && mat_w > 1.02;"));
+        assert!(REALISTIC_V2_WGSL.contains("inverseSqrt(gx * gx + gy * gy)"));
+        assert!(PATHTRACE_V2_WGSL.contains("inverseSqrt(gx * gx + gy * gy)"));
+        assert!(!REALISTIC_V2_WGSL.contains("cos(ang)"));
+        assert!(REALISTIC_V2_WGSL.contains("fn pei_simplex01_val("));
+        assert!(REALISTIC_V2_WGSL.contains("pei_plate_surface_with_chunk("));
+        assert!(REALISTIC_V2_WGSL.contains("if (sh > 1e-4)"));
+        assert!(REALISTIC_V2_WGSL.contains("fn ltc_eval_quad_spec("));
+    }
 }

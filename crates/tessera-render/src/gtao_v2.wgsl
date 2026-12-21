@@ -257,7 +257,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px_per_mm = (abs(gtao.proj[1][1]) * 0.5 * gtao.vp_rect.w) / dist_z;
     let micro_sr = clamp(gtao.radii.z * px_per_mm, 1.5, 160.0);
     let macro_sr = clamp(gtao.radii.w * px_per_mm, 1.5, 160.0);
-    let do_micro = micro_sr >= 1.6;
+    let do_micro = micro_sr >= 1.6 && mat_w > 1.02;
     let do_macro = macro_sr >= 1.6;
     if (!do_micro && !do_macro) {
         textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 0.5));

@@ -2675,6 +2675,63 @@ fn ensure_editor_targets(g: &mut VizGpu, tw: u32, th: u32) {
     });
 }
 
+#[derive(Clone, Copy)]
+struct GtaoPanelKeyInput {
+    viewport: (f32, f32, f32, f32),
+    feature_mask: u32,
+    render_flags: u32,
+    instance_count: u32,
+    draw_count: usize,
+    total_idx: u64,
+    shadow_spec: Option<PanelShadowSpec>,
+}
+
+fn hash_gtao_cache_inputs(
+    camera: &crate::camera::OrbitCamera,
+    tw: u32,
+    th: u32,
+    fast_mode: bool,
+    defect_shift_u16: u16,
+    bed_z_mm: f32,
+    plate_count: u32,
+    panels: &[GtaoPanelKeyInput],
+) -> u64 {
+    use core::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    tw.hash(&mut h);
+    th.hash(&mut h);
+    for v in camera.target {
+        v.to_bits().hash(&mut h);
+    }
+    camera.dist_mm.to_bits().hash(&mut h);
+    camera.yaw_rad.to_bits().hash(&mut h);
+    camera.pitch_rad.to_bits().hash(&mut h);
+    camera.fov_y_deg.to_bits().hash(&mut h);
+    fast_mode.hash(&mut h);
+    defect_shift_u16.hash(&mut h);
+    bed_z_mm.to_bits().hash(&mut h);
+    plate_count.hash(&mut h);
+    panels.len().hash(&mut h);
+    for p in panels {
+        p.viewport.0.to_bits().hash(&mut h);
+        p.viewport.1.to_bits().hash(&mut h);
+        p.viewport.2.to_bits().hash(&mut h);
+        p.viewport.3.to_bits().hash(&mut h);
+        p.feature_mask.hash(&mut h);
+        (p.render_flags & (Panel::RENDER_LINES | Panel::RENDER_REALISTIC)).hash(&mut h);
+        p.instance_count.hash(&mut h);
+        p.draw_count.hash(&mut h);
+        p.total_idx.hash(&mut h);
+        if let Some(spec) = p.shadow_spec {
+            spec.model_gen.hash(&mut h);
+            spec.layer_idx.hash(&mut h);
+            spec.t_q.hash(&mut h);
+            spec.half_extent.to_bits().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 fn compute_gtao_cache_key(
     g: &VizGpu,
     tw: u32,
@@ -2683,48 +2740,39 @@ fn compute_gtao_cache_key(
     swept_bufs: &[Vec<SweptDraw>],
     shadow_specs: &[PanelShadowSpec],
 ) -> u64 {
-    use core::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    tw.hash(&mut h);
-    th.hash(&mut h);
-    for v in g.camera.target {
-        v.to_bits().hash(&mut h);
-    }
-    g.camera.dist_mm.to_bits().hash(&mut h);
-    g.camera.yaw_rad.to_bits().hash(&mut h);
-    g.camera.pitch_rad.to_bits().hash(&mut h);
-    g.camera.fov_y_deg.to_bits().hash(&mut h);
-    (g.perf_tier >= 1).hash(&mut h);
-    g.defects.shift_u16().hash(&mut h);
-    g.pt.bed_z_mm.to_bits().hash(&mut h);
-    g.plate_count.hash(&mut h);
-    panels.len().hash(&mut h);
-    for (i, p) in panels.iter().enumerate() {
-        p.viewport.0.to_bits().hash(&mut h);
-        p.viewport.1.to_bits().hash(&mut h);
-        p.viewport.2.to_bits().hash(&mut h);
-        p.viewport.3.to_bits().hash(&mut h);
-        p.feature_mask.hash(&mut h);
-        (p.render_flags & (Panel::RENDER_LINES | Panel::RENDER_REALISTIC)).hash(&mut h);
-        p.instance_count.hash(&mut h);
-        let mut total_idx = 0u64;
-        if let Some(draws) = swept_bufs.get(i) {
-            draws.len().hash(&mut h);
-            for &(_, _, start, end) in draws {
-                if end > start {
-                    total_idx += (end - start) as u64;
-                }
+    let inputs: Vec<GtaoPanelKeyInput> = panels
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let (draw_count, total_idx) = swept_bufs.get(i).map_or((0, 0), |draws| {
+                let sum = draws
+                    .iter()
+                    .filter(|&&(_, _, start, end)| end > start)
+                    .map(|&(_, _, start, end)| (end - start) as u64)
+                    .sum();
+                (draws.len(), sum)
+            });
+            GtaoPanelKeyInput {
+                viewport: p.viewport,
+                feature_mask: p.feature_mask,
+                render_flags: p.render_flags,
+                instance_count: p.instance_count,
+                draw_count,
+                total_idx,
+                shadow_spec: shadow_specs.get(i).copied(),
             }
-        }
-        total_idx.hash(&mut h);
-        if let Some(spec) = shadow_specs.get(i) {
-            spec.model_gen.hash(&mut h);
-            spec.layer_idx.hash(&mut h);
-            spec.t_q.hash(&mut h);
-            spec.half_extent.to_bits().hash(&mut h);
-        }
-    }
-    h.finish()
+        })
+        .collect();
+    hash_gtao_cache_inputs(
+        &g.camera,
+        tw,
+        th,
+        g.perf_tier >= 1,
+        g.defects.shift_u16(),
+        g.pt.bed_z_mm,
+        g.plate_count,
+        &inputs,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6041,5 +6089,79 @@ mod tests {
         for changed in [k_mask, k_layer, k_slot, k_gen, k_cnt] {
             assert!(should_rebuild_shadow(true, Some(k0), changed), "must rebuild on {changed:?}");
         }
+    }
+
+    #[test]
+    fn gtao_cache_key_hits_on_static_frame_and_invalidates_on_any_visual_change() {
+        let cam = crate::camera::OrbitCamera::default();
+        let spec = PanelShadowSpec {
+            panel_slot: 0,
+            model_gen: 1,
+            layer_idx: 120,
+            t_q: 1000,
+            center: [110.0, 110.0, 24.0],
+            half_extent: 45.0,
+        };
+        let panel = GtaoPanelKeyInput {
+            viewport: (0.0, 0.0, 960.0, 540.0),
+            feature_mask: Panel::FEATURE_MASK_ALL,
+            render_flags: Panel::RENDER_REALISTIC,
+            instance_count: 1000,
+            draw_count: 2,
+            total_idx: 240_000,
+            shadow_spec: Some(spec),
+        };
+        let base = hash_gtao_cache_inputs(&cam, 960, 540, false, 0, 0.114, 1, &[panel]);
+        assert_eq!(
+            base,
+            hash_gtao_cache_inputs(&cam, 960, 540, false, 0, 0.114, 1, &[panel]),
+            "identical static frame must hit GTAO cache"
+        );
+
+        // Camera orbit, zoom, target, and FOV changes must invalidate.
+        let mut cam_yaw = cam.clone();
+        cam_yaw.yaw_rad += 0.01;
+        assert_ne!(base, hash_gtao_cache_inputs(&cam_yaw, 960, 540, false, 0, 0.114, 1, &[panel]));
+        let mut cam_fov = cam.clone();
+        cam_fov.set_fov_deg(60.0);
+        assert_ne!(base, hash_gtao_cache_inputs(&cam_fov, 960, 540, false, 0, 0.114, 1, &[panel]));
+
+        // Target size, perf tier, defects, bed_z, plate_count must invalidate.
+        assert_ne!(base, hash_gtao_cache_inputs(&cam, 1280, 720, false, 0, 0.114, 1, &[panel]));
+        assert_ne!(base, hash_gtao_cache_inputs(&cam, 960, 540, true, 0, 0.114, 1, &[panel]));
+        assert_ne!(base, hash_gtao_cache_inputs(&cam, 960, 540, false, 12, 0.114, 1, &[panel]));
+        assert_ne!(base, hash_gtao_cache_inputs(&cam, 960, 540, false, 0, 0.20, 1, &[panel]));
+        assert_ne!(base, hash_gtao_cache_inputs(&cam, 960, 540, false, 0, 0.114, 0, &[panel]));
+
+        // Panel mask, layer, t_q, index count, and render mode must invalidate.
+        let mut p_mask = panel;
+        p_mask.feature_mask ^= 4;
+        assert_ne!(base, hash_gtao_cache_inputs(&cam, 960, 540, false, 0, 0.114, 1, &[p_mask]));
+        let mut p_layer = panel;
+        p_layer.shadow_spec.as_mut().unwrap().layer_idx = 121;
+        assert_ne!(base, hash_gtao_cache_inputs(&cam, 960, 540, false, 0, 0.114, 1, &[p_layer]));
+        let mut p_mode = panel;
+        p_mode.render_flags = 0;
+        assert_ne!(base, hash_gtao_cache_inputs(&cam, 960, 540, false, 0, 0.114, 1, &[p_mode]));
+        let mut p_idx = panel;
+        p_idx.total_idx += 6;
+        assert_ne!(base, hash_gtao_cache_inputs(&cam, 960, 540, false, 0, 0.114, 1, &[p_idx]));
+    }
+
+    #[test]
+    fn post_uniforms_dirty_bytes_match_cache_width_and_track_changes() {
+        let a = tessera_render::v2::PostUniforms {
+            vp_bounds: [0, 0, 960, 540],
+            dof_params: [100.0, 0.0, 500.0, 0.0],
+            depth_params: [0.5, 2000.0, 1.0, 0.0],
+            vp_uv: [0.0, 0.0, 1.0 / 960.0, 1.0 / 540.0],
+        };
+        let b = a;
+        let mut c = a;
+        c.depth_params[2] = 1.2;
+        let ba = bytemuck::bytes_of(&a);
+        assert_eq!(ba.len(), POST_UBO_BYTES);
+        assert_eq!(ba, bytemuck::bytes_of(&b));
+        assert_ne!(ba, bytemuck::bytes_of(&c));
     }
 }
