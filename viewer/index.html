@@ -630,6 +630,7 @@
       overflow: hidden !important;
     }
     #viewport-container.vp-min #playback-bar,
+    #viewport-container.vp-min #intralayer-bar,
     #viewport-container.vp-min #vertical-layer-slider-container {
       display: none !important;
     }
@@ -717,6 +718,39 @@
       }
     }
 
+    #intralayer-bar {
+      position: absolute;
+      bottom: 68px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(440px, calc(100% - 140px));
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(15, 20, 30, 0.72);
+      border: 1px solid rgba(60, 69, 98, 0.75);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      z-index: 10;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+      font-size: 0.72rem;
+      color: var(--text-dim);
+      box-sizing: border-box;
+    }
+    #intralayer-bar input[type="range"] {
+      flex: 1;
+      min-width: 0;
+      margin: 0;
+    }
+    #intralayer-bar #play-progress-display {
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+      min-width: 34px;
+      text-align: right;
+      font-weight: 600;
+    }
     #playback-bar {
       position: absolute;
       bottom: 20px;
@@ -962,6 +996,12 @@
       }
       .content { overflow-y: visible; height: auto; padding: 12px; }
       /* Phone-width: let the playback bar wrap instead of overflowing the viewport */
+      #intralayer-bar {
+        bottom: 50px;
+        width: min(92vw, 380px);
+        padding: 4px 10px;
+        gap: 8px;
+      }
       #playback-bar {
         bottom: 10px;
         padding: 4px 8px;
@@ -1290,12 +1330,6 @@
               <span>Z: <strong id="current-layer-z" style="color:#50fa7b;">0.00</strong> mm</span>
             </div>
             <input type="range" id="layer-slider" min="0" max="0" value="0" step="1">
-          </div>
-          <div class="slider-group" style="margin-top:8px;">
-            <div class="slider-header">
-              <span>Intra-Layer Progress: <strong id="play-progress-display">100%</strong></span>
-            </div>
-            <input type="range" id="intralayer-slider" min="0" max="1000" value="1000" step="0.1">
           </div>
         </div>
 
@@ -1791,6 +1825,13 @@
       <div id="vertical-layer-slider-container">
         <div id="v-layer-tooltip">L: 0 · 0.20mm</div>
         <input type="range" id="v-layer-slider" min="0" max="0" value="0" step="1">
+      </div>
+
+      <!-- Intra-Layer Progress Bar above Playback Controls -->
+      <div id="intralayer-bar" title="Intra-Layer Progress">
+        <span style="white-space:nowrap;">Layer Progress</span>
+        <input type="range" id="intralayer-slider" min="0" max="1000" value="1000" step="0.1" aria-label="Intra-Layer Progress">
+        <strong id="play-progress-display">100%</strong>
       </div>
 
       <!-- Playback Control Float -->
