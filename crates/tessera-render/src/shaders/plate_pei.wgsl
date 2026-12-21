@@ -2,20 +2,11 @@
 // Single source of truth composed into both Fast Photo (`realistic_v2`) and
 // Render Photo (`pathtrace_v2`).
 //
-// Algorithm: Fixed-Scale 3-Layer Isotropic 2D Analytic Simplex Sintered Pebbles:
-//   - True 2D integer PCG hash + equilateral Simplex lattice + golden-angle
-//     rotation across three fixed physical pebble scales (3.20 mm coarse
-//     clusters, 1.45 mm primary pebbles, 0.72 mm interlocking grit): zero grid
-//     axes, zero periodic warps, and zero repeating/plaid patterns across the
-//     full 220x220 mm bed.
-//   - ZERO LOD octave switching or zoom-dependent pattern morphing: the exact
-//     same physical 3D sintered pebbles stay locked in world millimeters at
-//     every zoom level, with zero transition lines across the plate.
-//   - Because the coarse 3.20 mm cluster layer (1.6 mm domes) and 1.45 mm
-//     primary pebble layer are always active at full 3D normal strength, the
-//     plate shows unmistakable tactile 3D texture even when zoomed all the way
-//     out to fit the entire 220x220 mm bed on a phone screen, while analytic
-//     C-infinity dome gradients stay silky smooth under extreme macro zoom.
+// Algorithm: 3-octave isotropic 2D Analytic Simplex Gradient Noise with 2D
+// integer PCG hashing (same warm sintered-grain shaping, slopes, AO, and
+// champagne-gold dual-layer feel as the original v2 PEI sheet, without the
+// square-lattice axes, float-hash repeating streaks, periodic sin/cos warp,
+// or value-noise zoom pixelation).
 
 // True 2D integer hash (PCG-style) -> unit gradient vector in [-1, 1]^2.
 // Immune to mobile-GPU f32 fract() correlation streaks across 220 mm beds.
@@ -31,10 +22,11 @@ fn pei_grad2(p: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(cos(ang), sin(ang));
 }
 
-// 2D Analytic Simplex Gradient Noise: returns vec3(val in [-1,1], dval/dx, dval/dy).
-// Equilateral triangular lattice (3 corners, C^3 radial kernel) — 100% isotropic
-// and mathematically smooth at arbitrary zoom magnification.
-fn pei_simplex_grad(p: vec2<f32>) -> vec3<f32> {
+// 2D Analytic Simplex Gradient Noise mapped to [0, 1] with exact derivatives:
+// returns vec3(val in [0,1], dval/dx, dval/dy).
+// Equilateral triangular lattice (C^3 radial kernel) — isotropic, zero grid
+// axes, and silky smooth at any zoom level with zero pixelation.
+fn pei_simplex01(p: vec2<f32>) -> vec3<f32> {
     const K1: f32 = 0.366025404; // (sqrt(3) - 1) / 2
     const K2: f32 = 0.211324865; // (3 - sqrt(3)) / 6
 
@@ -66,8 +58,9 @@ fn pei_simplex_grad(p: vec2<f32>) -> vec3<f32> {
     let d1 = dot(g1, b);
     let d2 = dot(g2, c);
 
-    let val = 70.0 * (t0_4 * d0 + t1_4 * d1 + t2_4 * d2);
-    let grad = 70.0 * (
+    // 70.0 normalizes 2D simplex to ~[-1, 1]; scale by 0.5 -> [0, 1].
+    let val = clamp(0.5 + 35.0 * (t0_4 * d0 + t1_4 * d1 + t2_4 * d2), 0.0, 1.0);
+    let grad = 35.0 * (
         (t0_4 * g0 - 8.0 * t0_3 * d0 * a) +
         (t1_4 * g1 - 8.0 * t1_3 * d1 * b) +
         (t2_4 * g2 - 8.0 * t2_3 * d2 * c)
@@ -75,39 +68,23 @@ fn pei_simplex_grad(p: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(val, grad.x, grad.y);
 }
 
-// Shapes raw [-1, 1] simplex into convex 3D sintered PEI pebble domes separated
-// by recessed valleys, with exact C-infinity chain-rule slope (zero kinks).
-fn pei_pebble_dome(sg: vec3<f32>) -> vec3<f32> {
-    let n = clamp(sg.x, -1.0, 1.0);
-    let a = sqrt(n * n + 0.035); // smooth |n| in [0.187, 1.017]
-    let u = clamp((a - 0.187) * 1.205, 0.0, 1.0);
-    // Parabolic dome cap: steep pebble shoulders near crevices, rounded crowns on top.
-    let h = u * (2.0 - u);
-    let dh_du = 2.0 * (1.0 - u);
-    let du_dn = 1.205 * (n / a);
-    let dh_dn = dh_du * du_dn;
-    return vec3<f32>(h, sg.y * dh_dn, sg.z * dh_dn);
-}
-
-// Evaluates one fixed physical sintered-pebble layer in world millimeters.
-fn pei_eval_pebble_layer(xy_mm: vec2<f32>, scale_mm: f32, ang: f32, ofs: vec2<f32>) -> vec3<f32> {
-    let ca = cos(ang);
-    let sa = sin(ang);
-    let p_rot = vec2<f32>(xy_mm.x * ca - xy_mm.y * sa, xy_mm.x * sa + xy_mm.y * ca) / scale_mm + ofs;
-    let dm = pei_pebble_dome(pei_simplex_grad(p_rot));
-    let gx = dm.y * ca + dm.z * sa;
-    let gy = -dm.y * sa + dm.z * ca;
-    return vec3<f32>(dm.x, gx, gy);
-}
-
-// Broad isotropic powder-coat sheen variance (zero periodic sin/cos).
+// Broad isotropic powder-coat sheen variance (zero periodic sin/cos or float hash).
 fn pei_chunk_variance(xy_mm: vec2<f32>) -> vec2<f32> {
-    let n1 = pei_simplex_grad(xy_mm / 12.0 + vec2<f32>(3.1, 8.7)).x;
-    let n2 = pei_simplex_grad(
-        vec2<f32>(xy_mm.x * 0.8192 - xy_mm.y * 0.5736, xy_mm.x * 0.5736 + xy_mm.y * 0.8192) / 28.0
-        + vec2<f32>(17.4, 2.9)
-    ).x;
-    return vec2<f32>((n1 * 0.62 + n2 * 0.38) * 0.5, n2 * 0.5);
+    let rot = vec2<f32>(xy_mm.x * 0.8192 - xy_mm.y * 0.5736, xy_mm.x * 0.5736 + xy_mm.y * 0.8192);
+    let n1 = pei_simplex01(xy_mm / 7.5 + vec2<f32>(3.1, 8.7)).x;
+    let n2 = pei_simplex01(rot / 16.0 + vec2<f32>(17.4, 2.9)).x;
+    return vec2<f32>(n1 * 0.62 + n2 * 0.38 - 0.5, n2 - 0.5);
+}
+
+// Smoothly shapes a raw [0,1] simplex height into a fused sintered grain dome
+// (slightly broader crests, gently pinched valleys without hard cracks) and
+// scales the analytic gradient by the exact chain-rule derivative.
+fn pei_shape_grain(ng: vec3<f32>, pinch: f32) -> vec3<f32> {
+    let t = ng.x * 2.0 - 1.0;
+    let s = 1.0 - t * t;
+    let h = clamp(0.5 + 0.5 * (t + pinch * t * s * 0.65), 0.0, 1.0);
+    let dh_dv = 1.0 + pinch * (1.0 - 3.0 * t * t) * 0.65;
+    return vec3<f32>(h, ng.y * dh_dv, ng.z * dh_dv);
 }
 
 fn pei_plate_surface(
@@ -121,36 +98,58 @@ fn pei_plate_surface(
     let chunk = pei_chunk_variance(xy_mm);
     *out_chunk = chunk;
 
-    // Fixed physical 3-layer sintered PEI powder-coat surface (world millimeters):
-    //   Layer 1 (3.20 mm): bold macro 3D pebble clusters — stays clearly sculpted
-    //                      and textured even when the full 220x220 mm plate fits a phone screen.
-    //   Layer 2 (1.45 mm): primary sintered PEI pebble domes (golden-angle rotated).
-    //   Layer 3 (0.72 mm): interlocking secondary pebbles (2x golden-angle rotated).
-    // Completely independent of zoom/px_mm: zero LOD transition lines, zero
-    // pattern morphing when pinching in/out, always identical physical sizing.
-    let p1 = pei_eval_pebble_layer(xy_mm, 3.20, 0.41, vec2<f32>(11.7, 29.3));
-    let p2 = pei_eval_pebble_layer(xy_mm, 1.45, 2.80996323, vec2<f32>(48.83, 83.01));
-    let p3 = pei_eval_pebble_layer(xy_mm, 0.72, 5.20992646, vec2<f32>(91.41, 137.19));
+    // Gentle wide fade weights (no popping, no transition line, and Octave 1 stays
+    // anchored at >= 0.55 so full-bed overview always retains tactile 3D grain).
+    let fade1 = mix(0.55, 1.0, smoothstep(2.6, 0.30, px_mm / 0.64));
+    let fade2 = mix(0.25, 1.0, smoothstep(2.2, 0.22, px_mm / 0.30));
+    let fade3 = smoothstep(1.8, 0.18, px_mm / 0.14);
 
-    let h_comb = p1.x * 0.42 + p2.x * 0.38 + p3.x * 0.20;
-    let raw_slope = p1.yz * 0.72 + p2.yz * 0.85 + p3.yz * 0.48;
-    let final_slope = -raw_slope * (1.0 + chunk.x * 0.08);
+    // Unified Toksvig roughness widening for unresolved fine grit.
+    let sub_var = (1.0 - fade1) * 0.040 + (1.0 - fade2) * 0.032 + (1.0 - fade3) * 0.014;
+    let macro_r = clamp(0.34 + chunk.x * 0.035, 0.28, 0.40);
 
-    // Deep sintered micro-cavity AO (0.42..1.0) gives bold 3D pebble depth at all distances.
-    let cavity = smoothstep(0.14, 0.78, h_comb);
-    *out_ao = 0.42 + 0.58 * cavity;
+    // Octave 1: 0.64 mm fused sintered powder-coat clusters (rotated 23.5 deg, no periodic warp).
+    let r1 = vec2<f32>(xy_mm.x * 0.9171 - xy_mm.y * 0.3987, xy_mm.x * 0.3987 + xy_mm.y * 0.9171);
+    let g1 = pei_shape_grain(pei_simplex01(r1 / 0.64 + vec2<f32>(11.3, 27.9)), 0.46);
+    let h1 = g1.x;
+    let ug1 = vec2<f32>(g1.y * 0.9171 + g1.z * 0.3987, -g1.y * 0.3987 + g1.z * 0.9171);
+    let slope1 = ug1 * (0.86 * fade1 * (1.0 + chunk.x * 0.08));
 
-    // Glossy gold pebble crowns (0.20) vs matte sintered valleys (0.40), with only a
-    // subtle monotonic roughness floor at extreme distance (never alters pattern).
-    let crest = smoothstep(0.45, 0.90, h_comb);
-    let base_r = mix(0.40, 0.20, crest) + chunk.x * 0.025;
-    let sub_var = clamp((px_mm - 0.55) * 0.05, 0.0, 0.045);
-    *out_rough = clamp(sqrt(base_r * base_r + sub_var), 0.20, 0.45);
+    // Octave 2: 0.30 mm sintered granular facets (golden-angle offset from Octave 1).
+    let r2 = vec2<f32>(xy_mm.x * -0.9455 - xy_mm.y * 0.3256, xy_mm.x * 0.3256 - xy_mm.y * 0.9455);
+    let g2 = pei_shape_grain(pei_simplex01(r2 / 0.30 + vec2<f32>(43.7, 17.1)), 0.56);
+    let h2 = g2.x;
+    let ug2 = vec2<f32>(g2.y * -0.9455 + g2.z * 0.3256, -g2.y * 0.3256 - g2.z * 0.9455);
+    let slope2 = ug2 * (0.68 * fade2 * (1.0 + chunk.y * 0.07));
 
-    // Soft dielectric Fresnel (1.48..1.62) keeps warm champagne-gold dominant.
-    *out_ior = mix(1.48, 1.62, crest);
+    // Octave 3: 0.14 mm fine crystalline powder grit (close-up).
+    var slope3 = vec2<f32>(0.0);
+    var h3 = 0.5;
+    if (fade3 > 0.01) {
+        let r3 = vec2<f32>(xy_mm.x * 0.4848 - xy_mm.y * -0.8746, xy_mm.x * -0.8746 + xy_mm.y * 0.4848);
+        let g3 = pei_shape_grain(pei_simplex01(r3 / 0.14 + vec2<f32>(81.7, 53.9)), 0.48);
+        h3 = g3.x;
+        let ug3 = vec2<f32>(g3.y * 0.4848 + g3.z * -0.8746, -g3.y * -0.8746 + g3.z * 0.4848);
+        slope3 = ug3 * (0.42 * fade3);
+    }
 
-    return normalize(vec3<f32>(final_slope.x, final_slope.y, 1.0));
+    let slope = -(slope1 + slope2 + slope3);
+
+    // Sintered micro-cavity AO: warm fused grain shading (0.54..1.0), never harsh black cracks.
+    let h_comb = h1 * 0.50 + h2 * 0.34 + h3 * 0.16;
+    let cavity = smoothstep(0.12, 0.72, h_comb);
+    *out_ao = mix(0.90, 0.54 + 0.46 * cavity, fade1);
+
+    // Warm satin-metallic powder-coat roughness band (0.24..0.38 micro, Toksvig-widened).
+    let crest = smoothstep(0.45, 0.92, h_comb);
+    let micro_r = mix(0.38, 0.24, crest) + chunk.x * 0.025;
+    let base_r = mix(macro_r, micro_r, fade1);
+    *out_rough = clamp(sqrt(base_r * base_r + sub_var), 0.24, 0.48);
+
+    // Softer dielectric Fresnel (1.48..1.60) keeps warm champagne-gold dominant.
+    *out_ior = mix(1.54, mix(1.48, 1.60, crest), fade1);
+
+    return normalize(vec3<f32>(slope.x, slope.y, 1.0));
 }
 
 // Recessed Tron-like cyan LED perimeter edge glow.
