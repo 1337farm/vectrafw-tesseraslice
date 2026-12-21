@@ -2022,6 +2022,13 @@
         });
       }
     });
+    var FOV_VARIANT_COLORS = {
+      60: '#f472b6',
+      42: '#6ec8ff',
+      30: '#3ce87a',
+      20: '#c4b5fd',
+      0: '#facd41'
+    };
     function defaultFovDeg() {
       return isRenderMode() ? 30 : 42;
     }
@@ -2030,8 +2037,16 @@
       var raw = Number(deg);
       var d = Math.max(0, Math.min(60, Math.round(isFinite(raw) ? raw : def)));
       var r = $('rng-camera-fov');
-      if (r) r.value = String(d);
-      setText('val-camera-fov', d < 15 ? (d + '° (15°)') : (d + '°'));
+      var handleCol = FOV_VARIANT_COLORS[d] || '#eef5ff';
+      if (r) {
+        r.value = String(d);
+        r.style.setProperty('--fov-thumb-color', handleCol);
+      }
+      var valEl = $('val-camera-fov');
+      if (valEl) {
+        valEl.textContent = d < 15 ? (d + '° (15°)') : (d + '°');
+        valEl.style.color = handleCol;
+      }
       var tick = $('fov-default-tick');
       if (tick) {
         tick.style.top = ((1 - def / 60) * 100).toFixed(2) + '%';

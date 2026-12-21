@@ -1112,7 +1112,7 @@
        was deleted; see CLAIM-1140. -->
   <script src="./shots_copy.js" defer></script>
   <script src="./compare_lab.js?v=1127" defer></script>
-  <script src="./viewer_native.js?v=1126" defer></script>
+  <script src="./viewer_native.js?v=1127" defer></script>
   <script>
   // Register Service Worker for offline PWA + instant STL/WASM caching on GitHub Pages.
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
@@ -1626,6 +1626,45 @@
             <button class="btn-mini" id="cam-side">Side (YZ)</button>
           </div>
           <div style="margin-top:8px; font-size:11px;">
+            <style>
+              #rng-camera-fov {
+                -webkit-appearance: none; appearance: none; background: transparent;
+                margin: 0; padding: 0; width: 24px; height: 100%; cursor: pointer;
+                writing-mode: vertical-lr; direction: rtl;
+                --fov-thumb-color: #6ec8ff;
+              }
+              #rng-camera-fov::-webkit-slider-runnable-track {
+                width: 4px; border-radius: 999px; background: #26344a;
+              }
+              #rng-camera-fov::-webkit-slider-thumb {
+                -webkit-appearance: none; appearance: none;
+                width: 14px; height: 14px; margin-left: -5px; border-radius: 50%;
+                background: var(--fov-thumb-color); border: 2px solid #0b0f17;
+                box-shadow: 0 0 0 1px var(--fov-thumb-color);
+                transition: background-color 0.12s ease, box-shadow 0.12s ease;
+              }
+              #rng-camera-fov::-moz-range-track {
+                width: 4px; border-radius: 999px; background: #26344a;
+              }
+              #rng-camera-fov::-moz-range-thumb {
+                width: 14px; height: 14px; border-radius: 50%;
+                background: var(--fov-thumb-color); border: 2px solid #0b0f17;
+                box-shadow: 0 0 0 1px var(--fov-thumb-color);
+                transition: background-color 0.12s ease, box-shadow 0.12s ease;
+              }
+              .fov-tick-row {
+                position: relative; height: 100%; flex: 1;
+              }
+              .fov-tick {
+                position: absolute; left: 0; right: 0; height: 2px; margin-top: -1px;
+                border-radius: 1px; pointer-events: none;
+              }
+              .fov-preset-btn {
+                position: absolute; left: 0; transform: translateY(-50%);
+                background: none; border: none; padding: 0; cursor: pointer;
+                font-size: 10px; line-height: 1; text-align: left; white-space: nowrap;
+              }
+            </style>
             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
               <span style="color:var(--text-muted); white-space:nowrap;">Lens FOV</span>
               <span style="display:inline-flex; align-items:center; gap:6px;">
@@ -1633,17 +1672,26 @@
                 <button type="button" class="btn-mini" id="btn-camera-fov-reset" title="Reset Lens FOV to active mode default (30° Render / 42° Slicer)" style="padding:2px 6px; font-size:10px; min-height:20px; line-height:1;">Reset</button>
               </span>
             </div>
-            <div style="display:flex; align-items:stretch; gap:10px; height:142px; padding:4px 2px;">
+            <div style="display:flex; align-items:stretch; gap:10px; height:156px; padding:0 2px;">
               <div style="position:relative; width:26px; display:flex; justify-content:center; flex-shrink:0;">
-                <input type="range" id="rng-camera-fov" min="0" max="60" step="1" value="42" aria-label="Lens FOV vertical slider" style="writing-mode:vertical-lr; direction:rtl; width:22px; height:100%; cursor:pointer; accent-color:var(--accent); position:relative; z-index:1;">
-                <span id="fov-default-tick" title="Default FOV" style="position:absolute; left:0; right:0; top:30%; height:2px; margin-top:-1px; background:#00e5ff; opacity:0.9; border-radius:1px; pointer-events:none; z-index:2;"></span>
+                <div style="position:absolute; top:7px; bottom:7px; left:0; right:0; pointer-events:none; z-index:1;">
+                  <span class="fov-tick" style="top:0%; background:#f472b6; opacity:0.8;"></span>
+                  <span class="fov-tick" style="top:30%; background:#6ec8ff; opacity:0.9;"></span>
+                  <span class="fov-tick" style="top:50%; background:#3ce87a; opacity:0.9;"></span>
+                  <span class="fov-tick" style="top:66.67%; background:#c4b5fd; opacity:0.85;"></span>
+                  <span class="fov-tick" style="top:100%; background:#facd41; opacity:0.85;"></span>
+                  <span id="fov-default-tick" title="Default FOV" style="position:absolute; left:-2px; right:-2px; top:30%; height:2px; margin-top:-1px; background:#00e5ff; box-shadow:0 0 6px #00e5ff; border-radius:1px;"></span>
+                </div>
+                <input type="range" id="rng-camera-fov" min="0" max="60" step="1" value="42" aria-label="Lens FOV vertical slider" style="position:relative; z-index:2;">
               </div>
-              <div style="position:relative; flex:1; font-size:10px; line-height:1; color:#9bb4d0; user-select:none;">
-                <button type="button" data-fov-preset="60" style="position:absolute; top:0%; transform:translateY(-20%); background:none; border:none; padding:0; color:#cfdceb; cursor:pointer; font-size:10px; text-align:left;"><strong style="font-family:monospace;">60°</strong> Wide (~21 mm)</button>
-                <button type="button" data-fov-preset="42" style="position:absolute; top:30%; transform:translateY(-50%); background:none; border:none; padding:0; color:#6ec8ff; cursor:pointer; font-size:10px; text-align:left;"><strong style="font-family:monospace;">42°</strong> Slicer default (~31 mm)</button>
-                <button type="button" data-fov-preset="30" style="position:absolute; top:50%; transform:translateY(-50%); background:none; border:none; padding:0; color:#3ce87a; cursor:pointer; font-size:10px; text-align:left;"><strong style="font-family:monospace;">30°</strong> Render default (~45 mm)</button>
-                <button type="button" data-fov-preset="20" style="position:absolute; top:66.67%; transform:translateY(-50%); background:none; border:none; padding:0; color:#cfdceb; cursor:pointer; font-size:10px; text-align:left;"><strong style="font-family:monospace;">20°</strong> Telephoto (~68 mm)</button>
-                <button type="button" data-fov-preset="0" style="position:absolute; top:100%; transform:translateY(-85%); background:none; border:none; padding:0; color:#facd41; cursor:pointer; font-size:10px; text-align:left;"><strong style="font-family:monospace;">0°</strong> Isometric / Ortho (15° min)</button>
+              <div style="position:relative; flex:1; user-select:none;">
+                <div style="position:absolute; top:7px; bottom:7px; left:0; right:0;">
+                  <button type="button" class="fov-preset-btn" data-fov-preset="60" style="top:0%; color:#f472b6;"><strong style="font-family:monospace;">60°</strong> Wide (~21 mm)</button>
+                  <button type="button" class="fov-preset-btn" data-fov-preset="42" style="top:30%; color:#6ec8ff;"><strong style="font-family:monospace;">42°</strong> Slicer default (~31 mm)</button>
+                  <button type="button" class="fov-preset-btn" data-fov-preset="30" style="top:50%; color:#3ce87a;"><strong style="font-family:monospace;">30°</strong> Render default (~45 mm)</button>
+                  <button type="button" class="fov-preset-btn" data-fov-preset="20" style="top:66.67%; color:#c4b5fd;"><strong style="font-family:monospace;">20°</strong> Telephoto (~68 mm)</button>
+                  <button type="button" class="fov-preset-btn" data-fov-preset="0" style="top:100%; color:#facd41;"><strong style="font-family:monospace;">0°</strong> Isometric / Ortho (15° min)</button>
+                </div>
               </div>
             </div>
           </div>
