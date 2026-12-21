@@ -1112,7 +1112,7 @@
        was deleted; see CLAIM-1140. -->
   <script src="./shots_copy.js" defer></script>
   <script src="./compare_lab.js?v=1127" defer></script>
-  <script src="./viewer_native.js?v=1124" defer></script>
+  <script src="./viewer_native.js?v=1125" defer></script>
   <script>
   // Register Service Worker for offline PWA + instant STL/WASM caching on GitHub Pages.
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
@@ -1627,8 +1627,12 @@
           </div>
           <div style="display:flex; align-items:center; gap:8px; margin-top:8px; font-size:11px;">
             <span style="color:var(--text-muted); white-space:nowrap;">Lens FOV</span>
-            <input type="range" id="rng-camera-fov" min="20" max="60" step="1" value="42" style="flex:1;">
+            <div style="position:relative; flex:1; display:flex; align-items:center;">
+              <input type="range" id="rng-camera-fov" min="20" max="60" step="1" value="42" style="width:100%; position:relative; z-index:1;">
+              <span id="fov-default-tick" title="Default FOV" style="position:absolute; top:2px; bottom:2px; left:55%; width:2px; margin-left:-1px; background:#00e5ff; opacity:0.85; border-radius:1px; pointer-events:none; z-index:2;"></span>
+            </div>
             <span id="val-camera-fov" style="min-width:28px; text-align:right; font-family:monospace;">42°</span>
+            <button type="button" class="btn-mini" id="btn-camera-fov-reset" title="Reset Lens FOV to active mode default (30° Render / 42° Slicer)" style="padding:2px 6px; font-size:10px; min-height:20px; line-height:1;">Reset</button>
           </div>
         </div>
 

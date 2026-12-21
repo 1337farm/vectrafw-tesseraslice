@@ -2022,19 +2022,38 @@
         });
       }
     });
+    function defaultFovDeg() {
+      return isRenderMode() ? 30 : 42;
+    }
     function setFovUi(deg) {
-      var d = Math.max(20, Math.min(60, Math.round(Number(deg) || 42)));
+      var def = defaultFovDeg();
+      var d = Math.max(20, Math.min(60, Math.round(Number(deg) || def)));
       var r = $('rng-camera-fov');
       if (r) r.value = String(d);
       setText('val-camera-fov', d + '°');
+      var tick = $('fov-default-tick');
+      if (tick) {
+        tick.style.left = (((def - 20) / 40) * 100) + '%';
+        tick.title = 'Default FOV (' + def + '°)';
+      }
+    }
+    function applyFov(deg) {
+      setFovUi(deg);
+      try { if (W && ready && W.viz_set_fov) syncHud(W.viz_set_fov(deg)); schedulePtSettle(); } catch (_) {}
     }
     var fovRng = $('rng-camera-fov');
     if (fovRng && !fovRng.__nativeWired) {
       fovRng.__nativeWired = true;
+      setFovUi(defaultFovDeg());
       fovRng.addEventListener('input', function () {
-        var deg = Number(fovRng.value) || 42;
-        setFovUi(deg);
-        try { if (W && ready && W.viz_set_fov) syncHud(W.viz_set_fov(deg)); schedulePtSettle(); } catch (_) {}
+        applyFov(Number(fovRng.value) || defaultFovDeg());
+      });
+    }
+    var fovResetBtn = $('btn-camera-fov-reset');
+    if (fovResetBtn && !fovResetBtn.__nativeWired) {
+      fovResetBtn.__nativeWired = true;
+      fovResetBtn.addEventListener('click', function () {
+        applyFov(defaultFovDeg());
       });
     }
     var nzBox = $('chk-nozzle-indicator');
