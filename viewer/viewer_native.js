@@ -2040,16 +2040,16 @@
       var handleCol = FOV_VARIANT_COLORS[d] || '#eef5ff';
       if (r) {
         r.value = String(d);
-        r.style.setProperty('--fov-thumb-color', handleCol);
+        if (r.style && r.style.setProperty) r.style.setProperty('--fov-thumb-color', handleCol);
       }
       var valEl = $('val-camera-fov');
       if (valEl) {
         valEl.textContent = d < 15 ? (d + '° (15°)') : (d + '°');
-        valEl.style.color = handleCol;
+        if (valEl.style) valEl.style.color = handleCol;
       }
       var tick = $('fov-default-tick');
       if (tick) {
-        tick.style.top = ((1 - def / 60) * 100).toFixed(2) + '%';
+        if (tick.style) tick.style.top = ((1 - def / 60) * 100).toFixed(2) + '%';
         tick.title = 'Default FOV (' + def + '°)';
       }
     }

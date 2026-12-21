@@ -49,6 +49,12 @@ check('setSliderMax publishes current-layer-max',
 check('fetchFileWithFallbacks requests with cache: "no-store" by default',
   /fetch\(p, allowCache \? \{\} : \{ cache: 'no-store' \}\)/.test(src));
 
+const idxHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+check('intra-layer progress bar sits above playback-bar with a single #intralayer-slider',
+  idxHtml.indexOf('id="intralayer-bar"') !== -1 &&
+  idxHtml.indexOf('id="intralayer-bar"') < idxHtml.indexOf('id="playback-bar"') &&
+  (idxHtml.match(/id="intralayer-slider"/g) || []).length === 1);
+
 if (failures) {
   console.error(failures + ' check(s) failed');
   process.exit(1);

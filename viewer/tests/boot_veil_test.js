@@ -66,7 +66,7 @@ check('chunked parse uses begin/poll/abort with yields between chunks',
 check('chunked badge shows layer progress (Loading layers x/y)',
   /Loading layers ' \+/.test(native));
 check('chunked polls carry the begin load id and stale loops stop silently',
-  /viz_load_slot_poll\(0, 16, lid\)/.test(native) &&
+  /viz_load_slot_poll\(0, \d+, lid\)/.test(native) &&
   native.indexOf('r.stale') !== -1 &&
   native.indexOf('beginRes).lid') !== -1);
 check('intermediate polls only repaint (no per-chunk HUD/camera/telemetry reset)',

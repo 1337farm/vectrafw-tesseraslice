@@ -19,43 +19,7 @@ var SERVE = path.join(REPO, 'tools', 'serve.py');
 var IMG_DIR = path.join(REPO, 'tools', 'shots', 'img');
 var NOTES_DIR = path.join(REPO, 'tools', 'shots', 'notes');
 var IMG = 'scratch_gallery.png';
-function writeScratchPngTo(name, W, H) {
-  var fs = require('fs'), zlib = require('zlib');
-  var rowLen = 1 + W * 3, raw = Buffer.alloc(H * rowLen);
-  var seed = 0x51ab3f29, i, y;
-  for (i = 0; i < raw.length; i++) {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    raw[i] = (seed >> 16) & 0xff;
-  }
-  for (y = 0; y < H; y++) raw[y * rowLen] = 0;
-  var T = [];
-  for (i = 0; i < 256; i++) {
-    var c = i, k;
-    for (k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    T[i] = c >>> 0;
-  }
-  function crc32(buf) {
-    var cd = 0xffffffff, j;
-    for (j = 0; j < buf.length; j++) cd = T[(cd ^ buf[j]) & 0xff] ^ (cd >>> 8);
-    return (cd ^ 0xffffffff) >>> 0;
-  }
-  function chunk(type, data) {
-    var len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
-    var body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
-    var crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body), 0);
-    return Buffer.concat([len, body, crc]);
-  }
-  var ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4);
-  ihdr[8] = 8; ihdr[9] = 2;
-  var png = Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', zlib.deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0))
-  ]);
-  fs.writeFileSync(path.join(IMG_DIR, name), png);
-}
+var writeScratchPngTo = require('./shots_test_helper').writeScratchPngTo;
 function removeScratchPng() {
   var fs = require('fs');
   try {
