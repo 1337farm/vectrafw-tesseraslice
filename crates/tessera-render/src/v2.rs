@@ -138,7 +138,7 @@ pub const STUDIO_FILL_CARD: StudioLightSpec = StudioLightSpec {
     offset: [220.0, -120.0, 145.0],
     width: 320.0,
     height: 320.0,
-    emission: [0.42, 0.43, 0.47],
+    emission: [0.37, 0.38, 0.42],
     two_sided: true,
 };
 /// Overhead diffuse ceiling bounce card.
@@ -146,7 +146,7 @@ pub const STUDIO_CEIL_CARD: StudioLightSpec = StudioLightSpec {
     offset: [0.0, 0.0, 420.0],
     width: 450.0,
     height: 450.0,
-    emission: [0.24, 0.24, 0.26],
+    emission: [0.27, 0.27, 0.29],
     two_sided: true,
 };
 
@@ -520,8 +520,8 @@ impl RealisticUniforms {
         Self {
             lights: [key, rim],
             bounce: [fill_card, ceil_card],
-            filament_color_rough: [0.46, 0.0085, 0.0105, 0.185],
-            filament_sss_ior: [0.68, 0.055, 0.045, 1.495],
+            filament_color_rough: [0.54, 0.019, 0.024, 0.215],
+            filament_sss_ior: [0.76, 0.075, 0.060, 1.495],
             params: [0.38, bed_z_mm, 0.11, shadow_half_extent.max(SHADOW_MIN_HALF_EXTENT_MM)],
             scene_center_rad: [cx, cy, cz, radius_mm.max(1.0)],
             flags: [0; 4],
@@ -2787,7 +2787,7 @@ mod tests {
         }
 
         let ru = RealisticUniforms::studio([110.0, 110.0, 24.0], 30.0, 0.114, 45.0);
-        assert_eq!(ru.filament_color_rough[0], 0.46);
+        assert_eq!(ru.filament_color_rough[0], 0.54);
         assert_eq!(ru.params[1], 0.114);
         for q in ru.lights.iter().chain(&ru.bounce) {
             let u = [q.u_hh[0], q.u_hh[1], q.u_hh[2]];

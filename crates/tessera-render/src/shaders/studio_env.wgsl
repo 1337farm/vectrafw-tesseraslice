@@ -3,8 +3,8 @@
 // so both modes share identical sky/horizon/IBL lighting.
 
 fn eval_studio_backdrop(uv: vec2<f32>) -> vec3<f32> {
-    let top_col = vec3<f32>(0.007, 0.010, 0.016);
-    let mid_col = vec3<f32>(0.004, 0.008, 0.015);
+    let top_col = vec3<f32>(0.014, 0.018, 0.025);
+    let mid_col = vec3<f32>(0.004, 0.007, 0.013);
     let bot_col = vec3<f32>(0.002, 0.004, 0.008);
     let t_hi = smoothstep(0.0, 0.56, uv.y);
     let t_lo = smoothstep(0.56, 1.0, uv.y);
