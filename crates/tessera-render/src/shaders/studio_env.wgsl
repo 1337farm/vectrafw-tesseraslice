@@ -3,20 +3,20 @@
 // so both modes share identical sky/horizon/IBL lighting.
 
 fn eval_studio_backdrop(uv: vec2<f32>) -> vec3<f32> {
-    let top_col = vec3<f32>(0.008, 0.014, 0.030);
-    let mid_col = vec3<f32>(0.013, 0.028, 0.058);
-    let bot_col = vec3<f32>(0.004, 0.008, 0.017);
+    let top_col = vec3<f32>(0.007, 0.010, 0.016);
+    let mid_col = vec3<f32>(0.004, 0.008, 0.015);
+    let bot_col = vec3<f32>(0.002, 0.004, 0.008);
     let t_hi = smoothstep(0.0, 0.56, uv.y);
     let t_lo = smoothstep(0.56, 1.0, uv.y);
     var col = mix(top_col, mid_col, t_hi);
     col = mix(col, bot_col, t_lo);
-    // Subtle overhead/side studio softbox spill on the dark seamless cyclorama.
-    let d = (uv - vec2<f32>(0.42, 0.40)) * vec2<f32>(1.1, 1.45);
-    col += vec3<f32>(0.018, 0.024, 0.034) * exp(-dot(d, d) * 3.0);
-    // Soft atmospheric Tron cyan horizon glow behind the build plate.
-    let hy = (uv.y - 0.54) * 3.6;
+    // Subtle overhead studio softbox falloff on the dark seamless cyclorama.
+    let d = (uv - vec2<f32>(0.45, 0.36)) * vec2<f32>(1.1, 1.45);
+    col += vec3<f32>(0.008, 0.011, 0.015) * exp(-dot(d, d) * 3.0);
+    // Restrained cool horizon separation behind the build plate (photographic parity).
+    let hy = (uv.y - 0.54) * 4.0;
     let hx = (uv.x - 0.50) * 1.35;
-    col += vec3<f32>(0.006, 0.072, 0.130) * exp(-(hy * hy + hx * hx));
+    col += vec3<f32>(0.002, 0.014, 0.026) * exp(-(hy * hy + hx * hx));
     return col;
 }
 

@@ -138,7 +138,7 @@ pub const STUDIO_FILL_CARD: StudioLightSpec = StudioLightSpec {
     offset: [220.0, -120.0, 145.0],
     width: 320.0,
     height: 320.0,
-    emission: [0.28, 0.28, 0.30],
+    emission: [0.42, 0.43, 0.47],
     two_sided: true,
 };
 /// Overhead diffuse ceiling bounce card.
