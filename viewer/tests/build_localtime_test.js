@@ -45,6 +45,15 @@ if (m) {
   check('AM/PM matches local hour', !!hm && ((d.getHours() < 12 ? 'AM' : 'PM') === hm[3]));
   check('no 24-hour hour leaks into the stamp', !/ ([2-9]\d):\d{2} /.test(got));
   check('no UTC suffix leaks into the stamp', got.indexOf('UTC') === -1 && got.indexOf('Z') === -1);
+  const dIso = new Date(Date.UTC(2026, 11, 21, 2, 33, 13));
+  const offIso = -dIso.getTimezoneOffset(), aaIso = Math.abs(offIso);
+  const h24Iso = dIso.getHours(), apIso = h24Iso < 12 ? 'AM' : 'PM';
+  let h12Iso = h24Iso % 12; if (h12Iso === 0) h12Iso = 12;
+  const wantIso = dIso.getFullYear() + '-' + pad(dIso.getMonth() + 1) + '-' + pad(dIso.getDate()) + ' ' +
+    h12Iso + ':' + pad(dIso.getMinutes()) + ' ' + apIso +
+    ' ' + (offIso >= 0 ? '+' : '-') + pad(Math.floor(aaIso / 60)) + ':' + pad(aaIso % 60);
+  const gotIso = fmtBuildLocal('2026-12-21T02:33:13Z');
+  check('ISO-8601 UTC stamp renders as local 12-hour wall-clock + offset (' + gotIso + ')', gotIso === wantIso);
   // Fallback: unparseable stamps pass through verbatim (never blank the boot).
   check('unknown stamp passes through', fmtBuildLocal('unknown') === 'unknown');
   check('garbage stamp passes through', fmtBuildLocal('not a date') === 'not a date');

@@ -292,8 +292,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         let n_ang = sign_n * acos(cos_norm);
         let cos_n = cos(n_ang);
         let sin_n = sin(n_ang);
-        let is_filament = mat_w >= 0.5;
-        let macro_min_occ = select(0.0, 0.65, is_filament);
+        let macro_min_occ = 0.65;
         if (do_micro) {
             vis_micro += trace_horizon_scale(
                 biased_origin, view_dir_vs, px_center_f, vp_origin, vp_min, vp_max,
@@ -315,18 +314,15 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let raw_micro_ao = clamp(vis_micro * inv_slices, 0.0, 1.0);
     // Fade sub-pixel 0.55 mm microAO on filament when layers are below Nyquist (mat_w ~ 1.0)
     // so 1x depth stair-stepping on curved overhanging bows never creates black Moire rings.
-    let micro_fade = select(1.0, smoothstep(1.02, 1.45, mat_w), mat_w >= 0.5);
+    let micro_fade = smoothstep(1.02, 1.45, mat_w);
     let micro_ao = mix(1.0, raw_micro_ao, micro_fade);
     let macro_ao = clamp(vis_macro * inv_slices, 0.0, 1.0);
 
-    // Reconstruct macroscopic world-space N.z across ±2 px (~0.6-0.8 mm = 3-4 print layers)
-    // with depth-discontinuity edge-stopping so silhouettes never bleed. Stored in channel B
-    // and cross-bilateral denoised by gtao_blur_v2.wgsl for 100% ring-free walls & bright top rims.
-    var macro_world_n = select(world_n, vec3<f32>(0.0, 0.0, 1.0), mat_w < 0.5);
-    if (mat_w >= 0.5) {
-        // Smooth 2D Gaussian-weighted least-squares tangent plane fit (8 directions, k = 1..5,
-        // zero negative sidelobes). Uses smooth depth-continuity weighting only (never hard-cuts
-        // on noisy per-bead normal_tex.xy) so macro_world_n is 100% speckle-free and ripple-free.
+    // Reconstruct macroscopic world-space normal via compact 2D Gaussian-weighted
+    // least-squares tangent plane fit (4 cardinal k=1..3 + 4 diagonal k=1..2 = 20 taps,
+    // or 16 taps in fast_mode; denoised across 5x5 in gtao_blur_v2.wgsl).
+    var macro_world_n = world_n;
+    {
         let half_minus_orig = vec2<f32>(0.5) - vp_origin;
         let dz_max = max(-origin_vs.z * 0.032, 2.4);
         let step_lim = max(-origin_vs.z * 0.015, 1.00);
@@ -343,15 +339,16 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
             vec2<i32>( 1,  1), vec2<i32>(-1, -1),
             vec2<i32>( 1, -1), vec2<i32>(-1,  1),
         );
-        let w_rad = array<f32, 5>(0.93, 0.74, 0.51, 0.30, 0.15);
+        let w_rad = array<f32, 3>(0.93, 0.68, 0.36);
+        let card_max = select(3, 2, fast_mode);
 
         for (var d_i = 0; d_i < 8; d_i++) {
             let dir = dirs[d_i];
             let is_diag = (dir.x != 0) && (dir.y != 0);
-            let k_max = select(5, 4, is_diag);
+            let k_max = select(card_max, 2, is_diag);
             var ray_alive = true;
             var prev_z = origin_vs.z;
-            for (var k = 1; k <= 5; k++) {
+            for (var k = 1; k <= 3; k++) {
                 if (!ray_alive || k > k_max) {
                     continue;
                 }
@@ -421,11 +418,10 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     var contact_vis = 1.0;
     let ndl_key = dot(normal_vs, key_dir_vs);
     if (ndl_key > 0.05) {
-        let is_plate = mat_w < 0.5;
-        let cs_max_mm = select(7.5, 6.5, is_plate);
-        let cs_bias_mm = select(0.58, 0.22, is_plate);
-        let cs_thick_mm = select(5.0, 6.0, is_plate);
-        let cs_strength = select(0.28, 0.44, is_plate);
+        let cs_max_mm = 7.5;
+        let cs_bias_mm = 0.58;
+        let cs_thick_mm = 5.0;
+        let cs_strength = 0.28;
         let cs_steps = 6u;
         let inv_cs = 1.0 / f32(cs_steps);
         let half_minus_orig_cs = vec2<f32>(0.5) - vp_origin;

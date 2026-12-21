@@ -646,34 +646,6 @@ struct SweptOut {
     @location(2) @interpolate(flat) line_type: u32,
 };
 
-// Deterministic Z-wobble + micro-jitter + subtle belt-skip layer shifts (mm).
-// Matches `v2::layer_shift_xy`, `gbuffer_v2.wgsl`, and `shadow_v2.wgsl`.
-fn layer_shift_xy(z_mm: f32, bed_z_mm: f32, amount: f32) -> vec2<f32> {
-    if (amount <= 1e-4) {
-        return vec2<f32>(0.0);
-    }
-    let h = max(z_mm - bed_z_mm, 0.0);
-    if (h < 0.30) {
-        return vec2<f32>(0.0);
-    }
-    let lid = floor(h * 5.0);
-    let wob = 0.032 * amount;
-    var dx = wob * sin(h * 0.7853982);
-    var dy = wob * cos(h * 0.7853982 + 1.4);
-    dx += (fract(sin(lid * 12.9898) * 43758.547) * 2.0 - 1.0) * 0.028 * amount;
-    dy += (fract(sin(lid * 78.233 + 1.7) * 43758.547) * 2.0 - 1.0) * 0.028 * amount;
-    let step_amp = max((amount - 0.30) / 0.70, 0.0);
-    if (h > 11.4) {
-        dx += 0.30 * step_amp;
-        dy -= 0.14 * step_amp;
-    }
-    if (h > 27.6) {
-        dx -= 0.18 * step_amp;
-        dy += 0.24 * step_amp;
-    }
-    return vec2<f32>(dx, dy);
-}
-
 
 
 
@@ -733,16 +705,8 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // zoom (< 75 mm) smoothly restores full 3D bead relief.
     let v_cam = u_globals.camera_pos - in.world_pos;
     let bead_resolve = smoothstep(75.0, 32.0, length(v_cam));
-    let z_damp = mix(0.0, 0.25, bead_resolve);
-    let damp_n_raw = vec3<f32>(in.normal.x, in.normal.y, in.normal.z * z_damp);
-    let dn_len = length(damp_n_raw);
-    let is_horiz_role = in.line_type == 3u || in.line_type == 4u || in.line_type == 5u || in.line_type == 8u || in.line_type == 9u;
-    let wall_xy = select(geo_n, damp_n_raw / max(dn_len, 1e-6), dn_len > 1e-4);
-    // World-space fallback across the flat-cap zero-crossing where in.normal.xy -> (0,0),
-    // keeping normals camera-independent so shadows/shading stay locked while orbiting.
-    let cap_zero = smoothstep(0.22, 0.04, dn_len);
-    let wall_n_mix = mix(wall_xy, geo_n, cap_zero);
-    var wall_n = wall_n_mix / max(length(wall_n_mix), 1e-6);
+    let is_horiz_role = is_horizontal_bead_role(in.line_type);
+    let wall_n = resolve_bead_wall_normal(in.normal, geo_n, bead_resolve);
     let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
     let ao_s = textureSampleLevel(gtao_tex, lin_sampler, in.clip_position.xy / ao_dims, 0.0);
     // Full 3D bilateral-filtered macroscopic world normal from ±2px depth reconstruction:

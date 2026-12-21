@@ -3584,9 +3584,9 @@
   // offset stays so the zone is unambiguous.
   function fmtBuildLocal(utcStr) {
     try {
-      var m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) UTC$/.exec(String(utcStr || ''));
+      var m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?: UTC|Z)$/.exec(String(utcStr || ''));
       if (!m) return String(utcStr);
-      var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
+      var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)));
       if (isNaN(d.getTime())) return String(utcStr);
       var p = function (n) { n = String(n); return n.length < 2 ? '0' + n : n; };
       var off = -d.getTimezoneOffset(), a = Math.abs(off); // minutes east of UTC

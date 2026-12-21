@@ -262,6 +262,7 @@ impl ShadowCacheKey {
 /// Directional ray-cast shadow map size in bytes (for uniform upload dedup).
 const SHADOW_UBO_BYTES: usize = std::mem::size_of::<tessera_render::v2::ShadowUniforms>();
 const EDITOR_UBO_BYTES: usize = std::mem::size_of::<tessera_render::v2::EditorParams>();
+const POST_UBO_BYTES: usize = std::mem::size_of::<tessera_render::v2::PostUniforms>();
 const REAL_UBO_BYTES: usize = std::mem::size_of::<tessera_render::v2::RealisticUniforms>();
 
 /// Cache identity for the lazily built Tier 2B flat-BVH GPU mesh.
@@ -740,6 +741,8 @@ pub struct VizGpu {
     pub gtao_blur_pipeline: wgpu::ComputePipeline,
     pub editor_ubo: wgpu::Buffer,
     editor_ubo_bytes: Option<[u8; EDITOR_UBO_BYTES]>,
+    gtao_cache_key: Option<u64>,
+    post_ubo_bytes: [Option<[u8; POST_UBO_BYTES]>; 2],
     pub gtao_ubos: [wgpu::Buffer; 2],
     pub blur_ubos: [wgpu::Buffer; 2],
     pub gtao_sampler: wgpu::Sampler,
@@ -1702,6 +1705,8 @@ pub fn init_with_hdr_samples(
         gtao_blur_pipeline,
         editor_ubo,
         editor_ubo_bytes: Some(init_editor_bytes),
+        gtao_cache_key: None,
+        post_ubo_bytes: [None, None],
         gtao_ubos,
         blur_ubos,
         gtao_sampler,
@@ -2567,6 +2572,7 @@ fn ensure_editor_targets(g: &mut VizGpu, tw: u32, th: u32) {
     if g.editor_targets.as_ref().is_some_and(|t| t.size == (tw, th)) {
         return;
     }
+    g.gtao_cache_key = None;
     let extent = wgpu::Extent3d {
         width: tw,
         height: th,
@@ -2669,6 +2675,58 @@ fn ensure_editor_targets(g: &mut VizGpu, tw: u32, th: u32) {
     });
 }
 
+fn compute_gtao_cache_key(
+    g: &VizGpu,
+    tw: u32,
+    th: u32,
+    panels: &[PanelDraw],
+    swept_bufs: &[Vec<SweptDraw>],
+    shadow_specs: &[PanelShadowSpec],
+) -> u64 {
+    use core::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    tw.hash(&mut h);
+    th.hash(&mut h);
+    for v in g.camera.target {
+        v.to_bits().hash(&mut h);
+    }
+    g.camera.dist_mm.to_bits().hash(&mut h);
+    g.camera.yaw_rad.to_bits().hash(&mut h);
+    g.camera.pitch_rad.to_bits().hash(&mut h);
+    g.camera.fov_y_deg.to_bits().hash(&mut h);
+    (g.perf_tier >= 1).hash(&mut h);
+    g.defects.shift_u16().hash(&mut h);
+    g.pt.bed_z_mm.to_bits().hash(&mut h);
+    g.plate_count.hash(&mut h);
+    panels.len().hash(&mut h);
+    for (i, p) in panels.iter().enumerate() {
+        p.viewport.0.to_bits().hash(&mut h);
+        p.viewport.1.to_bits().hash(&mut h);
+        p.viewport.2.to_bits().hash(&mut h);
+        p.viewport.3.to_bits().hash(&mut h);
+        p.feature_mask.hash(&mut h);
+        (p.render_flags & (Panel::RENDER_LINES | Panel::RENDER_REALISTIC)).hash(&mut h);
+        p.instance_count.hash(&mut h);
+        let mut total_idx = 0u64;
+        if let Some(draws) = swept_bufs.get(i) {
+            draws.len().hash(&mut h);
+            for &(_, _, start, end) in draws {
+                if end > start {
+                    total_idx += (end - start) as u64;
+                }
+            }
+        }
+        total_idx.hash(&mut h);
+        if let Some(spec) = shadow_specs.get(i) {
+            spec.model_gen.hash(&mut h);
+            spec.layer_idx.hash(&mut h);
+            spec.t_q.hash(&mut h);
+            spec.half_extent.to_bits().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode_editor_gtao(
     g: &mut VizGpu,
@@ -2677,10 +2735,15 @@ fn encode_editor_gtao(
     th: u32,
     panels: &[PanelDraw],
     swept_bufs: &[Vec<SweptDraw>],
+    shadow_specs: &[PanelShadowSpec],
     globals_bgs: &[wgpu::BindGroup],
     record_ts: bool,
-) {
+) -> bool {
     ensure_editor_targets(g, tw, th);
+    let cache_key = compute_gtao_cache_key(g, tw, th, panels, swept_bufs, shadow_specs);
+    if g.gtao_cache_key == Some(cache_key) {
+        return false;
+    }
     let mut dispatches: Vec<(usize, u32, u32)> = Vec::with_capacity(panels.len());
     for (i, p) in panels.iter().enumerate() {
         let (x, y, w, h) = p.viewport;
@@ -2783,6 +2846,8 @@ fn encode_editor_gtao(
     };
     run_compute(encoder, "layer-viz-gtao", &g.gtao_pipeline, &et.gtao_bgs, TS_GTAO);
     run_compute(encoder, "layer-viz-gtao-blur", &g.gtao_blur_pipeline, &et.blur_bgs, TS_BLUR);
+    g.gtao_cache_key = Some(cache_key);
+    true
 }
 
 fn ensure_realistic_targets(g: &mut VizGpu, tw: u32, th: u32) {
@@ -3340,7 +3405,12 @@ fn encode_realistic_post_inner(
             depth_params: [m.near, m.far, 1.0, pt_flag],
             vp_uv: [x, y, 1.0 / w.max(1.0), 1.0 / h.max(1.0)],
         };
-        g.queue.write_buffer(&g.post_ubos[slot], 0, bytemuck::bytes_of(&pu));
+        let mut post_bytes = [0u8; POST_UBO_BYTES];
+        post_bytes.copy_from_slice(bytemuck::bytes_of(&pu));
+        if g.post_ubo_bytes[slot] != Some(post_bytes) {
+            g.queue.write_buffer(&g.post_ubos[slot], 0, &post_bytes);
+            g.post_ubo_bytes[slot] = Some(post_bytes);
+        }
     }
     let rt = g.realistic_targets.as_ref().expect("realistic targets");
     let qs = record_ts.then(|| g.gpu_timer.as_ref().map(|t| &t.query_set)).flatten();
@@ -3560,8 +3630,9 @@ pub fn encode_v2_frame(
         // crimson PLA; full-res 1x-MSAA on tier 2, 0.68x 1x-MSAA on tier 3), then
         // Bokeh DoF + AgX + sRGB blit.
         let mut pass_mask = 0u8;
-        if run_gtao {
-            encode_editor_gtao(g, encoder, tw, th, panels, swept_bufs, globals_bgs, record_ts);
+        if run_gtao
+            && encode_editor_gtao(g, encoder, tw, th, panels, swept_bufs, shadow_specs, globals_bgs, record_ts)
+        {
             pass_mask |= crate::pacing::PASS_GBUF | crate::pacing::PASS_GTAO;
         }
         ensure_realistic_targets(g, tw, th);
@@ -3667,8 +3738,9 @@ pub fn encode_v2_frame(
             .map(|s| s.half_extent)
             .unwrap_or(tessera_render::v2::SHADOW_DEFAULT_BOUNDS.1);
         sync_realistic_ubo(g, he0);
-        if run_gtao {
-            encode_editor_gtao(g, encoder, tw, th, panels, swept_bufs, globals_bgs, record_ts);
+        if run_gtao
+            && encode_editor_gtao(g, encoder, tw, th, panels, swept_bufs, shadow_specs, globals_bgs, record_ts)
+        {
             pass_mask |= crate::pacing::PASS_GBUF | crate::pacing::PASS_GTAO;
         }
         let all_swept = panels.iter().enumerate().all(|(i, p)| {

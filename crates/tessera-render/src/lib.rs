@@ -1048,12 +1048,13 @@ mod tests {
         // and hawseholes. Pin the multi-radius k=1..5 edge-stopped plane fit
         // and 11-tap (r=1..5) separable cross-bilateral denoiser.
         assert!(
-            v2::GTAO_V2_WGSL.contains("for (var k = 1; k <= 5; k++)"),
-            "gtao_v2.wgsl must use multi-radius k=1..5 edge-stopped plane fit"
+            v2::GTAO_V2_WGSL.contains("for (var k = 1; k <= 3; k++)"),
+            "gtao_v2.wgsl must use multi-radius k=1..3 edge-stopped plane fit"
         );
         assert!(
-            v2::GTAO_BLUR_V2_WGSL.contains("for (var i = 0; i < 16; i++)"),
-            "gtao_blur_v2.wgsl must use single-pass 2D 17-tap cross-bilateral filter"
+            v2::GTAO_BLUR_V2_WGSL.contains("var<workgroup> tile_ao")
+                && v2::GTAO_BLUR_V2_WGSL.contains("for (var i = 0; i < 16; i++)"),
+            "gtao_blur_v2.wgsl must use workgroup-tiled single-pass 2D 17-tap cross-bilateral filter"
         );
     }
 }

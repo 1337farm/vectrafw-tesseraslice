@@ -24,20 +24,6 @@ struct ShadowVertexInput {
     @location(3) line_type: u32,
 };
 
-fn layer_shift_xy(z_mm: f32, bed_z_mm: f32, amount: f32) -> vec2<f32> {
-    if (amount <= 1e-4) { return vec2<f32>(0.0); }
-    let h = max(z_mm - bed_z_mm, 0.0);
-    if (h < 0.30) { return vec2<f32>(0.0); }
-    let lid = floor(h * 5.0);
-    let wob = 0.032 * amount;
-    var dx = wob * sin(h * 0.7853982) + (fract(sin(lid * 12.9898) * 43758.547) * 2.0 - 1.0) * 0.028 * amount;
-    var dy = wob * cos(h * 0.7853982 + 1.4) + (fract(sin(lid * 78.233 + 1.7) * 43758.547) * 2.0 - 1.0) * 0.028 * amount;
-    let step_amp = max((amount - 0.30) / 0.70, 0.0);
-    if (h > 11.4) { dx += 0.30 * step_amp; dy -= 0.14 * step_amp; }
-    if (h > 27.6) { dx -= 0.18 * step_amp; dy += 0.24 * step_amp; }
-    return vec2<f32>(dx, dy);
-}
-
 @vertex
 fn vs_shadow(v: ShadowVertexInput) -> @builtin(position) vec4<f32> {
     // Only extruded print beads (1..=12) and Render-only defect meshes (22/23)

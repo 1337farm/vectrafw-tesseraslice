@@ -1,9 +1,9 @@
 // Single-pass 2D 17-tap depth + macro-normal cross-bilateral denoiser for dual-scale
-// GTAO and macroscopic world-space normals.
+// GTAO and macroscopic world-space normals, tiled through on-chip workgroup shared memory.
 //
-// Replaces the legacy 2-pass separable H+V blur (saving 1 full-screen compute pass
-// and 1 full-screen rgba8unorm intermediate texture) and skips sky + build-plate
-// pixels (cn_sample.w < 0.5) since PEI plate shading does not sample gtao_tex.
+// Each 8x8 workgroup cooperatively loads its 12x12 footprint (radius 2) once into LDS,
+// cutting global texture bandwidth by ~7.5x and linearizing depth once per texel instead
+// of 17x. Sky and build-plate texels (flag == 0) skip in_ao loads and early-out cleanly.
 
 struct BlurUniforms {
     // Inclusive [min_x, min_y, max_x, max_y] bounds of the active panel viewport.
@@ -19,33 +19,67 @@ struct BlurUniforms {
 @group(0) @binding(3) var normal_tex: texture_2d<f32>;
 @group(0) @binding(4) var out_ao: texture_storage_2d<rgba8unorm, write>;
 
+var<workgroup> tile_ao: array<vec4<f32>, 144>;
+var<workgroup> tile_z: array<f32, 144>;
+// 0 = sky or build plate (skip), 1 = filament wall, 2 = filament top/bottom cap.
+var<workgroup> tile_flag: array<u32, 144>;
+
 @compute @workgroup_size(8, 8, 1)
-fn cs_bilateral_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn cs_bilateral_ao(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
+) {
     let vp_min = blur.vp_bounds.xy;
     let vp_max = blur.vp_bounds.zw;
+    let near = blur.near_mm;
+    let near_far = near * blur.far_mm;
+    let far_minus_near = blur.far_mm - near;
+
+    let tile_origin = vp_min + vec2<i32>(wid.xy) * 8 - vec2<i32>(2, 2);
+    let local_idx = lid.y * 8u + lid.x;
+
+    // Cooperative 12x12 tile preload in uniform control flow (2-3 texels/thread).
+    for (var idx = local_idx; idx < 144u; idx += 64u) {
+        let tx = i32(idx % 12u);
+        let ty = i32(idx / 12u);
+        let spx = clamp(tile_origin + vec2<i32>(tx, ty), vp_min, vp_max);
+        let rev_z = textureLoad(depth_tex, spx, 0);
+        if (rev_z > 0.0) {
+            let ns = textureLoad(normal_tex, spx, 0);
+            if (ns.w >= 0.5) {
+                tile_z[idx] = near_far / max(rev_z * far_minus_near + near, 1e-6);
+                tile_flag[idx] = select(1u, 2u, ns.z > 0.65);
+                tile_ao[idx] = textureLoad(in_ao, spx, 0);
+            } else {
+                tile_z[idx] = 0.0;
+                tile_flag[idx] = 0u;
+                tile_ao[idx] = vec4<f32>(1.0, 0.5, 0.5, 0.5);
+            }
+        } else {
+            tile_z[idx] = 0.0;
+            tile_flag[idx] = 0u;
+            tile_ao[idx] = vec4<f32>(1.0, 0.5, 0.5, 0.5);
+        }
+    }
+    workgroupBarrier();
+
     let px = vp_min + vec2<i32>(gid.xy);
     if (px.x > vp_max.x || px.y > vp_max.y) {
         return;
     }
 
-    let center_rev_z = textureLoad(depth_tex, px, 0);
-    if (center_rev_z <= 0.0) {
-        textureStore(out_ao, px, vec4<f32>(1.0, 0.5, 0.5, 0.5));
-        return;
-    }
-    let cn_sample = textureLoad(normal_tex, px, 0);
-    if (cn_sample.w < 0.5) {
+    let cx = i32(lid.x) + 2;
+    let cy = i32(lid.y) + 2;
+    let c_idx = u32(cy * 12 + cx);
+    let c_flag = tile_flag[c_idx];
+    if (c_flag == 0u) {
         textureStore(out_ao, px, vec4<f32>(1.0, 0.5, 0.5, 0.5));
         return;
     }
 
-    let near = blur.near_mm;
-    let near_far = near * blur.far_mm;
-    let far_minus_near = blur.far_mm - near;
-    let center_z = near_far / max(center_rev_z * far_minus_near + near, 1e-6);
-    let center_is_cap = cn_sample.z > 0.65;
-
-    var sum_ao = textureLoad(in_ao, px, 0);
+    let center_z = tile_z[c_idx];
+    var sum_ao = tile_ao[c_idx];
     let center_mn_raw = sum_ao.gba * 2.0 - vec3<f32>(1.0);
     let center_mn_len = length(center_mn_raw);
     let center_mn = select(
@@ -57,7 +91,7 @@ fn cs_bilateral_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let inv_sigma_z = 1.0 / max(center_z * 0.012, 0.75);
     var sum_w = 1.0;
 
-    // 16 symmetric 2D offsets (radius 1..4) covering both axes and diagonals in one pass.
+    // 16 symmetric 2D offsets (radius 1..2) read directly from shared memory.
     let offsets = array<vec2<i32>, 16>(
         vec2<i32>( 1,  0), vec2<i32>(-1,  0), vec2<i32>( 0,  1), vec2<i32>( 0, -1),
         vec2<i32>( 1,  1), vec2<i32>(-1,  1), vec2<i32>( 1, -1), vec2<i32>(-1, -1),
@@ -72,22 +106,16 @@ fn cs_bilateral_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
 
     for (var i = 0; i < 16; i++) {
-        let spx = clamp(px + offsets[i], vp_min, vp_max);
-        let s_rev_z = textureLoad(depth_tex, spx, 0);
-        if (s_rev_z <= 0.0) {
+        let s_idx = u32((cy + offsets[i].y) * 12 + (cx + offsets[i].x));
+        if (tile_flag[s_idx] != c_flag) {
             continue;
         }
-        let sn_sample = textureLoad(normal_tex, spx, 0);
-        if (sn_sample.w < 0.5 || (sn_sample.z > 0.65) != center_is_cap) {
-            continue;
-        }
-        let sample_z = near_far / max(s_rev_z * far_minus_near + near, 1e-6);
-        let dz = (sample_z - center_z) * inv_sigma_z;
+        let dz = (tile_z[s_idx] - center_z) * inv_sigma_z;
         let w_depth = exp(-dz * dz);
         if (w_depth < 0.004) {
             continue;
         }
-        let sample_ao_pack = textureLoad(in_ao, spx, 0);
+        let sample_ao_pack = tile_ao[s_idx];
         let sample_mn_raw = sample_ao_pack.gba * 2.0 - vec3<f32>(1.0);
         let sm2 = dot(sample_mn_raw, sample_mn_raw);
         let sample_mn = select(

@@ -275,17 +275,8 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     // zoom (< 75 mm) smoothly restores full 3D bead relief.
     let v_cam = u_globals.camera_pos - in.world_pos;
     let bead_resolve = smoothstep(75.0, 32.0, length(v_cam));
-    let z_damp = mix(0.0, 0.25, bead_resolve);
-    let damp_n_raw = vec3<f32>(in.normal.x, in.normal.y, in.normal.z * z_damp);
-    let dn_len = length(damp_n_raw);
-    let wall_xy = select(geo_n, damp_n_raw / max(dn_len, 1e-6), dn_len > 1e-4);
-    var wall_n = wall_xy;
-    let is_horiz_role = in.line_type == 3u || in.line_type == 4u || in.line_type == 5u || in.line_type == 8u || in.line_type == 9u;
-    // Smoothly blend across the flat-cap zero-crossing toward world-space geo_n
-    // (never toward camera v_xy, which would rotate shading with the camera).
-    let cap_zero = smoothstep(0.22, 0.04, dn_len);
-    let wall_n_mix = mix(wall_n, geo_n, cap_zero);
-    wall_n = wall_n_mix / max(length(wall_n_mix), 1e-6);
+    let is_horiz_role = is_horizontal_bead_role(in.line_type);
+    let wall_n = resolve_bead_wall_normal(in.normal, geo_n, bead_resolve);
     var ao_rgba_n = vec4<f32>(1.0, 0.5, 0.5, 1.0);
     var wall_macro_n = wall_n;
     if ((u_editor.flags.x & 1u) != 0u) {

@@ -12,6 +12,9 @@ pub const COMMON_NOISE_WGSL: &str = include_str!("shaders/common_noise.wgsl");
 /// Shared linear -> sRGB display encoding (`srgb_encode`).
 pub const COLOR_DISPLAY_WGSL: &str = include_str!("shaders/color_display.wgsl");
 
+/// Shared FDM bead geometry & world-space Nyquist normal helpers (`layer_shift_xy`, `is_horizontal_bead_role`, `resolve_bead_wall_normal`).
+pub const BEAD_COMMON_WGSL: &str = include_str!("shaders/bead_common.wgsl");
+
 /// Shared studio cyclorama backdrop & procedural environment IBL (`eval_studio_backdrop`, `eval_studio_env`).
 pub const STUDIO_ENV_WGSL: &str = include_str!("shaders/studio_env.wgsl");
 
@@ -26,8 +29,24 @@ const REALISTIC_V2_CORE_WGSL: &str = include_str!("realistic_v2.wgsl");
 const PATHTRACE_V2_CORE_WGSL: &str = include_str!("pathtrace_v2.wgsl");
 const POST_V2_CORE_WGSL: &str = include_str!("post_v2.wgsl");
 
-/// Compile-time composed Slicer / CAD shader (`swept_v2` + shared color display).
+/// Compile-time composed Shadow pass shader (`shadow_v2` + shared bead helpers).
+pub const SHADOW_V2_COMPOSED_WGSL: &str = concat!(
+    include_str!("shaders/bead_common.wgsl"),
+    "\n",
+    include_str!("shadow_v2.wgsl"),
+);
+
+/// Compile-time composed G-Buffer pre-pass shader (`gbuffer_v2` + shared bead helpers).
+pub const GBUFFER_V2_COMPOSED_WGSL: &str = concat!(
+    include_str!("shaders/bead_common.wgsl"),
+    "\n",
+    include_str!("gbuffer_v2.wgsl"),
+);
+
+/// Compile-time composed Slicer / CAD shader (`swept_v2` + shared bead & color display).
 pub const SWEPT_V2_COMPOSED_WGSL: &str = concat!(
+    include_str!("shaders/bead_common.wgsl"),
+    "\n",
     include_str!("shaders/color_display.wgsl"),
     "\n",
     include_str!("swept_v2.wgsl"),
@@ -35,6 +54,8 @@ pub const SWEPT_V2_COMPOSED_WGSL: &str = concat!(
 
 /// Compile-time composed Fast Photo shader (`realistic_v2` + shared noise, color, studio env, textured PEI).
 pub const REALISTIC_V2_COMPOSED_WGSL: &str = concat!(
+    include_str!("shaders/bead_common.wgsl"),
+    "\n",
     include_str!("shaders/common_noise.wgsl"),
     "\n",
     include_str!("shaders/color_display.wgsl"),
@@ -99,6 +120,7 @@ pub fn compose_mode_wgsl(mode: RenderModeShader, plate: BuildPlatePlugin) -> Str
         RenderModeShader::Slicer => return crate::defects::composed_swept_v2_wgsl(),
         RenderModeShader::PostProcess => &[COLOR_DISPLAY_WGSL, POST_V2_CORE_WGSL],
         RenderModeShader::FastPhoto => &[
+            BEAD_COMMON_WGSL,
             COMMON_NOISE_WGSL,
             COLOR_DISPLAY_WGSL,
             REALISTIC_V2_CORE_WGSL,

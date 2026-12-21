@@ -50,11 +50,11 @@ pub const BEAD_V2_WGSL: &str = include_str!("bead_v2.wgsl");
 pub const LINE_V2_WGSL: &str = include_str!("line_v2.wgsl");
 pub const SWEPT_V2_WGSL: &str = crate::shader_plugins::SWEPT_V2_COMPOSED_WGSL;
 /// Directional ray-cast shadow map pass shader source.
-pub const SHADOW_V2_WGSL: &str = include_str!("shadow_v2.wgsl");
+pub const SHADOW_V2_WGSL: &str = crate::shader_plugins::SHADOW_V2_COMPOSED_WGSL;
 /// Shadow map resolution (2048x2048 Depth32Float).
 pub const SHADOW_MAP_SIZE: u32 = 2048;
 /// 1x Reversed-Z G-Buffer pre-pass shader for Editor Mode GTAO.
-pub const GBUFFER_V2_WGSL: &str = include_str!("gbuffer_v2.wgsl");
+pub const GBUFFER_V2_WGSL: &str = crate::shader_plugins::GBUFFER_V2_COMPOSED_WGSL;
 /// Dual-scale horizon-based GTAO compute shader (outputs core-WebGPU rgba8unorm).
 pub const GTAO_V2_WGSL: &str = include_str!("gtao_v2.wgsl");
 /// Separable 7-tap depth + normal cross-bilateral GTAO denoiser compute shader.
@@ -2677,7 +2677,7 @@ mod tests {
         assert!(REALISTIC_V2_WGSL.contains("return vec2<f32>(sum / 13.0, dist_mm);"));
         // Pass v45 full 3D bilateral depth-reconstructed macro normal invariants (R=AO, GBA=N.xyz).
         assert!(GTAO_V2_WGSL.contains("macro_world_n"));
-        assert!(GTAO_BLUR_V2_WGSL.contains("var sum_ao = textureLoad(in_ao, px, 0);"));
+        assert!(GTAO_BLUR_V2_WGSL.contains("var sum_ao = tile_ao[c_idx];"));
         assert!(REALISTIC_V2_WGSL.contains("let depth_n_raw = ao_s.gba * 2.0 - vec3<f32>(1.0);"));
     }
 }
