@@ -53,6 +53,7 @@ pub const SWEPT_V2_WGSL: &str = crate::shader_plugins::SWEPT_V2_COMPOSED_WGSL;
 pub const SHADOW_V2_WGSL: &str = crate::shader_plugins::SHADOW_V2_COMPOSED_WGSL;
 /// Shadow map resolution (2048x2048 Depth32Float).
 pub const SHADOW_MAP_SIZE: u32 = 2048;
+pub const RIM_SHADOW_MAP_SIZE: u32 = 1024;
 /// 1x Reversed-Z G-Buffer pre-pass shader for Editor Mode GTAO.
 pub const GBUFFER_V2_WGSL: &str = crate::shader_plugins::GBUFFER_V2_COMPOSED_WGSL;
 /// Dual-scale horizon-based GTAO compute shader (outputs core-WebGPU rgba8unorm).
@@ -575,6 +576,9 @@ pub struct ShadowUniforms {
     pub params: [f32; 4],
     /// `[feature_mask, 0, 0, 0]`
     pub flags: [u32; 4],
+    /// Orthographic light-space view-projection matrix for the Studio Rim Backlight
+    /// Strip (`REALISTIC_RIM_LIGHT_DIR`), sampled against `rim_shadow_map` (`@binding(3)`).
+    pub rim_light_view_proj: [[f32; 4]; 4],
 }
 
 impl ShadowUniforms {
@@ -603,6 +607,56 @@ impl ShadowUniforms {
                 if enabled { 1.0 } else { 0.0 },
             ],
             flags: [feature_mask, 0, 0, 0],
+            rim_light_view_proj: build_light_view_proj_dir(
+                center,
+                half_extent,
+                REALISTIC_RIM_LIGHT_DIR,
+            ),
+        }
+    }
+
+    /// Build `ShadowUniforms` using true finite-distance perspective shadow frusta
+    /// anchored at the exact 3D studio softbox centers from `RealisticUniforms::studio`
+    /// (`key = [cx - 112, cy - 200, bed_z + 278]`, `rim = [cx + 135, cy + 175, bed_z + 248]`).
+    /// Eliminates orthographic-vs-perspective shadow foreshortening (~4-6 mm on tall prints)
+    /// so Fast Photo and Slicer shadows land on the exact same bed pixels as PT.
+    pub fn new_studio_perspective(
+        center: [f32; 3],
+        half_extent: f32,
+        bed_z_mm: f32,
+        feature_mask: u32,
+        enabled: bool,
+    ) -> Self {
+        let (depth_bias_ndc, normal_bias_mm) = shadow_biases(half_extent);
+        let key_pos = [
+            center[0] + REALISTIC_KEY_LIGHT_DIR[0],
+            center[1] + REALISTIC_KEY_LIGHT_DIR[1],
+            bed_z_mm + REALISTIC_KEY_LIGHT_DIR[2],
+        ];
+        let rim_pos = [
+            center[0] + REALISTIC_RIM_LIGHT_DIR[0],
+            center[1] + REALISTIC_RIM_LIGHT_DIR[1],
+            bed_z_mm + REALISTIC_RIM_LIGHT_DIR[2],
+        ];
+        let target = [center[0], center[1], center[2].max(bed_z_mm + 16.0)];
+        Self {
+            light_view_proj: build_studio_perspective_light_view_proj(
+                key_pos,
+                target,
+                half_extent,
+            ),
+            params: [
+                1.0 / SHADOW_MAP_SIZE as f32,
+                depth_bias_ndc,
+                normal_bias_mm,
+                if enabled { 1.0 } else { 0.0 },
+            ],
+            flags: [feature_mask, 0, 0, 0],
+            rim_light_view_proj: build_studio_perspective_light_view_proj(
+                rim_pos,
+                target,
+                half_extent,
+            ),
         }
     }
 }
@@ -803,6 +857,52 @@ pub fn build_light_view_proj_dir(
     ]
 }
 
+/// Build a right-handed Z-up perspective view-projection matrix (`[0, 1]` WebGPU
+/// NDC depth) anchored at a finite-distance studio softbox `light_pos` aimed at
+/// `target`, sized to cover `half_extent` mm plus projected bed shadows.
+pub fn build_studio_perspective_light_view_proj(
+    light_pos: [f32; 3],
+    target: [f32; 3],
+    half_extent: f32,
+) -> [[f32; 4]; 4] {
+    let he = if half_extent.is_finite() {
+        half_extent.clamp(SHADOW_MIN_HALF_EXTENT_MM, SHADOW_MAX_HALF_EXTENT_MM)
+    } else {
+        90.0
+    };
+    let dx = target[0] - light_pos[0];
+    let dy = target[1] - light_pos[1];
+    let dz = target[2] - light_pos[2];
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0);
+    let fwd = [dx / dist, dy / dist, dz / dist];
+    let up_hint = [0.0f32, 0.0, 1.0];
+    let rx = fwd[1] * up_hint[2] - fwd[2] * up_hint[1];
+    let ry = fwd[2] * up_hint[0] - fwd[0] * up_hint[2];
+    let rz = fwd[0] * up_hint[1] - fwd[1] * up_hint[0];
+    let rlen = (rx * rx + ry * ry + rz * rz).sqrt().max(1e-6);
+    let right = [rx / rlen, ry / rlen, rz / rlen];
+    let up = [
+        right[1] * fwd[2] - right[2] * fwd[1],
+        right[2] * fwd[0] - right[0] * fwd[2],
+        right[0] * fwd[1] - right[1] * fwd[0],
+    ];
+    let near = (dist - he * 1.45).clamp(25.0, dist * 0.45);
+    let far = (dist + he * 2.8).max(near + 10.0);
+    let tan_half = ((he * 1.25) / (dist - he * 0.55).max(60.0)).clamp(0.12, 1.15);
+    let f = 1.0 / tan_half;
+    let a = far / (far - near);
+    let b = -(far * near) / (far - near);
+    let tx = -dot3(right, light_pos);
+    let ty = -dot3(up, light_pos);
+    let tz = -dot3(fwd, light_pos);
+    [
+        [f * right[0], f * up[0], a * fwd[0], fwd[0]],
+        [f * right[1], f * up[1], a * fwd[1], fwd[1]],
+        [f * right[2], f * up[2], a * fwd[2], fwd[2]],
+        [f * tx, f * ty, a * tz + b, tz],
+    ]
+}
+
 /// Bind group layout for the depth-only shadow caster pass (`@group(0)`).
 pub fn create_shadow_pass_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -849,6 +949,16 @@ pub fn create_shadow_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 binding: 2,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
                 count: None,
             },
         ],
@@ -2761,5 +2871,38 @@ mod tests {
         assert!(REALISTIC_V2_WGSL.contains("if (key_vis > 1e-4)"));
         assert!(REALISTIC_V2_WGSL.contains("fn sample_plate_overhang_ao"));
         assert!(REALISTIC_V2_WGSL.contains("fn ltc_eval_quad_spec("));
+    }
+
+    #[test]
+    fn studio_perspective_key_and_rim_shadow_contracts() {
+        assert!(
+            REALISTIC_V2_WGSL.contains("@group(1) @binding(3) var rim_shadow_map: texture_depth_2d;")
+                && REALISTIC_V2_WGSL.contains("fn sample_rim_pcss_shadow")
+                && REALISTIC_V2_WGSL.contains("fn sample_point_in_hull")
+                && REALISTIC_V2_WGSL.contains("fn sample_pei_refl_occ"),
+            "realistic_v2.wgsl must bind rim_shadow_map and evaluate Rim PCSS + 2-view visual hull occlusion"
+        );
+        let su = super::ShadowUniforms::new_studio_perspective(
+            [110.0, 110.0, 24.0],
+            55.0,
+            0.0,
+            u32::MAX,
+            true,
+        );
+        for (name, m) in [("key", su.light_view_proj), ("rim", su.rim_light_view_proj)] {
+            let cx = m[0][0] * 110.0 + m[1][0] * 110.0 + m[2][0] * 24.0 + m[3][0];
+            let cy = m[0][1] * 110.0 + m[1][1] * 110.0 + m[2][1] * 24.0 + m[3][1];
+            let cz = m[0][2] * 110.0 + m[1][2] * 110.0 + m[2][2] * 24.0 + m[3][2];
+            let cw = m[0][3] * 110.0 + m[1][3] * 110.0 + m[2][3] * 24.0 + m[3][3];
+            assert!(
+                cw > 50.0,
+                "{name} perspective shadow clip.w must be positive view distance, got {cw}"
+            );
+            let (nx, ny, nz) = (cx / cw, cy / cw, cz / cw);
+            assert!(
+                nx.abs() < 0.25 && ny.abs() < 0.25 && nz > 0.05 && nz < 0.95,
+                "{name} scene center projected outside expected NDC: ({nx}, {ny}, {nz})"
+            );
+        }
     }
 }

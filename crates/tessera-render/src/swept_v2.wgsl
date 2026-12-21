@@ -28,6 +28,7 @@ struct ShadowUniforms {
     // .x = texel_size (1/2048), .y = depth_bias, .z = normal_bias_mm, .w = enabled
     params: vec4<f32>,
     flags: vec4<u32>,
+    rim_light_view_proj: mat4x4<f32>,
 };
 
 @group(1) @binding(0)

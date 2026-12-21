@@ -26,6 +26,7 @@ struct ShadowUniforms {
     light_view_proj: mat4x4<f32>,
     params: vec4<f32>,
     flags: vec4<u32>,
+    rim_light_view_proj: mat4x4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> u_shadow: ShadowUniforms;

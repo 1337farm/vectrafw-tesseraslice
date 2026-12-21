@@ -37,11 +37,13 @@ struct ShadowUniforms {
     // .x = texel_size (1/2048), .y = depth_bias, .z = normal_bias_mm, .w = enabled
     params: vec4<f32>,
     flags: vec4<u32>,
+    rim_light_view_proj: mat4x4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> u_shadow: ShadowUniforms;
 @group(1) @binding(1) var shadow_map: texture_depth_2d;
 @group(1) @binding(2) var shadow_sampler: sampler_comparison;
+@group(1) @binding(3) var rim_shadow_map: texture_depth_2d;
 
 struct AreaQuadLight {
     pos_hw: vec4<f32>,    // xyz = center mm, w = half_width
@@ -304,7 +306,7 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         return vec2<f32>(1.0, 100.0);
     }
     let print_w = 1.0 - soft_scale;
-    let n_bias = u_shadow.params.z * (1.0 + (0.45 + 4.4 * slope_t) * print_w);
+    let n_bias = u_shadow.params.z * (1.45 + 4.4 * slope_t) * print_w;
     let ray_bias = (1.10 + 2.80 * slope_t * slope_t + 1.20 * slope_t * slope_t * slope_t + 0.90 * slope_t) * print_w;
     let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
     let clip = u_shadow.light_view_proj * vec4<f32>(biased, 1.0);
@@ -313,11 +315,11 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
         return vec2<f32>(1.0, 100.0);
     }
-    let cmp_z = ndc.z - u_shadow.params.y * (1.0 + 2.4 * slope_t * print_w);
+    let cmp_z = ndc.z - select(u_shadow.params.y * (1.0 + 2.4 * slope_t), 0.00012, soft_scale > 0.5);
     let dims = vec2<f32>(textureDimensions(shadow_map));
     let max_px = vec2<i32>(dims) - vec2<i32>(1);
     let half_ext = max(u_real.params.w, 15.0);
-    let depth_range = max(half_ext * 5.28 - 1.0, 1.0);
+    let depth_range = max(half_ext * 9.6 - 1.0, 1.0);
     if (depth_only) {
         let spx = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
         let sd = textureLoad(shadow_map, spx, 0);
@@ -427,7 +429,7 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     let avg_blocker = blocker_sum / blockers;
     // Blend toward closest-to-bed blocker so low hull overhangs stay tight while tall cabin
     // geometry feathers out to the full 290 mm softbox penumbra.
-    let eff_blocker = mix(avg_blocker, max_blocker, 0.35);
+    let eff_blocker = mix(avg_blocker, max_blocker, 0.78);
     let receiver_dist_mm = max((cmp_z - eff_blocker) * depth_range, 0.0);
     let pen_slope = mix(0.18, 0.42, soft_scale);
     let pen_max = mix(2.4, 15.0, soft_scale);
@@ -443,34 +445,161 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     return vec2<f32>(vis * 0.0625, receiver_dist_mm);
 }
 
-// World-space 3D overhang contact occlusion on the build plate: probes the existing
-// shadow map at three heights directly above `world` (+4, +11, +20 mm) with a tiny
-// 2 mm horizontal spread. Captures tight dark contact shadow directly underneath
-// overhanging hulls/brims on ALL sides (including the Key-facing side where Key sh=1)
-// with zero view-angle dependence and zero extra render passes.
+// 2-view visual hull occupancy test using the opposing Key (`shadow_map`) and Rim
+// (`rim_shadow_map`, ~171 deg apart in azimuth) depth maps: a 3D point `probe` is
+// inside/under the print volume iff occluded from BOTH opposing lights.
+fn sample_point_in_hull(probe: vec3<f32>) -> f32 {
+    let ck = u_shadow.light_view_proj * vec4<f32>(probe, 1.0);
+    let nk = ck.xyz / max(ck.w, 1e-6);
+    let uvk = vec2<f32>(nk.x * 0.5 + 0.5, 0.5 - nk.y * 0.5);
+    if (uvk.x < 0.0 || uvk.x > 1.0 || uvk.y < 0.0 || uvk.y > 1.0 || nk.z <= 0.0 || nk.z >= 1.0) {
+        return 0.0;
+    }
+    let cr = u_shadow.rim_light_view_proj * vec4<f32>(probe, 1.0);
+    let nr = cr.xyz / max(cr.w, 1e-6);
+    let uvr = vec2<f32>(nr.x * 0.5 + 0.5, 0.5 - nr.y * 0.5);
+    if (uvr.x < 0.0 || uvr.x > 1.0 || uvr.y < 0.0 || uvr.y > 1.0 || nr.z <= 0.0 || nr.z >= 1.0) {
+        return 0.0;
+    }
+    let occ_k = 1.0 - textureSampleCompareLevel(shadow_map, shadow_sampler, uvk, nk.z - u_shadow.params.y * 1.5);
+    let occ_r = 1.0 - textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uvr, nr.z - u_shadow.params.y * 2.0);
+    return occ_k * occ_r;
+}
+
+// World-space 3D overhang contact occlusion on the build plate: probes the 2-view
+// visual hull directly above `world` (+3.5, +9.5, +18 mm). Captures tight dark
+// contact directly underneath overhanging hulls/brims on ALL sides without false
+// positives in the Key or Rim cast shadows.
 fn sample_plate_overhang_ao(world: vec3<f32>) -> f32 {
     if (u_shadow.params.w < 0.5) {
         return 1.0;
     }
-    let heights = array<f32, 3>(4.5, 11.5, 21.0);
-    let weights = array<f32, 3>(0.48, 0.34, 0.18);
-    var vis = 0.0;
-    for (var i = 0u; i < 3u; i++) {
-        let probe = vec3<f32>(world.x, world.y, world.z + heights[i]);
-        let clip = u_shadow.light_view_proj * vec4<f32>(probe, 1.0);
-        let ndc = clip.xyz / max(clip.w, 1e-6);
-        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 && ndc.z > 0.0 && ndc.z < 1.0) {
-            let cmp_z = ndc.z - u_shadow.params.y * 1.5;
-            vis += textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z) * weights[i];
-        } else {
-            vis += weights[i];
-        }
-    }
-    return vis;
+    let o0 = sample_point_in_hull(vec3<f32>(world.x, world.y, world.z + 3.5));
+    let o1 = sample_point_in_hull(vec3<f32>(world.x, world.y, world.z + 9.5));
+    let o2 = sample_point_in_hull(vec3<f32>(world.x, world.y, world.z + 18.0));
+    return clamp(1.0 - (o0 * 0.50 + o1 * 0.32 + o2 * 0.18), 0.0, 1.0);
 }
 
-// 16-tap rotated Vogel-disk PCSS soft shadow aligned with the Studio Rim Backlight Strip.
+// Glossy PEI reflection occlusion: marches 6 taps along the macro bed reflection
+// vector `reflect(-v, +Z)` against the 2-view visual hull so the shiny PEI plate
+// reflects the dark shadowed print silhouette instead of leaking bright studio IBL
+// through the boat hull.
+fn sample_pei_refl_occ(world: vec3<f32>, v: vec3<f32>) -> f32 {
+    if (u_shadow.params.w < 0.5) {
+        return 0.0;
+    }
+    let r_dir = normalize(vec3<f32>(-v.x, -v.y, max(v.z, 0.18)));
+    var hit = 0.0;
+    hit = max(hit, sample_point_in_hull(world + r_dir * 5.0) * 1.00);
+    hit = max(hit, sample_point_in_hull(world + r_dir * 11.0) * 0.98);
+    hit = max(hit, sample_point_in_hull(world + r_dir * 19.0) * 0.94);
+    hit = max(hit, sample_point_in_hull(world + r_dir * 29.0) * 0.86);
+    hit = max(hit, sample_point_in_hull(world + r_dir * 42.0) * 0.74);
+    hit = max(hit, sample_point_in_hull(world + r_dir * 58.0) * 0.60);
+    return hit;
+}
+
+// 16-tap rotated Vogel-disk PCSS soft shadow aligned with the Studio Rim Backlight Strip
+// (`lights[1]`, 220x150 mm strip at [+135, +175, +248] mm). Captures the cast shadow
+// thrown off the back/stern side of the print toward -X/-Y in both Fast Photo and Slicer.
+fn sample_rim_pcss_shadow(world_pos: vec3<f32>, screen_px: vec2<f32>) -> f32 {
+    if (u_shadow.params.w < 0.5) {
+        return 1.0;
+    }
+    let clip = u_shadow.rim_light_view_proj * vec4<f32>(world_pos, 1.0);
+    let ndc = clip.xyz / max(clip.w, 1e-6);
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let dims = vec2<f32>(textureDimensions(rim_shadow_map));
+    let rim_texel = 1.0 / max(dims.x, 1.0);
+    let cmp_z = ndc.z - 0.00018;
+    let half_ext = max(u_real.params.w, 15.0);
+    let depth_range = max(half_ext * 9.6 - 1.0, 1.0);
+
+    if ((u_real.flags.x & 1u) != 0u) {
+        let r_out = clamp(6.5 / (2.0 * half_ext), rim_texel * 2.5, 0.08);
+        let r_in = r_out * 0.45;
+        let d_out = r_out * 0.7071;
+        var sum = textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv, cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( r_in,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-r_in,  0.0), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r_in), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r_in), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( d_out,  d_out), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-d_out,  d_out), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( d_out, -d_out), cmp_z);
+        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-d_out, -d_out), cmp_z);
+        return sum / 9.0;
+    }
+
+    const RIM_VOGEL_8: array<vec2<f32>, 8> = array<vec2<f32>, 8>(
+        vec2<f32>(0.2500000, 0.0000000),
+        vec2<f32>(-0.3192901, 0.2924959),
+        vec2<f32>(0.0488725, -0.5568765),
+        vec2<f32>(0.4024445, 0.5249176),
+        vec2<f32>(-0.7385351, -0.1306365),
+        vec2<f32>(0.6996049, -0.4450314),
+        vec2<f32>(-0.2340042, 0.8704838),
+        vec2<f32>(-0.4462713, -0.8592682),
+    );
+    const RIM_VOGEL_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
+        vec2<f32>(0.1767767, 0.0000000),
+        vec2<f32>(-0.2257722, 0.2068258),
+        vec2<f32>(0.0345581, -0.3937712),
+        vec2<f32>(0.2845712, 0.3711728),
+        vec2<f32>(-0.5222232, -0.0923739),
+        vec2<f32>(0.4946954, -0.3146847),
+        vec2<f32>(-0.1654659, 0.6155250),
+        vec2<f32>(-0.3155615, -0.6075944),
+        vec2<f32>(0.6846422, 0.2500302),
+        vec2<f32>(-0.7122561, 0.2940090),
+        vec2<f32>(0.3433545, -0.7337286),
+        vec2<f32>(0.2537302, 0.8089320),
+        vec2<f32>(-0.7647459, -0.4431859),
+        vec2<f32>(0.8971340, -0.1972324),
+        vec2<f32>(-0.5475069, 0.7787722),
+        vec2<f32>(-0.1264868, -0.9760897),
+    );
+    let max_px = vec2<i32>(dims) - vec2<i32>(1);
+    let phi0 = ign(screen_px + vec2<f32>(17.0, 31.0)) * (2.0 * PI);
+    let c0 = cos(phi0);
+    let s0 = sin(phi0);
+    let rot = mat2x2<f32>(vec2<f32>(c0, s0), vec2<f32>(-s0, c0));
+
+    let search_uv = clamp(11.0 / (2.0 * half_ext), rim_texel * 2.0, 0.13);
+    let rot_search = rot * search_uv;
+    var blocker_sum = 0.0;
+    var max_blocker = 0.0;
+    var blockers = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        let suv = uv + rot_search * RIM_VOGEL_8[i];
+        let spx = clamp(vec2<i32>(suv * dims), vec2<i32>(0), max_px);
+        let sd = textureLoad(rim_shadow_map, spx, 0);
+        if (sd < cmp_z) {
+            blocker_sum += sd;
+            max_blocker = max(max_blocker, sd);
+            blockers += 1.0;
+        }
+    }
+    if (blockers < 0.5) {
+        return 1.0;
+    }
+    let avg_blocker = blocker_sum / blockers;
+    let eff_blocker = mix(avg_blocker, max_blocker, 0.78);
+    let receiver_dist_mm = max((cmp_z - eff_blocker) * depth_range, 0.0);
+    let penumbra_mm = clamp(receiver_dist_mm * 0.32 + 0.35, 0.35, 11.5);
+    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), rim_texel * 1.4, 0.13);
+
+    let rot_filter = rot * filter_uv;
+    var vis = 0.0;
+    for (var i = 0u; i < 16u; i++) {
+        vis += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + rot_filter * RIM_VOGEL_16[i], cmp_z);
+    }
+    return vis * 0.0625;
+}
+
 // Distance-filtered procedural Voronoi for powder-coated textured PEI plate (0.32 mm grain).
 
 // Fast 2x2 bounded-jitter Voronoi (4 cells instead of 9 = 2.25x faster).
@@ -589,8 +718,10 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     // screen-space GTAO shadow on the flat PEI plate, which otherwise swings behind
     // the print as a second shadow and darkens heavily at low grazing angles).
     var sh = 1.0;
+    var sh_rim = 1.0;
     if (use_shadow) {
         sh = sample_pcss_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false, 1.0, 0.0, vec3<f32>(0.0, 0.0, 1.0)).x;
+        sh_rim = sample_rim_pcss_shadow(world, frag_xy);
     }
 
     // Exact 2x2 RGSS Toksvig AA + mild footprint floor for PEI coat roughness.
@@ -625,60 +756,62 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let model_occ = clamp((r_occ * r_occ) / (d_m * d_m) * (0.45 + 0.55 * cos_m), 0.0, 0.68);
     let solid_ao = 1.0 - model_occ;
     var hull_ao = 1.0;
+    var refl_hit = 0.0;
     if (use_shadow) {
         hull_ao = sample_plate_overhang_ao(world);
+        refl_hit = sample_pei_refl_occ(world, v);
     }
-    // Apply vertical-probe overhang occlusion ONLY where the Key shadow map isn't already
-    // occluded (`sh` near 1 = Key-facing side directly under an overhanging hull/brim);
-    // inside the Key cast shadow (`sh` near 0), `solid_ao` handles hemisphere occlusion
-    // without double-darkening the softbox shadow core.
-    let overhang_vis = mix(1.0, hull_ao, sh);
-    let contact_ao = mix(0.26, 1.0, overhang_vis);
-    let hemi_ao = solid_ao * mix(0.34, 1.0, overhang_vis);
-    let amb_ao = mix(0.34, 1.0, hemi_ao);
+    // 2-view visual hull overhang occlusion has zero false positives in Key/Rim
+    // cast shadows, so apply it directly under overhangs on all sides.
+    let overhang_vis = hull_ao;
+    let hemi_ao = solid_ao * mix(0.30, 1.0, overhang_vis);
+    let amb_ao = mix(0.30, 1.0, hemi_ao) * mix(1.0, 0.52, refl_hit);
 
-    // Effective Key visibility: softbox PCSS shadow combined with tight hull overhang contact.
-    let key_vis = sh * mix(0.35, 1.0, overhang_vis);
+    // Effective Key & Rim visibilities: softbox PCSS shadow combined with tight hull overhang contact.
+    let key_vis = sh * mix(0.30, 1.0, overhang_vis);
+    let rim_vis = sh_rim * mix(0.30, 1.0, overhang_vis);
 
     var col = vec3<f32>(0.0);
-    // Quad 0: Studio Key Softbox — sole Key cast shadow on the PEI plate (290 mm softbox PCSS).
+    // Quad 0: Studio Key Softbox — 290 mm softbox PCSS shadow on the PEI plate.
     if (key_vis > 1e-4) {
         let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
         let ks = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[0]);
-        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * key_vis * 0.92;
+        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * key_vis * 0.94;
     }
 
-    // Quad 1: Warm Backlight Rim Strip — opposite side from Key, so NOT darkened by Key `sh`;
-    // occluded only by hull overhang contact & broad hemisphere occlusion (`hemi_ao`).
-    let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
-    let rs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[1]);
-    let rim_occ = mix(0.22, 1.0, hemi_ao) * contact_ao;
-    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs) * rim_occ * 0.78;
+    // Quad 1: Warm Backlight Rim Strip — 220x150 mm strip PCSS shadow from `rim_shadow_map`.
+    if (rim_vis > 1e-4) {
+        let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
+        let rs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[1]);
+        col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs) * rim_vis * 0.86;
+    }
 
-    // Passive Bounce Cards (occluded by world-space hemisphere & overhang contact AO)
+    // Passive Bounce Cards (occluded by world-space hemisphere, overhang, & glossy reflection occlusion)
+    let bounce_spec_occ = mix(1.0, 0.18, refl_hit);
     for (var b = 0u; b < 2u; b++) {
         let bc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.bounce[b], false);
         let bs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.bounce[b]);
-        col += u_real.bounce[b].emission.xyz * (0.10 * amb_ao) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs);
+        col += u_real.bounce[b].emission.xyz * (0.10 * amb_ao) * (trans_top * base_col * bc.y + (spec_fc * bc.x + spec_fs * bs) * bounce_spec_occ);
     }
 
-    // Studio environment IBL: occluded by true 3D hemisphere + overhang contact AO (NOT Key `sh`),
-    // keeping the Key cast shadow softly feathered like PT while grounding the hull tightly.
+    // Studio environment IBL: occluded by true 3D hemisphere + overhang contact AO
+    // AND 2-view visual-hull specular reflection occlusion (`refl_hit`), so glossy
+    // reflections facing the boat hull darken like PT instead of leaking studio sky.
     let refl_c = reflect(-v, n);
     let refl_s = reflect(-v, n_steel);
     let env_diff = eval_studio_env(n);
     let env_c = mix(eval_studio_env(refl_c), env_diff, rough_rt * rough_rt * 0.85);
     let env_s = mix(eval_studio_env(refl_s), eval_studio_env(n_steel), 0.12);
-    let spec_occ = mix(0.36, 0.94, hemi_ao);
+    let spec_occ = mix(0.36, 0.94, hemi_ao) * mix(1.0, 0.10, refl_hit);
     col += trans_top * base_col * env_diff * amb_ao + (spec_fc * env_c + spec_fs * env_s) * spec_occ;
 
-    // Physical print-to-PEI color bounce: the studio-lit filament hull radiates
-    // warm secondary diffuse & glossy reflection onto the adjacent PEI surface.
+    // Physical print-to-PEI color bounce & glossy hull reflection: when `refl_hit`
+    // intercepts the boat, replace occluded studio sky with subtle dark crimson hull bounce.
     let raw_fil = u_real.filament_color_rough.xyz;
-    let fil_red = vec3<f32>(raw_fil.r * 1.25, raw_fil.g * 1.25, raw_fil.b * 1.25);
-    let fil_bounce = mix(fil_red, vec3<f32>(0.62, 0.58, 0.55), 0.32);
-    let print_bounce_w = model_occ * 0.14 * pei_ao * mix(0.45, 1.0, edge_fade);
-    col += fil_bounce * (spec_fc * 0.36 + spec_fs * 0.48 + base_col * 3.0) * print_bounce_w;
+    let fil_red = vec3<f32>(raw_fil.r * 1.15, raw_fil.g * 1.15, raw_fil.b * 1.15);
+    let fil_bounce = mix(fil_red, vec3<f32>(0.55, 0.50, 0.48), 0.28);
+    let print_bounce_w = (model_occ * 0.10 + refl_hit * 0.08) * pei_ao * mix(0.45, 1.0, edge_fade);
+    col += fil_bounce * (spec_fc * 0.30 + spec_fs * 0.40 + base_col * 2.5) * print_bounce_w;
 
     // Recessed Tron-like cyan LED perimeter edge glow
     col += eval_pei_edge_glow(world.xy, edge_fw, rough);

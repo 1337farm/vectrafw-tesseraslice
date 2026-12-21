@@ -12,6 +12,7 @@ struct ShadowUniforms {
     params: vec4<f32>,
     // .x = feature_visibility bitmask, .y = quantized layer_shift u16, .z = bed_z_mm bits, .w = realistic mode (1/0)
     flags: vec4<u32>,
+    rim_light_view_proj: mat4x4<f32>,
 };
 
 @group(0) @binding(0)
