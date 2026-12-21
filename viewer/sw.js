@@ -75,19 +75,29 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for STL / 3MF / VIR model assets so repeated slicing & reloads are instant.
+  // Cache-first for STL / 3MF / VIR model assets so repeated slicing & reloads stream
+  // locally from the client-side Service Worker cache (0 network bytes).
+  // Normalize cache key by basename so /target/benchy.vir, ./benchy.vir, and /benchy.vir
+  // all hit the exact same cached Benchy/model entry.
   if (isModelAsset(url.pathname)) {
-    const shortName = url.pathname.split('/').pop() || url.pathname;
+    const shortName = (url.pathname.split('/').pop() || url.pathname).toLowerCase();
+    const canonicalKey = new Request(self.location.origin + '/__tessera_model_cache__/' + shortName);
     event.respondWith(
       caches.open(MODEL_CACHE).then(async (cache) => {
-        const cached = await cache.match(req);
+        const cached = (await cache.match(canonicalKey)) || (await cache.match(req));
         if (cached) {
-          broadcastLog('[SW] Model cache HIT: ' + shortName);
-          return cached;
+          broadcastLog('[SW] Local model stream HIT: ' + shortName);
+          const headers = new Headers(cached.headers);
+          headers.set('X-Tessera-Cache', 'sw-hit');
+          return new Response(cached.body, {
+            status: cached.status,
+            statusText: cached.statusText,
+            headers,
+          });
         }
         const resp = await fetch(req);
         if (resp && resp.ok) {
-          cache.put(req, resp.clone()).catch(() => {});
+          cache.put(canonicalKey, resp.clone()).catch(() => {});
           broadcastLog('[SW] Model fetched & cached: ' + shortName);
         }
         return resp;

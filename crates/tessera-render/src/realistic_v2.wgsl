@@ -355,8 +355,8 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         // Dynamic performance tier >= 1: fast 9-tap softbox-matched 2-ring PCF
         // (preserves Tier 0 studio penumbra softness without blocker-search cost,
         // eliminating the dark hard-edged shadow pop during touch/orbit).
-        let pen_mm = mix(1.8, 7.5, soft_scale);
-        let r_out = clamp(pen_mm / (2.0 * half_ext), u_shadow.params.x * 3.5, 0.09);
+        let pen_mm = mix(1.8, 8.5, soft_scale);
+        let r_out = clamp(pen_mm / (2.0 * half_ext), u_shadow.params.x * 3.5, 0.10);
         let r_in = r_out * 0.45;
         let d_out = r_out * 0.7071;
         var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
@@ -405,8 +405,8 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
 
     // 1. Blocker search (8 precomputed Vogel-disk taps, zero runtime sqrt).
     // Radius matches the physical 290 mm Studio Key Softbox at ~360 mm distance.
-    let search_mm = mix(1.8, 9.5, soft_scale);
-    let search_uv = clamp(search_mm / (2.0 * half_ext), u_shadow.params.x * 2.5, 0.11);
+    let search_mm = mix(1.8, 10.0, soft_scale);
+    let search_uv = clamp(search_mm / (2.0 * half_ext), u_shadow.params.x * 2.5, 0.12);
     let rot_search = rot * search_uv;
     var blocker_sum = 0.0;
     var blockers = 0.0;
@@ -425,9 +425,9 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
     let avg_blocker = blocker_sum / blockers;
     let receiver_dist_mm = max((cmp_z - avg_blocker) * depth_range, 0.0);
     let pen_slope = mix(0.18, 0.36, soft_scale);
-    let pen_max = mix(2.4, 8.5, soft_scale);
-    let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.30, 0.30, pen_max);
-    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 1.4, 0.10);
+    let pen_max = mix(2.4, 10.5, soft_scale);
+    let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.28, 0.28, pen_max);
+    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 1.4, 0.115);
 
     // 2. 16-tap precomputed Vogel-disk hardware PCF (zero runtime sqrt).
     let rot_filter = rot * filter_uv;
@@ -545,7 +545,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
 
     let f0_coat = pow((pei_ior - 1.0) / (pei_ior + 1.0), 2.0);
     let f0_c = vec3<f32>(f0_coat);
-    let coat_tint = vec3<f32>(1.08, 0.88, 0.58);
+    let coat_tint = vec3<f32>(1.05, 0.96, 0.78);
 
     let cos_path = max(abs(v.z), 0.25);
     let coat_thick = 1.0 + chunk_v.y * 0.09;
@@ -569,7 +569,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     var t2_c: vec2<f32>;
     ltc_lookup(rough_rt, ndv, &t1_c, &t2_c);
     let basis_c = ltc_basis(n, v);
-    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * 0.62;
+    let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * 0.72;
     let trans_top = max(1.0 - (f0_coat + (1.0 - f0_coat) * pow(1.0 - ndv, 5.0)), 0.05);
 
     // Lobe 2 (underneath silver spring-steel sheet) LTC lookup
@@ -580,7 +580,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     ltc_lookup(0.32, ndv_s, &t1_s, &t2_s);
     let basis_s = ltc_basis(n_steel, v);
     let f0_s = vec3<f32>(0.64);
-    let spec_fs = (f0_s * t2_s.x + (vec3<f32>(1.0) - f0_s) * t2_s.y) * (trans_top * steel_tint) * 0.64;
+    let spec_fs = (f0_s * t2_s.x + (vec3<f32>(1.0) - f0_s) * t2_s.y) * (trans_top * steel_tint) * 0.74;
 
     // Analytical solid-angle hemisphere occlusion of the print onto the PEI plate:
     // applied ONLY to ambient/IBL/bounce (never double-counted onto direct PCSS lights).
@@ -593,37 +593,36 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let model_occ = clamp((r_occ * r_occ) / (d_m * d_m) * (0.45 + 0.55 * cos_m), 0.0, 0.72);
     let solid_ao = 1.0 - model_occ;
     // Pure world-space analytical hemisphere AO (100% invariant to camera angle).
-    let amb_ao = mix(0.32, 1.0, solid_ao);
+    let amb_ao = mix(0.42, 1.0, solid_ao);
 
     var col = vec3<f32>(0.0);
-    // Quad 0: Studio Key Softbox — sole cast shadow on the PEI plate (pure world-space PCSS).
+    // Quad 0: Studio Key Softbox — primary shadowed studio illumination matching PT lit PEI energy.
     if (sh > 1e-4) {
         let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
         let ks = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[0]);
-        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * sh * 1.00;
+        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * sh * 0.96;
     }
 
-    // Quad 1: Warm Backlight Rim Strip — gentle unshadowed studio fill on the plate
-    // (rim light still highlights the printed model without casting a second shadow).
+    // Quad 1: Warm Backlight Rim Strip — studio fill calibrated to PT lit sheen & shadow floor.
     let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
     let rs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[1]);
-    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs) * mix(0.58, 1.0, solid_ao) * 0.30;
+    let rim_occ = mix(0.46, 1.0, solid_ao) * mix(0.68, 1.0, sh);
+    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs) * rim_occ * 0.68;
 
-    // Passive Bounce Cards (occluded only by view-invariant world-space solid_ao)
+    // Passive Bounce Cards (occluded by view-invariant world-space solid_ao)
     for (var b = 0u; b < 2u; b++) {
         let bc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.bounce[b], false);
         let bs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.bounce[b]);
-        col += u_real.bounce[b].emission.xyz * (0.09 * amb_ao) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs);
+        col += u_real.bounce[b].emission.xyz * (0.11 * amb_ao) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs);
     }
 
-    // Studio environment IBL (view-angle-consistent specular occlusion so shadows
-    // never turn pitch black at low grazing camera angles).
+    // Studio environment IBL (calibrated to PT shadow core depth without pitch-black clipping).
     let refl_c = reflect(-v, n);
     let refl_s = reflect(-v, n_steel);
     let env_diff = eval_studio_env(n);
     let env_c = mix(eval_studio_env(refl_c), env_diff, rough_rt * rough_rt * 0.85);
     let env_s = mix(eval_studio_env(refl_s), eval_studio_env(n_steel), 0.12);
-    let spec_occ = mix(0.30, 1.0, amb_ao);
+    let spec_occ = mix(0.44, 0.90, amb_ao) * mix(0.78, 1.0, sh);
     col += trans_top * base_col * env_diff * amb_ao + (spec_fc * env_c + spec_fs * env_s) * spec_occ;
 
     // Physical print-to-PEI color bounce: the studio-lit filament hull radiates
@@ -694,8 +693,10 @@ fn fs_plate_display(in: PlateOut) -> @location(0) vec4<f32> {
     let edge_fw = max(fwidth(edge_d), 0.14);
     let ndc = in.clip_xyw.xy / max(abs(in.clip_xyw.z), 1e-6);
     let puv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let hdr = eval_pei_plate(world, dpdx_xy, dpdy_xy, in.clip_position.xy, px_mm, edge_fw, true) * 1.21;
-    return encode_display(hdr, puv, in.clip_position.xy);
+    let hdr_raw = eval_pei_plate(world, dpdx_xy, dpdy_xy, in.clip_position.xy, px_mm, edge_fw, true);
+    let lum_raw = dot(hdr_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let msaa_comp = mix(1.0, 1.24, smoothstep(0.05, 0.42, lum_raw));
+    return encode_display(hdr_raw * msaa_comp, puv, in.clip_position.xy);
 }
 
 // ============================================================================

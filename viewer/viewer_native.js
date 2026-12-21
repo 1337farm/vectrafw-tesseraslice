@@ -1353,8 +1353,14 @@
     var virParamEarly = null;
     try { virParamEarly = new URLSearchParams(window.location.search).get('vir'); } catch (_) {}
     if (!virParamEarly) {
-      _earlyIdbPromise = resolveBackendFingerprint().then(function (fp) {
-        return fp ? idbLruGet(fp + '|default:benchy|standard') : null;
+      // Kick off backend fingerprint probe in background while immediately reading
+      // the stable cached Benchy from IndexedDB with ZERO network round-trip wait.
+      resolveBackendFingerprint().catch(function () {});
+      _earlyIdbPromise = idbLruGet(DEFAULT_BENCHY_STABLE_KEY).then(function (hit) {
+        if (hit && hit.ab) return hit;
+        return resolveBackendFingerprint().then(function (fp) {
+          return fp ? idbLruGet(fp + '|default:benchy|standard') : null;
+        });
       }).catch(function () { return null; });
     }
     var bootFailed = function (e) {
@@ -1408,6 +1414,8 @@
   var IDB_NAME = 'vectra-vir-cache-v1';
   var IDB_STORE = 'virs';
   var IDB_STL_STORE = 'stls';
+  var DEFAULT_BENCHY_STABLE_KEY = 'stable|default:benchy|standard';
+  var SW_MODEL_CACHE_NAME = 'tessera-models-v1';
   var IDB_MAX_ENTRIES = 8;
   var IDB_STL_MAX_ENTRIES = 12;
   var _idbPromise = null;
@@ -1640,6 +1648,21 @@
         setTimeout(function () { prebuildVirBvhInWorker(ab); }, 0);
         if (!virParam) {
           autoloadedDefaultBenchy = true;
+          // Always persist under the stable default Benchy key so reloads across shader/UI
+          // rebuilds stream 0 bytes from local IndexedDB instead of re-downloading 11 MB.
+          if (sourceLabel !== 'idb') {
+            idbLruPut(DEFAULT_BENCHY_STABLE_KEY, name, ab);
+            try {
+              if (typeof caches !== 'undefined' && caches.open && window.location && window.location.origin) {
+                var cKey = window.location.origin + '/__tessera_model_cache__/benchy.vir';
+                caches.open(SW_MODEL_CACHE_NAME).then(function (c) {
+                  c.put(cKey, new Response(ab.slice(0), {
+                    headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(ab.byteLength) }
+                  })).catch(function () {});
+                }).catch(function () {});
+              }
+            } catch (_) {}
+          }
           if (lastCliFp) {
             var stdKey = lastCliFp + '|default:benchy|standard';
             try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, stdKey); } catch (_) {}
@@ -1669,8 +1692,11 @@
     };
     var idbReady = virParam
       ? Promise.resolve(null)
-      : (_earlyIdbPromise ? _earlyIdbPromise : resolveBackendFingerprint().then(function (fp) {
-          return fp ? idbLruGet(fp + '|default:benchy|standard') : null;
+      : (_earlyIdbPromise ? _earlyIdbPromise : idbLruGet(DEFAULT_BENCHY_STABLE_KEY).then(function (hit) {
+          if (hit && hit.ab) return hit;
+          return resolveBackendFingerprint().then(function (fp) {
+            return fp ? idbLruGet(fp + '|default:benchy|standard') : null;
+          });
         }));
     _earlyIdbPromise = null;
     idbReady.then(function (idbHit) {
@@ -1678,11 +1704,25 @@
         TelemetryLog('info', '[VIR Cache] HIT (IndexedDB): ' + name + ' (' + fmtMb(idbHit.ab.byteLength) + ')');
         return finishNonBlockingLoad(idbHit.ab, 'idb');
       }
-      TelemetryLog('info', '[VIR Cache] MISS: downloading ' + name + '...');
-      showLoading('Downloading ' + name + '...');
-      return fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
-        stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
-        return finishNonBlockingLoad(r.buffer, 'network');
+      // Second-tier local client-side cache check: Service Worker MODEL_CACHE (0 network bytes).
+      var swCacheCheck = (!virParam && typeof caches !== 'undefined' && caches.open && window.location && window.location.origin)
+        ? caches.open(SW_MODEL_CACHE_NAME).then(function (c) {
+            return c.match(window.location.origin + '/__tessera_model_cache__/benchy.vir');
+          }).then(function (resp) {
+            return (resp && resp.ok) ? resp.arrayBuffer() : null;
+          }).catch(function () { return null; })
+        : Promise.resolve(null);
+      return swCacheCheck.then(function (swAb) {
+        if (swAb && swAb.byteLength > 0) {
+          TelemetryLog('info', '[VIR Cache] HIT (local SW cache): ' + name + ' (' + fmtMb(swAb.byteLength) + ')');
+          return finishNonBlockingLoad(swAb, 'sw-cache');
+        }
+        TelemetryLog('info', '[VIR Cache] MISS: downloading ' + name + '...');
+        showLoading('Downloading ' + name + '...');
+        return fetchFileWithFallbacks(paths, virParam ? {} : { cache: true }).then(function (r) {
+          stage3d('bytes', r.path + ' ' + ((r.buffer && r.buffer.byteLength) || 0) + 'B');
+          return finishNonBlockingLoad(r.buffer, 'network');
+        });
       });
     }).catch(function (err) {
       // Static / GitHub Pages fallback: if no pre-baked benchy.vir is hosted,
