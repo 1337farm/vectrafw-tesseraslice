@@ -672,7 +672,7 @@ fn run() -> i32 {
             g.defects = defects;
         }
         let t_q = (t_frac.clamp(0.0, 1.0) * 100_000.0) as u32;
-        let light_dir = if realistic {
+        let light_dir = if realistic || editor {
             tessera_render::v2::REALISTIC_KEY_LIGHT_DIR
         } else {
             tessera_render::v2::KEY_LIGHT_DIR

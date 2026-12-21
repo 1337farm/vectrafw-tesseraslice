@@ -1130,9 +1130,11 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let spec_fs1 = spec_f1 * spec_ao_w * (0.95 * mix(1.0, 0.36, roof_cap));
     let spec_fs2 = spec_f2 * spec_ao_w * (2.05 * mix(1.0, 0.70, roof_cap));
     let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
-    let softbox_ao = mix(0.16, 1.0, smoothstep(0.18, 0.84, ao));
-    let sh_floor = mix(0.03, 0.22, smoothstep(0.32, 0.78, ao)) * ao;
-    let key_vis = mix(sh_floor, softbox_ao, sh) * deck_occ * roof_tone;
+    // Keep direct key light driven by world-space shadow map `sh` (not view-dependent
+    // screen-space GTAO) so shadows on Benchy never slide when orbiting the camera.
+    let softbox_ao = mix(0.78, 1.0, smoothstep(0.18, 0.84, ao));
+    let sh_floor = 0.08 * mix(0.55, 1.0, ao);
+    let key_vis = mix(sh_floor, softbox_ao, sh) * roof_tone;
     let k_spec = spec_fs1 * k_res.x + spec_fs2 * k_res_b.x;
     col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.48) + k_spec) * key_vis + k_sss * mix(0.25, 1.0, ao));
 
@@ -1140,9 +1142,9 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let to_rim = norm_safe(u_real.lights[1].pos_hw.xyz - in.world_pos);
     let back_scatter = pow(clamp(dot(v, -to_rim), 0.0, 1.0), 2.8);
     let r_sss = sss_tint * exp(-max(rim_thick * 0.40, 0.65) / max(sss_rad, vec3<f32>(0.1))) * (r_res.z * 0.095 + back_scatter * 0.018) * sss_boost;
-    let rim_vis = mix(sh_floor, softbox_ao, sh_rim) * mix(0.88, 1.04, roof_cap * sh_rim) * deck_occ * roof_tone;
+    let rim_vis = mix(0.45, 1.0, mix(0.55, 1.0, ao)) * roof_tone;
     let r_spec = spec_fs1 * r_res.x + spec_fs2 * r_res_b.x;
-    col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 1.88) + r_spec) * rim_vis + r_sss * mix(0.25, 1.0, ao));
+    col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 0.55) + r_spec * 0.45) * rim_vis + r_sss * mix(0.45, 1.0, ao));
     // Top-surface SSS wrap glow (weighted by sh * sh_rim so shadowed decks stay shadowed)
     // + 2nd-bounce warm GI inside recessed cabin/doorway cavities (excluded on downward overhangs).
     let top_sss = roof_cap * (1.0 - high_roof * 0.55) * (0.06 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));

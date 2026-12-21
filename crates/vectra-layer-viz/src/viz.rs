@@ -2816,7 +2816,8 @@ fn prepare_panel_shadow(
         || ((p.render_flags & Panel::RENDER_SMOOTH) != 0
             && (p.render_flags & Panel::RENDER_LINES) == 0);
     let shadow_enabled = total_indices > 0 && smooth_on;
-    let light_dir = if realistic {
+    let editor_on = (p.render_flags & Panel::RENDER_EDITOR) != 0;
+    let light_dir = if realistic || editor_on {
         tessera_render::v2::REALISTIC_KEY_LIGHT_DIR
     } else {
         tessera_render::v2::KEY_LIGHT_DIR

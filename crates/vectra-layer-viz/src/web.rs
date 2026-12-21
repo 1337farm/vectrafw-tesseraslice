@@ -582,7 +582,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
     let mut swept_bufs: Vec<Vec<viz::SweptDraw>> = Vec::with_capacity(panels.len());
     let mut shadow_specs: Vec<viz::PanelShadowSpec> = Vec::with_capacity(panels.len());
     let realistic = realistic_active(app);
-    let light_dir = if realistic {
+    let light_dir = if realistic || shared_stage_active(app) {
         tessera_render::v2::REALISTIC_KEY_LIGHT_DIR
     } else {
         tessera_render::v2::KEY_LIGHT_DIR

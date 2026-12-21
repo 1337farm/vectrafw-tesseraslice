@@ -282,17 +282,13 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let z_damp = mix(0.0, 0.25, bead_resolve);
     let damp_n_raw = vec3<f32>(in.normal.x, in.normal.y, in.normal.z * z_damp);
     let dn_len = length(damp_n_raw);
-    let v_xy_raw = vec3<f32>(v_cam.x, v_cam.y, 0.0);
-    let v_xy_len = length(v_xy_raw);
-    let v_xy = select(vec3<f32>(1.0, 0.0, 0.0), v_xy_raw / max(v_xy_len, 1e-6), v_xy_len > 1e-4);
-    let wall_xy = select(v_xy, damp_n_raw / max(dn_len, 1e-6), dn_len > 1e-4);
-    var wall_n = select(wall_xy, -wall_xy, dot(wall_xy, v_cam) < 0.0);
+    let wall_xy = select(geo_n, damp_n_raw / max(dn_len, 1e-6), dn_len > 1e-4);
+    var wall_n = wall_xy;
     let is_horiz_role = in.line_type == 3u || in.line_type == 4u || in.line_type == 5u || in.line_type == 8u || in.line_type == 9u;
-    // Smoothly blend across the flat-cap zero-crossing where in.normal.xy -> (0,0),
-    // eliminating the hard dn_len <= 0.08 snap to geo_n = (0,0,+1) on perimeter walls.
+    // Smoothly blend across the flat-cap zero-crossing toward world-space geo_n
+    // (never toward camera v_xy, which would rotate shading with the camera).
     let cap_zero = smoothstep(0.22, 0.04, dn_len);
-    let fallback_n = select(v_xy, geo_n, is_horiz_role);
-    let wall_n_mix = mix(wall_n, fallback_n, cap_zero);
+    let wall_n_mix = mix(wall_n, geo_n, cap_zero);
     wall_n = wall_n_mix / max(length(wall_n_mix), 1e-6);
     var ao_rgba_n = vec4<f32>(1.0, 0.5, 0.5, 1.0);
     var wall_macro_n = wall_n;
@@ -382,40 +378,16 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
         let ndl_r = max(dot(n_eff, lr), 0.0);
         let ndl_f = max(dot(n_eff, lf), 0.0);
 
-        var sh_rim_ed = 1.0;
-        if (u_rim_shadow.params.w > 0.5) {
-            let rn_bias = u_rim_shadow.params.z * (1.35 + 3.2 * slope_r_ed);
-            let rray_bias = 0.90 + 1.75 * slope_r_ed;
-            let rclip = u_rim_shadow.light_view_proj * vec4<f32>(in.world_pos + macro_n * rn_bias + lr * rray_bias, 1.0);
-            let rndc = rclip.xyz / max(rclip.w, 1e-6);
-            let ruv = vec2<f32>(rndc.x * 0.5 + 0.5, 0.5 - rndc.y * 0.5);
-            if (ruv.x >= 0.0 && ruv.x <= 1.0 && ruv.y >= 0.0 && ruv.y <= 1.0 && rndc.z > 0.0 && rndc.z < 1.0) {
-                let rz = rndc.z - u_rim_shadow.params.y * (1.0 + 2.4 * slope_r_ed);
-                let rt = u_rim_shadow.params.x * 2.2;
-                let rd = rt * 0.7071;
-                var rsum = textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv, rz);
-                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>( rt, 0.0), rz);
-                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>(-rt, 0.0), rz);
-                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>(0.0,  rt), rz);
-                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>(0.0, -rt), rz);
-                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>( rd,  rd), rz);
-                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>(-rd,  rd), rz);
-                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>( rd, -rd), rz);
-                rsum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, ruv + vec2<f32>(-rd, -rd), rz);
-                sh_rim_ed = rsum / 9.0;
-            }
-        }
-        let geo_top_ed = smoothstep(0.55, 0.88, macro_n.z);
-        let rim_shad_ed = 1.0 - smoothstep(0.15, 0.58, sh_rim_ed);
-        let recessed_deck_ed = geo_top_ed * rim_shad_ed * smoothstep(0.94, 0.44, combined_ao) * (1.0 - smoothstep(20.0, 30.0, z_above));
-        let deck_occ_ed = mix(1.0, 0.38, recessed_deck_ed);
-        let softbox_ao_ed = mix(0.20, 1.0, smoothstep(0.18, 0.84, combined_ao));
-        let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.04 * combined_ao, softbox_ao_ed, sh_ed) * 1.44 * deck_occ_ed);
-        let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * mix(0.04 * combined_ao, softbox_ao_ed, sh_rim_ed) * 1.06 * deck_occ_ed);
-        let fill_irr = vec3<f32>(0.55, 0.57, 0.62) * (ndl_f * 0.28 * combined_ao * overhang_env);
+        // Direct key light is shadowed purely by the world-space shadow map `sh_ed`
+        // (never by view-dependent screen-space GTAO, which would drag dark shadows
+        // across Benchy as the camera orbits). Gentle AO modulates only indirect/fill.
+        let gentle_ao = mix(0.60, 1.0, combined_ao);
+        let key_irr = vec3<f32>(1.00, 0.97, 0.94) * (ndl_k * mix(0.06, 1.0, sh_ed) * 1.42);
+        let rim_irr = vec3<f32>(1.00, 0.95, 0.88) * (ndl_r * 0.34 * gentle_ao);
+        let fill_irr = vec3<f32>(0.55, 0.57, 0.62) * (ndl_f * 0.28 * gentle_ao * overhang_env);
         let hemi = clamp(n_eff.z * 0.5 + 0.5, 0.0, 1.0);
         let down_face_ed = smoothstep(0.05, -0.55, macro_n.z) * smoothstep(1.5, 5.5, z_above) * (1.0 - smoothstep(16.0, 24.0, z_above));
-        let amb_irr = (mix(vec3<f32>(0.13, 0.14, 0.16), vec3<f32>(0.26, 0.30, 0.36), hemi) + vec3<f32>(0.14, 0.13, 0.12) * down_face_ed) * combined_ao * overhang_env;
+        let amb_irr = (mix(vec3<f32>(0.13, 0.14, 0.16), vec3<f32>(0.26, 0.30, 0.36), hemi) + vec3<f32>(0.14, 0.13, 0.12) * down_face_ed) * gentle_ao * overhang_env;
 
         // Satin PLA dielectric specular (IOR 1.49 -> F0=0.039) with Toksvig AA
         let hk = normalize(lk + v);
@@ -423,9 +395,9 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
         let f0_ed = 0.039 + 0.22 * pow(1.0 - ndv, 4.5);
         let aa_r = clamp(max(n_var * 0.85 + (1.0 - relief) * 0.55, (def_rough - 0.16) * 1.1), 0.0, 1.0);
         let s_exp = mix(48.0, 12.0, aa_r);
-        let s_gain = mix(0.95, 0.28, aa_r) * mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50) * mix(0.32, 1.0, combined_ao);
+        let s_gain = mix(0.95, 0.28, aa_r) * mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50);
         let spec_k = vec3<f32>(1.00, 0.97, 0.94) * (pow(max(dot(n_eff, hk), 0.0), s_exp) * sh_ed * s_gain * f0_ed * 2.2);
-        let spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * sh_rim_ed * s_gain * f0_ed * 1.3);
+        let spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * s_gain * f0_ed * 0.45);
 
         let linear_col = albedo_s * (key_irr + rim_irr + fill_irr + amb_irr) * cavity + spec_k + spec_r;
         // 25% AgX Punchy tone mapping (matches Photo view identically)
