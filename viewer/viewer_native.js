@@ -2027,26 +2027,30 @@
     }
     function setFovUi(deg) {
       var def = defaultFovDeg();
-      var d = Math.max(20, Math.min(60, Math.round(Number(deg) || def)));
+      var raw = Number(deg);
+      var d = Math.max(0, Math.min(60, Math.round(isFinite(raw) ? raw : def)));
       var r = $('rng-camera-fov');
       if (r) r.value = String(d);
-      setText('val-camera-fov', d + '°');
+      setText('val-camera-fov', d < 15 ? (d + '° (15°)') : (d + '°'));
       var tick = $('fov-default-tick');
       if (tick) {
-        tick.style.left = (((def - 20) / 40) * 100) + '%';
+        tick.style.top = ((1 - def / 60) * 100).toFixed(2) + '%';
         tick.title = 'Default FOV (' + def + '°)';
       }
     }
     function applyFov(deg) {
-      setFovUi(deg);
-      try { if (W && ready && W.viz_set_fov) syncHud(W.viz_set_fov(deg)); schedulePtSettle(); } catch (_) {}
+      var raw = Number(deg);
+      var d = Math.max(0, Math.min(60, Math.round(isFinite(raw) ? raw : defaultFovDeg())));
+      setFovUi(d);
+      var engineDeg = Math.max(15, d);
+      try { if (W && ready && W.viz_set_fov) syncHud(W.viz_set_fov(engineDeg)); schedulePtSettle(); } catch (_) {}
     }
     var fovRng = $('rng-camera-fov');
     if (fovRng && !fovRng.__nativeWired) {
       fovRng.__nativeWired = true;
       setFovUi(defaultFovDeg());
       fovRng.addEventListener('input', function () {
-        applyFov(Number(fovRng.value) || defaultFovDeg());
+        applyFov(Number(fovRng.value));
       });
     }
     var fovResetBtn = $('btn-camera-fov-reset');
@@ -2055,6 +2059,16 @@
       fovResetBtn.addEventListener('click', function () {
         applyFov(defaultFovDeg());
       });
+    }
+    var fovPresets = document.querySelectorAll('[data-fov-preset]');
+    for (var fpI = 0; fpI < fovPresets.length; fpI++) {
+      (function (btn) {
+        if (btn.__nativeWired) return;
+        btn.__nativeWired = true;
+        btn.addEventListener('click', function () {
+          applyFov(Number(btn.getAttribute('data-fov-preset')));
+        });
+      })(fovPresets[fpI]);
     }
     var nzBox = $('chk-nozzle-indicator');
     if (nzBox && !nzBox.__nativeWired) { nzBox.__nativeWired = true; nzBox.addEventListener('change', applyFeatureFilter); }
