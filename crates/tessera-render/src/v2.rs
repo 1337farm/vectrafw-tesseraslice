@@ -436,20 +436,23 @@ impl RealisticUniforms {
     /// with uniform Deep Satin Crimson PLA (`#B51F28` linear `[0.46, 0.014, 0.021]`).
     pub fn studio(center: [f32; 3], radius_mm: f32, bed_z_mm: f32, shadow_half_extent: f32) -> Self {
         let (cx, cy, cz) = (center[0], center[1], center[2].max(bed_z_mm + 20.0));
+        // Tightened gridded key softbox (64x64 mm, ~10 deg angular diameter) & strip rim (52x36 mm)
+        // with inverse-area emission scaling to preserve exact radiant power (flux).
+        // Gives crisp porthole/window shadows (~2.6 mm penumbra at 11 mm) with soft photographic roll-off.
         let key = AreaQuadLight::aimed(
             [cx - 112.0, cy - 200.0, bed_z_mm + 278.0],
             [cx, cy, cz],
-            145.0,
-            145.0,
-            [31.5 * 1.0, 31.5 * 0.98, 31.5 * 0.95],
+            64.0,
+            64.0,
+            [161.7 * 1.0, 161.7 * 0.98, 161.7 * 0.95],
             false,
         );
         let rim = AreaQuadLight::aimed(
             [cx + 135.0, cy + 175.0, bed_z_mm + 248.0],
             [cx, cy, cz],
-            110.0,
-            75.0,
-            [8.5 * 1.0, 8.5 * 0.94, 8.5 * 0.86],
+            52.0,
+            36.0,
+            [37.5 * 1.0, 37.5 * 0.94, 37.5 * 0.86],
             false,
         );
         let fill_card = AreaQuadLight::aimed(

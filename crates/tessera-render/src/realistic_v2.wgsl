@@ -1262,7 +1262,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let r_spec = spec_fs1 * r_res.x + spec_fs2 * r_spec_b;
     col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 0.58) + r_spec * 0.50) * rim_vis + r_sss * mix(0.45, 1.0, ao));
     // Top-surface SSS wrap glow (weighted by sh and sh_rim so shadowed decks stay shadowed)
-    let top_sss = roof_cap * (1.0 - high_roof * 0.55) * (0.06 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
+    let top_sss = roof_cap * (1.0 - high_roof * 0.55) * (0.06 * kd * albedo * (u_real.lights[0].emission.xyz * (0.0109 * sh) + u_real.lights[1].emission.xyz * (0.0086 * sh_rim)));
     let direct_vis = sh;
     let cabin_h = smoothstep(16.0, 22.0, z_above_bed);
     let cavity_gi = smoothstep(0.76, 0.22, ao) * (1.0 - top_up) * (1.0 - down_t) * smoothstep(15.0, 23.0, z_above_bed) * mix(0.18, 1.0, direct_vis);
