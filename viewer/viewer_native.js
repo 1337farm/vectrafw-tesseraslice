@@ -1440,20 +1440,22 @@
     });
     return _idbPromise;
   }
-  function idbLruGet(key) {
+  function idbStoreGet(storeName, key, nameField, defaultName) {
     if (!key) return Promise.resolve(null);
     return openVirIdb().then(function (db) {
-      if (!db) return null;
+      if (!db || (db.objectStoreNames && !db.objectStoreNames.contains(storeName))) return null;
       return new Promise(function (resolve) {
         try {
-          var tx = db.transaction(IDB_STORE, 'readwrite');
-          var st = tx.objectStore(IDB_STORE);
+          var tx = db.transaction(storeName, 'readwrite');
+          var st = tx.objectStore(storeName);
           var g = st.get(key);
           g.onsuccess = function () {
             var rec = g.result;
             if (rec && rec.ab) {
               try { rec.ts = Date.now(); st.put(rec); } catch (_) {}
-              resolve({ outName: rec.outName || 'slice.vir', ab: rec.ab });
+              var out = { ab: rec.ab };
+              out[nameField] = rec[nameField] || defaultName;
+              resolve(out);
             } else {
               resolve(null);
             }
@@ -1463,20 +1465,22 @@
       });
     });
   }
-  function idbLruPut(key, outName, ab) {
+  function idbStorePut(storeName, maxEntries, key, nameField, nameVal, defaultName, ab) {
     if (!key || !ab) return;
     openVirIdb().then(function (db) {
-      if (!db) return;
+      if (!db || (db.objectStoreNames && !db.objectStoreNames.contains(storeName))) return;
       try {
-        var tx = db.transaction(IDB_STORE, 'readwrite');
-        var st = tx.objectStore(IDB_STORE);
-        st.put({ key: key, outName: outName || 'slice.vir', ab: ab, ts: Date.now() });
+        var tx = db.transaction(storeName, 'readwrite');
+        var st = tx.objectStore(storeName);
+        var rec = { key: key, ab: ab, ts: Date.now() };
+        rec[nameField] = nameVal || defaultName;
+        st.put(rec);
         var allReq = st.getAll();
         allReq.onsuccess = function () {
           var rows = allReq.result || [];
-          if (rows.length > IDB_MAX_ENTRIES) {
+          if (rows.length > maxEntries) {
             rows.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
-            for (var i = 0; i < rows.length - IDB_MAX_ENTRIES; i++) {
+            for (var i = 0; i < rows.length - maxEntries; i++) {
               try { st.delete(rows[i].key); } catch (_) {}
             }
           }
@@ -1484,53 +1488,13 @@
       } catch (_) {}
     });
   }
+  function idbLruGet(key) { return idbStoreGet(IDB_STORE, key, 'outName', 'slice.vir'); }
+  function idbLruPut(key, outName, ab) { idbStorePut(IDB_STORE, IDB_MAX_ENTRIES, key, 'outName', outName, 'slice.vir', ab); }
   // Persistent IndexedDB LRU cache of raw STL ArrayBuffers so repeated slicing
   // iterations (e.g. toggling gyroid mode or reloading GitHub Pages) never re-fetch
   // or re-upload the STL geometry.
-  function idbStlGet(key) {
-    if (!key) return Promise.resolve(null);
-    return openVirIdb().then(function (db) {
-      if (!db || !db.objectStoreNames.contains(IDB_STL_STORE)) return null;
-      return new Promise(function (resolve) {
-        try {
-          var tx = db.transaction(IDB_STL_STORE, 'readwrite');
-          var st = tx.objectStore(IDB_STL_STORE);
-          var g = st.get(key);
-          g.onsuccess = function () {
-            var rec = g.result;
-            if (rec && rec.ab) {
-              try { rec.ts = Date.now(); st.put(rec); } catch (_) {}
-              resolve({ name: rec.name || 'model.stl', ab: rec.ab });
-            } else {
-              resolve(null);
-            }
-          };
-          g.onerror = function () { resolve(null); };
-        } catch (_) { resolve(null); }
-      });
-    });
-  }
-  function idbStlPut(key, name, ab) {
-    if (!key || !ab) return;
-    openVirIdb().then(function (db) {
-      if (!db || !db.objectStoreNames.contains(IDB_STL_STORE)) return;
-      try {
-        var tx = db.transaction(IDB_STL_STORE, 'readwrite');
-        var st = tx.objectStore(IDB_STL_STORE);
-        st.put({ key: key, name: name || 'model.stl', ab: ab, ts: Date.now() });
-        var allReq = st.getAll();
-        allReq.onsuccess = function () {
-          var rows = allReq.result || [];
-          if (rows.length > IDB_STL_MAX_ENTRIES) {
-            rows.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
-            for (var i = 0; i < rows.length - IDB_STL_MAX_ENTRIES; i++) {
-              try { st.delete(rows[i].key); } catch (_) {}
-            }
-          }
-        };
-      } catch (_) {}
-    });
-  }
+  function idbStlGet(key) { return idbStoreGet(IDB_STL_STORE, key, 'name', 'model.stl'); }
+  function idbStlPut(key, name, ab) { idbStorePut(IDB_STL_STORE, IDB_STL_MAX_ENTRIES, key, 'name', name, 'model.stl', ab); }
 
   // Client-side WASM slicer worker state (used automatically when no local
   // tools/serve.py backend is present, e.g. self-hosted GitHub Pages).

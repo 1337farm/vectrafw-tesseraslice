@@ -3178,7 +3178,8 @@ pub fn collect_model_pt_beads(
     let est_segs: usize = m.layers[..=li].iter().map(|l| l.segs.len()).sum();
     let mut raw_beads = Vec::with_capacity(est_segs);
     const VERTICAL_OVERLAP: f32 = 1.02;
-    for layer in &m.layers[..li] {
+    let full_end = if t_frac >= 0.9999 { li + 1 } else { li };
+    for layer in &m.layers[..full_end] {
         let z = layer.z;
         for seg in &layer.segs {
             if !seg.extrude {
@@ -3205,34 +3206,7 @@ pub fn collect_model_pt_beads(
             ));
         }
     }
-    if t_frac >= 0.9999 {
-        let layer = &m.layers[li];
-        let z = layer.z;
-        for seg in &layer.segs {
-            if !seg.extrude {
-                continue;
-            }
-            let lt = (seg.role as u32).max(1);
-            if lt >= 13 || ((printed_mask >> lt) & 1) == 0 {
-                continue;
-            }
-            let dx = seg.b[0] - seg.a[0];
-            let dy = seg.b[1] - seg.a[1];
-            if dx * dx + dy * dy < 1e-12 {
-                continue;
-            }
-            let w = if seg.width_mm > 0.01 { seg.width_mm } else { 0.42 };
-            let h = if seg.height_mm > 0.01 { seg.height_mm } else { 0.2 };
-            let r_xy = w.max(0.05) * 0.5;
-            let r_z = (h * VERTICAL_OVERLAP).max(0.02) * 0.5;
-            raw_beads.push(tessera_render::bvh::PtBead::new(
-                [seg.a[0], seg.a[1], z],
-                [seg.b[0], seg.b[1], z],
-                r_xy,
-                r_z,
-            ));
-        }
-    } else {
+    if t_frac < 0.9999 {
         let role = HeatSpec::role();
         let suffix = suffix_instances(m, li, t_frac, &role);
         tessera_render::sweep::collect_pt_beads(&suffix, printed_mask, &mut raw_beads);
