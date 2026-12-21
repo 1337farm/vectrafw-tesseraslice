@@ -3,30 +3,9 @@
 //! tiny solid-color fullscreen pipeline for per-panel backgrounds.
 //! Panels are drawn with `set_viewport`; each panel = bg triangle + tubes.
 
-use tessera_render::{
-    create_impostor_pipeline, create_render_pipeline, unit_tube_impostor, unit_tube_octagon,
-    RenderConfig,
-};
+use tessera_render::{Globals, RenderConfig};
 use wgpu::util::DeviceExt;
 
-#[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct TubeVertex {
-    pos: [f32; 3],
-    normal: [f32; 3],
-    profile: f32,
-}
-
-const BG_WGSL: &str = r#"
-struct C { color: vec4<f32>, };
-@group(0) @binding(0) var<uniform> u: C;
-struct VOut { @builtin(position) pos: vec4<f32>, };
-@vertex fn vs(@builtin(vertex_index) vi: u32) -> VOut {
-    let p = array(vec2<f32>(-1.0,-1.0), vec2<f32>(3.0,-1.0), vec2<f32>(-1.0,3.0))[vi];
-    var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); return o;
-}
-@fragment fn fs(_in: VOut) -> @location(0) vec4<f32> { return u.color; }
-"#;
 
 /// Lightweight draw descriptor passed to `encode_frame` / `encode_v2_frame`
 /// so camera-only frames never clone `Panel.instances`.
@@ -489,8 +468,7 @@ pub struct EditorTargets {
     pub normal_1x: wgpu::TextureView,
     pub gtao_out: wgpu::TextureView,
     pub gtao_bgs: [wgpu::BindGroup; 2],
-    pub blur_h_bgs: [wgpu::BindGroup; 2],
-    pub blur_v_bgs: [wgpu::BindGroup; 2],
+    pub blur_bgs: [wgpu::BindGroup; 2],
     pub editor_recv_bg: wgpu::BindGroup,
     /// Shared studio/PEI bind group (`real_bgl`) reused by both CAD and Render
     /// modes without allocating HDR/path-tracer targets until Render is entered.
@@ -538,14 +516,13 @@ struct FastTargets {
     blit_bg: wgpu::BindGroup,
 }
 
-const TS_QUERY_COUNT: u32 = 14;
+const TS_QUERY_COUNT: u32 = 12;
 const TS_SHADOW: u32 = 0;
 const TS_GBUF: u32 = 2;
 const TS_GTAO: u32 = 4;
-const TS_BLUR_H: u32 = 6;
-const TS_BLUR_V: u32 = 8;
-const TS_MAIN: u32 = 10;
-const TS_POST: u32 = 12;
+const TS_BLUR: u32 = 6;
+const TS_MAIN: u32 = 8;
+const TS_POST: u32 = 10;
 
 /// Optional non-blocking hardware per-pass GPU timestamp timer (enabled only
 /// when the adapter advertises `wgpu::Features::TIMESTAMP_QUERY`).
@@ -666,8 +643,7 @@ impl GpuPassTimer {
                         }
                         if (mask & crate::pacing::PASS_GTAO) != 0 {
                             let sum = delta_ms(TS_GTAO as usize)
-                                + delta_ms(TS_BLUR_H as usize)
-                                + delta_ms(TS_BLUR_V as usize);
+                                + delta_ms(TS_BLUR as usize);
                             guard.merge_sample(crate::pacing::PASS_GTAO, sum);
                         }
                         if (mask & crate::pacing::PASS_MAIN) != 0 {
@@ -720,40 +696,11 @@ pub fn should_rebuild_shadow(
 pub struct VizGpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    pub tube_pipeline: wgpu::RenderPipeline,
     pub tube_bgl: wgpu::BindGroupLayout,
-    pub bg_pipeline: wgpu::RenderPipeline,
-    pub bg_bgl: wgpu::BindGroupLayout,
-    pub tube_vb: wgpu::Buffer,
-    pub tube_ib: wgpu::Buffer,
-    pub tube_count: u32,
-    /// LOD impostor quad for frozen inner/infill (4 verts, 6 indices =
-    /// 2 tris vs the octagon's 32) + its ray-cast pipeline. Same vertex /
-    /// instance buffer layouts, same `Globals` bind group, same MSAA and
-    /// DPR as the hero tube; the fragment ray-casts the analytic cylinder
-    /// + flat caps and shades through the shared PBR body, so only
-    /// silhouette pixels change on matte, mostly-hidden plastic.
-    pub impostor_pipeline: wgpu::RenderPipeline,
-    pub impostor_vb: wgpu::Buffer,
-    pub impostor_ib: wgpu::Buffer,
-    pub impostor_tube_count: u32,
-    /// V2 flat-bead pipeline (step 2): same instance buffers as v1, flat
-    /// albedo fragment. Shares the tube `Globals` bind-group layout (reads
-    /// `view_proj` + the role palette prefix).
-    pub bead_pipeline: wgpu::RenderPipeline,
     pub swept_pipeline: wgpu::RenderPipeline,
     /// V2 line-preview pipeline (CLAIM-1154 Volumetric card, off state):
     /// same instance buffers as the bead pass, LineList centerlines.
     pub line_pipeline: wgpu::RenderPipeline,
-    /// V2 plate pipeline + quad (CLAIM-1115): plate-only visibility probe.
-    /// Shares the tube `Globals` bind-group layout (the v2 shader reads only
-    /// the `view_proj` prefix).
-    pub plate_pipeline: wgpu::RenderPipeline,
-    /// Below-plate axes pipeline (CLAIM-1153): `fs_axes_below` cross-only
-    /// pass through a Front-culling pipeline, so the red/green center cross
-    /// still reads looking up after the one-sided plate culls itself away.
-    /// Same quad buffers as the plate; drawn right after it, before beads.
-    pub plate_axes_pipeline: wgpu::RenderPipeline,
     pub plate_vb: wgpu::Buffer,
     pub plate_ib: wgpu::Buffer,
     pub plate_count: u32,
@@ -775,11 +722,8 @@ pub struct VizGpu {
     pub stringing_vb: Option<wgpu::Buffer>,
     pub stringing_count: u32,
     pub shadow_view: wgpu::TextureView,
-    pub rim_shadow_view: wgpu::TextureView,
     pub shadow_ubos: [wgpu::Buffer; 2],
-    pub rim_shadow_ubos: [wgpu::Buffer; 2],
     pub shadow_pass_bgs: [wgpu::BindGroup; 2],
-    pub rim_shadow_pass_bgs: [wgpu::BindGroup; 2],
     pub shadow_bgs: [wgpu::BindGroup; 2],
     pub shadow_bgl: wgpu::BindGroupLayout,
     pub shadow_key: Option<ShadowCacheKey>,
@@ -797,8 +741,7 @@ pub struct VizGpu {
     pub editor_ubo: wgpu::Buffer,
     editor_ubo_bytes: Option<[u8; EDITOR_UBO_BYTES]>,
     pub gtao_ubos: [wgpu::Buffer; 2],
-    pub blur_h_ubos: [wgpu::Buffer; 2],
-    pub blur_v_ubos: [wgpu::Buffer; 2],
+    pub blur_ubos: [wgpu::Buffer; 2],
     pub gtao_sampler: wgpu::Sampler,
     pub editor_dummy_bg: wgpu::BindGroup,
     pub editor_targets: Option<EditorTargets>,
@@ -841,7 +784,6 @@ pub struct VizGpu {
     /// True if the most recently encoded frame re-rasterized the shadow map.
     pub last_shadow_rebuilt: bool,
     /// When true, frames draw only the v2 plate (no tubes, no bg triangle).
-    pub v2: bool,
     /// Orbit camera state, shared by the wgpu viewport so the JS side can drive
     /// pan/zoom/fit without THREE.OrbitControls.
     pub camera: crate::camera::OrbitCamera,
@@ -1409,18 +1351,6 @@ pub fn create_aa_targets(
 }
 
 /// Pack a [`tessera_render::TubeMesh`] into shader `TubeVertex`es.
-/// Factored out of `init` so the hero octagon and the LOD impostor share
-/// the exact packing (pos/normal/profile order) — a layout skew between
-/// the two meshes would shade one LOD wrong.
-fn pack_tube(mesh: &tessera_render::TubeMesh) -> Vec<TubeVertex> {
-    mesh.positions
-        .iter()
-        .zip(mesh.normals.iter())
-        .zip(mesh.profiles.iter())
-        .map(|((p, n), pr)| TubeVertex { pos: *p, normal: *n, profile: *pr })
-        .collect()
-}
-
 /// Negotiate MSAA sample count for the `Rgba16Float` Realistic HDR target.
 pub fn pick_hdr_samples(adapter: &wgpu::Adapter) -> u32 {
     pick_samples(adapter, tessera_render::v2::V2_HDR_FORMAT)
@@ -1446,96 +1376,20 @@ pub fn init_with_hdr_samples(
         samples,
         hdr: false,
     };
-    let (tube_pipeline, tube_bgl) = create_render_pipeline(&device, format, &cfg);
-    let camera = crate::camera::OrbitCamera::default();
-
-    let bg_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("bg-bgl"),
+    let tube_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("slicer-pbr-globals-layout"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: None,
+                min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<Globals>() as u64),
             },
             count: None,
         }],
     });
-    let bg_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("bg-layout"),
-        bind_group_layouts: &[Some(&bg_bgl)],
-        immediate_size: 0,
-    });
-    let bg_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("bg"),
-        source: wgpu::ShaderSource::Wgsl(BG_WGSL.into()),
-    });
-    let bg_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("bg-pipeline"),
-        layout: Some(&bg_layout),
-        vertex: wgpu::VertexState {
-            module: &bg_mod,
-            entry_point: Some("vs"),
-            buffers: &[],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &bg_mod,
-            entry_point: Some("fs"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: cfg.msaa_count(),
-            mask: !0,
-            alpha_to_coverage_enabled: false,
-        },
-        multiview_mask: None,
-        cache: None,
-    });
-
-    let tube = unit_tube_octagon();
-    let tube_verts = pack_tube(&tube);
-    let tube_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("tube-vb"),
-        contents: bytemuck::cast_slice(&tube_verts),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
-    let tube_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("tube-ib"),
-        contents: bytemuck::cast_slice(&tube.indices),
-        usage: wgpu::BufferUsages::INDEX,
-    });
-    // LOD impostor quad for frozen inner/infill. Same `TubeVertex` packing
-    // as the hero mesh so it rides the same buffer layouts; the draw binds
-    // the impostor pipeline (ray-cast entries) instead of the hero one.
-    let impostor_pipeline =
-        create_impostor_pipeline(&device, format, &cfg, &tube_bgl);
-    let impostor = unit_tube_impostor();
-    let impostor_verts = pack_tube(&impostor);
-    let impostor_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("tube-impostor-vb"),
-        contents: bytemuck::cast_slice(&impostor_verts),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
-    let impostor_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("tube-impostor-ib"),
-        contents: bytemuck::cast_slice(&impostor.indices),
-        usage: wgpu::BufferUsages::INDEX,
-    });
+    let camera = crate::camera::OrbitCamera::default();
     // V2 plate quad (CLAIM-1115): static geometry, uploaded once like the
     // unit tube; per-frame cost is one indexed draw per panel.
     let (plate_verts, plate_indices) = tessera_render::v2::plate_quad();
@@ -1573,21 +1427,6 @@ pub fn init_with_hdr_samples(
         view_formats: &[],
     });
     let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
-    let rim_shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("rim-shadow-map-2d"),
-        size: wgpu::Extent3d {
-            width: tessera_render::v2::SHADOW_MAP_SIZE,
-            height: tessera_render::v2::SHADOW_MAP_SIZE,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Depth32Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let rim_shadow_view = rim_shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("shadow-cmp-sampler"),
         address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1611,7 +1450,6 @@ pub fn init_with_hdr_samples(
         })
     };
     let shadow_ubos = [make_shadow_ubo("shadow-ubo-0"), make_shadow_ubo("shadow-ubo-1")];
-    let rim_shadow_ubos = [make_shadow_ubo("rim-shadow-ubo-0"), make_shadow_ubo("rim-shadow-ubo-1")];
     let make_pass_bg = |label: &str, ubo: &wgpu::Buffer| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
@@ -1626,11 +1464,7 @@ pub fn init_with_hdr_samples(
         make_pass_bg("shadow-pass-bg-0", &shadow_ubos[0]),
         make_pass_bg("shadow-pass-bg-1", &shadow_ubos[1]),
     ];
-    let rim_shadow_pass_bgs = [
-        make_pass_bg("rim-shadow-pass-bg-0", &rim_shadow_ubos[0]),
-        make_pass_bg("rim-shadow-pass-bg-1", &rim_shadow_ubos[1]),
-    ];
-    let make_recv_bg = |label: &str, ubo: &wgpu::Buffer, rim_ubo: &wgpu::Buffer| {
+    let make_recv_bg = |label: &str, ubo: &wgpu::Buffer| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &shadow_bgl,
@@ -1647,20 +1481,12 @@ pub fn init_with_hdr_samples(
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: rim_ubo.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&rim_shadow_view),
-                },
             ],
         })
     };
     let shadow_bgs = [
-        make_recv_bg("shadow-recv-bg-0", &shadow_ubos[0], &rim_shadow_ubos[0]),
-        make_recv_bg("shadow-recv-bg-1", &shadow_ubos[1], &rim_shadow_ubos[1]),
+        make_recv_bg("shadow-recv-bg-0", &shadow_ubos[0]),
+        make_recv_bg("shadow-recv-bg-1", &shadow_ubos[1]),
     ];
     let editor_bgl = tessera_render::v2::create_editor_bgl(&device);
     let gtao_bgl = tessera_render::v2::create_gtao_bgl(&device);
@@ -1693,13 +1519,9 @@ pub fn init_with_hdr_samples(
         make_zero_ubo("gtao-ubo-0", gtao_sz),
         make_zero_ubo("gtao-ubo-1", gtao_sz),
     ];
-    let blur_h_ubos = [
-        make_zero_ubo("gtao-blur-h-ubo-0", blur_sz),
-        make_zero_ubo("gtao-blur-h-ubo-1", blur_sz),
-    ];
-    let blur_v_ubos = [
-        make_zero_ubo("gtao-blur-v-ubo-0", blur_sz),
-        make_zero_ubo("gtao-blur-v-ubo-1", blur_sz),
+    let blur_ubos = [
+        make_zero_ubo("gtao-blur-ubo-0", blur_sz),
+        make_zero_ubo("gtao-blur-ubo-1", blur_sz),
     ];
     let gtao_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("gtao-linear-sampler"),
@@ -1753,12 +1575,6 @@ pub fn init_with_hdr_samples(
             },
         ],
     });
-    let bead_pipeline = tessera_render::v2::create_bead_pipeline(
-        &device,
-        format,
-        cfg.msaa_count(),
-        &tube_bgl,
-    );
     let swept_pipeline = tessera_render::v2::create_swept_pipeline(
         &device,
         format,
@@ -1786,20 +1602,6 @@ pub fn init_with_hdr_samples(
         usage: wgpu::BufferUsages::INDEX,
     });
     let stringing_index_count = s_indices.len() as u32;
-    let plate_pipeline = tessera_render::v2::create_plate_pipeline(
-        &device,
-        format,
-        cfg.msaa_count(),
-        &tube_bgl,
-        &shadow_bgl,
-        &editor_bgl,
-    );
-    let plate_axes_pipeline = tessera_render::v2::create_plate_axes_pipeline(
-        &device,
-        format,
-        cfg.msaa_count(),
-        &tube_bgl,
-    );
     let line_pipeline = tessera_render::v2::create_line_pipeline(
         &device,
         format,
@@ -1867,22 +1669,9 @@ pub fn init_with_hdr_samples(
     VizGpu {
         device,
         queue,
-        tube_pipeline,
         tube_bgl,
-        bg_pipeline,
-        bg_bgl,
-        tube_vb,
-        tube_ib,
-        tube_count: tube.indices.len() as u32,
-        impostor_pipeline,
-        impostor_vb,
-        impostor_ib,
-        impostor_tube_count: impostor.indices.len() as u32,
-        bead_pipeline,
         swept_pipeline,
         line_pipeline,
-        plate_pipeline,
-        plate_axes_pipeline,
         plate_vb,
         plate_ib,
         plate_count: plate_indices.len() as u32,
@@ -1898,11 +1687,8 @@ pub fn init_with_hdr_samples(
         stringing_vb: None,
         stringing_count: 0,
         shadow_view,
-        rim_shadow_view,
         shadow_ubos,
-        rim_shadow_ubos,
         shadow_pass_bgs,
-        rim_shadow_pass_bgs,
         shadow_bgs,
         shadow_bgl,
         shadow_key: None,
@@ -1917,8 +1703,7 @@ pub fn init_with_hdr_samples(
         editor_ubo,
         editor_ubo_bytes: Some(init_editor_bytes),
         gtao_ubos,
-        blur_h_ubos,
-        blur_v_ubos,
+        blur_ubos,
         gtao_sampler,
         editor_dummy_bg,
         editor_targets: None,
@@ -1954,7 +1739,6 @@ pub fn init_with_hdr_samples(
         gpu_timer,
         last_pass_mask: 0,
         last_shadow_rebuilt: false,
-        v2: false,
         camera,
         samples: cfg.msaa_count(),
     }
@@ -2028,9 +1812,6 @@ impl VizGpu {
     /// Mirror `OrbitCamera::fit_to_bbox`.
     /// V2 visibility probe (CLAIM-1115): when on, frames draw only the
     /// bright plate (no tubes, no bg triangle). Persists until switched off.
-    pub fn set_v2(&mut self, on: bool) {
-        self.v2 = on;
-    }
     pub fn camera_fit_to_bbox(&mut self, min: [f32; 3], max: [f32; 3]) {
         self.camera.fit_to_bbox(min, max);
     }
@@ -2634,103 +2415,6 @@ fn resolve_clear(o: Option<[f32; 3]>, d: [f32; 3]) -> wgpu::Color {
     wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }
 }
 
-/// One frame: clear once, then per panel (viewport-clipped) draw bg triangle
-/// and tube instances. `panel_bufs[i]` holds `panels[i].instances` as a vertex
-/// buffer; `globals_bgs[i]` and `bg_bgs[i]` are the panel's bind groups.
-#[allow(clippy::too_many_arguments)]
-pub fn encode_frame(
-    g: &VizGpu,
-    encoder: &mut wgpu::CommandEncoder,
-    target: &wgpu::TextureView,
-    depth: Option<&wgpu::TextureView>,
-    // CLAIM-1006: MSAA resolve pair. `Some((aa_color, aa_depth))` renders
-    // multisampled and resolves into `target`; `None` renders direct (uses
-    // `depth.expect(...)` for 1x adapters).
-    aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
-    panels: &[PanelDraw],
-    panel_bufs: &[wgpu::Buffer],
-    globals_bgs: &[wgpu::BindGroup],
-    bg_bgs: &[wgpu::BindGroup],
-    clear: Option<[f32; 3]>,
-) {
-    let (color_view, resolve_target, depth_view): (
-        &wgpu::TextureView,
-        Option<&wgpu::TextureView>,
-        &wgpu::TextureView,
-    ) = match aa {
-        Some((c, d)) => (c, Some(target), d),
-        None => (target, None, depth.expect("1x depth view required when aa is None")),
-    };
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("layer-viz"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: color_view,
-            resolve_target,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(resolve_clear(clear, [0.02, 0.02, 0.03])),
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: depth_view,
-            depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(1.0),
-                store: wgpu::StoreOp::Store,
-            }),
-            stencil_ops: None,
-        }),
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    pass.set_vertex_buffer(0, g.tube_vb.slice(..));
-    pass.set_index_buffer(g.tube_ib.slice(..), wgpu::IndexFormat::Uint32);
-    for (i, p) in panels.iter().enumerate() {
-        let (x, y, w, h) = p.viewport;
-        if w < 1.0 || h < 1.0 {
-            continue;
-        }
-        pass.set_viewport(x, y, w, h, 0.0, 1.0);
-        // background
-        pass.set_pipeline(&g.bg_pipeline);
-        pass.set_bind_group(0, &bg_bgs[i], &[]);
-        pass.draw(0..3, 0..1);
-        // tubes: one instance buffer, two LOD draws. The leading
-        // `lod_count` instances (frozen inner/infill) draw from the
-        // impostor quad through the ray-cast pipeline; the tail (hero
-        // walls, travels, chrome, live suffix) from the octagon through
-        // the hero pipeline. Same bind group + instance buffer (neither
-        // is baked into the pipeline) — MSAA/PBR/DPR untouched.
-        pass.set_bind_group(0, &globals_bgs[i], &[]);
-        if p.instance_count > 0 {
-            let lod = p.lod_count.min(p.instance_count);
-            pass.set_vertex_buffer(1, panel_bufs[i].slice(..));
-            if lod > 0 {
-                pass.set_pipeline(&g.impostor_pipeline);
-                pass.set_vertex_buffer(0, g.impostor_vb.slice(..));
-                pass.set_index_buffer(g.impostor_ib.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..g.impostor_tube_count, 0, 0..lod);
-            }
-            if p.instance_count > lod {
-                pass.set_pipeline(&g.tube_pipeline);
-                pass.set_vertex_buffer(0, g.tube_vb.slice(..));
-                pass.set_index_buffer(g.tube_ib.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..g.tube_count, 0, lod..p.instance_count);
-            }
-        }
-    }
-}
-
-/// V2 frame (CLAIM-1115 plate probe + step-2 flat beads): clear to deep
-/// blue, then one plate draw per panel viewport followed by the panel's
-/// bead instances through the flat pipeline. The clear is deliberately
-/// NOT black: "cleared but empty" must read differently from "nothing
-/// was ever presented". Reuses each panel's `Globals` bind group (camera
-/// fit is shared with v1), so content appears in exactly the v1 viewpoint.
-/// Both LOD regions draw through the flat tube mesh: lod instances carry
-/// the same segment data as hero ones, so the octagon renders them
-/// correctly (the ray-cast impostor stays a v1-only optimization).
 fn begin_v2_color_pass<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     color_view: &'a wgpu::TextureView,
@@ -2817,12 +2501,7 @@ fn prepare_panel_shadow(
         || ((p.render_flags & Panel::RENDER_SMOOTH) != 0
             && (p.render_flags & Panel::RENDER_LINES) == 0);
     let shadow_enabled = total_indices > 0 && smooth_on;
-    let editor_on = (p.render_flags & Panel::RENDER_EDITOR) != 0;
-    let light_dir = if realistic || editor_on {
-        tessera_render::v2::REALISTIC_KEY_LIGHT_DIR
-    } else {
-        tessera_render::v2::KEY_LIGHT_DIR
-    };
+    let light_dir = tessera_render::v2::REALISTIC_KEY_LIGHT_DIR;
     let mask = if realistic {
         p.feature_mask & tessera_render::v2::PRINTED_ROLE_MASK
     } else {
@@ -2847,7 +2526,7 @@ fn prepare_panel_shadow(
         g.queue.write_buffer(&g.shadow_ubos[ubo_slot], 0, &ubo_bytes);
         g.shadow_ubo_bytes[ubo_slot] = Some(ubo_bytes);
     }
-    let dir_tag = u8::from(realistic || editor_on) | (u8::from(realistic) << 1);
+    let dir_tag = 1u8 | (u8::from(realistic) << 1);
     let mut next_key = ShadowCacheKey::build_with_dir(
         spec,
         mask,
@@ -2919,7 +2598,6 @@ fn ensure_editor_targets(g: &mut VizGpu, tw: u32, th: u32) {
     );
     let ao_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
     let gtao_raw = make_tex("gtao-raw", wgpu::TextureFormat::Rgba8Unorm, ao_usage);
-    let gtao_tmp = make_tex("gtao-tmp", wgpu::TextureFormat::Rgba8Unorm, ao_usage);
     let gtao_out = make_tex("gtao-out", wgpu::TextureFormat::Rgba8Unorm, ao_usage);
     let make_gtao_bg = |label: &str, ubo: &wgpu::Buffer| {
         g.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2950,13 +2628,9 @@ fn ensure_editor_targets(g: &mut VizGpu, tw: u32, th: u32) {
         make_gtao_bg("gtao-bg-0", &g.gtao_ubos[0]),
         make_gtao_bg("gtao-bg-1", &g.gtao_ubos[1]),
     ];
-    let blur_h_bgs = [
-        make_blur_bg("gtao-blur-h-bg-0", &g.blur_h_ubos[0], &gtao_raw, &gtao_tmp),
-        make_blur_bg("gtao-blur-h-bg-1", &g.blur_h_ubos[1], &gtao_raw, &gtao_tmp),
-    ];
-    let blur_v_bgs = [
-        make_blur_bg("gtao-blur-v-bg-0", &g.blur_v_ubos[0], &gtao_tmp, &gtao_out),
-        make_blur_bg("gtao-blur-v-bg-1", &g.blur_v_ubos[1], &gtao_tmp, &gtao_out),
+    let blur_bgs = [
+        make_blur_bg("gtao-blur-bg-0", &g.blur_ubos[0], &gtao_raw, &gtao_out),
+        make_blur_bg("gtao-blur-bg-1", &g.blur_ubos[1], &gtao_raw, &gtao_out),
     ];
     let editor_recv_bg = g.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("editor-recv-bg"),
@@ -2989,8 +2663,7 @@ fn ensure_editor_targets(g: &mut VizGpu, tw: u32, th: u32) {
         normal_1x,
         gtao_out,
         gtao_bgs,
-        blur_h_bgs,
-        blur_v_bgs,
+        blur_bgs,
         editor_recv_bg,
         real_bg,
     });
@@ -3032,21 +2705,14 @@ fn encode_editor_gtao(
             flags: [0, u32::from(g.perf_tier >= 1), 0, 0],
         };
         let vp_bounds = [vp_min_x, vp_min_y, vp_end_x - 1, vp_end_y - 1];
-        let blur_h = tessera_render::v2::BlurUniforms {
+        let blur_u = tessera_render::v2::BlurUniforms {
             vp_bounds,
-            direction: [1, 0],
-            near_mm: m.near,
-            far_mm: m.far,
-        };
-        let blur_v = tessera_render::v2::BlurUniforms {
-            vp_bounds,
-            direction: [0, 1],
+            direction: [0, 0],
             near_mm: m.near,
             far_mm: m.far,
         };
         g.queue.write_buffer(&g.gtao_ubos[slot], 0, bytemuck::bytes_of(&gtao_u));
-        g.queue.write_buffer(&g.blur_h_ubos[slot], 0, bytemuck::bytes_of(&blur_h));
-        g.queue.write_buffer(&g.blur_v_ubos[slot], 0, bytemuck::bytes_of(&blur_v));
+        g.queue.write_buffer(&g.blur_ubos[slot], 0, bytemuck::bytes_of(&blur_u));
         dispatches.push((slot, dx, dy));
     }
     let et = g.editor_targets.as_ref().expect("editor targets initialized");
@@ -3116,8 +2782,7 @@ fn encode_editor_gtao(
         }
     };
     run_compute(encoder, "layer-viz-gtao", &g.gtao_pipeline, &et.gtao_bgs, TS_GTAO);
-    run_compute(encoder, "layer-viz-gtao-blur-h", &g.gtao_blur_pipeline, &et.blur_h_bgs, TS_BLUR_H);
-    run_compute(encoder, "layer-viz-gtao-blur-v", &g.gtao_blur_pipeline, &et.blur_v_bgs, TS_BLUR_V);
+    run_compute(encoder, "layer-viz-gtao-blur", &g.gtao_blur_pipeline, &et.blur_bgs, TS_BLUR);
 }
 
 fn ensure_realistic_targets(g: &mut VizGpu, tw: u32, th: u32) {
@@ -3825,12 +3490,7 @@ pub fn encode_v2_frame(
             && (p.render_flags & Panel::RENDER_REALISTIC) != 0
             && (p.render_flags & Panel::RENDER_LINES) == 0
     });
-    let editor_on = !realistic_on
-        && panels.iter().any(|p| {
-            p.viewport.2 >= 1.0
-                && p.viewport.3 >= 1.0
-                && (p.render_flags & (Panel::RENDER_EDITOR | Panel::RENDER_REALISTIC)) != 0
-        });
+    let editor_on = !realistic_on;
     let editor_u = tessera_render::v2::EditorParams::new(editor_on);
     let mut editor_bytes = [0u8; EDITOR_UBO_BYTES];
     editor_bytes.copy_from_slice(bytemuck::bytes_of(&editor_u));
@@ -3870,7 +3530,14 @@ pub fn encode_v2_frame(
         .count();
     let record_ts = active_count == 1 && g.gpu_timer.as_ref().is_some_and(GpuPassTimer::can_record);
     let tier = g.perf_tier.min(3);
-    let run_gtao = tier < 2;
+    let has_swept_geometry = panels.iter().enumerate().any(|(i, p)| {
+        p.viewport.2 >= 1.0
+            && p.viewport.3 >= 1.0
+            && p.instance_count > 0
+            && (p.render_flags & Panel::RENDER_LINES) == 0
+            && swept_bufs.get(i).is_some_and(|d| !d.is_empty())
+    });
+    let run_gtao = tier < 2 && has_swept_geometry;
 
     if realistic_on {
         let he0 = shadow_specs
@@ -4148,20 +3815,6 @@ pub fn encode_v2_frame(
             "layer-viz-v2",
         );
         pass.set_viewport(x, y, w, h, 0.0, 1.0);
-        if !editor_on {
-            pass.set_vertex_buffer(0, g.plate_vb.slice(..));
-            pass.set_index_buffer(g.plate_ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.set_pipeline(&g.plate_pipeline);
-            pass.set_bind_group(0, &globals_bgs[i], &[]);
-            pass.set_bind_group(1, &g.shadow_bgs[ubo_slot], &[]);
-            pass.set_bind_group(2, editor_bg, &[]);
-            pass.draw_indexed(0..g.plate_count, 0, 0..1);
-            // Below-plate axes (CLAIM-1153): same quad through the Front-culling
-            // cross-only pass so looking up keeps the red/green center cross.
-            pass.set_pipeline(&g.plate_axes_pipeline);
-            pass.set_bind_group(0, &globals_bgs[i], &[]);
-            pass.draw_indexed(0..g.plate_count, 0, 0..1);
-        }
         // CLAIM-1154 Volumetric card: LINES bit draws 1px role-color centerlines;
         // otherwise prefer pre-swept hulls, falling back to instanced octagons.
         if p.instance_count > 0 {
@@ -4191,19 +3844,6 @@ pub fn encode_v2_frame(
                         pass.set_index_buffer(g.stringing_mesh_ib.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..g.stringing_index_count, 0, 0..g.stringing_count);
                     }
-                }
-            } else if let Some(pb) = inst_buf {
-                let lod = p.lod_count.min(p.instance_count);
-                pass.set_pipeline(&g.bead_pipeline);
-                pass.set_bind_group(0, &globals_bgs[i], &[]);
-                pass.set_vertex_buffer(0, g.tube_vb.slice(..));
-                pass.set_index_buffer(g.tube_ib.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_vertex_buffer(1, pb.slice(..));
-                if lod > 0 {
-                    pass.draw_indexed(0..g.tube_count, 0, 0..lod);
-                }
-                if p.instance_count > lod {
-                    pass.draw_indexed(0..g.tube_count, 0, lod..p.instance_count);
                 }
             }
         }

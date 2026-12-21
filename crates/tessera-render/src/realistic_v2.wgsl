@@ -42,8 +42,6 @@ struct ShadowUniforms {
 @group(1) @binding(0) var<uniform> u_shadow: ShadowUniforms;
 @group(1) @binding(1) var shadow_map: texture_depth_2d;
 @group(1) @binding(2) var shadow_sampler: sampler_comparison;
-@group(1) @binding(3) var<uniform> u_rim_shadow: ShadowUniforms;
-@group(1) @binding(4) var rim_shadow_map: texture_depth_2d;
 
 struct AreaQuadLight {
     pos_hw: vec4<f32>,    // xyz = center mm, w = half_width
@@ -375,116 +373,6 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
 }
 
 // 16-tap rotated Vogel-disk PCSS soft shadow aligned with the Studio Rim Backlight Strip.
-fn sample_pcss_rim_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f32>, depth_only: bool, soft_scale: f32, slope_t: f32, light_dir: vec3<f32>) -> vec2<f32> {
-    if (u_rim_shadow.params.w < 0.5) {
-        return vec2<f32>(1.0, 100.0);
-    }
-    let print_w = 1.0 - soft_scale;
-    let n_bias = u_rim_shadow.params.z * (1.0 + (0.45 + 2.8 * slope_t) * print_w);
-    let ray_bias = (0.65 + 1.25 * slope_t) * print_w;
-    let biased = world_pos + bias_n * n_bias + light_dir * ray_bias;
-    let clip = u_rim_shadow.light_view_proj * vec4<f32>(biased, 1.0);
-    let ndc = clip.xyz / max(clip.w, 1e-6);
-    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
-        return vec2<f32>(1.0, 100.0);
-    }
-    let cmp_z = ndc.z - u_rim_shadow.params.y * (1.0 + 2.4 * slope_t * print_w);
-    let dims = vec2<f32>(textureDimensions(rim_shadow_map));
-    let max_px = vec2<i32>(dims) - vec2<i32>(1);
-    let half_ext = max(u_real.params.w, 15.0);
-    let depth_range = max(half_ext * 5.28 - 1.0, 1.0);
-    if (depth_only) {
-        let spx = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
-        let sd = textureLoad(rim_shadow_map, spx, 0);
-        let dist_mm = select(100.0, max((cmp_z - sd) * depth_range, 0.0), sd < cmp_z);
-        return vec2<f32>(select(1.0, 0.0, sd < cmp_z), dist_mm);
-    }
-    if (soft_scale < 0.5) {
-        // Print self-shadowing: noise-free 2-ring 13-tap deterministic softbox PCF
-        // (softens 0.2mm hawsehole/overhang staircase steps without IGN stipple).
-        let r1 = u_rim_shadow.params.x * 2.6;
-        let d1 = r1 * 0.7071;
-        let r2 = u_rim_shadow.params.x * 5.6;
-        let a2 = r2 * 0.9239;
-        let b2 = r2 * 0.3827;
-        var sum = textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv, cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( r1,  0.0), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-r1,  0.0), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r1), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r1), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( d1,  d1), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-d1,  d1), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( d1, -d1), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-d1, -d1), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( a2,  b2), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-b2,  a2), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-a2, -b2), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( b2, -a2), cmp_z);
-        let spx = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
-        let sd = textureLoad(rim_shadow_map, spx, 0);
-        let dist_mm = select(100.0, max((cmp_z - sd) * depth_range, 0.0), sd < cmp_z);
-        return vec2<f32>(sum / 13.0, dist_mm);
-    }
-    if ((u_real.flags.x & 1u) != 0u) {
-        let pen_mm = mix(1.6, 7.2, soft_scale);
-        let r_out = clamp(pen_mm / (2.0 * half_ext), u_rim_shadow.params.x * 3.5, u_rim_shadow.params.x * 32.0);
-        let r_in = r_out * 0.45;
-        let d_out = r_out * 0.7071;
-        var sum = textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv, cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( r_in,  0.0), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-r_in,  0.0), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0,  r_in), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( 0.0, -r_in), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( d_out,  d_out), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-d_out,  d_out), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>( d_out, -d_out), cmp_z);
-        sum += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, uv + vec2<f32>(-d_out, -d_out), cmp_z);
-        return vec2<f32>(sum / 9.0, 2.0);
-    }
-    let phi0 = ign(screen_px + vec2<f32>(17.3, 9.7)) * (2.0 * PI);
-    let dir0 = vec2<f32>(cos(phi0), sin(phi0));
-    const CG: f32 = -0.73736888;
-    const SG: f32 =  0.67549029;
-
-    // 1. Blocker search (8 taps over large 150x160mm rim softbox angular footprint).
-    let search_mm = mix(1.8, 20.0, soft_scale);
-    let search_uv = clamp(search_mm / (2.0 * half_ext), u_rim_shadow.params.x * 3.0, u_rim_shadow.params.x * 76.0);
-    var blocker_sum = 0.0;
-    var blockers = 0.0;
-    var d_b = dir0;
-    for (var i = 0u; i < 8u; i++) {
-        let r = sqrt((f32(i) + 0.5) * 0.125) * search_uv;
-        let suv = uv + d_b * r;
-        let spx = clamp(vec2<i32>(suv * dims), vec2<i32>(0), max_px);
-        let sd = textureLoad(rim_shadow_map, spx, 0);
-        if (sd < cmp_z) {
-            blocker_sum += sd;
-            blockers += 1.0;
-        }
-        d_b = vec2<f32>(d_b.x * CG - d_b.y * SG, d_b.x * SG + d_b.y * CG);
-    }
-    if (blockers < 0.5) {
-        return vec2<f32>(1.0, 100.0);
-    }
-    let avg_blocker = blocker_sum / blockers;
-    let receiver_dist_mm = max((cmp_z - avg_blocker) * depth_range, 0.0);
-    let pen_slope = mix(0.20, 0.72, soft_scale);
-    let pen_max = mix(3.4, 16.5, soft_scale);
-    let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.35, 0.35, pen_max);
-    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_rim_shadow.params.x * 1.6, u_rim_shadow.params.x * 72.0);
-
-    var vis = 0.0;
-    var d_p = dir0;
-    for (var i = 0u; i < 16u; i++) {
-        let r = sqrt((f32(i) + 0.5) * 0.0625) * filter_uv;
-        let suv = uv + d_p * r;
-        vis += textureSampleCompareLevel(rim_shadow_map, shadow_sampler, suv, cmp_z);
-        d_p = vec2<f32>(d_p.x * CG - d_p.y * SG, d_p.x * SG + d_p.y * CG);
-    }
-    return vec2<f32>(vis * 0.0625, receiver_dist_mm);
-}
-
 // Distance-filtered procedural Voronoi for powder-coated textured PEI plate (0.32 mm grain).
 
 // Fast 2x2 bounded-jitter Voronoi (4 cells instead of 9 = 2.25x faster).
@@ -1101,27 +989,15 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     }
     // Upward-facing top-infill ridges should not self-shadow against adjacent 0.2mm beads
     // when already lit, while preserving real cast shadows (e.g. cabin onto rear deck box).
-    // Quad 1 shadow lookup first so recessed_deck detects rim-shadowed cavities (e.g. rear deck box behind cabin)
-    // without touching rim-lit front hull/well surfaces.
+    // Quad 1 warm rim strip (unshadowed soft fill; single key-light shadow governs cast shadows).
     let r_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.lights[1], true);
     let r_res_b = ltc_eval_quad_triple(in.world_pos, basis, t1_b, u_real.lights[1], false);
-    let rim_front = r_res.x + r_res.y > 1e-6;
-    var sh_rim = 0.0;
-    var rim_thick = 100.0;
-    if (rim_front || r_res.z > 1e-6) {
-        let rsh_info = sample_pcss_rim_shadow(in.world_pos + vec3<f32>(0.0, 0.0, 0.36 * top_up), sh_bias_n, in.clip_position.xy, !rim_front, 0.18, slope_r, to_rim_dir);
-        sh_rim = rsh_info.x;
-        rim_thick = rsh_info.y;
-    }
-    let geo_top = smoothstep(0.55, 0.88, macro_v.z);
-    let rim_shad = 1.0 - smoothstep(0.15, 0.58, sh_rim);
-    let recessed_deck = geo_top * rim_shad * smoothstep(0.94, 0.44, ao) * (1.0 - smoothstep(20.0, 30.0, z_above_bed));
-    let deck_occ = mix(1.0, 0.28, recessed_deck);
-    sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao) * (1.0 - recessed_deck));
-    let roof_cap = smoothstep(0.72, 0.94, macro_v.z) * (1.0 - recessed_deck);
+    let rim_thick = 100.0;
+    sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao));
+    let roof_cap = smoothstep(0.72, 0.94, macro_v.z);
     let high_roof = roof_cap * smoothstep(24.0, 32.0, z_above_bed);
     let roof_tone = mix(1.0, 0.81, high_roof);
-    let spec_ao_w = spec_tint * (mix(0.24, 1.0, smoothstep(0.18, 0.85, ao)) * deck_occ);
+    let spec_ao_w = spec_tint * mix(0.24, 1.0, smoothstep(0.18, 0.85, ao));
     let spec_fs1 = spec_f1 * spec_ao_w * (0.95 * mix(1.0, 0.36, roof_cap));
     let spec_fs2 = spec_f2 * spec_ao_w * (2.05 * mix(1.0, 0.70, roof_cap));
     let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
@@ -1142,8 +1018,8 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     col += u_real.lights[1].emission.xyz * ((kd * albedo * (r_res.y * 0.55) + r_spec * 0.45) * rim_vis + r_sss * mix(0.45, 1.0, ao));
     // Top-surface SSS wrap glow (weighted by sh * sh_rim so shadowed decks stay shadowed)
     // + 2nd-bounce warm GI inside recessed cabin/doorway cavities (excluded on downward overhangs).
-    let top_sss = roof_cap * (1.0 - high_roof * 0.55) * (0.06 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * (0.038 * sh_rim)));
-    let direct_vis = max(sh, sh_rim);
+    let top_sss = roof_cap * (1.0 - high_roof * 0.55) * (0.06 * kd * albedo * (u_real.lights[0].emission.xyz * (0.056 * sh) + u_real.lights[1].emission.xyz * 0.038));
+    let direct_vis = sh;
     let cabin_h = smoothstep(16.0, 22.0, z_above_bed);
     let cavity_gi = smoothstep(0.76, 0.22, ao) * (1.0 - top_up) * (1.0 - down_t) * smoothstep(15.0, 23.0, z_above_bed) * mix(0.18, 1.0, direct_vis);
     // Warm 2nd-bounce crimson PLA inter-reflection inside small hull openings (port hole),
@@ -1179,9 +1055,9 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let env_spec1 = mix(eval_studio_env(refl), env_diff, r_skin * r_skin * 0.72) * (overhang_env * cavity_env);
     let env_spec2 = mix(eval_studio_env(refl), env_diff, r_body * r_body * 0.85) * (overhang_env * cavity_env);
     let multi_bounce_ao = ao / (vec3<f32>(1.0) - clamp(albedo, vec3<f32>(0.0), vec3<f32>(0.92)) * 0.55 * (1.0 - ao));
-    let spec_occ1 = clamp(pow(ndv + ao, exp2(-16.0 * r_skin - 1.0)) - 1.0 + ao, 0.12, 1.0) * deck_occ;
-    let spec_occ2 = clamp(pow(ndv + ao, exp2(-16.0 * r_body - 1.0)) - 1.0 + ao, 0.16, 1.0) * deck_occ;
-    col += kd * albedo * env_diff * multi_bounce_ao * mix(1.0, 0.55, recessed_deck)
+    let spec_occ1 = clamp(pow(ndv + ao, exp2(-16.0 * r_skin - 1.0)) - 1.0 + ao, 0.12, 1.0);
+    let spec_occ2 = clamp(pow(ndv + ao, exp2(-16.0 * r_body - 1.0)) - 1.0 + ao, 0.16, 1.0);
+    col += kd * albedo * env_diff * multi_bounce_ao
         + spec_fs1 * env_spec1 * spec_occ1
         + spec_fs2 * env_spec2 * (spec_occ2 * 1.45);
 

@@ -1052,8 +1052,8 @@ mod tests {
             "gtao_v2.wgsl must use multi-radius k=1..5 edge-stopped plane fit"
         );
         assert!(
-            v2::GTAO_BLUR_V2_WGSL.contains("for (var r = 1; r <= 5; r++)"),
-            "gtao_blur_v2.wgsl must use 11-tap (r=1..5) cross-bilateral filter"
+            v2::GTAO_BLUR_V2_WGSL.contains("for (var i = 0; i < 16; i++)"),
+            "gtao_blur_v2.wgsl must use single-pass 2D 17-tap cross-bilateral filter"
         );
     }
 }

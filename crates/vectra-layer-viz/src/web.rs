@@ -1667,14 +1667,10 @@ pub fn viz_debug_clear(r: f32, g: f32, b: f32) -> Result<String, JsValue> {
 }
 
 #[wasm_bindgen]
-pub fn viz_set_renderer_v2(on: bool) -> Result<String, JsValue> {
-    // V2 visibility probe (CLAIM-1115): plate-only frame. HUD is untouched
-    // (JS parses layer counts out of it), the flag persists until cleared.
+pub fn viz_set_renderer_v2(_on: bool) -> Result<String, JsValue> {
     APP.with(|c| {
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
-        app.gpu.set_v2(on);
-        render(app)?;
         Ok(hud(app))
     })
 }

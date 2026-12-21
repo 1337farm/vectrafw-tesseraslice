@@ -162,7 +162,7 @@ fn run() -> i32 {
     let realistic = args.iter().any(|a| a == "--realistic");
     let hide_helpers = args.iter().any(|a| a == "--hide-helpers")
         && !args.iter().any(|a| a == "--keep-helpers");
-    let v2 = args.iter().any(|a| a == "--v2") || realistic;
+    let v2 = true;
     let focus_model = !args.iter().any(|a| a == "--fit-all");
     let editor = !realistic && args.iter().any(|a| a == "--editor");
     let lines_only = args.iter().any(|a| a == "--lines");
@@ -609,7 +609,6 @@ fn run() -> i32 {
 
     let mut panel_bufs = Vec::new();
     let mut globals_bgs = Vec::new();
-    let mut bg_bgs = Vec::new();
     for (pi, p) in panels.iter().enumerate() {
         panel_bufs.push(
             g.device
@@ -644,21 +643,6 @@ fn run() -> i32 {
                 resource: ub.as_entire_binding(),
             }],
         }));
-        let cb = g
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("bgc"),
-                contents: bytemuck::cast_slice(&[p.bg]),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-        bg_bgs.push(g.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg"),
-            layout: &g.bg_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: cb.as_entire_binding(),
-            }],
-        }));
     }
 
     let panel_draws: Vec<viz::PanelDraw> = panels.iter().map(viz::Panel::draw_spec).collect();
@@ -667,7 +651,6 @@ fn run() -> i32 {
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
     let aa_ref = aa.as_ref().map(|t| (&t.color, &t.depth));
     if v2 {
-        g.set_v2(true);
         if shader_defect_preset != "none" {
             let z_min = m1.layers.first().map(|l| l.z).unwrap_or(0.0);
             let z_max = m1.layers.last().map(|l| l.z).unwrap_or(40.0).max(z_min + 1.0);
@@ -858,19 +841,6 @@ fn run() -> i32 {
                 None,
             );
         }
-    } else {
-        viz::encode_frame(
-            &g,
-            &mut enc,
-            &view,
-            Some(&depth_view),
-            aa_ref,
-            &panel_draws,
-            &panel_bufs,
-            &globals_bgs,
-            &bg_bgs,
-            None,
-        );
     }
 
     let bpp = 4u32;

@@ -36,10 +36,6 @@ var<uniform> u_shadow: ShadowUniforms;
 var shadow_map: texture_depth_2d;
 @group(1) @binding(2)
 var shadow_sampler: sampler_comparison;
-@group(1) @binding(3)
-var<uniform> u_rim_shadow: ShadowUniforms;
-@group(1) @binding(4)
-var rim_shadow_map: texture_depth_2d;
 
 struct EditorParams {
     sky_color: vec3<f32>,

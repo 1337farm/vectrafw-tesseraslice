@@ -180,6 +180,12 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let n_sample = textureLoad(world_normal_tex, px, 0);
     let mat_w = n_sample.w;
+    // Build plate pixels do not sample gtao_tex (PEI shading uses world-space
+    // shadow map only), so skip horizon tracing on plate pixels (~60-80% of frame).
+    if (mat_w < 0.5) {
+        textureStore(out_raw_ao, px, vec4<f32>(1.0, 0.5, 0.5, 0.5));
+        return;
+    }
     let world_n_len = length(n_sample.xyz);
     var world_n = select(
         vec3<f32>(0.0, 0.0, 1.0),
