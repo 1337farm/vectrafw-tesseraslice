@@ -601,10 +601,8 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let ao_s = textureSampleLevel(gtao_tex, lin_sampler, frag_xy / ao_dims, 0.0);
     let ao = clamp(ao_s.r, 0.14, 1.0);
     var sh = 1.0;
-    var sh_rim = 1.0;
     if (use_shadow) {
         sh = sample_pcss_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false, 1.0, 0.0, vec3<f32>(0.0, 0.0, 1.0)).x;
-        sh_rim = sample_pcss_rim_shadow(world, vec3<f32>(0.0, 0.0, 1.0), frag_xy, false, 1.0, 0.0, vec3<f32>(0.0, 0.0, 1.0)).x;
     }
 
     // Exact 2x2 RGSS Toksvig AA + mild footprint floor for PEI coat roughness.
@@ -646,11 +644,12 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let ks = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[0], false);
     col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks.x) * sh * mix(0.72, 1.0, ao) * 1.33;
 
-    // Quad 1: Warm Backlight Rim Strip (wide 16-tap PCSS rim shadow map with softbox wrap)
+    // Quad 1: Warm Backlight Rim Strip — illuminates the plate softly without
+    // casting a second competing silhouette shadow (single-key-shadow studio look;
+    // rim light still highlights the printed model and keeps grounded contact AO).
     let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
     let rs = ltc_eval_quad_triple(world, basis_s, t1_s, u_real.lights[1], false);
-    let sh_rim_soft = mix(0.03, 1.0, sh_rim);
-    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs.x) * sh_rim_soft * mix(0.42, 1.0, ao) * 0.64;
+    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs.x) * mix(0.32, 1.0, amb_ao) * 0.48;
 
     // Legacy front contact-collar lift removed: Screen-Space Contact Shadows +
     // physical print-to-PEI crimson bounce below handle keel contact accurately.
