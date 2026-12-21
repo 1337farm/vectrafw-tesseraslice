@@ -328,9 +328,9 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         // Print self-shadowing: world-mm 2-ring 13-tap studio softbox PCF so chimney/cabin
         // shadows on the roof and deck feather smoothly like Render Photo PT instead of
         // carving a razor-sharp 0.2mm cutout.
-        let r1 = clamp(0.65 / (2.0 * half_ext), u_shadow.params.x * 6.0, 0.015);
+        let r1 = clamp(0.45 / (2.0 * half_ext), u_shadow.params.x * 4.5, 0.011);
         let d1 = r1 * 0.7071;
-        let r2 = clamp(1.60 / (2.0 * half_ext), u_shadow.params.x * 14.0, 0.036);
+        let r2 = clamp(1.10 / (2.0 * half_ext), u_shadow.params.x * 10.0, 0.025);
         let a2 = r2 * 0.9239;
         let b2 = r2 * 0.3827;
         var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z);
@@ -593,14 +593,14 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let model_occ = clamp((r_occ * r_occ) / (d_m * d_m) * (0.45 + 0.55 * cos_m), 0.0, 0.72);
     let solid_ao = 1.0 - model_occ;
     // Pure world-space analytical hemisphere AO (100% invariant to camera angle).
-    let amb_ao = mix(0.42, 1.0, solid_ao);
+    let amb_ao = mix(0.32, 1.0, solid_ao);
 
     var col = vec3<f32>(0.0);
     // Quad 0: Studio Key Softbox — sole cast shadow on the PEI plate (pure world-space PCSS).
     if (sh > 1e-4) {
         let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
         let ks = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[0]);
-        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * sh * 1.42;
+        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * sh * 1.00;
     }
 
     // Quad 1: Warm Backlight Rim Strip — gentle unshadowed studio fill on the plate
@@ -623,7 +623,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let env_diff = eval_studio_env(n);
     let env_c = mix(eval_studio_env(refl_c), env_diff, rough_rt * rough_rt * 0.85);
     let env_s = mix(eval_studio_env(refl_s), eval_studio_env(n_steel), 0.12);
-    let spec_occ = mix(0.38, 1.0, amb_ao);
+    let spec_occ = mix(0.30, 1.0, amb_ao);
     col += trans_top * base_col * env_diff * amb_ao + (spec_fc * env_c + spec_fs * env_s) * spec_occ;
 
     // Physical print-to-PEI color bounce: the studio-lit filament hull radiates
@@ -631,8 +631,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let raw_fil = u_real.filament_color_rough.xyz;
     let fil_red = vec3<f32>(raw_fil.r * 1.25, raw_fil.g * 1.25, raw_fil.b * 1.25);
     let fil_bounce = mix(fil_red, vec3<f32>(0.62, 0.58, 0.55), 0.32);
-    let shadow_boost = mix(0.12, 0.78, 1.0 - sh);
-    let print_bounce_w = model_occ * shadow_boost * pei_ao * mix(0.45, 1.0, edge_fade);
+    let print_bounce_w = model_occ * 0.14 * pei_ao * mix(0.45, 1.0, edge_fade);
     col += fil_bounce * (spec_fc * 0.36 + spec_fs * 0.48 + base_col * 3.0) * print_bounce_w;
 
     // Recessed Tron-like cyan LED perimeter edge glow
@@ -1027,7 +1026,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let r_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.lights[1], true);
     let r_res_b = ltc_eval_quad_triple(in.world_pos, basis, t1_b, u_real.lights[1], false);
     let rim_thick = 100.0;
-    sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.45, 0.75, sh) * smoothstep(0.60, 0.92, ao));
+    sh = mix(sh, max(sh, 0.88), top_up * smoothstep(0.70, 0.92, sh) * smoothstep(0.75, 0.95, ao));
     let roof_cap = smoothstep(0.72, 0.94, macro_v.z);
     let high_roof = roof_cap * smoothstep(24.0, 32.0, z_above_bed);
     let roof_tone = mix(1.0, 0.81, high_roof);
@@ -1041,7 +1040,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let sh_floor = 0.16 * mix(0.55, 1.0, ao);
     let key_vis = mix(sh_floor, softbox_ao, sh) * roof_tone;
     let k_spec = spec_fs1 * k_res.x + spec_fs2 * k_res_b.x;
-    col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.48) + k_spec) * key_vis + k_sss * mix(0.25, 1.0, ao));
+    col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.62) + k_spec) * key_vis + k_sss * mix(0.25, 1.0, ao));
 
     // Quad 1: Warm 4600K Backlight Rim Strip + backlit SSS glow.
     let to_rim = norm_safe(u_real.lights[1].pos_hw.xyz - in.world_pos);
