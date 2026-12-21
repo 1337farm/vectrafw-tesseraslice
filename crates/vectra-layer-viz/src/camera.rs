@@ -443,10 +443,19 @@ impl OrbitCamera {
     }
 
     /// Set vertical field of view in degrees (clamped to `15..=75`, ignores non-finite).
+    /// Dolly-compensates `dist_mm` so `dist_mm * tan(fov_y / 2)` stays constant —
+    /// changing FOV shifts perspective distortion without zooming the target in or out.
     pub fn set_fov_deg(&mut self, fov_deg: f32) {
-        if fov_deg.is_finite() {
-            self.fov_y_deg = fov_deg.clamp(15.0, 75.0);
+        if !fov_deg.is_finite() {
+            return;
         }
+        let next_fov = fov_deg.clamp(15.0, 75.0);
+        let old_tan = (0.5 * self.fov_y_deg.to_radians()).tan().max(1e-6);
+        let new_tan = (0.5 * next_fov.to_radians()).tan().max(1e-6);
+        self.dist_mm = (self.dist_mm * (old_tan / new_tan)).clamp(5.0, 20000.0);
+        self.near_mm = (self.dist_mm * 0.01).clamp(0.1, 100.0);
+        self.far_mm = (self.dist_mm * 20.0).clamp(100.0, 60000.0);
+        self.fov_y_deg = next_fov;
     }
 
     /// Near/far clip planes (mm) for the v2 Reversed-Z depth buffer.
@@ -627,6 +636,33 @@ mod tests {
         assert_eq!(cam.fov_y_deg, 30.0);
         cam.set_fov_deg(5.0);
         assert_eq!(cam.fov_y_deg, 15.0);
+    }
+
+    #[test]
+    fn set_fov_deg_dolly_compensates_distance() {
+        let mut cam = OrbitCamera {
+            dist_mm: 240.0,
+            fov_y_deg: 42.0,
+            ..Default::default()
+        };
+        let target_half_h = cam.dist_mm * (0.5 * cam.fov_y_deg.to_radians()).tan();
+        cam.set_fov_deg(24.0);
+        assert_eq!(cam.fov_y_deg, 24.0);
+        assert!(cam.dist_mm > 240.0, "narrower FOV must dolly back");
+        let after_narrow = cam.dist_mm * (0.5 * cam.fov_y_deg.to_radians()).tan();
+        assert!((after_narrow - target_half_h).abs() < 1e-3);
+
+        cam.set_fov_deg(60.0);
+        assert_eq!(cam.fov_y_deg, 60.0);
+        assert!(cam.dist_mm < 240.0, "wider FOV must dolly in");
+        let after_wide = cam.dist_mm * (0.5 * cam.fov_y_deg.to_radians()).tan();
+        assert!((after_wide - target_half_h).abs() < 1e-3);
+
+        // Non-finite input must not alter fov or distance.
+        let prev_dist = cam.dist_mm;
+        cam.set_fov_deg(f32::NAN);
+        assert_eq!(cam.fov_y_deg, 60.0);
+        assert_eq!(cam.dist_mm, prev_dist);
     }
 
     #[test]
