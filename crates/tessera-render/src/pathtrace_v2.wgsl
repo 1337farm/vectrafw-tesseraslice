@@ -824,7 +824,7 @@ fn eval_pei_dual_bsdf_pdf(
         let g1_vc = 1.0 / (1.0 + lam_vc);
         let g2_c = 1.0 / (1.0 + lam_vc + lam_lc);
         let fc = f_schlick(vdh_c, f0_coat);
-        let spec_c = ((dc * g2_c * fc) / max(4.0 * vl_c.z * ll_c.z, 1e-6)) * vec3<f32>(1.05, 1.01, 0.89);
+        let spec_c = ((dc * g2_c * fc) / max(4.0 * vl_c.z * ll_c.z, 1e-6)) * vec3<f32>(1.00, 0.92, 0.74);
         let diff_c = trans_top * albedo / PI;
         brdf_cos += (spec_c + diff_c) * ll_c.z;
         pdf_coat = (g1_vc * dc) / max(4.0 * vl_c.z, 1e-6);
@@ -1605,7 +1605,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let g1_v = 1.0 / (1.0 + lam_v);
                 let g2 = 1.0 / (1.0 + lam_v + lam_l);
                 let fc = f_schlick(vdh, f0);
-                throughput *= ((fc * (g2 / g1_v)) / p_coat) * vec3<f32>(0.84, 0.69, 0.45);
+                throughput *= ((fc * (g2 / g1_v)) / p_coat) * vec3<f32>(0.90, 0.78, 0.56);
                 out_dir = normalize(t_vec * ll.x + b_vec * ll.y + n * ll.z);
             } else if (choice_p < p_coat + p_steel) {
                 let vl_s = vec3<f32>(dot(v, t_steel), dot(v, b_steel), max(dot(v, n_steel), 1e-4));

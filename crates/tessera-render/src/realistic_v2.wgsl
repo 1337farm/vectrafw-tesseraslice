@@ -405,10 +405,11 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
 
     // 1. Blocker search (8 precomputed Vogel-disk taps, zero runtime sqrt).
     // Radius matches the physical 290 mm Studio Key Softbox at ~360 mm distance.
-    let search_mm = mix(1.8, 10.0, soft_scale);
-    let search_uv = clamp(search_mm / (2.0 * half_ext), u_shadow.params.x * 2.5, 0.12);
+    let search_mm = mix(1.8, 14.5, soft_scale);
+    let search_uv = clamp(search_mm / (2.0 * half_ext), u_shadow.params.x * 2.5, 0.16);
     let rot_search = rot * search_uv;
     var blocker_sum = 0.0;
+    var max_blocker = 0.0;
     var blockers = 0.0;
     for (var i = 0u; i < 8u; i++) {
         let suv = uv + rot_search * VOGEL_8[i];
@@ -416,6 +417,7 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         let sd = textureLoad(shadow_map, spx, 0);
         if (sd < cmp_z) {
             blocker_sum += sd;
+            max_blocker = max(max_blocker, sd);
             blockers += 1.0;
         }
     }
@@ -423,11 +425,14 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         return vec2<f32>(1.0, 100.0);
     }
     let avg_blocker = blocker_sum / blockers;
-    let receiver_dist_mm = max((cmp_z - avg_blocker) * depth_range, 0.0);
-    let pen_slope = mix(0.18, 0.36, soft_scale);
-    let pen_max = mix(2.4, 10.5, soft_scale);
-    let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.28, 0.28, pen_max);
-    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 1.4, 0.115);
+    // Blend toward closest-to-bed blocker so low hull overhangs stay tight while tall cabin
+    // geometry feathers out to the full 290 mm softbox penumbra.
+    let eff_blocker = mix(avg_blocker, max_blocker, 0.35);
+    let receiver_dist_mm = max((cmp_z - eff_blocker) * depth_range, 0.0);
+    let pen_slope = mix(0.18, 0.42, soft_scale);
+    let pen_max = mix(2.4, 15.0, soft_scale);
+    let penumbra_mm = clamp(receiver_dist_mm * pen_slope + 0.35, 0.35, pen_max);
+    let filter_uv = clamp(penumbra_mm / (2.0 * half_ext), u_shadow.params.x * 1.4, 0.16);
 
     // 2. 16-tap precomputed Vogel-disk hardware PCF (zero runtime sqrt).
     let rot_filter = rot * filter_uv;
@@ -436,6 +441,33 @@ fn sample_pcss_shadow(world_pos: vec3<f32>, bias_n: vec3<f32>, screen_px: vec2<f
         vis += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + rot_filter * VOGEL_16[i], cmp_z);
     }
     return vec2<f32>(vis * 0.0625, receiver_dist_mm);
+}
+
+// World-space 3D overhang contact occlusion on the build plate: probes the existing
+// shadow map at three heights directly above `world` (+4, +11, +20 mm) with a tiny
+// 2 mm horizontal spread. Captures tight dark contact shadow directly underneath
+// overhanging hulls/brims on ALL sides (including the Key-facing side where Key sh=1)
+// with zero view-angle dependence and zero extra render passes.
+fn sample_plate_overhang_ao(world: vec3<f32>) -> f32 {
+    if (u_shadow.params.w < 0.5) {
+        return 1.0;
+    }
+    let heights = array<f32, 3>(4.5, 11.5, 21.0);
+    let weights = array<f32, 3>(0.48, 0.34, 0.18);
+    var vis = 0.0;
+    for (var i = 0u; i < 3u; i++) {
+        let probe = vec3<f32>(world.x, world.y, world.z + heights[i]);
+        let clip = u_shadow.light_view_proj * vec4<f32>(probe, 1.0);
+        let ndc = clip.xyz / max(clip.w, 1e-6);
+        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 && ndc.z > 0.0 && ndc.z < 1.0) {
+            let cmp_z = ndc.z - u_shadow.params.y * 1.5;
+            vis += textureSampleCompareLevel(shadow_map, shadow_sampler, uv, cmp_z) * weights[i];
+        } else {
+            vis += weights[i];
+        }
+    }
+    return vis;
 }
 
 // 16-tap rotated Vogel-disk PCSS soft shadow aligned with the Studio Rim Backlight Strip.
@@ -562,7 +594,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     }
 
     // Exact 2x2 RGSS Toksvig AA + mild footprint floor for PEI coat roughness.
-    let rough_rt = clamp(sqrt(rough * rough + toksvig_var), 0.24, 0.56);
+    let rough_rt = clamp(sqrt(rough * rough + toksvig_var), 0.18, 0.56);
 
     // Lobe 1 (top bumped PEI coat) LTC lookup
     var t1_c: vec4<f32>;
@@ -582,47 +614,62 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let f0_s = vec3<f32>(0.64);
     let spec_fs = (f0_s * t2_s.x + (vec3<f32>(1.0) - f0_s) * t2_s.y) * (trans_top * steel_tint) * 0.74;
 
-    // Analytical solid-angle hemisphere occlusion of the print onto the PEI plate:
-    // applied ONLY to ambient/IBL/bounce (never double-counted onto direct PCSS lights).
+    // Analytical broad solid-angle hemisphere occlusion + exact 3D vertical-probe
+    // overhang occlusion directly under the hull/brim (100% world-space, camera-invariant).
     let sc = u_real.scene_center_rad.xyz;
     let sr = max(u_real.scene_center_rad.w, 1.0);
-    let to_m = vec3<f32>(sc.x, sc.y, u_real.params.y + sr * 0.40) - world;
-    let d_m = max(length(to_m), sr * 0.55);
+    let to_m = vec3<f32>(sc.x, sc.y, u_real.params.y + sr * 0.36) - world;
+    let d_m = max(length(to_m), sr * 0.50);
     let cos_m = clamp(to_m.z / d_m, 0.0, 1.0);
-    let r_occ = sr * 0.59;
-    let model_occ = clamp((r_occ * r_occ) / (d_m * d_m) * (0.45 + 0.55 * cos_m), 0.0, 0.72);
+    let r_occ = sr * 0.54;
+    let model_occ = clamp((r_occ * r_occ) / (d_m * d_m) * (0.45 + 0.55 * cos_m), 0.0, 0.68);
     let solid_ao = 1.0 - model_occ;
-    // Pure world-space analytical hemisphere AO (100% invariant to camera angle).
-    let amb_ao = mix(0.42, 1.0, solid_ao);
+    var hull_ao = 1.0;
+    if (use_shadow) {
+        hull_ao = sample_plate_overhang_ao(world);
+    }
+    // Apply vertical-probe overhang occlusion ONLY where the Key shadow map isn't already
+    // occluded (`sh` near 1 = Key-facing side directly under an overhanging hull/brim);
+    // inside the Key cast shadow (`sh` near 0), `solid_ao` handles hemisphere occlusion
+    // without double-darkening the softbox shadow core.
+    let overhang_vis = mix(1.0, hull_ao, sh);
+    let contact_ao = mix(0.26, 1.0, overhang_vis);
+    let hemi_ao = solid_ao * mix(0.34, 1.0, overhang_vis);
+    let amb_ao = mix(0.34, 1.0, hemi_ao);
+
+    // Effective Key visibility: softbox PCSS shadow combined with tight hull overhang contact.
+    let key_vis = sh * mix(0.35, 1.0, overhang_vis);
 
     var col = vec3<f32>(0.0);
-    // Quad 0: Studio Key Softbox — primary shadowed studio illumination matching PT lit PEI energy.
-    if (sh > 1e-4) {
+    // Quad 0: Studio Key Softbox — sole Key cast shadow on the PEI plate (290 mm softbox PCSS).
+    if (key_vis > 1e-4) {
         let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
         let ks = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[0]);
-        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * sh * 0.96;
+        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks) * key_vis * 0.92;
     }
 
-    // Quad 1: Warm Backlight Rim Strip — studio fill calibrated to PT lit sheen & shadow floor.
+    // Quad 1: Warm Backlight Rim Strip — opposite side from Key, so NOT darkened by Key `sh`;
+    // occluded only by hull overhang contact & broad hemisphere occlusion (`hemi_ao`).
     let rc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[1], false);
     let rs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[1]);
-    let rim_occ = mix(0.46, 1.0, solid_ao) * mix(0.68, 1.0, sh);
-    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs) * rim_occ * 0.68;
+    let rim_occ = mix(0.22, 1.0, hemi_ao) * contact_ao;
+    col += u_real.lights[1].emission.xyz * (trans_top * base_col * rc.y + spec_fc * rc.x + spec_fs * rs) * rim_occ * 0.78;
 
-    // Passive Bounce Cards (occluded by view-invariant world-space solid_ao)
+    // Passive Bounce Cards (occluded by world-space hemisphere & overhang contact AO)
     for (var b = 0u; b < 2u; b++) {
         let bc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.bounce[b], false);
         let bs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.bounce[b]);
-        col += u_real.bounce[b].emission.xyz * (0.11 * amb_ao) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs);
+        col += u_real.bounce[b].emission.xyz * (0.10 * amb_ao) * (trans_top * base_col * bc.y + spec_fc * bc.x + spec_fs * bs);
     }
 
-    // Studio environment IBL (calibrated to PT shadow core depth without pitch-black clipping).
+    // Studio environment IBL: occluded by true 3D hemisphere + overhang contact AO (NOT Key `sh`),
+    // keeping the Key cast shadow softly feathered like PT while grounding the hull tightly.
     let refl_c = reflect(-v, n);
     let refl_s = reflect(-v, n_steel);
     let env_diff = eval_studio_env(n);
     let env_c = mix(eval_studio_env(refl_c), env_diff, rough_rt * rough_rt * 0.85);
     let env_s = mix(eval_studio_env(refl_s), eval_studio_env(n_steel), 0.12);
-    let spec_occ = mix(0.44, 0.90, amb_ao) * mix(0.78, 1.0, sh);
+    let spec_occ = mix(0.36, 0.94, hemi_ao);
     col += trans_top * base_col * env_diff * amb_ao + (spec_fc * env_c + spec_fs * env_s) * spec_occ;
 
     // Physical print-to-PEI color bounce: the studio-lit filament hull radiates
