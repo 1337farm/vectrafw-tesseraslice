@@ -43,6 +43,34 @@ pub const GBUFFER_V2_COMPOSED_WGSL: &str = concat!(
     include_str!("gbuffer_v2.wgsl"),
 );
 
+/// Compile-time composed v1 Slicer PBR shader (`slicer_pbr` + shared color display).
+pub const SLICER_PBR_COMPOSED_WGSL: &str = concat!(
+    include_str!("shaders/color_display.wgsl"),
+    "\n",
+    include_str!("slicer_pbr.wgsl"),
+);
+
+/// Compile-time composed v1 HDR resolve shader (`tonemap` + shared color display).
+pub const TONEMAP_COMPOSED_WGSL: &str = concat!(
+    include_str!("shaders/color_display.wgsl"),
+    "\n",
+    include_str!("tonemap.wgsl"),
+);
+
+/// Compile-time composed v2 instanced bead shader (`bead_v2` + shared role albedo).
+pub const BEAD_V2_COMPOSED_WGSL: &str = concat!(
+    include_str!("bead_v2.wgsl"),
+    "\n",
+    include_str!("shaders/role_albedo.wgsl"),
+);
+
+/// Compile-time composed v2 line/travel overlay shader (`line_v2` + shared role albedo).
+pub const LINE_V2_COMPOSED_WGSL: &str = concat!(
+    include_str!("line_v2.wgsl"),
+    "\n",
+    include_str!("shaders/role_albedo.wgsl"),
+);
+
 /// Compile-time composed build-plate CAD shader (`plate_v2` + shared color display).
 pub const PLATE_V2_COMPOSED_WGSL: &str = concat!(
     include_str!("shaders/color_display.wgsl"),

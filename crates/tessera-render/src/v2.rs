@@ -43,11 +43,11 @@ pub const CROSS_HALF_MM: f32 = 0.7;
 pub const PLATE_V2_WGSL: &str = crate::shader_plugins::PLATE_V2_COMPOSED_WGSL;
 
 /// V2 flat-bead shader source (step 2): same sweep as v1, flat albedo out.
-pub const BEAD_V2_WGSL: &str = include_str!("bead_v2.wgsl");
+pub const BEAD_V2_WGSL: &str = crate::shader_plugins::BEAD_V2_COMPOSED_WGSL;
 
 /// V2 line-preview shader source (CLAIM-1154): same instance buffers as
 /// the bead pass drawn as a LineList (volumetric off = 1px centerlines).
-pub const LINE_V2_WGSL: &str = include_str!("line_v2.wgsl");
+pub const LINE_V2_WGSL: &str = crate::shader_plugins::LINE_V2_COMPOSED_WGSL;
 pub const SWEPT_V2_WGSL: &str = crate::shader_plugins::SWEPT_V2_COMPOSED_WGSL;
 /// Directional ray-cast shadow map pass shader source.
 pub const SHADOW_V2_WGSL: &str = crate::shader_plugins::SHADOW_V2_COMPOSED_WGSL;

@@ -95,26 +95,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     return out;
 }
 
-// ACES Filmic Tone Mapping
-fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-// Linear-light -> sRGB display encode (piecewise exact transfer). Every
-// target we render to is non-sRGB (web pinned off sRGB in CLAIM-1006,
-// headless Rgba8Unorm) so there is no HW encode on store: lit color must
-// be encoded here, after ACES, or web double-encodes and headless ships
-// dark linear bytes. Derivation: the exact inverse of viz::srgb_to_linear.
-fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
-    let lo = x * 12.92;
-    let hi = vec3<f32>(1.055) * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(hi, lo, x <= vec3<f32>(0.0031308));
-}
+// aces_tonemap, srgb_encode, and dither_lsb shared via shaders/color_display.wgsl.
 
 // Pipeline switch: direct-to-swapchain (tonemap here) vs HDR pipeline (linear
 // out, tonemap applied by the fullscreen pass in tonemap.wgsl). Set at
@@ -131,13 +112,7 @@ override TONEMAP_DIRECT: bool = true;
 // fract(sin(dot)*k), the same trap the drag striations avoid at bed
 // coords). Mirrors tessera_render::dither_offset (same constants, same
 // ops) so the host test pins the numeric fence without a GPU.
-fn dither_lsb(px: u32, py: u32) -> f32 {
-    var h = (px * 0x85EBCA6Bu) ^ (py * 0xC2B2AE35u);
-    h = h ^ (h >> 13u);
-    h = h * 0x5BD1E995u;
-    h = h ^ (h >> 15u);
-    return (f32(h >> 8u) / 16777216.0 - 0.5) / 255.0;
-}
+// dither_lsb provided by shaders/color_display.wgsl.
 
 // Shared PBR body: both the meshed hero entry (`fs_main`) and the LOD
 // impostor entry (`fs_impostor`) shade through here, so the studio look,

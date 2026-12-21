@@ -64,3 +64,13 @@ fn pbr_neutral_tonemap(color_in: vec3<f32>) -> vec3<f32> {
 fn ign(pixel: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(0.06711056 * pixel.x + 0.00583715 * pixel.y));
 }
+
+// ACES Filmic Tone Mapping (Narkowicz 2015 fit).
+fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}

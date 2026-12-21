@@ -30,11 +30,11 @@ pub use tube::{
 
 /// The photorealistic print WGSL shader (swept tubes + grazing PBR +
 /// subsurface backlight + ACES). Single source included into the binary.
-pub const SHADER_WGSL: &str = include_str!("slicer_pbr.wgsl");
+pub const SHADER_WGSL: &str = shader_plugins::SLICER_PBR_COMPOSED_WGSL;
 
 /// Fullscreen HDR resolve shader: samples the linear HDR target, applies the
 /// same ACES curve, outputs to the swapchain. No vertex buffers needed.
-pub const TONEMAP_WGSL: &str = include_str!("tonemap.wgsl");
+pub const TONEMAP_WGSL: &str = shader_plugins::TONEMAP_COMPOSED_WGSL;
 
 /// Quality switches for [`create_render_pipeline`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
