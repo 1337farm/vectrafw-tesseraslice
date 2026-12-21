@@ -36,7 +36,7 @@ LOG_FILE = os.path.join(REPO, "tools", "watch_rebuild.log")
 CARGO_BIN = "/home/dan/.cargo/bin"
 
 sys.path.insert(0, os.path.join(REPO, "tools"))
-from check_fresh import check, newest_source, source_files  # noqa: E402
+from check_fresh import check, source_files  # noqa: E402
 
 
 def log(msg):

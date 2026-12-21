@@ -71,9 +71,7 @@ struct RealisticUniforms {
 @group(2) @binding(3) var ltc2_tex: texture_2d<f32>;
 @group(2) @binding(4) var lin_sampler: sampler;
 
-fn ign(pixel: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(0.06711056 * pixel.x + 0.00583715 * pixel.y));
-}
+// ign() shared via shaders/color_display.wgsl.
 
 // Smooth dark charcoal-midnight studio cyclorama backdrop with subtle
 // Tron-like cyan-teal horizon glow (shared by CAD, Tier 2A, and Tier 2B).

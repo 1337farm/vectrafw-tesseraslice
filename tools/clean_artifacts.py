@@ -13,7 +13,6 @@ Idempotent: repeated runs find nothing new.
 import argparse
 import concurrent.futures
 import os
-import shutil
 import subprocess
 import sys
 import time

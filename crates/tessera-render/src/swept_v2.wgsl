@@ -200,23 +200,7 @@ fn sample_shadow(world_pos: vec3<f32>, n: vec3<f32>, slope_t: f32, light_dir: ve
 }
 
 // Khronos PBR Neutral tone mapper: preserves CAD/filament swatch hue.
-fn pbr_neutral_tonemap(color_in: vec3<f32>) -> vec3<f32> {
-    let start_compression = 0.8 - 0.04;
-    let desaturation = 0.15;
-    var color = max(color_in, vec3<f32>(0.0));
-    let x = min(color.r, min(color.g, color.b));
-    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
-    color -= vec3<f32>(offset);
-    let peak = max(color.r, max(color.g, color.b));
-    if (peak < start_compression) {
-        return color;
-    }
-    let d = 1.0 - start_compression;
-    let new_peak = 1.0 - d * d / (peak + d - start_compression);
-    color *= new_peak / peak;
-    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
-    return mix(color, vec3<f32>(new_peak), g);
-}
+// pbr_neutral_tonemap shared via shaders/color_display.wgsl.
 
 // Piecewise linear -> sRGB display encode (matches tonemap.wgsl; guards pow
 // against zero/negative inputs for non-sRGB Rgba8Unorm swapchains).

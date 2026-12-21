@@ -261,13 +261,6 @@ _PRUSA30_CANDIDATES = [
 ]
 
 
-def _first_executable(candidates):
-    for cand in candidates:
-        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return cand
-    return None
-
-
 def resolve_prusa_bin(slicer="prusa29"):
     """Return a usable PrusaSlicer binary for the engine, or None.
 

@@ -40,7 +40,7 @@ pub const BORDER_INNER_MM: f32 = 108.5;
 pub const CROSS_HALF_MM: f32 = 0.7;
 
 /// V2 plate shader source.
-pub const PLATE_V2_WGSL: &str = include_str!("plate_v2.wgsl");
+pub const PLATE_V2_WGSL: &str = crate::shader_plugins::PLATE_V2_COMPOSED_WGSL;
 
 /// V2 flat-bead shader source (step 2): same sweep as v1, flat albedo out.
 pub const BEAD_V2_WGSL: &str = include_str!("bead_v2.wgsl");

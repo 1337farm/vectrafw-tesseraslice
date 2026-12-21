@@ -62,9 +62,7 @@ fn signed_coc_px(z_mm: f32) -> f32 {
     return clamp(coc, -12.0, 12.0);
 }
 
-fn ign(pixel: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(0.06711056 * pixel.x + 0.00583715 * pixel.y));
-}
+// ign() shared via shaders/color_display.wgsl.
 
 // AgX Punchy tone mapping & dither_lsb shared via shaders/color_display.wgsl.
 

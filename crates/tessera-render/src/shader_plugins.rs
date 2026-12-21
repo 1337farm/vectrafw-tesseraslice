@@ -43,6 +43,13 @@ pub const GBUFFER_V2_COMPOSED_WGSL: &str = concat!(
     include_str!("gbuffer_v2.wgsl"),
 );
 
+/// Compile-time composed build-plate CAD shader (`plate_v2` + shared color display).
+pub const PLATE_V2_COMPOSED_WGSL: &str = concat!(
+    include_str!("shaders/color_display.wgsl"),
+    "\n",
+    include_str!("plate_v2.wgsl"),
+);
+
 /// Compile-time composed Slicer / CAD shader (`swept_v2` + shared bead & color display).
 pub const SWEPT_V2_COMPOSED_WGSL: &str = concat!(
     include_str!("shaders/bead_common.wgsl"),
