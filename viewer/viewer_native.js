@@ -1979,6 +1979,12 @@
         });
       }
     });
+    function setFovUi(deg) {
+      var d = Math.max(20, Math.min(60, Math.round(Number(deg) || 42)));
+      var r = $('rng-camera-fov');
+      if (r) r.value = String(d);
+      setText('val-camera-fov', d + '°');
+    }
     var fovRng = $('rng-camera-fov');
     if (fovRng && !fovRng.__nativeWired) {
       fovRng.__nativeWired = true;
