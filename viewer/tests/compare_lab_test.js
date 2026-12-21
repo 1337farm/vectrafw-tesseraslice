@@ -86,4 +86,8 @@ assert.ok(
   clabJs.includes('hooks.presentPt') && clabJs.includes('if (res.presented)'),
   'PT capture must grab synchronously on res.presented and fall back to hooks.presentPt() when already converged',
 );
+assert.ok(
+  clabJs.includes('hooks.resetPt()') && /hooks\.resetPt\(\)[\s\S]*?hooks\.renderNow\(\);[\s\S]*?state\.frames\.photo = grabCanvasFrame/.test(clabJs),
+  'Fast Photo capture must reset cached PT accumulation before renderNow() so Split Wipe does not compare PT vs PT',
+);
 console.log('compare_lab_test: all assertions passed');

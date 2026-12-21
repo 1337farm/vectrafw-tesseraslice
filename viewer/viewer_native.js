@@ -1922,6 +1922,9 @@
           } catch (_) {}
           return 0;
         },
+        resetPt: function () {
+          try { if (W && ready && typeof W.viz_pt_reset === 'function') W.viz_pt_reset(); } catch (_) {}
+        },
         cancelPt: function () { cancelPtSettle(); }
       });
       if (compareLab) {

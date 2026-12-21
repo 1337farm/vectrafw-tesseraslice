@@ -482,6 +482,7 @@
         setStatus('Capturing 60 FPS Photo view...', 25);
         hooks.setMode('render');
         hooks.cancelPt();
+        if (typeof hooks.resetPt === 'function') hooks.resetPt();
         await nextFrame();
         if (state.cancelled) return;
         var t1 = performance.now();

@@ -2533,6 +2533,19 @@ pub fn viz_upload_prebuilt_pt_bvh(
 /// Immediately re-blit the converged PT accumulation buffer to the WebGPU
 /// swapchain so Compare Lab can synchronously capture a non-black PT frame
 /// even when progressive accumulation has already reached target SPP.
+/// Reset progressive path-tracer accumulation so the next `viz_render_now()`
+/// renders a fresh Tier 2A Fast Photo raster frame instead of blitting cached PT.
+#[wasm_bindgen]
+pub fn viz_pt_reset() {
+    APP.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(app) = guard.as_mut() {
+                app.gpu.pt.reset();
+            }
+        }
+    });
+}
+
 #[wasm_bindgen]
 pub fn viz_pt_present_now() -> Result<u32, JsValue> {
     APP.with(|cell| {
