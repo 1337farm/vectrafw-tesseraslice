@@ -104,6 +104,8 @@
     var minArea = opts.minArea != null ? opts.minArea : (scale === 2 ? 24 : 4);
     var maxFlaws = opts.maxFlaws != null ? opts.maxFlaws : 24;
 
+    var preRefL = opts.refLuma || null;
+    var preTestL = opts.testLuma || null;
     var refL = new Float32Array(gn);
     var testL = new Float32Array(gn);
     var dLArr = new Float32Array(gn);
@@ -120,11 +122,12 @@
         for (var y = y0; y < y1; y++) {
           var rowOff = y * width;
           for (var x = x0; x < x1; x++) {
-            var o = (rowOff + x) * 4;
+            var idx = rowOff + x;
+            var o = idx * 4;
             var rr = refRgba[o], rg = refRgba[o + 1], rb = refRgba[o + 2];
             var tr = testRgba[o], tg = testRgba[o + 1], tb = testRgba[o + 2];
-            sRefL += computeLuma(rr, rg, rb);
-            sTestL += computeLuma(tr, tg, tb);
+            sRefL += preRefL ? preRefL[idx] : computeLuma(rr, rg, rb);
+            sTestL += preTestL ? preTestL[idx] : computeLuma(tr, tg, tb);
             sDR += (tr - rr);
             sDG += (tg - rg);
             sDB += (tb - rb);
@@ -312,7 +315,16 @@
         edgeRatio: refEdgeCells * invC,
         severity: area * (sumAbsDl * invC),
         scale: scale,
-        cellIndices: queue.slice(0, qTail)
+        cells: (function () {
+          var packed = new Uint16Array(qTail * 2);
+          for (var pk = 0; pk < qTail; pk++) {
+            var pIdx = queue[pk];
+            var pgx = pIdx % gw;
+            packed[pk * 2] = pgx;
+            packed[pk * 2 + 1] = (pIdx - pgx) / gw;
+          }
+          return packed;
+        })()
       };
       blob.type = classifyFlawBlob(blob, width, height);
       var st = FLAW_STYLE[blob.type] || FLAW_STYLE.luma_blob;
@@ -329,15 +341,6 @@
     var flaws = [];
     for (var fi = 0; fi < candidates.length; fi++) {
       var c = candidates[fi];
-      // Pack cell coordinates as Uint16Array [gx0, gy0, gx1, gy1, ...] for fast exact silhouette fill
-      var idxArr = c.cellIndices;
-      var cells = new Uint16Array(idxArr.length * 2);
-      for (var k = 0; k < idxArr.length; k++) {
-        var ci = idxArr[k];
-        var cgx = ci % gw;
-        cells[k * 2] = cgx;
-        cells[k * 2 + 1] = (ci - cgx) / gw;
-      }
       flaws.push({
         id: 'F' + (fi + 1),
         type: c.type,
@@ -370,7 +373,7 @@
         edgeRatio: c.edgeRatio,
         severity: c.severity,
         scale: c.scale,
-        cells: cells
+        cells: c.cells
       });
     }
     return flaws;
@@ -505,7 +508,11 @@
       }
     }
 
-    var flaws = opts.detectFlaws === false ? [] : detectFlawRegions(refRgba, testRgba, width, height, opts);
+    var flawOpts = opts;
+    if (opts.detectFlaws !== false) {
+      flawOpts = Object.assign({}, opts, { refLuma: refLuma, testLuma: testLuma });
+    }
+    var flaws = opts.detectFlaws === false ? [] : detectFlawRegions(refRgba, testRgba, width, height, flawOpts);
 
     return {
       width: width,
@@ -579,22 +586,35 @@
       metrics: {}
     };
 
-    var elStatus = document.getElementById('clab-status');
-    var elProgress = document.getElementById('clab-progress-bar');
-    var elStage = document.getElementById('clab-stage-canvas');
-    var elSummary = document.getElementById('clab-metrics-summary');
-    var elFlawTable = document.getElementById('clab-flaw-tbody');
-    var elTable = document.getElementById('clab-zone-tbody');
-    var elSpp = document.getElementById('clab-spp-select');
-    var elPair = document.getElementById('clab-pair-select');
-    var elWipe = document.getElementById('clab-wipe-slider');
-    var elWipeWrap = document.getElementById('clab-wipe-wrap');
-    var elDiffChk = document.getElementById('clab-chk-diff');
-    var elZonesChk = document.getElementById('clab-chk-zones');
-    var elFlawsChk = document.getElementById('clab-chk-flaws');
-    var elCopyFlaws = document.getElementById('clab-btn-copy-flaws');
-    var elWipeBottomTab = document.getElementById('clab-wipe-bottom-tab');
-    var elSwapBtn = document.getElementById('clab-swap-btn');
+    var byId = function (id) { return document.getElementById(id); };
+    var elStatus = byId('clab-status');
+    var elProgress = byId('clab-progress-bar');
+    var elStage = byId('clab-stage-canvas');
+    var elSummary = byId('clab-metrics-summary');
+    var elFlawTable = byId('clab-flaw-tbody');
+    var elTable = byId('clab-zone-tbody');
+    var elSpp = byId('clab-spp-select');
+    var elPair = byId('clab-pair-select');
+    var elWipe = byId('clab-wipe-slider');
+    var elWipeWrap = byId('clab-wipe-wrap');
+    var elDiffChk = byId('clab-chk-diff');
+    var elZonesChk = byId('clab-chk-zones');
+    var elFlawsChk = byId('clab-chk-flaws');
+    var elCopyFlaws = byId('clab-btn-copy-flaws');
+    var elWipeBottomTab = byId('clab-wipe-bottom-tab');
+    var elSwapBtn = byId('clab-swap-btn');
+
+    function getHeatmapCanvas(m) {
+      if (!m || !m.heatmapRgba) return null;
+      if (!m.heatmapCanvas) {
+        var c = document.createElement('canvas');
+        c.width = m.width;
+        c.height = m.height;
+        c.getContext('2d').putImageData(new ImageData(m.heatmapRgba, m.width, m.height), 0, 0);
+        m.heatmapCanvas = c;
+      }
+      return m.heatmapCanvas;
+    }
 
     function setStatus(txt, pct) {
       if (elStatus) elStatus.textContent = txt;
@@ -848,14 +868,13 @@
         }
         // Independent layered overlays on Split Wipe: visual diff heatmap, fine grid zones, exact CV flaw outlines
         if (state.showDiff && m && m.heatmapRgba) {
-          var ovCanvas = document.createElement('canvas');
-          ovCanvas.width = w;
-          ovCanvas.height = h;
-          ovCanvas.getContext('2d').putImageData(new ImageData(m.heatmapRgba, w, h), 0, 0);
-          ctx.save();
-          ctx.globalAlpha = 0.55;
-          ctx.drawImage(ovCanvas, 0, hdr);
-          ctx.restore();
+          var ovCanvas = getHeatmapCanvas(m);
+          if (ovCanvas) {
+            ctx.save();
+            ctx.globalAlpha = 0.55;
+            ctx.drawImage(ovCanvas, 0, hdr);
+            ctx.restore();
+          }
         }
         if (state.showZones && m) {
           drawZonesOverlay(ctx, 0, hdr, m);
@@ -917,12 +936,8 @@
         drawFlawsOverlay(ctx, dw, hdr, m);
 
         drawBanner(ctx, 0, dh + hdr, dw, hdr, 'C. 3x AMPLIFIED SIGNED DIFF HEATMAP', 'Red/Orange = Candidate Brighter  |  Cyan/Blue = Candidate Darker', '#faaf3c');
-        var hmCanvas = document.createElement('canvas');
-        hmCanvas.width = dw;
-        hmCanvas.height = dh;
-        var hctx = hmCanvas.getContext('2d');
-        hctx.putImageData(new ImageData(m.heatmapRgba, dw, dh), 0, 0);
-        ctx.drawImage(hmCanvas, 0, dh + hdr * 2);
+        var hmCanvas = getHeatmapCanvas(m);
+        if (hmCanvas) ctx.drawImage(hmCanvas, 0, dh + hdr * 2);
         drawZonesOverlay(ctx, 0, dh + hdr * 2, m);
         drawFlawsOverlay(ctx, 0, dh + hdr * 2, m);
 
@@ -1166,13 +1181,6 @@
       });
       elStage.addEventListener('pointerup', endDrag);
       elStage.addEventListener('pointercancel', endDrag);
-      window.addEventListener('pointermove', function (ev) {
-        if (!dragging) return;
-        if (dragPointerId != null && ev.pointerId != null && ev.pointerId !== dragPointerId) return;
-        updateWipeFromClientX(ev.clientX);
-      });
-      window.addEventListener('pointerup', endDrag);
-      window.addEventListener('pointercancel', endDrag);
     }
 
     var tabBtns = modal.querySelectorAll('[data-clab-tab]');
