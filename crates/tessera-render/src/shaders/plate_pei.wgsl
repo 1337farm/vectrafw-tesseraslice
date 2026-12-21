@@ -2,17 +2,20 @@
 // Single source of truth composed into both Fast Photo (`realistic_v2`) and
 // Render Photo (`pathtrace_v2`).
 //
-// Algorithm: Fixed-Scale Isotropic 2D Analytic Simplex Sintered Pebbles:
+// Algorithm: Fixed-Scale 3-Layer Isotropic 2D Analytic Simplex Sintered Pebbles:
 //   - True 2D integer PCG hash + equilateral Simplex lattice + golden-angle
-//     rotation between two fixed physical pebble layers (1.35 mm primary +
-//     0.68 mm secondary): zero grid axes, zero periodic warps, and zero
-//     repeating/plaid patterns across the full 220x220 mm bed.
+//     rotation across three fixed physical pebble scales (3.20 mm coarse
+//     clusters, 1.45 mm primary pebbles, 0.72 mm interlocking grit): zero grid
+//     axes, zero periodic warps, and zero repeating/plaid patterns across the
+//     full 220x220 mm bed.
 //   - ZERO LOD octave switching or zoom-dependent pattern morphing: the exact
 //     same physical 3D sintered pebbles stay locked in world millimeters at
 //     every zoom level, with zero transition lines across the plate.
-//   - Analytic C-infinity convex pebble dome shaping ensures the exact same
-//     pebbles stay silky smooth under extreme macro zoom (zero pixelation)
-//     while keeping bold, unmistakable 3D relief even when zoomed out.
+//   - Because the coarse 3.20 mm cluster layer (1.6 mm domes) and 1.45 mm
+//     primary pebble layer are always active at full 3D normal strength, the
+//     plate shows unmistakable tactile 3D texture even when zoomed all the way
+//     out to fit the entire 220x220 mm bed on a phone screen, while analytic
+//     C-infinity dome gradients stay silky smooth under extreme macro zoom.
 
 // True 2D integer hash (PCG-style) -> unit gradient vector in [-1, 1]^2.
 // Immune to mobile-GPU f32 fract() correlation streaks across 220 mm beds.
@@ -99,9 +102,9 @@ fn pei_eval_pebble_layer(xy_mm: vec2<f32>, scale_mm: f32, ang: f32, ofs: vec2<f3
 
 // Broad isotropic powder-coat sheen variance (zero periodic sin/cos).
 fn pei_chunk_variance(xy_mm: vec2<f32>) -> vec2<f32> {
-    let n1 = pei_simplex_grad(xy_mm / 10.5 + vec2<f32>(3.1, 8.7)).x;
+    let n1 = pei_simplex_grad(xy_mm / 12.0 + vec2<f32>(3.1, 8.7)).x;
     let n2 = pei_simplex_grad(
-        vec2<f32>(xy_mm.x * 0.8192 - xy_mm.y * 0.5736, xy_mm.x * 0.5736 + xy_mm.y * 0.8192) / 26.0
+        vec2<f32>(xy_mm.x * 0.8192 - xy_mm.y * 0.5736, xy_mm.x * 0.5736 + xy_mm.y * 0.8192) / 28.0
         + vec2<f32>(17.4, 2.9)
     ).x;
     return vec2<f32>((n1 * 0.62 + n2 * 0.38) * 0.5, n2 * 0.5);
@@ -118,28 +121,31 @@ fn pei_plate_surface(
     let chunk = pei_chunk_variance(xy_mm);
     *out_chunk = chunk;
 
-    // Fixed physical 2-layer sintered PEI powder-coat surface (world millimeters):
-    //   Layer 1 (1.35 mm): primary chunky 3D sintered pebble domes.
-    //   Layer 2 (0.68 mm): secondary interlocking pebbles rotated by the golden angle.
+    // Fixed physical 3-layer sintered PEI powder-coat surface (world millimeters):
+    //   Layer 1 (3.20 mm): bold macro 3D pebble clusters — stays clearly sculpted
+    //                      and textured even when the full 220x220 mm plate fits a phone screen.
+    //   Layer 2 (1.45 mm): primary sintered PEI pebble domes (golden-angle rotated).
+    //   Layer 3 (0.72 mm): interlocking secondary pebbles (2x golden-angle rotated).
     // Completely independent of zoom/px_mm: zero LOD transition lines, zero
     // pattern morphing when pinching in/out, always identical physical sizing.
-    let p1 = pei_eval_pebble_layer(xy_mm, 1.35, 0.41, vec2<f32>(11.7, 29.3));
-    let p2 = pei_eval_pebble_layer(xy_mm, 0.68, 2.80996323, vec2<f32>(48.83, 83.01));
+    let p1 = pei_eval_pebble_layer(xy_mm, 3.20, 0.41, vec2<f32>(11.7, 29.3));
+    let p2 = pei_eval_pebble_layer(xy_mm, 1.45, 2.80996323, vec2<f32>(48.83, 83.01));
+    let p3 = pei_eval_pebble_layer(xy_mm, 0.72, 5.20992646, vec2<f32>(91.41, 137.19));
 
-    let h_comb = p1.x * 0.65 + p2.x * 0.35;
-    let raw_slope = p1.yz * 0.92 + p2.yz * 0.56;
+    let h_comb = p1.x * 0.42 + p2.x * 0.38 + p3.x * 0.20;
+    let raw_slope = p1.yz * 0.72 + p2.yz * 0.85 + p3.yz * 0.48;
     let final_slope = -raw_slope * (1.0 + chunk.x * 0.08);
 
-    // Deep sintered micro-cavity AO (0.44..1.0) gives bold 3D pebble depth at all distances.
+    // Deep sintered micro-cavity AO (0.42..1.0) gives bold 3D pebble depth at all distances.
     let cavity = smoothstep(0.14, 0.78, h_comb);
-    *out_ao = 0.44 + 0.56 * cavity;
+    *out_ao = 0.42 + 0.58 * cavity;
 
-    // Glossy gold pebble crowns (0.21) vs matte sintered valleys (0.40), with only a
-    // very gentle monotonic roughness floor at extreme distance (never alters pattern).
+    // Glossy gold pebble crowns (0.20) vs matte sintered valleys (0.40), with only a
+    // subtle monotonic roughness floor at extreme distance (never alters pattern).
     let crest = smoothstep(0.45, 0.90, h_comb);
-    let base_r = mix(0.40, 0.21, crest) + chunk.x * 0.025;
-    let sub_var = clamp((px_mm - 0.40) * 0.06, 0.0, 0.055);
-    *out_rough = clamp(sqrt(base_r * base_r + sub_var), 0.21, 0.46);
+    let base_r = mix(0.40, 0.20, crest) + chunk.x * 0.025;
+    let sub_var = clamp((px_mm - 0.55) * 0.05, 0.0, 0.045);
+    *out_rough = clamp(sqrt(base_r * base_r + sub_var), 0.20, 0.45);
 
     // Soft dielectric Fresnel (1.48..1.62) keeps warm champagne-gold dominant.
     *out_ior = mix(1.48, 1.62, crest);
