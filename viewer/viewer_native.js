@@ -309,6 +309,22 @@
   function closeHistoryOverlay() {
     if (historyOverlay) historyOverlay.style.display = 'none';
   }
+  var pafCollapseTimer = null;
+  function pokeStatusToast() {
+    try {
+      var pill = $('playback-active-feature');
+      if (!pill) return;
+      pill.classList.remove('toast-collapsed');
+      if (pafCollapseTimer) clearTimeout(pafCollapseTimer);
+      if (window.__statusError) return;
+      pafCollapseTimer = setTimeout(function () {
+        if (!window.__statusError) {
+          var p = $('playback-active-feature');
+          if (p) p.classList.add('toast-collapsed');
+        }
+      }, 4000);
+    } catch (_) {}
+  }
   function wireActionHistory() {
     var pill = $('playback-active-feature');
     if (!pill || pill.__historyWired) return;
@@ -320,8 +336,17 @@
         return;
       }
       if (e && e.stopPropagation) e.stopPropagation();
+      pokeStatusToast();
       openHistoryOverlay();
     });
+    try {
+      var txt = $('paf-text');
+      if (txt && typeof MutationObserver !== 'undefined') {
+        new MutationObserver(function () { pokeStatusToast(); })
+          .observe(txt, { childList: true, characterData: true, subtree: true });
+      }
+    } catch (_) {}
+    pokeStatusToast();
   }
   function clearError() {
     lastErrorShort = null; lastErrorFull = null;
