@@ -1894,7 +1894,7 @@
     if (vs) vs.addEventListener('input', function (e) { onLayerInput(e.target.value); });
     if (vmin) vmin.addEventListener('input', function (e) { onLayerMinInput(e.target.value); });
 
-    // Dual-thumb pointer drag with push-and-spring-back intersection
+    // Dual-thumb pointer drag with push-only (no spring-back) intersection
     if (track) {
       var dragThumb = null, dragPointerId = null, dragAnchorMin = 0, dragAnchorMax = 0, dragStackedStartY = null;
       var clientYToLayer = function (clientY) {
@@ -1909,6 +1909,15 @@
         if (!dragThumb) return;
         var target = clientYToLayer(clientY);
         var next = resolveLayerRangeDrag(dragThumb, target, dragAnchorMin, dragAnchorMax, maxLayer);
+        // Push-only (no spring-back): once the dragged thumb pushes the opposite
+        // thumb during an uninterrupted drag, ratchet the opposite anchor so
+        // reversing direction leaves the pushed thumb where it landed until a
+        // new tap/drag starts.
+        if (dragThumb === 'min') {
+          dragAnchorMax = next.max;
+        } else if (dragThumb === 'max') {
+          dragAnchorMin = next.min;
+        }
         var f1000 = parseFloat(intra && intra.value) || 1000;
         queueSlider(next.max, f1000, next.min);
         syncVerticalLayerBar(dragThumb);

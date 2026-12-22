@@ -88,6 +88,10 @@ if (fnMatch) {
 
   r = resolve('min', 50, 30, 80, 100);
   check('pulling bottom thumb past original anchor stops top at 80', r.min === 50 && r.max === 80);
+
+  // Verify push-only anchor ratcheting in applyDragAt
+  check('applyDragAt ratchets opposite anchor on uninterrupted drag (no spring-back)',
+    js.includes("dragAnchorMax = next.max;") && js.includes("dragAnchorMin = next.min;"));
 }
 
 if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }
