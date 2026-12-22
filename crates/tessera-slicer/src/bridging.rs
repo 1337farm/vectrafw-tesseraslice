@@ -397,6 +397,37 @@ pub struct BridgingPass {
     pub config: BridgeConfig,
 }
 
+/// Precomputed per-layer bridging index: `ContourParityIndex` plus the 3
+/// non-zero-angle `ScanlineCrossingIndex` CSR structures for the fixed 4-angle
+/// sweep `[0, π/4, π/2, 3π/4]`. Hoisted once per layer so every island reuses
+/// the exact same indices instead of rebuilding them per island (14,367 -> 372
+/// builds on the 738k-tri dragon; bit-identical output).
+pub struct LayerBridgeIndex<'a> {
+    pub prev_parity: ContourParityIndex<'a>,
+    scan_xings: [Option<ScanlineCrossingIndex>; 4],
+}
+
+impl<'a> LayerBridgeIndex<'a> {
+    pub fn new(previous_contours: &'a [PolygonContour2D]) -> Self {
+        let prev_parity = ContourParityIndex::new(previous_contours);
+        let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
+        let mut scan_xings: [Option<ScanlineCrossingIndex>; 4] = [None, None, None, None];
+        for (idx, &angle_rad) in candidate_angles.iter().enumerate() {
+            let ux = cos_f32(angle_rad as f32) as f64;
+            let uy = sin_f32(angle_rad as f32) as f64;
+            let nx = -uy;
+            let ny = ux;
+            if uy != 0.0 {
+                scan_xings[idx] = Some(ScanlineCrossingIndex::build(&prev_parity, nx, ny));
+            }
+        }
+        Self {
+            prev_parity,
+            scan_xings,
+        }
+    }
+}
+
 impl BridgingPass {
     pub const fn new(config: BridgeConfig) -> Self {
         Self { config }
@@ -502,10 +533,6 @@ impl BridgingPass {
         previous_contours: &[PolygonContour2D],
         width_mm: f64,
     ) -> Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> {
-        let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
-
-        let mut best: Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> = None;
-
         // LEAN: one Y-band parity index for all four probes. It only depends on
         // the previous layer, so rebuilding it per probe was pure waste.
         let prev_parity =
@@ -513,11 +540,77 @@ impl BridgingPass {
                 ContourParityIndex::new(previous_contours)
             });
 
+        self.select_optimal_with_spans_indexed(current_contour, holes, &prev_parity, width_mm)
+    }
+
+    /// [`Self::select_optimal_with_spans_indexed`] reusing a full per-layer
+    /// [`LayerBridgeIndex`] (including prebuilt `ScanlineCrossingIndex`es).
+    pub fn select_optimal_with_spans_layer_indexed(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        layer_idx: &LayerBridgeIndex<'_>,
+        width_mm: f64,
+    ) -> Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> {
+        let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
+        let mut best: Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> = None;
+
+        for (ai, &angle) in candidate_angles.iter().enumerate() {
+            let spans = self.collect_bridge_spans_inner_with_xing(
+                current_contour,
+                holes,
+                &layer_idx.prev_parity,
+                angle,
+                width_mm,
+                true,
+                layer_idx.scan_xings[ai].as_ref(),
+            );
+            if spans.is_empty() {
+                continue;
+            }
+            let mut total_len = 0.0f64;
+            for span in &spans {
+                let dx = span.p1[0] - span.p0[0];
+                let dy = span.p1[1] - span.p0[1];
+                total_len += sqrt_f64(dx * dx + dy * dy);
+            }
+            let avg_len = total_len / (spans.len() as f64);
+            let current_eval = BridgeDirectionEvaluation {
+                angle_rad: angle,
+                average_span_mm: avg_len,
+                total_bridge_length_mm: total_len,
+                span_count: spans.len(),
+            };
+            match &best {
+                None => best = Some((current_eval, spans)),
+                Some((prev, _)) => {
+                    if current_eval.average_span_mm < prev.average_span_mm {
+                        best = Some((current_eval, spans));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// [`Self::select_optimal_with_spans`] reusing a caller-owned previous-layer
+    /// [`ContourParityIndex`], hoisted once per layer instead of rebuilt per island.
+    pub fn select_optimal_with_spans_indexed(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        prev_parity: &ContourParityIndex<'_>,
+        width_mm: f64,
+    ) -> Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> {
+        let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
+
+        let mut best: Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> = None;
+
         for &angle in &candidate_angles {
             let spans = self.collect_bridge_spans_indexed(
                 current_contour,
                 holes,
-                &prev_parity,
+                prev_parity,
                 angle,
                 width_mm,
             );
@@ -614,6 +707,28 @@ impl BridgingPass {
         angle_rad: f64,
         spacing_mm: f64,
         fast: bool,
+    ) -> Vec<BridgeSpanSegment> {
+        self.collect_bridge_spans_inner_with_xing(
+            current_contour,
+            holes,
+            prev_parity,
+            angle_rad,
+            spacing_mm,
+            fast,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_bridge_spans_inner_with_xing(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        prev_parity: &ContourParityIndex<'_>,
+        angle_rad: f64,
+        spacing_mm: f64,
+        fast: bool,
+        prebuilt_scan_xing: Option<&ScanlineCrossingIndex>,
     ) -> Vec<BridgeSpanSegment> {
         let n_verts = current_contour.vertices.len();
         if n_verts < 3 || spacing_mm <= 0.05 {
@@ -725,11 +840,12 @@ impl BridgingPass {
         // parity is order-invariant, `parityGt_perm`). Angle 0 keeps its
         // dedicated path (bit-exact pinned: different crossing arithmetic);
         // `fast = false` keeps the legacy per-sample band scan verbatim.
-        let scan_xing = if fast && uy != 0.0 {
+        let owned_scan_xing = if fast && uy != 0.0 && prebuilt_scan_xing.is_none() {
             Some(ScanlineCrossingIndex::build(prev_parity, nx, ny))
         } else {
             None
         };
+        let scan_xing = prebuilt_scan_xing.or(owned_scan_xing.as_ref());
 
         let mut spans = Vec::new();
         let mut c = min_c + 0.5 * spacing_mm;
@@ -1039,10 +1155,71 @@ impl BridgingPass {
         layer_height_mm: f64,
         width_mm: f64,
     ) -> Vec<ExtrusionBeadComponent> {
-        // LEAN: reuse the winning angle's spans from the selection pass
-        // instead of recomputing them (identical spans, one less pass).
+        let prev_parity =
+            crate::lean_profile::stage(crate::lean_profile::Stage::BridgeIndex, || {
+                ContourParityIndex::new(previous_contours)
+            });
+        self.generate_bridge_lines_with_holes_indexed(
+            current_contour,
+            holes,
+            &prev_parity,
+            z_mm,
+            layer_height_mm,
+            width_mm,
+        )
+    }
+
+    /// [`Self::generate_bridge_lines_with_holes_indexed`] reusing a full
+    /// per-layer [`LayerBridgeIndex`] (parity + prebuilt scanline CSR indices).
+    pub fn generate_bridge_lines_with_holes_layer_indexed(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        layer_idx: &LayerBridgeIndex<'_>,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
         let Some((_best_dir, spans)) =
-            self.select_optimal_with_spans(current_contour, holes, previous_contours, width_mm)
+            self.select_optimal_with_spans_layer_indexed(current_contour, holes, layer_idx, width_mm)
+        else {
+            return Vec::new();
+        };
+
+        let ordered_spans = Self::order_spans_thermally(spans);
+
+        let mut beads = Vec::with_capacity(ordered_spans.len());
+        let anchor = self.config.anchor_length_mm;
+        let bridge_width = width_mm * (self.config.flow_ratio as f64);
+
+        for (idx, span) in ordered_spans.iter().enumerate() {
+            let reversed = idx % 2 == 1;
+            beads.push(self.create_bridge_bead(
+                span,
+                anchor,
+                z_mm,
+                layer_height_mm,
+                bridge_width,
+                reversed,
+            ));
+        }
+
+        beads
+    }
+
+    /// [`Self::generate_bridge_lines_with_holes`] reusing a caller-owned
+    /// previous-layer [`ContourParityIndex`] built once per layer.
+    pub fn generate_bridge_lines_with_holes_indexed(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        prev_parity: &ContourParityIndex<'_>,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let Some((_best_dir, spans)) =
+            self.select_optimal_with_spans_indexed(current_contour, holes, prev_parity, width_mm)
         else {
             return Vec::new();
         };

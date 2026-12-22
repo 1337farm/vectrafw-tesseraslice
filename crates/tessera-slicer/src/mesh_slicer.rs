@@ -971,6 +971,10 @@ pub fn coalesce_bead_knots_adaptive(
                 // CLAIM-334: indexed precomputed tangents (bit-identical to
                 // `get_tangent(start)` / `get_tangent(cand)`).
                 let t_cand = tangents[cand];
+                let tol_sq = chord_tol_mm * chord_tol_mm;
+                let w_delta = w_cand - w_start;
+                let has_chord = chord_len_sq > 1e-8;
+                let has_arc = cum_arc > 1e-6;
                 // Per-candidate running arc sum, reset per cand exactly like
                 // the old code; accumulates precomputed `seg_lens[r - 1]` in
                 // the same left-to-right order as the old `dist_pt` calls.
@@ -987,13 +991,14 @@ pub fn coalesce_bead_knots_adaptive(
                     // is monotone on non-negatives, so `dist > tol` decides
                     // identically to `dist² > tol²` with no sqrt per vertex
                     // (pinned by `tol_gate_sq_shape` in lean/SlicerSpline.lean).
-                    let tol_sq = chord_tol_mm * chord_tol_mm;
-                    let perp_dist_sq = if chord_len_sq > 1e-8 {
-                        let ap = [pr[0] - p_start[0], pr[1] - p_start[1], pr[2] - p_start[2]];
-                        let t =
-                            ((ap[0] * chord_vec[0] + ap[1] * chord_vec[1] + ap[2] * chord_vec[2])
-                                / chord_len_sq)
-                                .clamp(0.0, 1.0);
+                    // Exact IEEE-754 evaluation order preserved for bit-identity.
+                    let perp_dist_sq = if has_chord {
+                        let ap_x = pr[0] - p_start[0];
+                        let ap_y = pr[1] - p_start[1];
+                        let ap_z = pr[2] - p_start[2];
+                        let t = ((ap_x * chord_vec[0] + ap_y * chord_vec[1] + ap_z * chord_vec[2])
+                            / chord_len_sq)
+                            .clamp(0.0, 1.0);
                         let qx = pr[0] - (p_start[0] + t * chord_vec[0]);
                         let qy = pr[1] - (p_start[1] + t * chord_vec[1]);
                         let qz = pr[2] - (p_start[2] + t * chord_vec[2]);
@@ -1005,43 +1010,45 @@ pub fn coalesce_bead_knots_adaptive(
                         qx * qx + qy * qy + qz * qz
                     };
 
-                    let u = if cum_arc > 1e-6 {
+                    let u = if has_arc {
                         (partial_arc / cum_arc).clamp(0.0, 1.0)
                     } else {
                         0.5
                     };
-                    let u2 = u * u;
-                    let u3 = u2 * u;
-                    let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
-                    let h10 = u3 - 2.0 * u2 + u;
-                    let h01 = -2.0 * u3 + 3.0 * u2;
-                    let h11 = u3 - u2;
-                    let h_pt = [
-                        h00 * p_start[0]
-                            + h10 * cum_arc * t_start[0]
-                            + h01 * p_cand[0]
-                            + h11 * cum_arc * t_cand[0],
-                        h00 * p_start[1]
-                            + h10 * cum_arc * t_start[1]
-                            + h01 * p_cand[1]
-                            + h11 * cum_arc * t_cand[1],
-                        h00 * p_start[2]
-                            + h10 * cum_arc * t_start[2]
-                            + h01 * p_cand[2]
-                            + h11 * cum_arc * t_cand[2],
-                    ];
-                    let hx = pr[0] - h_pt[0];
-                    let hy = pr[1] - h_pt[1];
-                    let hz = pr[2] - h_pt[2];
-                    let dev_hermite_sq = hx * hx + hy * hy + hz * hz;
-                    let effective_err_sq = perp_dist_sq.min(dev_hermite_sq);
 
-                    if effective_err_sq > tol_sq {
-                        valid = false;
-                        break;
+                    // Bit-exact short-circuit: since min(perp, hermite) <= tol_sq
+                    // whenever perp <= tol_sq, skip the cubic Hermite eval completely
+                    // on collinear/near-linear spans. Exact IEEE-754 op order kept.
+                    if perp_dist_sq > tol_sq {
+                        let u2 = u * u;
+                        let u3 = u2 * u;
+                        let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+                        let h10 = u3 - 2.0 * u2 + u;
+                        let h01 = -2.0 * u3 + 3.0 * u2;
+                        let h11 = u3 - u2;
+                        let hx = pr[0]
+                            - (h00 * p_start[0]
+                                + h10 * cum_arc * t_start[0]
+                                + h01 * p_cand[0]
+                                + h11 * cum_arc * t_cand[0]);
+                        let hy = pr[1]
+                            - (h00 * p_start[1]
+                                + h10 * cum_arc * t_start[1]
+                                + h01 * p_cand[1]
+                                + h11 * cum_arc * t_cand[1]);
+                        let hz = pr[2]
+                            - (h00 * p_start[2]
+                                + h10 * cum_arc * t_start[2]
+                                + h01 * p_cand[2]
+                                + h11 * cum_arc * t_cand[2]);
+                        let dev_hermite_sq = hx * hx + hy * hy + hz * hz;
+                        if dev_hermite_sq > tol_sq {
+                            valid = false;
+                            break;
+                        }
                     }
 
-                    let w_lerp = w_start + u * (w_cand - w_start);
+                    let w_lerp = w_start + u * w_delta;
                     let wr = bead.vertices[r].width_mm as f32;
                     let w_diff = if wr > w_lerp {
                         wr - w_lerp
