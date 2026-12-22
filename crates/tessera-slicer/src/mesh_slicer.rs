@@ -1179,7 +1179,7 @@ pub fn encode_bead_to_c4_multiphysics_splines(
     };
 
     if n >= 2 {
-        let knots = coalesce_bead_knots_adaptive(bead, 0.004, 0.09, 3.0);
+        let knots = coalesce_bead_knots_adaptive(bead, 0.020, 0.09, 3.0);
         let num_knots = knots.len();
         if num_knots >= 2 {
             let mut knot_tangents = alloc::vec![[0.0f32; 3]; num_knots];
@@ -1633,7 +1633,7 @@ pub fn encode_bead_to_vectra_ir_splines(
     };
 
     if n >= 2 {
-        let knots = coalesce_bead_knots_adaptive(bead, 0.004, 0.09, 3.0);
+        let knots = coalesce_bead_knots_adaptive(bead, 0.020, 0.09, 3.0);
         let num_knots = knots.len();
         if num_knots >= 2 {
             let mut knot_tangents = alloc::vec![[0.0f32; 3]; num_knots];
