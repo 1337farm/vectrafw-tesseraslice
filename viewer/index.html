@@ -699,7 +699,6 @@
       overflow: hidden !important;
     }
     #viewport-container.vp-min #playback-bar,
-    #viewport-container.vp-min #intralayer-bar,
     #viewport-container.vp-min #vertical-layer-slider-container {
       display: none !important;
     }
@@ -787,59 +786,44 @@
       }
     }
 
-    #intralayer-bar {
-      position: absolute;
-      bottom: 68px;
-      left: 50%;
-      transform: translateX(-50%);
-      width: min(440px, calc(100% - 140px));
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 5px 12px;
-      border-radius: 999px;
-      background: rgba(15, 20, 30, 0.72);
-      border: 1px solid rgba(60, 69, 98, 0.75);
-      backdrop-filter: blur(6px);
-      -webkit-backdrop-filter: blur(6px);
-      z-index: 10;
-      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-      font-size: 0.72rem;
-      color: var(--text-dim);
-      box-sizing: border-box;
-    }
-    #intralayer-bar input[type="range"] {
-      flex: 1;
-      min-width: 0;
-      margin: 0;
-    }
-    #intralayer-bar #play-progress-display {
-      color: var(--accent);
-      font-variant-numeric: tabular-nums;
-      min-width: 34px;
-      text-align: right;
-      font-weight: 600;
-    }
     #playback-bar {
       position: absolute;
-      bottom: 20px;
+      bottom: 16px;
       left: 50%;
       transform: translateX(-50%);
-      min-width: max-content;
+      max-width: calc(100% - 24px);
       width: max-content;
       background: transparent;
       border: none;
       backdrop-filter: none;
-      padding: 6px 12px;
+      padding: 4px 8px;
       border-radius: 0;
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       flex-wrap: nowrap;
-      overflow-x: auto;
+      overflow: visible;
       white-space: nowrap;
       z-index: 10;
       box-shadow: none;
+      box-sizing: border-box;
+    }
+    #playback-bar #intralayer-slider {
+      width: clamp(72px, 14vw, 150px);
+      flex: 0 1 130px;
+      min-width: 56px;
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    #playback-bar #play-progress-display {
+      color: var(--accent);
+      font-size: 0.72rem;
+      font-variant-numeric: tabular-nums;
+      min-width: 34px;
+      text-align: right;
+      font-weight: 600;
+      flex-shrink: 0;
     }
     .playback-btn {
       background: #252c3e;
@@ -890,19 +874,18 @@
       justify-content: center;
       gap: 6px;
       font-size: 0.68rem;
-      white-space: nowrap;
       font-weight: 600;
-      padding: 3px 10px;
+      padding: 4px 10px;
       border-radius: 12px;
       background: rgba(255, 255, 255, 0.05);
       border: 1px solid rgba(255, 255, 255, 0.09);
-      width: 184px;
-      min-width: 184px;
-      max-width: 184px;
-      height: 34px;
+      width: auto;
+      min-width: 112px;
+      max-width: 240px;
+      height: auto;
       min-height: 34px;
       box-sizing: border-box;
-      flex-shrink: 0;
+      flex: 0 1 auto;
       overflow: hidden;
       cursor: pointer;
     }
@@ -915,8 +898,6 @@
       border-radius: 50%;
       flex-shrink: 0;
     }
-    /* Badge text renders centered (1 or 2 lines); no forced 2-line min-height
-       so single-line status like "msaa=4x" sits vertically centered. */
     #paf-text {
       color: #ffffff;
       font-family: monospace;
@@ -925,15 +906,12 @@
       align-items: center;
       justify-content: center;
       white-space: pre-line;
-      word-break: keep-all;
+      overflow-wrap: anywhere;
       text-align: center;
-      line-height: 1.15;
-      width: 21ch;
-      min-width: 21ch;
-      max-width: 21ch;
-      max-height: 2.35em;
+      line-height: 1.25;
+      min-width: 0;
+      max-width: 26ch;
       font-variant-numeric: tabular-nums;
-      overflow: hidden;
     }
     /* Floating snapshot toast overlay — decoupled from #viewport-topbar flex flow
        so it never shifts header controls and stays clickable above the canvas. */
@@ -1047,17 +1025,11 @@
       }
       .content { overflow-y: visible; height: auto; padding: 12px; }
       /* Phone-width: let the playback bar wrap instead of overflowing the viewport */
-      #intralayer-bar {
-        bottom: 50px;
-        width: min(92vw, 380px);
-        padding: 4px 10px;
-        gap: 8px;
-      }
       #playback-bar {
         bottom: 10px;
-        padding: 4px 8px;
+        padding: 4px 6px;
         gap: 6px;
-        flex-wrap: nowrap;
+        flex-wrap: wrap;
         justify-content: center;
         max-width: 96vw;
       }
@@ -1068,11 +1040,10 @@
         font-size: 0.78rem;
       }
       #playback-active-feature {
-        width: 172px;
-        min-width: 172px;
-        max-width: 172px;
-        height: 30px;
+        min-width: 112px;
+        max-width: 220px;
         min-height: 30px;
+        padding: 3px 8px;
       }
       #speed-slider:focus {
         outline: none;
@@ -1091,18 +1062,19 @@
     /* Small phones (390px push-gate viewport): the fixed 172px badge +
        buttons + slider overflow the bar, so shrink the badge and its text. */
     @media (max-width: 480px) {
+      #playback-bar #intralayer-slider {
+        flex: 1 1 70px;
+        min-width: 54px;
+      }
       #playback-active-feature {
-        width: 128px;
-        min-width: 128px;
+        min-width: 96px;
         max-width: 128px;
-        font-size: 0.62rem;
-        padding: 2px 6px;
+        font-size: 0.64rem;
+        padding: 3px 8px;
         gap: 4px;
       }
       #paf-text {
-        width: 15ch;
-        min-width: 15ch;
-        max-width: 15ch;
+        max-width: 36ch;
         font-size: 0.64rem;
       }
     }
@@ -1848,14 +1820,7 @@
         <div id="v-layer-bot-label" class="v-layer-num v-layer-num-min at-zero" title="Bottom visible layer">0</div>
       </div>
 
-      <!-- Intra-Layer Progress Bar above Playback Controls -->
-      <div id="intralayer-bar" title="Intra-Layer Progress">
-        <span style="white-space:nowrap;">Layer Progress</span>
-        <input type="range" id="intralayer-slider" min="0" max="1000" value="1000" step="0.1" aria-label="Intra-Layer Progress">
-        <strong id="play-progress-display">100%</strong>
-      </div>
-
-      <!-- Playback Control Float -->
+      <!-- Playback Control Float (with integrated intra-layer progress slider) -->
       <div id="playback-bar">
         <button class="playback-btn" id="btn-play-pause" title="Play/Pause Layer Simulation">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>
@@ -1870,6 +1835,8 @@
         <button class="playback-btn" id="btn-loop-toggle" title="Loop Playback" aria-label="Loop Playback" aria-pressed="false">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
         </button>
+        <input type="range" id="intralayer-slider" min="0" max="1000" value="1000" step="0.1" aria-label="Intra-Layer Progress" title="Intra-Layer Progress">
+        <strong id="play-progress-display">100%</strong>
         <div id="playback-active-feature">
           <span id="paf-dot" class="color-dot" style="background:#50fa7b;"></span>
           <span id="paf-text">Outer Wall&#10;60 mm/s</span>

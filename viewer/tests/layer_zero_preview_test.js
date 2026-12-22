@@ -49,9 +49,10 @@ check('fetchFileWithFallbacks requests with cache: "no-store" by default',
   /fetch\(p, allowCache \? \{\} : \{ cache: 'no-store' \}\)/.test(src));
 
 const idxHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-check('intra-layer progress bar sits above playback-bar with a single #intralayer-slider',
-  idxHtml.indexOf('id="intralayer-bar"') !== -1 &&
-  idxHtml.indexOf('id="intralayer-bar"') < idxHtml.indexOf('id="playback-bar"') &&
+check('intra-layer progress slider is integrated inside playback-bar with a single #intralayer-slider',
+  idxHtml.indexOf('id="intralayer-bar"') === -1 &&
+  idxHtml.indexOf('id="playback-bar"') !== -1 &&
+  idxHtml.indexOf('id="intralayer-slider"') > idxHtml.indexOf('id="playback-bar"') &&
   (idxHtml.match(/id="intralayer-slider"/g) || []).length === 1);
 check('redundant sidebar Layer Inspection & Playback card is removed',
   !idxHtml.includes('Layer Inspection & Playback') && !idxHtml.includes('id="layer-slider"'));
