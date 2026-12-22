@@ -246,71 +246,28 @@ pub fn create_render_pipeline(
             count: None,
         }],
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("slicer-pbr-layout"),
-        bind_group_layouts: &[Some(&bgl)],
-        immediate_size: 0,
-    });
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("slicer-pbr"),
-        source: wgpu::ShaderSource::Wgsl(SHADER_WGSL.into()),
-    });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("slicer-pbr-pipeline"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_main"),
-            buffers: &[
-                Some(unit_tube_buffer_layout()),
-                Some(instance_buffer_layout()),
-            ],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: color_format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[("TONEMAP_DIRECT", config.tonemap_override())],
-                ..Default::default()
-            },
-        }),
-        // Backface-culled: every tube triangle is wound outward-CCW in unit
-        // space (see `unit_tube_ngon`), and the shader frame
-        // (right, up, forward) is uniformly left-handed
-        // (right x up == -forward for any non-degenerate segment), so it
-        // mirrors all windings exactly once — outward faces rasterize as
-        // CW, hence front_face Cw. Culled interior faces were depth-rejected
-        // anyway (opaque REPLACE, Less), so pixels are unchanged while a
-        // tile GPU skips roughly half the bead fragment work. Degenerate
-        // (zero-length) segments get a garbage frame either way; they are
-        // subpixel by construction (seg_len clamped to 0.0001).
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: Some(wgpu::Face::Back),
-            front_face: wgpu::FrontFace::Cw,
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: config.msaa_count(),
-            mask: !0,
-            alpha_to_coverage_enabled: false,
-        },
-        multiview_mask: None,
-        cache: None,
-    });
+    // Backface-culled: every tube triangle is wound outward-CCW in unit
+    // space (see `unit_tube_ngon`), and the shader frame
+    // (right, up, forward) is uniformly left-handed
+    // (right x up == -forward for any non-degenerate segment), so it
+    // mirrors all windings exactly once — outward faces rasterize as
+    // CW, hence front_face Cw. Culled interior faces were depth-rejected
+    // anyway (opaque REPLACE, Less), so pixels are unchanged while a
+    // tile GPU skips roughly half the bead fragment work. Degenerate
+    // (zero-length) segments get a garbage frame either way; they are
+    // subpixel by construction (seg_len clamped to 0.0001).
+    let pipeline = build_slicer_pipeline(
+        device,
+        color_format,
+        config,
+        &bgl,
+        "slicer-pbr-layout",
+        "slicer-pbr",
+        "slicer-pbr-pipeline",
+        "vs_main",
+        "fs_main",
+        Some(wgpu::Face::Back),
+    );
     (pipeline, bgl)
 }
 
@@ -330,21 +287,48 @@ pub fn create_impostor_pipeline(
     config: &RenderConfig,
     bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
+    build_slicer_pipeline(
+        device,
+        color_format,
+        config,
+        bgl,
+        "impostor-layout",
+        "slicer-pbr-impostor",
+        "impostor-pipeline",
+        "vs_impostor",
+        "fs_impostor",
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_slicer_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    config: &RenderConfig,
+    bgl: &wgpu::BindGroupLayout,
+    layout_label: &str,
+    module_label: &str,
+    pipeline_label: &str,
+    vs_entry: &str,
+    fs_entry: &str,
+    cull_mode: Option<wgpu::Face>,
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("impostor-layout"),
+        label: Some(layout_label),
         bind_group_layouts: &[Some(bgl)],
         immediate_size: 0,
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("slicer-pbr-impostor"),
+        label: Some(module_label),
         source: wgpu::ShaderSource::Wgsl(SHADER_WGSL.into()),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("impostor-pipeline"),
+        label: Some(pipeline_label),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &module,
-            entry_point: Some("vs_impostor"),
+            entry_point: Some(vs_entry),
             buffers: &[
                 Some(unit_tube_buffer_layout()),
                 Some(instance_buffer_layout()),
@@ -353,7 +337,7 @@ pub fn create_impostor_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("fs_impostor"),
+            entry_point: Some(fs_entry),
             targets: &[Some(wgpu::ColorTargetState {
                 format: color_format,
                 blend: Some(wgpu::BlendState::REPLACE),
@@ -366,7 +350,7 @@ pub fn create_impostor_pipeline(
         }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: None,
+            cull_mode,
             front_face: wgpu::FrontFace::Cw,
             ..Default::default()
         },

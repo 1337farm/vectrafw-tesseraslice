@@ -350,32 +350,9 @@ impl AdhesionPass {
         bed_z_mm: f64,
     ) -> (Vec<ExtrusionBeadComponent>, f64) {
         let mut beads = Vec::new();
-        if contours.is_empty() {
+        let Some((mut min_x, mut max_x, mut min_y, mut max_y)) = contours_bbox(contours) else {
             return (beads, 0.0);
-        }
-
-        // Compute enclosing bounding box
-        let mut min_x = f64::MAX;
-        let mut max_x = f64::MIN;
-        let mut min_y = f64::MAX;
-        let mut max_y = f64::MIN;
-
-        for contour in contours {
-            for p in &contour.vertices {
-                if p[0] < min_x {
-                    min_x = p[0];
-                }
-                if p[0] > max_x {
-                    max_x = p[0];
-                }
-                if p[1] < min_y {
-                    min_y = p[1];
-                }
-                if p[1] > max_y {
-                    max_y = p[1];
-                }
-            }
-        }
+        };
 
         let m = self.config.raft_margin_mm;
         min_x -= m;
@@ -574,40 +551,43 @@ pub enum BrimTopologyMode {
     OuterAndInner,
 }
 
+/// Computes the enclosing 2D bounding box `(min_x, max_x, min_y, max_y)` across
+/// all vertices in `contours`, returning `None` if there are no vertices.
+fn contours_bbox(contours: &[PolygonContour2D]) -> Option<(f64, f64, f64, f64)> {
+    let mut min_x = f64::MAX;
+    let mut max_x = f64::MIN;
+    let mut min_y = f64::MAX;
+    let mut max_y = f64::MIN;
+    let mut any = false;
+    for contour in contours {
+        for p in &contour.vertices {
+            any = true;
+            if p[0] < min_x {
+                min_x = p[0];
+            }
+            if p[0] > max_x {
+                max_x = p[0];
+            }
+            if p[1] < min_y {
+                min_y = p[1];
+            }
+            if p[1] > max_y {
+                max_y = p[1];
+            }
+        }
+    }
+    any.then_some((min_x, max_x, min_y, max_y))
+}
+
 /// Automated Brim Width & Loop Count Solver (`air.md` Sections 2.2–2.3).
 pub struct AutoBrimSolver;
 
 impl AutoBrimSolver {
     /// Computes the base diagonal thermal length $L_{\text{thermal}} = \sqrt{\Delta X^2 + \Delta Y^2}$ (mm).
     pub fn compute_thermal_length_mm(contours: &[PolygonContour2D]) -> f64 {
-        if contours.is_empty() {
+        let Some((min_x, max_x, min_y, max_y)) = contours_bbox(contours) else {
             return 0.0;
-        }
-        let mut min_x = f64::MAX;
-        let mut max_x = f64::MIN;
-        let mut min_y = f64::MAX;
-        let mut max_y = f64::MIN;
-        let mut any = false;
-        for c in contours {
-            for p in &c.vertices {
-                any = true;
-                if p[0] < min_x {
-                    min_x = p[0];
-                }
-                if p[0] > max_x {
-                    max_x = p[0];
-                }
-                if p[1] < min_y {
-                    min_y = p[1];
-                }
-                if p[1] > max_y {
-                    max_y = p[1];
-                }
-            }
-        }
-        if !any {
-            return 0.0;
-        }
+        };
         let dx = max_x - min_x;
         let dy = max_y - min_y;
         sqrt_f64(dx * dx + dy * dy)

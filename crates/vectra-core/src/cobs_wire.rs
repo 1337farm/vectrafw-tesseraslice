@@ -180,11 +180,23 @@ pub struct CubicSplineFrame24 {
     pub flags_crc: u32,
 }
 
-impl McuCommandEnvelope {
-    pub fn new(
+/// Shared wire-envelope framing core for `McuCommandEnvelope` and
+/// `McuTelemetryEnvelope` (`[seq, ack, kind, len, crc8, payload..., crc32c LE]`).
+struct RawEnvelope {
+    seq_num: u8,
+    ack_num: u8,
+    kind: u8,
+    payload_len: u8,
+    payload: [u8; MAX_ENVELOPE_PAYLOAD],
+    crc8_header: u8,
+    crc32c_payload: u32,
+}
+
+impl RawEnvelope {
+    fn new(
         seq_num: u8,
         ack_num: u8,
-        cmd_type: u8,
+        kind: u8,
         payload_slice: &[u8],
     ) -> Result<Self, WireError> {
         if payload_slice.len() > MAX_ENVELOPE_PAYLOAD {
@@ -194,19 +206,126 @@ impl McuCommandEnvelope {
         payload[..payload_slice.len()].copy_from_slice(payload_slice);
         let payload_len = payload_slice.len() as u8;
 
-        let header = [seq_num, ack_num, cmd_type, payload_len];
+        let header = [seq_num, ack_num, kind, payload_len];
         let crc8_header = crc8_tmc2209(&header);
         let crc32c_payload = crc32c(&payload[..payload_len as usize]);
 
         Ok(Self {
             seq_num,
             ack_num,
-            cmd_type,
+            kind,
             payload_len,
             payload,
             crc8_header,
             crc32c_payload,
         })
+    }
+
+    fn serialize(
+        seq_num: u8,
+        ack_num: u8,
+        kind: u8,
+        payload_len: u8,
+        payload: &[u8; MAX_ENVELOPE_PAYLOAD],
+        out: &mut [u8],
+    ) -> Result<usize, WireError> {
+        let plen = payload_len as usize;
+        let total_len = MIN_RAW_ENVELOPE_LEN + plen;
+        if plen > MAX_ENVELOPE_PAYLOAD {
+            return Err(WireError::PayloadTooLong);
+        }
+        if out.len() < total_len {
+            return Err(WireError::BufferTooSmall);
+        }
+
+        out[0] = seq_num;
+        out[1] = ack_num;
+        out[2] = kind;
+        out[3] = payload_len;
+        out[4] = crc8_tmc2209(&out[..4]);
+
+        out[5..5 + plen].copy_from_slice(&payload[..plen]);
+        let crc = crc32c(&payload[..plen]);
+        out[5 + plen..5 + plen + 4].copy_from_slice(&crc.to_le_bytes());
+
+        Ok(total_len)
+    }
+
+    fn deserialize(input: &[u8]) -> Result<Self, WireError> {
+        if input.len() < MIN_RAW_ENVELOPE_LEN {
+            return Err(WireError::FrameTooShort);
+        }
+
+        let seq_num = input[0];
+        let ack_num = input[1];
+        let kind = input[2];
+        let payload_len = input[3];
+        let plen = payload_len as usize;
+
+        if plen > MAX_ENVELOPE_PAYLOAD {
+            return Err(WireError::PayloadTooLong);
+        }
+        if input.len() < MIN_RAW_ENVELOPE_LEN + plen {
+            return Err(WireError::TruncatedFrame);
+        }
+
+        let crc8_header = input[4];
+        if crc8_tmc2209(&input[..4]) != crc8_header {
+            return Err(WireError::HeaderChecksumMismatch);
+        }
+
+        let payload_slice = &input[5..5 + plen];
+        let expected_crc32 = u32::from_le_bytes([
+            input[5 + plen],
+            input[6 + plen],
+            input[7 + plen],
+            input[8 + plen],
+        ]);
+        let computed_crc32 = crc32c(payload_slice);
+        if computed_crc32 != expected_crc32 {
+            return Err(WireError::PayloadChecksumMismatch);
+        }
+
+        let mut payload = [0u8; MAX_ENVELOPE_PAYLOAD];
+        payload[..plen].copy_from_slice(payload_slice);
+
+        Ok(Self {
+            seq_num,
+            ack_num,
+            kind,
+            payload_len,
+            payload,
+            crc8_header,
+            crc32c_payload: expected_crc32,
+        })
+    }
+}
+
+impl McuCommandEnvelope {
+    fn from_raw(raw: RawEnvelope) -> Self {
+        Self {
+            seq_num: raw.seq_num,
+            ack_num: raw.ack_num,
+            cmd_type: raw.kind,
+            payload_len: raw.payload_len,
+            payload: raw.payload,
+            crc8_header: raw.crc8_header,
+            crc32c_payload: raw.crc32c_payload,
+        }
+    }
+
+    pub fn new(
+        seq_num: u8,
+        ack_num: u8,
+        cmd_type: u8,
+        payload_slice: &[u8],
+    ) -> Result<Self, WireError> {
+        Ok(Self::from_raw(RawEnvelope::new(
+            seq_num,
+            ack_num,
+            cmd_type,
+            payload_slice,
+        )?))
     }
 
     /// Constructs a `CubicKinematicSplineFrame24` command envelope (24 bytes payload).
@@ -268,76 +387,19 @@ impl McuCommandEnvelope {
     /// Serializes envelope into raw binary format:
     /// `[seq_num, ack_num, cmd_type, payload_len, crc8_header, payload..., crc32c(4 bytes LE)]`.
     pub fn serialize(&self, out: &mut [u8]) -> Result<usize, WireError> {
-        let plen = self.payload_len as usize;
-        let total_len = MIN_RAW_ENVELOPE_LEN + plen;
-        if plen > MAX_ENVELOPE_PAYLOAD {
-            return Err(WireError::PayloadTooLong);
-        }
-        if out.len() < total_len {
-            return Err(WireError::BufferTooSmall);
-        }
-
-        out[0] = self.seq_num;
-        out[1] = self.ack_num;
-        out[2] = self.cmd_type;
-        out[3] = self.payload_len;
-        out[4] = crc8_tmc2209(&out[..4]);
-
-        out[5..5 + plen].copy_from_slice(&self.payload[..plen]);
-        let crc = crc32c(&self.payload[..plen]);
-        out[5 + plen..5 + plen + 4].copy_from_slice(&crc.to_le_bytes());
-
-        Ok(total_len)
+        RawEnvelope::serialize(
+            self.seq_num,
+            self.ack_num,
+            self.cmd_type,
+            self.payload_len,
+            &self.payload,
+            out,
+        )
     }
 
     /// Deserializes and validates raw binary envelope bytes.
     pub fn deserialize(input: &[u8]) -> Result<Self, WireError> {
-        if input.len() < MIN_RAW_ENVELOPE_LEN {
-            return Err(WireError::FrameTooShort);
-        }
-
-        let seq_num = input[0];
-        let ack_num = input[1];
-        let cmd_type = input[2];
-        let payload_len = input[3];
-        let plen = payload_len as usize;
-
-        if plen > MAX_ENVELOPE_PAYLOAD {
-            return Err(WireError::PayloadTooLong);
-        }
-        if input.len() < MIN_RAW_ENVELOPE_LEN + plen {
-            return Err(WireError::TruncatedFrame);
-        }
-
-        let crc8_header = input[4];
-        if crc8_tmc2209(&input[..4]) != crc8_header {
-            return Err(WireError::HeaderChecksumMismatch);
-        }
-
-        let payload_slice = &input[5..5 + plen];
-        let expected_crc32 = u32::from_le_bytes([
-            input[5 + plen],
-            input[6 + plen],
-            input[7 + plen],
-            input[8 + plen],
-        ]);
-        let computed_crc32 = crc32c(payload_slice);
-        if computed_crc32 != expected_crc32 {
-            return Err(WireError::PayloadChecksumMismatch);
-        }
-
-        let mut payload = [0u8; MAX_ENVELOPE_PAYLOAD];
-        payload[..plen].copy_from_slice(payload_slice);
-
-        Ok(Self {
-            seq_num,
-            ack_num,
-            cmd_type,
-            payload_len,
-            payload,
-            crc8_header,
-            crc32c_payload: expected_crc32,
-        })
+        Ok(Self::from_raw(RawEnvelope::deserialize(input)?))
     }
 }
 
@@ -355,107 +417,48 @@ pub struct McuTelemetryEnvelope {
 }
 
 impl McuTelemetryEnvelope {
+    fn from_raw(raw: RawEnvelope) -> Self {
+        Self {
+            seq_num: raw.seq_num,
+            ack_num: raw.ack_num,
+            status_code: raw.kind,
+            payload_len: raw.payload_len,
+            payload: raw.payload,
+            crc8_header: raw.crc8_header,
+            crc32c_payload: raw.crc32c_payload,
+        }
+    }
+
     pub fn new(
         seq_num: u8,
         ack_num: u8,
         status_code: u8,
         payload_slice: &[u8],
     ) -> Result<Self, WireError> {
-        if payload_slice.len() > MAX_ENVELOPE_PAYLOAD {
-            return Err(WireError::PayloadTooLong);
-        }
-        let mut payload = [0u8; MAX_ENVELOPE_PAYLOAD];
-        payload[..payload_slice.len()].copy_from_slice(payload_slice);
-        let payload_len = payload_slice.len() as u8;
-
-        let header = [seq_num, ack_num, status_code, payload_len];
-        let crc8_header = crc8_tmc2209(&header);
-        let crc32c_payload = crc32c(&payload[..payload_len as usize]);
-
-        Ok(Self {
+        Ok(Self::from_raw(RawEnvelope::new(
             seq_num,
             ack_num,
             status_code,
-            payload_len,
-            payload,
-            crc8_header,
-            crc32c_payload,
-        })
+            payload_slice,
+        )?))
     }
 
     /// Serializes envelope into raw binary format:
     /// `[seq_num, ack_num, status_code, payload_len, crc8_header, payload..., crc32c(4 bytes LE)]`.
     pub fn serialize(&self, out: &mut [u8]) -> Result<usize, WireError> {
-        let plen = self.payload_len as usize;
-        let total_len = MIN_RAW_ENVELOPE_LEN + plen;
-        if plen > MAX_ENVELOPE_PAYLOAD {
-            return Err(WireError::PayloadTooLong);
-        }
-        if out.len() < total_len {
-            return Err(WireError::BufferTooSmall);
-        }
-
-        out[0] = self.seq_num;
-        out[1] = self.ack_num;
-        out[2] = self.status_code;
-        out[3] = self.payload_len;
-        out[4] = crc8_tmc2209(&out[..4]);
-
-        out[5..5 + plen].copy_from_slice(&self.payload[..plen]);
-        let crc = crc32c(&self.payload[..plen]);
-        out[5 + plen..5 + plen + 4].copy_from_slice(&crc.to_le_bytes());
-
-        Ok(total_len)
+        RawEnvelope::serialize(
+            self.seq_num,
+            self.ack_num,
+            self.status_code,
+            self.payload_len,
+            &self.payload,
+            out,
+        )
     }
 
     /// Deserializes and validates raw binary envelope bytes.
     pub fn deserialize(input: &[u8]) -> Result<Self, WireError> {
-        if input.len() < MIN_RAW_ENVELOPE_LEN {
-            return Err(WireError::FrameTooShort);
-        }
-
-        let seq_num = input[0];
-        let ack_num = input[1];
-        let status_code = input[2];
-        let payload_len = input[3];
-        let plen = payload_len as usize;
-
-        if plen > MAX_ENVELOPE_PAYLOAD {
-            return Err(WireError::PayloadTooLong);
-        }
-        if input.len() < MIN_RAW_ENVELOPE_LEN + plen {
-            return Err(WireError::TruncatedFrame);
-        }
-
-        let crc8_header = input[4];
-        if crc8_tmc2209(&input[..4]) != crc8_header {
-            return Err(WireError::HeaderChecksumMismatch);
-        }
-
-        let payload_slice = &input[5..5 + plen];
-        let expected_crc32 = u32::from_le_bytes([
-            input[5 + plen],
-            input[6 + plen],
-            input[7 + plen],
-            input[8 + plen],
-        ]);
-        let computed_crc32 = crc32c(payload_slice);
-        if computed_crc32 != expected_crc32 {
-            return Err(WireError::PayloadChecksumMismatch);
-        }
-
-        let mut payload = [0u8; MAX_ENVELOPE_PAYLOAD];
-        payload[..plen].copy_from_slice(payload_slice);
-
-        Ok(Self {
-            seq_num,
-            ack_num,
-            status_code,
-            payload_len,
-            payload,
-            crc8_header,
-            crc32c_payload: expected_crc32,
-        })
+        Ok(Self::from_raw(RawEnvelope::deserialize(input)?))
     }
 }
 
