@@ -1267,6 +1267,34 @@ pub fn convex_hull_2d(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     lower
 }
 
+/// Floor without `std`/`libm`: truncation rounds toward zero, so subtract one
+/// for negative non-integers.
+#[inline]
+pub(crate) fn floor_to_isize(x: f64) -> isize {
+    let trunc = x as isize;
+    if x < 0.0 && x != trunc as f64 {
+        trunc.saturating_sub(1)
+    } else {
+        trunc
+    }
+}
+
+/// Linearly interpolates all fields of a [`crate::ecs_world::BeadVertex`] at parameter `t`.
+#[inline]
+pub(crate) fn interpolate_bead_vertex(
+    a: crate::ecs_world::BeadVertex,
+    b: crate::ecs_world::BeadVertex,
+    t: f64,
+) -> crate::ecs_world::BeadVertex {
+    crate::ecs_world::BeadVertex {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        z: a.z + (b.z - a.z) * t,
+        width_mm: a.width_mm + (b.width_mm - a.width_mm) * t,
+        height_mm: a.height_mm + (b.height_mm - a.height_mm) * t,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// LEAN pin: the Y-band containment index answers exactly like

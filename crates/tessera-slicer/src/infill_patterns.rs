@@ -47,16 +47,7 @@ pub struct ScanlineSpec {
     pub unidirectional: bool,
 }
 
-/// Floor without `std`/`libm` (mirrors `floor_to_isize` in `pipeline.rs`):
-/// truncation rounds toward zero, so subtract one for negative non-integers.
-fn floor_to_isize(x: f64) -> isize {
-    let trunc = x as isize;
-    if x < 0.0 && x != trunc as f64 {
-        trunc.saturating_sub(1)
-    } else {
-        trunc
-    }
-}
+use crate::polygon_clipper::floor_to_isize;
 
 /// Y-banded exact-PNPOLY parity index over a set of contours (CLAIM-328).
 ///

@@ -835,16 +835,7 @@ pub fn combine_skin_and_sparse_infill(
     skin_beads
 }
 
-#[inline]
-fn interpolate_vertex(a: BeadVertex, b: BeadVertex, t: f64) -> BeadVertex {
-    BeadVertex {
-        x: a.x + (b.x - a.x) * t,
-        y: a.y + (b.y - a.y) * t,
-        z: a.z + (b.z - a.z) * t,
-        width_mm: a.width_mm + (b.width_mm - a.width_mm) * t,
-        height_mm: a.height_mm + (b.height_mm - a.height_mm) * t,
-    }
-}
+use crate::polygon_clipper::interpolate_bead_vertex as interpolate_vertex;
 
 /// Cross-layer solid skin detection pass.
 pub struct SolidLayersPass {

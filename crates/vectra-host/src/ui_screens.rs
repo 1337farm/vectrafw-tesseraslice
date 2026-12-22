@@ -157,85 +157,36 @@ impl FramebufferRgb565 {
 
     /// Fills a rectangular region `(x, y, w, h)` with `color`.
     pub fn fill_rect(&mut self, x: u16, y: u16, w: u16, h: u16, color: u16) {
-        let x0 = (x as usize).min(LCD_WIDTH);
-        let y0 = (y as usize).min(LCD_HEIGHT);
-        let x1 = ((x + w) as usize).min(LCD_WIDTH);
-        let y1 = ((y + h) as usize).min(LCD_HEIGHT);
-
-        for row in y0..y1 {
-            let row_offset = row * LCD_WIDTH;
-            self.pixels[row_offset + x0..row_offset + x1].fill(color);
-        }
+        crate::ui_engine::fb_fill_rect(&mut self.pixels, x, y, w, h, color);
     }
 
     /// Draws a progress bar within `(x, y, w, h)`.
     pub fn draw_progress_bar(&mut self, bar: ProgressBarSpec) {
-        let ProgressBarSpec {
-            x,
-            y,
-            w,
-            h,
-            ratio,
-            fg,
-            bg,
-        } = bar;
-        self.fill_rect(x, y, w, h, bg);
-        let clamped = ratio.clamp(0.0, 1.0);
-        let filled_w = ((w as f32) * clamped) as u16;
-        if filled_w > 0 {
-            self.fill_rect(x, y, filled_w, h, fg);
-        }
+        crate::ui_engine::fb_draw_progress_bar(
+            &mut self.pixels,
+            bar.x,
+            bar.y,
+            bar.w,
+            bar.h,
+            bar.ratio,
+            bar.fg,
+            bar.bg,
+        );
     }
 
     /// Renders an 8x8 ASCII bitmap character at `(x, y)`.
     pub fn draw_char_8x8(&mut self, x: u16, y: u16, ch: u8, color: u16) {
-        let glyph = glyph_8x8(ch);
-        for (row_idx, &row_bits) in glyph.iter().enumerate() {
-            let py = (y as usize) + row_idx;
-            if py >= LCD_HEIGHT {
-                break;
-            }
-            for col_idx in 0..8 {
-                let px = (x as usize) + col_idx;
-                if px >= LCD_WIDTH {
-                    break;
-                }
-                if ((row_bits >> (7 - col_idx)) & 1) != 0 {
-                    self.pixels[py * LCD_WIDTH + px] = color;
-                }
-            }
-        }
+        crate::ui_engine::fb_draw_char_8x8(&mut self.pixels, x, y, ch, color, glyph_8x8);
     }
 
     /// Renders an ASCII text byte slice using the 8x8 bitmap font.
-    pub fn draw_text_8x8(&mut self, mut x: u16, y: u16, text: &[u8], color: u16) {
-        for &ch in text {
-            if (x as usize) + 8 > LCD_WIDTH {
-                break;
-            }
-            self.draw_char_8x8(x, y, ch, color);
-            x += 8;
-        }
+    pub fn draw_text_8x8(&mut self, x: u16, y: u16, text: &[u8], color: u16) {
+        crate::ui_engine::fb_draw_text_8x8(&mut self.pixels, x, y, text, color, glyph_8x8);
     }
 
     /// Formats and renders an unsigned decimal integer at `(x, y)`.
-    pub fn draw_u32_8x8(&mut self, x: u16, y: u16, mut val: u32, color: u16) {
-        if val == 0 {
-            self.draw_char_8x8(x, y, b'0', color);
-            return;
-        }
-        let mut digits = [0u8; 10];
-        let mut len = 0usize;
-        while val > 0 && len < 10 {
-            digits[len] = b'0' + (val % 10) as u8;
-            val /= 10;
-            len += 1;
-        }
-        let mut cx = x;
-        for i in (0..len).rev() {
-            self.draw_char_8x8(cx, y, digits[i], color);
-            cx += 8;
-        }
+    pub fn draw_u32_8x8(&mut self, x: u16, y: u16, val: u32, color: u16) {
+        crate::ui_engine::fb_draw_u32_8x8(&mut self.pixels, x, y, val, color, glyph_8x8);
     }
 }
 

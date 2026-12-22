@@ -272,15 +272,7 @@ impl Default for ZWaveOverhangDetector {
 
 /// Floor without `std`/`libm`: truncation rounds toward zero, so subtract one
 /// for negative non-integers.
-#[inline]
-fn floor_to_isize(x: f64) -> isize {
-    let trunc = x as isize;
-    if x < 0.0 && x != trunc as f64 {
-        trunc.saturating_sub(1)
-    } else {
-        trunc
-    }
-}
+use crate::polygon_clipper::floor_to_isize;
 
 /// Evaluates a single triangle's vertical line crossing at `(x_mm, y_mm)` and
 /// pushes `z` into `zs` when it intersects (shared verbatim by both

@@ -439,47 +439,7 @@ impl PwmBacklightController {
 /// Dynamically caps Heated Bed PWM duty cycle (`PB9`) whenever simultaneous high-acceleration
 /// CoreXY motion and full hotend heating would otherwise exceed the $350\text{ W}$ PSU budget,
 /// preventing $24\text{V}$ rail sag and stepper driver `UVLO` faults.
-#[derive(Clone, Copy, Debug)]
-pub struct PsuPowerBudgetGovernor {
-    pub max_psu_watts: f32,
-    pub bed_max_watts: f32,
-    pub hotend_max_watts: f32,
-    pub base_electronics_watts: f32,
-}
-
-impl PsuPowerBudgetGovernor {
-    pub const fn ad5m_350w_default() -> Self {
-        Self {
-            max_psu_watts: 350.0,
-            bed_max_watts: 250.0,
-            hotend_max_watts: 50.0,
-            base_electronics_watts: 18.0,
-        }
-    }
-
-    /// Computes total instantaneous electrical demand and returns `(capped_bed_duty, estimated_total_watts)`
-    /// guaranteed to stay $\le 340\text{ W}$ ($10\text{ W}$ safety headroom below the $350\text{ W}$ ceiling).
-    pub fn govern_bed_pwm_for_psu_headroom(
-        &self,
-        requested_bed_duty: f32,
-        hotend_duty: f32,
-        kinematic_accel_mm_s2: f32,
-    ) -> (f32, f32) {
-        let safe_ceiling_watts = 330.0f32; // Strict 330.0 W (94.3%) safe ceiling per specification
-        let hotend_watts = hotend_duty.clamp(0.0, 1.0) * self.hotend_max_watts;
-        // CoreXY steppers draw ~12W idle + up to 32W dynamic back-EMF power at 20,000 mm/s^2
-        let accel_ratio = (kinematic_accel_mm_s2.abs() / 20_000.0).clamp(0.0, 1.0);
-        let stepper_watts = 12.0 + 32.0 * accel_ratio;
-
-        let non_bed_watts = self.base_electronics_watts + hotend_watts + stepper_watts;
-        let available_bed_watts = (safe_ceiling_watts - non_bed_watts).max(0.0);
-        let max_allowed_bed_duty = (available_bed_watts / self.bed_max_watts).clamp(0.0, 1.0);
-        let capped_bed_duty = requested_bed_duty.clamp(0.0, max_allowed_bed_duty);
-        let total_watts = non_bed_watts + capped_bed_duty * self.bed_max_watts;
-
-        (capped_bed_duty, total_watts)
-    }
-}
+pub use vectra_safety::power_governor::PsuPowerBudgetGovernor;
 
 /// Allwinner T113-S3 Port D GPIO Register Block (`0x0200_0090`).
 #[repr(C)]

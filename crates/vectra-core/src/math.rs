@@ -485,3 +485,42 @@ pub fn floor_f32(x: f32) -> f32 {
         i as f32
     }
 }
+
+/// Fast, branchless `no_std` minimax polynomial sine approximation on `[-PI, PI]`.
+#[inline]
+pub fn fast_sin(mut x: f32) -> f32 {
+    let k = round_f32(x * (1.0 / core::f32::consts::TAU));
+    x -= k * core::f32::consts::TAU;
+    // Coefficients are a minimax fit on [-PI/2, PI/2] only: fold via sin(x) = sin(PI - x)
+    const HALF_PI: f32 = core::f32::consts::FRAC_PI_2;
+    if x > HALF_PI {
+        x = core::f32::consts::PI - x;
+    } else if x < -HALF_PI {
+        x = -core::f32::consts::PI - x;
+    }
+    let x2 = x * x;
+    x * (0.9999966_f32 + x2 * (-0.16664824_f32 + x2 * 0.00830629_f32))
+}
+
+/// Fast `no_std` cosine approximation built on [`fast_sin`].
+#[inline]
+pub fn fast_cos(x: f32) -> f32 {
+    fast_sin(x + 0.5 * core::f32::consts::PI)
+}
+
+/// Fast rational `atan(x)` approximation on `(-inf, +inf)` with `< 0.0015 rad` error.
+#[inline]
+pub fn fast_atan(x: f32) -> f32 {
+    let abs_x = abs_f32(x);
+    let res = if abs_x <= 1.0 {
+        abs_x / (1.0 + 0.28086_f32 * abs_x * abs_x)
+    } else {
+        let inv = 1.0 / abs_x;
+        (0.5 * core::f32::consts::PI) - (inv / (1.0 + 0.28086_f32 * inv * inv))
+    };
+    if x < 0.0 {
+        -res
+    } else {
+        res
+    }
+}

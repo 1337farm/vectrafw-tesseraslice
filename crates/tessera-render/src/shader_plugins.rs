@@ -85,6 +85,8 @@ pub const SWEPT_V2_COMPOSED_WGSL: &str = concat!(
     include_str!("shaders/color_display.wgsl"),
     "\n",
     include_str!("swept_v2.wgsl"),
+    "\n",
+    include_str!("shaders/role_albedo.wgsl"),
 );
 
 /// Compile-time composed Fast Photo shader (`realistic_v2` + shared noise, color, studio env, textured PEI).

@@ -10,8 +10,8 @@
 //! 4. `LAMBDA_MOTOR_ELEC_HARM2_MM: f32 = 0.400` (2 full steps = 2nd electrical harmonic)
 //! 5. `LAMBDA_MOTOR_POLE_COGGING_MM: f32 = 0.200` (1 full step = stator-tooth detent cogging torque)
 
-use core::f32::consts::{FRAC_2_PI, PI, TAU};
-use vectra_core::math::{abs_f32, cos_f32, floor_f32, round_f32, sin_f32, sqrt_f32};
+use core::f32::consts::{FRAC_2_PI, TAU};
+use vectra_core::math::{abs_f32, cos_f32, floor_f32, sin_f32, sqrt_f32};
 
 /// Exact physical spatial wavelengths causing Vertical Fine Artifacts (VFA) on CoreXY 2GT/20T systems.
 pub const NUM_VFA_HARMONICS: usize = 5;
@@ -394,45 +394,7 @@ impl SpatialLockInVfaCalibrator {
     }
 }
 
-/// Fast, branchless no_std minimax polynomial sine approximation on [-PI, PI]
-#[inline]
-pub fn fast_sin(mut x: f32) -> f32 {
-    // Wrap to [-PI, PI]
-    let k = round_f32(x * (1.0 / TAU));
-    x -= k * TAU;
-    // Bhaskara / minimax 5th-order polynomial
-    // Coefficients are a minimax fit on [-PI/2, PI/2] only: fold via sin(x) = sin(PI - x)
-    const HALF_PI: f32 = core::f32::consts::FRAC_PI_2;
-    if x > HALF_PI {
-        x = core::f32::consts::PI - x;
-    } else if x < -HALF_PI {
-        x = -core::f32::consts::PI - x;
-    }
-    let x2 = x * x;
-    x * (0.9999966_f32 + x2 * (-0.16664824_f32 + x2 * 0.00830629_f32))
-}
-
-#[inline]
-pub fn fast_cos(x: f32) -> f32 {
-    fast_sin(x + 0.5 * PI)
-}
-
-/// Fast rational atan(x) approximation on (-inf, +inf) with <0.0015 rad error
-#[inline]
-pub fn fast_atan(x: f32) -> f32 {
-    let abs_x = abs_f32(x);
-    let res = if abs_x <= 1.0 {
-        abs_x / (1.0 + 0.28086_f32 * abs_x * abs_x)
-    } else {
-        let inv = 1.0 / abs_x;
-        (0.5 * PI) - (inv / (1.0 + 0.28086_f32 * inv * inv))
-    };
-    if x < 0.0 {
-        -res
-    } else {
-        res
-    }
-}
+pub use vectra_core::math::{fast_atan, fast_cos, fast_sin};
 
 /// Spatial harmonic descriptor for a single wavelength L_i
 #[derive(Copy, Clone, Debug, PartialEq)]

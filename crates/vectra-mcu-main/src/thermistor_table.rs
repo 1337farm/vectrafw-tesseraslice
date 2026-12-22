@@ -45,22 +45,7 @@ pub fn fast_ln_f32(x: f32) -> f32 {
     if x <= 0.0 {
         return f32::NEG_INFINITY;
     }
-    let bits = x.to_bits();
-    let mut exp = (((bits >> 23) & 0xFF) as i32) - 127;
-    let mant_bits = (bits & 0x007F_FFFF) | 0x3F80_0000;
-    let mut m = f32::from_bits(mant_bits);
-
-    // Range reduction to [sqrt(0.5), sqrt(2.0)] = [~0.7071, ~1.4142]
-    if m > core::f32::consts::SQRT_2 {
-        m *= 0.5;
-        exp += 1;
-    }
-
-    let s = (m - 1.0) / (m + 1.0);
-    let s2 = s * s;
-    // 2 * s * (1 + s^2/3 + s^4/5 + s^6/7 + s^8/9)
-    let poly = s * (2.0 + s2 * (0.666_666_7 + s2 * (0.4 + s2 * (0.285_714_3 + s2 * 0.222_222_22))));
-    poly + (exp as f32) * core::f32::consts::LN_2
+    vectra_core::math::ln_f32(x)
 }
 
 /// Alias for local self-contained `fast_ln_f32` avoiding cross-crate build risks.

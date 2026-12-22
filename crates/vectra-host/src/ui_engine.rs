@@ -406,75 +406,27 @@ impl EmbeddedTouchUi {
 
     #[inline(always)]
     pub fn fill_rect(fb: &mut [u32], rect: UiRect, color: u32) {
-        let x0 = (rect.x as usize).min(LCD_WIDTH);
-        let y0 = (rect.y as usize).min(LCD_HEIGHT);
-        let x1 = ((rect.x + rect.w) as usize).min(LCD_WIDTH);
-        let y1 = ((rect.y + rect.h) as usize).min(LCD_HEIGHT);
-
-        for y in y0..y1 {
-            let row_start = y * LCD_WIDTH;
-            fb[row_start + x0..row_start + x1].fill(color);
-        }
+        fb_fill_rect(fb, rect.x, rect.y, rect.w, rect.h, color);
     }
 
     #[inline(always)]
     pub fn render_progress_bar(fb: &mut [u32], rect: UiRect, ratio: f32, fg_color: u32) {
-        Self::fill_rect(fb, rect, COLOR_PANEL_CARD);
-        let fill_w = ((rect.w as f32) * ratio.clamp(0.0, 1.0)) as u16;
-        if fill_w > 0 {
-            Self::fill_rect(fb, UiRect::new(rect.x, rect.y, fill_w, rect.h), fg_color);
-        }
+        fb_draw_progress_bar(fb, rect.x, rect.y, rect.w, rect.h, ratio, fg_color, COLOR_PANEL_CARD);
     }
 
     /// Renders an `8x8` ASCII bitmap character glyph into the ARGB8888 framebuffer at `(x, y)`.
     pub fn draw_char_8x8(fb: &mut [u32], x: u16, y: u16, ch: u8, color: u32) {
-        let glyph = Self::glyph_8x8(ch);
-        for (row_idx, &row_bits) in glyph.iter().enumerate() {
-            let py = (y as usize) + row_idx;
-            if py >= LCD_HEIGHT {
-                break;
-            }
-            for col_idx in 0..8 {
-                let px = (x as usize) + col_idx;
-                if px >= LCD_WIDTH {
-                    break;
-                }
-                if ((row_bits >> (7 - col_idx)) & 1) != 0 {
-                    fb[py * LCD_WIDTH + px] = color;
-                }
-            }
-        }
+        fb_draw_char_8x8(fb, x, y, ch, color, Self::glyph_8x8);
     }
 
     /// Renders an ASCII byte slice string using the embedded `8x8` bitmap font (`8 px` advance).
-    pub fn draw_text_8x8(fb: &mut [u32], mut x: u16, y: u16, text: &[u8], color: u32) {
-        for &ch in text {
-            if (x as usize) + 8 > LCD_WIDTH {
-                break;
-            }
-            Self::draw_char_8x8(fb, x, y, ch, color);
-            x += 8;
-        }
+    pub fn draw_text_8x8(fb: &mut [u32], x: u16, y: u16, text: &[u8], color: u32) {
+        fb_draw_text_8x8(fb, x, y, text, color, Self::glyph_8x8);
     }
 
     /// Formats and renders an unsigned 32-bit integer in decimal at `(x, y)` using `draw_char_8x8`.
-    pub fn draw_u32_8x8(fb: &mut [u32], x: u16, y: u16, mut val: u32, color: u32) {
-        if val == 0 {
-            Self::draw_char_8x8(fb, x, y, b'0', color);
-            return;
-        }
-        let mut digits = [0u8; 10];
-        let mut len = 0usize;
-        while val > 0 && len < 10 {
-            digits[len] = b'0' + (val % 10) as u8;
-            val /= 10;
-            len += 1;
-        }
-        let mut cx = x;
-        for i in (0..len).rev() {
-            Self::draw_char_8x8(fb, cx, y, digits[i], color);
-            cx += 8;
-        }
+    pub fn draw_u32_8x8(fb: &mut [u32], x: u16, y: u16, val: u32, color: u32) {
+        fb_draw_u32_8x8(fb, x, y, val, color, Self::glyph_8x8);
     }
 
     /// Plots a live oscilloscope waveform trace inside `bounds` (`samples` normalized in `[-1.0, 1.0]`).
@@ -519,5 +471,111 @@ impl EmbeddedTouchUi {
             b'A'..=b'Z' => [0x7E, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x00],
             _ => [0x3C, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3C, 0x00],
         }
+    }
+}
+
+/// Generic clipped rectangle fill for any `LCD_WIDTH x LCD_HEIGHT` pixel buffer (`u16` RGB565 or `u32` ARGB8888).
+#[inline(always)]
+pub(crate) fn fb_fill_rect<T: Copy>(fb: &mut [T], x: u16, y: u16, w: u16, h: u16, color: T) {
+    let x0 = (x as usize).min(LCD_WIDTH);
+    let y0 = (y as usize).min(LCD_HEIGHT);
+    let x1 = ((x + w) as usize).min(LCD_WIDTH);
+    let y1 = ((y + h) as usize).min(LCD_HEIGHT);
+
+    for row in y0..y1 {
+        let row_start = row * LCD_WIDTH;
+        fb[row_start + x0..row_start + x1].fill(color);
+    }
+}
+
+/// Generic progress bar fill for any `LCD_WIDTH x LCD_HEIGHT` pixel buffer.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(crate) fn fb_draw_progress_bar<T: Copy>(
+    fb: &mut [T],
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    ratio: f32,
+    fg: T,
+    bg: T,
+) {
+    fb_fill_rect(fb, x, y, w, h, bg);
+    let fill_w = ((w as f32) * ratio.clamp(0.0, 1.0)) as u16;
+    if fill_w > 0 {
+        fb_fill_rect(fb, x, y, fill_w, h, fg);
+    }
+}
+
+/// Generic `8x8` bitmap glyph blitter shared by `UiEngine` (ARGB8888) and `Rgb565Framebuffer` (RGB565).
+pub(crate) fn fb_draw_char_8x8<T: Copy>(
+    fb: &mut [T],
+    x: u16,
+    y: u16,
+    ch: u8,
+    color: T,
+    glyph_lut: fn(u8) -> [u8; 8],
+) {
+    let glyph = glyph_lut(ch);
+    for (row_idx, &row_bits) in glyph.iter().enumerate() {
+        let py = (y as usize) + row_idx;
+        if py >= LCD_HEIGHT {
+            break;
+        }
+        for col_idx in 0..8 {
+            let px = (x as usize) + col_idx;
+            if px >= LCD_WIDTH {
+                break;
+            }
+            if ((row_bits >> (7 - col_idx)) & 1) != 0 {
+                fb[py * LCD_WIDTH + px] = color;
+            }
+        }
+    }
+}
+
+/// Generic `8x8` ASCII byte-slice renderer (`8 px` horizontal advance).
+pub(crate) fn fb_draw_text_8x8<T: Copy>(
+    fb: &mut [T],
+    mut x: u16,
+    y: u16,
+    text: &[u8],
+    color: T,
+    glyph_lut: fn(u8) -> [u8; 8],
+) {
+    for &ch in text {
+        if (x as usize) + 8 > LCD_WIDTH {
+            break;
+        }
+        fb_draw_char_8x8(fb, x, y, ch, color, glyph_lut);
+        x += 8;
+    }
+}
+
+/// Generic unsigned 32-bit decimal integer renderer using `fb_draw_char_8x8`.
+pub(crate) fn fb_draw_u32_8x8<T: Copy>(
+    fb: &mut [T],
+    x: u16,
+    y: u16,
+    mut val: u32,
+    color: T,
+    glyph_lut: fn(u8) -> [u8; 8],
+) {
+    if val == 0 {
+        fb_draw_char_8x8(fb, x, y, b'0', color, glyph_lut);
+        return;
+    }
+    let mut digits = [0u8; 10];
+    let mut len = 0usize;
+    while val > 0 && len < 10 {
+        digits[len] = b'0' + (val % 10) as u8;
+        val /= 10;
+        len += 1;
+    }
+    let mut cx = x;
+    for i in (0..len).rev() {
+        fb_draw_char_8x8(fb, cx, y, digits[i], color, glyph_lut);
+        cx += 8;
     }
 }

@@ -53,20 +53,7 @@ pub fn fast_ln_f32(x: f32) -> f32 {
     if x <= 0.0 {
         return f32::NEG_INFINITY;
     }
-    let bits = x.to_bits();
-    let mut exp = (((bits >> 23) & 0xFF) as i32) - 127;
-    let mant_bits = (bits & 0x007F_FFFF) | 0x3F80_0000;
-    let mut m = f32::from_bits(mant_bits);
-
-    if m > core::f32::consts::SQRT_2 {
-        m *= 0.5;
-        exp += 1;
-    }
-
-    let s = (m - 1.0) / (m + 1.0);
-    let s2 = s * s;
-    let poly = s * (2.0 + s2 * (0.666_666_7 + s2 * (0.4 + s2 * (0.285_714_3 + s2 * 0.222_222_22))));
-    poly + (exp as f32) * core::f32::consts::LN_2
+    vectra_core::math::ln_f32(x)
 }
 
 /// Converts a 12-bit ADC reading (`1..=4094`) to Celsius degrees ($^\circ\text{C}$)

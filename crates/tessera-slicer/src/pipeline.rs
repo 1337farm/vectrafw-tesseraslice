@@ -319,16 +319,7 @@ fn collect_hole_gate_entries(
     }
 }
 
-/// Floor without `std`/`libm`: truncation rounds toward zero, so subtract one for
-/// negative non-integers.
-fn floor_to_isize(x: f64) -> isize {
-    let trunc = x as isize;
-    if x < 0.0 && x != trunc as f64 {
-        trunc - 1
-    } else {
-        trunc
-    }
-}
+use crate::polygon_clipper::floor_to_isize;
 
 /// Vertical-bin edge index for fast even-odd point location.
 ///
@@ -1207,14 +1198,9 @@ fn bead_inside_solid_with_bounds(
     true
 }
 
+#[inline]
 fn interpolate_vertex(a: &BeadVertex, b: &BeadVertex, t: f64) -> BeadVertex {
-    BeadVertex {
-        x: a.x + (b.x - a.x) * t,
-        y: a.y + (b.y - a.y) * t,
-        z: a.z + (b.z - a.z) * t,
-        width_mm: a.width_mm + (b.width_mm - a.width_mm) * t,
-        height_mm: a.height_mm + (b.height_mm - a.height_mm) * t,
-    }
+    crate::polygon_clipper::interpolate_bead_vertex(*a, *b, t)
 }
 
 /// Parameter `t` where segment `a`–`b` crosses segment `p`–`q`, if it does.
