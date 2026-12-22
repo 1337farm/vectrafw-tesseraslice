@@ -359,13 +359,17 @@ impl PtState {
     }
 
     /// Update tracked camera/scene state and reset accumulation on any change.
-    pub fn sync(&mut self, cam: &crate::camera::OrbitCamera, scene_sig: (usize, usize, usize, u32, u32, u32, u32, u64)) {
+    /// Returns `true` when camera or scene changed (so callers refresh auto-focus).
+    pub fn sync(&mut self, cam: &crate::camera::OrbitCamera, scene_sig: (usize, usize, usize, u32, u32, u32, u32, u64)) -> bool {
         let cs = Self::camera_signature(cam);
         if self.camera_sig != cs || self.scene_sig != scene_sig {
             self.camera_sig = cs;
             self.scene_sig = scene_sig;
+            self.auto_focus_mm = None;
             self.reset();
+            return true;
         }
+        false
     }
 
     #[inline]
@@ -413,6 +417,19 @@ pub fn compute_auto_focus_mm(
     layer_idx: usize,
     printed_mask: u32,
 ) -> Option<f32> {
+    compute_auto_focus_mm_range(model, cam, 0, layer_idx, printed_mask)
+}
+
+/// Cast the camera center ray against visible printed model segments in
+/// `layer_min..=layer_idx` (falling back to the build-plate plane when the ray
+/// misses the model) to keep the focal plane locked during interactive zoom.
+pub fn compute_auto_focus_mm_range(
+    model: Option<&crate::model::Model>,
+    cam: &crate::camera::OrbitCamera,
+    layer_min: usize,
+    layer_idx: usize,
+    printed_mask: u32,
+) -> Option<f32> {
     let m = model.filter(|m| !m.layers.is_empty())?;
     let eye = cam.eye();
     let fwd_raw = [
@@ -426,9 +443,10 @@ pub fn compute_auto_focus_mm(
     }
     let rd = [fwd_raw[0] / fl, fwd_raw[1] / fl, fwd_raw[2] / fl];
     let li = layer_idx.min(m.layers.len() - 1);
+    let lo = layer_min.min(li);
     let mask = printed_mask & tessera_render::v2::PRINTED_ROLE_MASK;
     let mut best_t = f32::INFINITY;
-    for layer in &m.layers[..=li] {
+    for layer in &m.layers[lo..=li] {
         let z = layer.z;
         // Quick Z-plane slab check: skip layers whose Z cannot be within cone
         if rd[2].abs() > 1e-4 {
@@ -461,7 +479,19 @@ pub fn compute_auto_focus_mm(
             }
         }
     }
-    if best_t.is_finite() { Some(best_t) } else { None }
+    if best_t.is_finite() {
+        return Some(best_t);
+    }
+    // Fallback: intersect the build-plate plane so grazing/empty-bed zooms
+    // still focus on the visible plate surface instead of a stale distance.
+    let bed_z = model_bed_z(Some(m));
+    if rd[2] < -1e-4 {
+        let t_bed = (bed_z - eye[2]) / rd[2];
+        if t_bed.is_finite() && t_bed > 0.5 && t_bed <= cam.dist_mm + 250.0 {
+            return Some(t_bed);
+        }
+    }
+    None
 }
 
 /// Lazily allocated HDR (Tier 2A) and `rgba32float` accumulation (Tier 2B) targets.
@@ -6298,5 +6328,62 @@ mod tests {
         assert_eq!(full_beads.len(), 5);
         assert_eq!(sliced_beads.len(), 3, "only layers 2..=4 present");
         assert!((sliced_beads[0].a_rxy[2] - 0.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn auto_focus_updates_on_zoom_and_respects_layer_range() {
+        let mut m = crate::model::Model::default();
+        m.bbox_min = [0.0, 0.0];
+        m.bbox_max = [20.0, 20.0];
+        for i in 0..4 {
+            m.layers.push(crate::model::Layer {
+                z: (i + 1) as f32 * 0.5,
+                t0: i as f32,
+                segs: vec![crate::model::Seg {
+                    a: [0.0, 10.0],
+                    b: [20.0, 10.0],
+                    extrude: true,
+                    dur: 1.0,
+                    _line_reserved: 0,
+                    role: 1,
+                    temp_c: 210.0,
+                    fan_01: 1.0,
+                    heal_dh: 0.8,
+                    pressure_mpa: 10.0,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                }],
+            });
+        }
+        let mut cam = crate::camera::OrbitCamera::default();
+        cam.target = [10.0, 10.0, 1.0];
+        cam.yaw_rad = 0.0;
+        cam.pitch_rad = 0.4;
+        cam.dist_mm = 80.0;
+        let mask = tessera_render::v2::PRINTED_ROLE_MASK;
+        let mut pt = PtState::default();
+
+        let changed1 = pt.sync(&cam, (1, 0, 3, 100_000, mask, 800, 600, 0));
+        assert!(changed1);
+        pt.auto_focus_mm = compute_auto_focus_mm_range(Some(&m), &cam, 0, 3, mask);
+        let d_far = pt.focus_distance_mm(cam.dist_mm);
+        assert!(d_far > 60.0 && d_far < 90.0, "expected focus near far eye distance, got {d_far}");
+
+        // Zoom in: sync MUST return true, clear stale auto_focus_mm, and allow immediate refocus
+        cam.dist_mm = 25.0;
+        let changed2 = pt.sync(&cam, (1, 0, 3, 100_000, mask, 800, 600, 0));
+        assert!(changed2);
+        assert!(pt.auto_focus_mm.is_none(), "stale auto_focus_mm must be cleared on camera move");
+        pt.auto_focus_mm = compute_auto_focus_mm_range(Some(&m), &cam, 0, 3, mask);
+        let d_near = pt.focus_distance_mm(cam.dist_mm);
+        assert!(d_near < 30.0 && d_near < d_far - 40.0, "expected closer focus after zoom, got {d_near}");
+
+        // Static frame: sync returns false and preserves cached auto_focus_mm
+        assert!(!pt.sync(&cam, (1, 0, 3, 100_000, mask, 800, 600, 0)));
+        assert_eq!(pt.auto_focus_mm, Some(d_near));
+
+        // Hiding bottom layers changes intersection distance to visible layers
+        let af_upper = compute_auto_focus_mm_range(Some(&m), &cam, 2, 3, mask);
+        assert!(af_upper.is_some());
     }
 }

@@ -549,6 +549,32 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
     (panels, gbs)
 }
 
+/// Keep Tier 2A Fast Photo DoF and Tier 2B Studio PT lens focus synchronized
+/// with the exact camera center-ray intersection against visible model layers.
+fn sync_pt_and_focus(app: &mut App, tw: u32, th: u32, t_q: u32, printed_mask: u32) {
+    let lo_min = app.layer_min.min(app.layer_idx);
+    let sig = (
+        app.model_gen,
+        lo_min,
+        app.layer_idx,
+        t_q,
+        printed_mask,
+        tw,
+        th,
+        app.gpu.defects.cache_key(),
+    );
+    if app.gpu.pt.sync(&app.gpu.camera, sig) {
+        let primary = app.models[0].as_ref().or(app.models[1].as_ref());
+        app.gpu.pt.auto_focus_mm = viz::compute_auto_focus_mm_range(
+            primary,
+            &app.gpu.camera,
+            lo_min,
+            app.layer_idx,
+            printed_mask,
+        );
+    }
+}
+
 fn notify_gpu_done(seq: u32) {
     let cb = GPU_DONE_CB.with(|c| c.borrow().clone());
     if let Some(f) = cb {
@@ -604,7 +630,6 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         .gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
-    let aa = app.aa.as_ref().map(|t| (&t.color, &t.depth));
     let heat_key = (
         app.heat.mode,
         app.heat.amb_c.to_bits(),
@@ -624,11 +649,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
     }
     if realistic {
         let printed_mask = app.feature_mask & tessera_render::v2::PRINTED_ROLE_MASK;
-        let lo_min = app.layer_min.min(app.layer_idx);
-        app.gpu.pt.sync(
-            &app.gpu.camera,
-            (app.model_gen, lo_min, app.layer_idx, t_q, printed_mask, app.config.width, app.config.height, app.gpu.defects.cache_key()),
-        );
+        sync_pt_and_focus(app, app.config.width, app.config.height, t_q, printed_mask);
         if app.playing {
             app.gpu.pt.reset();
         }
@@ -935,6 +956,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         bufs.push(pb);
         swept_bufs.push(draws);
     }
+    let aa = app.aa.as_ref().map(|t| (&t.color, &t.depth));
     let target_size = (app.config.width, app.config.height);
     viz::encode_v2_frame(
         &mut app.gpu,
@@ -2137,18 +2159,7 @@ pub fn viz_pt_step() -> Result<String, JsValue> {
             app.gpu.set_realistic_scene(center, rad, bed_z, tessera_render::v2::REALISTIC_DEFAULT_FSTOP);
         }
         let lo_min = app.layer_min.min(app.layer_idx);
-        app.gpu.pt.sync(
-            &app.gpu.camera,
-            (app.model_gen, lo_min, app.layer_idx, t_q, printed_mask, tw, th, app.gpu.defects.cache_key()),
-        );
-        if app.gpu.pt.completed_spp == 0 && app.gpu.pt.tile_idx == 0 {
-            app.gpu.pt.auto_focus_mm = viz::compute_auto_focus_mm(
-                app.models[0].as_ref(),
-                &app.gpu.camera,
-                app.layer_idx,
-                printed_mask,
-            );
-        }
+        sync_pt_and_focus(app, tw, th, t_q, printed_mask);
         if app.gpu.pt.completed_spp >= max_spp {
             return Ok(format!(
                 "{{\"active\":0,\"spp\":{},\"max_spp\":{max_spp},\"presented\":0,\"hud\":\"{}\"}}",
