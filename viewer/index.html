@@ -116,10 +116,11 @@
     #sidebar-tabs {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      background: #0d1219;
-      border-bottom: 1px solid #252e3b;
-      padding: 0 6px;
-      gap: 2px;
+      background: #12171f;
+      border: 1px solid #252e3b;
+      border-radius: 8px;
+      margin: 8px 10px 0;
+      overflow: hidden;
       position: sticky;
       top: 0;
       z-index: 20;
@@ -128,24 +129,109 @@
     .sb-tab-btn {
       background: transparent;
       border: none;
+      border-right: 1px solid #252e3b;
       border-bottom: 2px solid transparent;
       color: #8b949e;
-      font-size: 0.74rem;
+      font-size: 0.75rem;
       font-weight: 600;
-      letter-spacing: 0.02em;
-      padding: 9px 4px;
+      letter-spacing: 0.01em;
+      padding: 7px 4px;
       cursor: pointer;
       transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
       white-space: nowrap;
       touch-action: manipulation;
     }
-    .sb-tab-btn:hover {
-      color: #e6edf3;
-    }
+    .sb-tab-btn:last-child { border-right: none; }
+    .sb-tab-btn:hover { color: #e6edf3; background: rgba(255, 255, 255, 0.03); }
     .sb-tab-btn.active {
       color: #ffffff;
       border-bottom-color: var(--accent);
-      background: linear-gradient(180deg, transparent 60%, rgba(0, 210, 106, 0.10) 100%);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(0, 210, 106, 0.12) 100%);
+    }
+    /* Compact quick-action dock modeled directly on Concept C */
+    #quick-dock {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 8px 10px 2px;
+      padding: 0;
+      flex-shrink: 0;
+    }
+    .qd-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .qd-act-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 46px;
+      padding: 0 12px;
+      border-radius: 8px;
+      background: #181f2a;
+      border: 1px solid #2a3444;
+      color: #e6edf3;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, border-color 0.15s ease;
+      touch-action: manipulation;
+    }
+    .qd-act-btn:hover { background: #212a38; border-color: #3d4b61; }
+    .qd-divider {
+      width: 1px;
+      height: 38px;
+      background: #252e3b;
+      flex-shrink: 0;
+    }
+    .qd-chips {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+      flex: 1;
+    }
+    .qd-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .qd-row::-webkit-scrollbar { display: none; }
+    .qd-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 21px;
+      padding: 0 7px;
+      border-radius: 6px;
+      background: #181f2a;
+      border: 1px solid #252e3b;
+      color: #9aa5b4;
+      font-size: 0.67rem;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: default;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    .qd-chip.toggle { cursor: pointer; touch-action: manipulation; }
+    .qd-chip.toggle:hover { border-color: #3d4b61; color: #e6edf3; }
+    .qd-chip.active {
+      background: rgba(0, 210, 106, 0.14);
+      border-color: rgba(0, 210, 106, 0.45);
+      color: #e6edf3;
+    }
+    .qd-chip.active .qd-chk { color: var(--accent); }
+    .qd-chk { font-size: 0.7rem; line-height: 1; }
+    @media (max-width: 840px) {
+      #sidebar > .header { display: none; }
+      #sidebar > .content { padding-top: 8px; }
     }
     #sidebar .content > .card.sb-hidden {
       display: none !important;
@@ -1321,9 +1407,35 @@
 
       <div id="sidebar-tabs" role="tablist" aria-label="Controls sections">
         <button type="button" class="sb-tab-btn active" role="tab" aria-selected="true" data-sb-tab-btn="preview">Preview</button>
-        <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="filters">Filters</button>
-        <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="physics">Physics</button>
+        <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="settings">Settings</button>
+        <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="stats">Stats</button>
         <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="defects">Defects</button>
+      </div>
+
+      <div id="quick-dock" aria-label="Quick actions and toggles">
+        <div class="qd-actions">
+          <button type="button" class="qd-act-btn" id="qd-btn-slice" title="Slice benchy.stl">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span>Slice</span>
+          </button>
+          <button type="button" class="qd-act-btn" id="qd-btn-open" title="Open .vir spline stream">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span>Open</span>
+          </button>
+        </div>
+        <div class="qd-divider"></div>
+        <div class="qd-chips">
+          <div class="qd-row">
+            <button type="button" class="qd-chip toggle active" id="qd-toggle-support" aria-pressed="true" title="Toggle Support visibility"><span class="qd-chk">✓</span><span>Support</span></button>
+            <button type="button" class="qd-chip toggle active" id="qd-toggle-brim" aria-pressed="true" title="Toggle Skirt/Brim visibility"><span class="qd-chk">✓</span><span>Brim</span></button>
+            <span class="qd-chip" id="qd-chip-layerh">↕ 0.20 mm</span>
+          </div>
+          <div class="qd-row">
+            <span class="qd-chip" id="qd-chip-temp">220°C</span>
+            <button type="button" class="qd-chip toggle" id="qd-toggle-travel" aria-pressed="true" title="Toggle Travel moves">Travel</button>
+            <span class="qd-chip" id="qd-chip-speed">60mm/s</span>
+          </div>
+        </div>
       </div>
 
       <div class="content">
@@ -1451,7 +1563,7 @@
         </div>
 
         <!-- Thermal Boundary Condition Parameters -->
-        <div class="card" data-sb-tab="physics">
+        <div class="card" data-sb-tab="stats">
           <div class="card-title">Thermal Dynamics Boundary Inputs</div>
           <div class="thermal-row">
             <div class="thermal-field">
@@ -1471,7 +1583,7 @@
         </div>
 
         <!-- Tri-Core Hardware & Firmware HIL Virtual Twin Emulator -->
-        <div class="card" id="card-emulator" data-sb-tab="physics">
+        <div class="card" id="card-emulator" data-sb-tab="stats">
           <div class="card-title" style="display:flex; justify-content:space-between; align-items:center;">
             <span>Hardware & Firmware Emulation</span>
             <span id="emu-status-tag" style="font-size:0.65rem; padding:2px 6px; border-radius:4px; background:#1b35ff; color:#fff;">Standby</span>
@@ -1520,7 +1632,7 @@
         </div>
 
         <!-- Feature Filter / Visibility Chips -->
-        <div class="card" data-sb-tab="filters">
+        <div class="card" data-sb-tab="settings">
           <div class="card-title">Feature Visibility Filter</div>
           <div class="toggle-grid">
             <label class="toggle-chip">
@@ -1587,7 +1699,7 @@
         </div>
 
         <!-- Deterministic Overhang Physics & Cooling (Cura / Vectra Integration) -->
-        <div class="card" data-sb-tab="physics">
+        <div class="card" data-sb-tab="settings">
           <div class="card-title">Deterministic Overhang Physics & Cooling</div>
           <div style="display:flex; flex-direction:column; gap:8px; font-size:11px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -1627,7 +1739,7 @@
         </div>
 
         <!-- Volumetric Fluid Bead & Rheology Engine -->
-        <div class="card" data-sb-tab="physics">
+        <div class="card" data-sb-tab="settings">
           <div class="card-title">Volumetric Fluid Dynamics & Kinodynamics</div>
           <div class="btn-group" id="shading-mode-toggle" role="group" aria-label="Shading Mode" style="margin-bottom:8px;">
             <button type="button" class="btn-mini active" id="btn-mode-cad" aria-pressed="true" title="Interactive Slicer view with layer role colors, travel lines, nozzle, and studio PEI shading">Slicer</button>
@@ -2148,6 +2260,44 @@
           if (!btn) return;
           setSidebarTab(btn.getAttribute('data-sb-tab-btn'));
         });
+      }
+      // Wire compact #quick-dock controls directly to real underlying inputs/buttons
+      function syncChipFromCheckbox(chipId, chkId) {
+        var chip = document.getElementById(chipId);
+        var chk = document.getElementById(chkId);
+        if (!chip || !chk) return;
+        function apply() {
+          chip.classList.toggle('active', !!chk.checked);
+          chip.setAttribute('aria-pressed', chk.checked ? 'true' : 'false');
+        }
+        chip.addEventListener('click', function () {
+          chk.checked = !chk.checked;
+          chk.dispatchEvent(new Event('change', { bubbles: true }));
+          apply();
+        });
+        chk.addEventListener('change', apply);
+        apply();
+      }
+      syncChipFromCheckbox('qd-toggle-support', 'chk-support');
+      syncChipFromCheckbox('qd-toggle-brim', 'chk-skirt');
+      syncChipFromCheckbox('qd-toggle-travel', 'chk-travel');
+      var qSlice = document.getElementById('qd-btn-slice');
+      if (qSlice) qSlice.addEventListener('click', function () {
+        var b = document.getElementById('btn-slice-benchy');
+        if (b) b.click();
+      });
+      var qOpen = document.getElementById('qd-btn-open');
+      if (qOpen) qOpen.addEventListener('click', function () {
+        var f = document.getElementById('file-picker');
+        if (f) f.click();
+      });
+      var metaTemps = document.getElementById('meta-temps');
+      var chipTemp = document.getElementById('qd-chip-temp');
+      if (metaTemps && chipTemp && typeof MutationObserver !== 'undefined') {
+        new MutationObserver(function () {
+          var m = /(\d+\s*°C)/.exec(metaTemps.textContent || '');
+          if (m) chipTemp.textContent = m[1].replace(/\s+/g, '');
+        }).observe(metaTemps, { childList: true, characterData: true, subtree: true });
       }
       setSidebarTab('preview');
     })();
