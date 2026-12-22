@@ -55,8 +55,8 @@ check('sliceAndLoad failure path calls showError (no silent restore)',
   /catch \(err\) \{[\s\S]*?showError\('Slice failed/.test(js));
 check('next attempt clears the stale error badge (clearError)',
   /function clearError[\s\S]*?__statusError = false/.test(js));
-check('small-phone media query shrinks the badge so the bar fits 390px',
-  /@media \(max-width: 480px\)[\s\S]*?#playback-active-feature[\s\S]*?width:\s*128px;/.test(html));
+check('small-phone media query keeps the status badge inside 390px',
+  /@media \(max-width: 480px\)[\s\S]*?#playback-active-feature[\s\S]*?max-width:\s*100%;/.test(html));
 
 // Playback Loop button (still DOM-owned in native).
 check('index.html has #btn-loop-toggle in playback-bar',

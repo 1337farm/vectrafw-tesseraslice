@@ -537,7 +537,7 @@
     #vertical-layer-slider-container {
       position: absolute;
       top: 56px;
-      bottom: 74px;
+      bottom: 88px;
       right: 12px;
       width: 40px;
       display: flex;
@@ -788,30 +788,41 @@
 
     #playback-bar {
       position: absolute;
-      bottom: 16px;
+      bottom: 12px;
       left: 50%;
       transform: translateX(-50%);
-      max-width: calc(100% - 24px);
-      width: max-content;
+      width: min(calc(100% - 20px), 560px);
       background: transparent;
       border: none;
       backdrop-filter: none;
-      padding: 4px 8px;
+      padding: 0;
       border-radius: 0;
       display: flex;
       align-items: center;
-      gap: 8px;
-      flex-wrap: nowrap;
+      justify-content: center;
+      gap: 6px 8px;
+      flex-wrap: wrap;
       overflow: visible;
       white-space: nowrap;
       z-index: 10;
       box-shadow: none;
       box-sizing: border-box;
     }
+    #playback-bar::before {
+      content: '';
+      flex-basis: 100%;
+      height: 0;
+      order: 0;
+    }
+    #playback-bar .playback-btn,
+    #playback-bar #intralayer-slider,
+    #playback-bar #play-progress-display {
+      order: 1;
+    }
     #playback-bar #intralayer-slider {
-      width: clamp(72px, 14vw, 150px);
-      flex: 0 1 130px;
+      flex: 1 1 80px;
       min-width: 56px;
+      max-width: 220px;
       margin: 0;
       accent-color: var(--accent);
       cursor: pointer;
@@ -820,7 +831,7 @@
       color: var(--accent);
       font-size: 0.72rem;
       font-variant-numeric: tabular-nums;
-      min-width: 34px;
+      min-width: 36px;
       text-align: right;
       font-weight: 600;
       flex-shrink: 0;
@@ -869,21 +880,24 @@
     .playback-btn:hover { background: var(--accent); color: #0c1a10; }
 
     #playback-active-feature {
-      display: flex;
+      order: -1;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
       font-size: 0.68rem;
       font-weight: 600;
-      padding: 4px 10px;
-      border-radius: 12px;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid rgba(255, 255, 255, 0.09);
+      padding: 3px 12px;
+      border-radius: 999px;
+      background: rgba(15, 20, 30, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
       width: auto;
-      min-width: 112px;
-      max-width: 240px;
-      height: auto;
-      min-height: 34px;
+      min-width: 0;
+      max-width: 100%;
+      height: 26px;
+      min-height: 26px;
       box-sizing: border-box;
       flex: 0 1 auto;
       overflow: hidden;
@@ -899,18 +913,18 @@
       flex-shrink: 0;
     }
     #paf-text {
-      color: #ffffff;
+      color: #e6edf3;
       font-family: monospace;
       font-size: 0.70rem;
       display: flex;
       align-items: center;
-      justify-content: center;
-      white-space: pre-line;
-      overflow-wrap: anywhere;
-      text-align: center;
-      line-height: 1.25;
+      justify-content: flex-start;
+      white-space: nowrap;
+      text-align: left;
+      line-height: 1.1;
       min-width: 0;
-      max-width: 26ch;
+      overflow: hidden;
+      text-overflow: ellipsis;
       font-variant-numeric: tabular-nums;
     }
     /* Floating snapshot toast overlay — decoupled from #viewport-topbar flex flow
@@ -1027,11 +1041,8 @@
       /* Phone-width: let the playback bar wrap instead of overflowing the viewport */
       #playback-bar {
         bottom: 10px;
-        padding: 4px 6px;
-        gap: 6px;
-        flex-wrap: wrap;
-        justify-content: center;
-        max-width: 96vw;
+        width: calc(100% - 16px);
+        gap: 6px 6px;
       }
       .playback-btn {
         width: 30px; height: 30px;
@@ -1040,10 +1051,10 @@
         font-size: 0.78rem;
       }
       #playback-active-feature {
-        min-width: 112px;
-        max-width: 220px;
-        min-height: 30px;
-        padding: 3px 8px;
+        max-width: 100%;
+        height: 24px;
+        min-height: 24px;
+        padding: 2px 10px;
       }
       #speed-slider:focus {
         outline: none;
@@ -1063,18 +1074,16 @@
        buttons + slider overflow the bar, so shrink the badge and its text. */
     @media (max-width: 480px) {
       #playback-bar #intralayer-slider {
-        flex: 1 1 70px;
-        min-width: 54px;
+        flex: 1 1 60px;
+        min-width: 48px;
       }
       #playback-active-feature {
-        min-width: 96px;
-        max-width: 128px;
+        max-width: 100%;
         font-size: 0.64rem;
-        padding: 3px 8px;
+        padding: 2px 8px;
         gap: 4px;
       }
       #paf-text {
-        max-width: 36ch;
         font-size: 0.64rem;
       }
     }
