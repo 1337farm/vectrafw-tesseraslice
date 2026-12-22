@@ -1353,21 +1353,23 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                         // Trapped moisture flashes to steam in the nozzle:
                         // matte micro-foamed plastic, raised blistered bubbles/pops, and
                         // horizontal extrusion smearing/stutter — NO dark painted spots.
-                        let bub_g = noise3d(p * 2.4);
-                        let bub = bub_g.x;
-                        let coarse = noise3(p * 0.65 + vec3<f32>(4.1, 1.7, 9.3));
-                        let pit_g = noise3d(p * 4.6 + vec3<f32>(11.3, 3.7, 5.1));
-                        let pit = smoothstep(0.72 - moisture * 0.14, 0.88 - moisture * 0.08, pit_g.x) * moisture;
-                        let rim = smoothstep(0.60 - moisture * 0.10, 0.72 - moisture * 0.14, pit_g.x) * (1.0 - pit) * moisture;
-                        let smear_coord = vec3<f32>(dot(p.xy, t_xy.xy) * 0.55, p.z * 6.5, dot(p.xy, vec2<f32>(-t_xy.y, t_xy.x)) * 2.2);
-                        let smear_g = noise3d(smear_coord + vec3<f32>(2.3, 7.1, 0.9));
-                        let smear = smoothstep(0.55, 0.85, smear_g.x) * moisture;
-                        rough = min(rough + moisture * (0.40 + 0.24 * bub + 0.14 * smear) * (0.65 + 0.35 * coarse), 0.95);
-                        aniso *= (1.0 - moisture * 0.85);
+                        // Cheap matte/roughness response runs on all bounces; full 3D
+                        // pop/smear noise3d relief is gated to primary hits (detail_fade > 0.01).
+                        let bub = noise3(p * 2.4);
                         let foam_ext = smoothstep(0.55, 1.0, moisture);
+                        rough = min(rough + moisture * (0.42 + 0.22 * bub), 0.95);
+                        aniso *= (1.0 - moisture * 0.85);
                         albedo = mix(albedo, vec3<f32>(0.54, 0.095, 0.105), foam_ext * smoothstep(0.42, 0.85, bub) * 0.18);
-                        albedo *= 1.0 - pit * 0.09 + rim * 0.05;
                         if (detail_fade > 0.01) {
+                            let bub_g = noise3d(p * 2.4);
+                            let pit_g = noise3d(p * 4.6 + vec3<f32>(11.3, 3.7, 5.1));
+                            let pit = smoothstep(0.72 - moisture * 0.14, 0.88 - moisture * 0.08, pit_g.x) * moisture;
+                            let rim = smoothstep(0.60 - moisture * 0.10, 0.72 - moisture * 0.14, pit_g.x) * (1.0 - pit) * moisture;
+                            let smear_coord = vec3<f32>(dot(p.xy, t_xy.xy) * 0.55, p.z * 6.5, dot(p.xy, vec2<f32>(-t_xy.y, t_xy.x)) * 2.2);
+                            let smear_g = noise3d(smear_coord + vec3<f32>(2.3, 7.1, 0.9));
+                            let smear = smoothstep(0.55, 0.85, smear_g.x) * moisture;
+                            rough = min(rough + moisture * 0.14 * smear, 0.95);
+                            albedo *= 1.0 - pit * 0.09 + rim * 0.05;
                             let bx = dot(bub_g.yzw, t_xy);
                             let bz = bub_g.w;
                             let px = dot(pit_g.yzw, t_xy);
@@ -1499,21 +1501,23 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                         // Trapped moisture flashes to steam in the nozzle:
                         // matte micro-foamed plastic, raised blistered bubbles/pops, and
                         // horizontal extrusion smearing/stutter — NO dark painted spots.
-                        let bub_g = noise3d(p * 2.4);
-                        let bub = bub_g.x;
-                        let coarse = noise3(p * 0.65 + vec3<f32>(4.1, 1.7, 9.3));
-                        let pit_g = noise3d(p * 4.6 + vec3<f32>(11.3, 3.7, 5.1));
-                        let pit = smoothstep(0.72 - moisture * 0.14, 0.88 - moisture * 0.08, pit_g.x) * moisture;
-                        let rim = smoothstep(0.60 - moisture * 0.10, 0.72 - moisture * 0.14, pit_g.x) * (1.0 - pit) * moisture;
-                        let smear_coord = vec3<f32>(dot(p.xy, t_xy.xy) * 0.55, p.z * 6.5, dot(p.xy, vec2<f32>(-t_xy.y, t_xy.x)) * 2.2);
-                        let smear_g = noise3d(smear_coord + vec3<f32>(2.3, 7.1, 0.9));
-                        let smear = smoothstep(0.55, 0.85, smear_g.x) * moisture;
-                        rough = min(rough + moisture * (0.40 + 0.24 * bub + 0.14 * smear) * (0.65 + 0.35 * coarse), 0.95);
-                        aniso *= (1.0 - moisture * 0.85);
+                        // Cheap matte/roughness response runs on all bounces; full 3D
+                        // pop/smear noise3d relief is gated to primary hits (detail_fade > 0.01).
+                        let bub = noise3(p * 2.4);
                         let foam_ext = smoothstep(0.55, 1.0, moisture);
+                        rough = min(rough + moisture * (0.42 + 0.22 * bub), 0.95);
+                        aniso *= (1.0 - moisture * 0.85);
                         albedo = mix(albedo, vec3<f32>(0.54, 0.095, 0.105), foam_ext * smoothstep(0.42, 0.85, bub) * 0.18);
-                        albedo *= 1.0 - pit * 0.09 + rim * 0.05;
                         if (detail_fade > 0.01) {
+                            let bub_g = noise3d(p * 2.4);
+                            let pit_g = noise3d(p * 4.6 + vec3<f32>(11.3, 3.7, 5.1));
+                            let pit = smoothstep(0.72 - moisture * 0.14, 0.88 - moisture * 0.08, pit_g.x) * moisture;
+                            let rim = smoothstep(0.60 - moisture * 0.10, 0.72 - moisture * 0.14, pit_g.x) * (1.0 - pit) * moisture;
+                            let smear_coord = vec3<f32>(dot(p.xy, t_xy.xy) * 0.55, p.z * 6.5, dot(p.xy, vec2<f32>(-t_xy.y, t_xy.x)) * 2.2);
+                            let smear_g = noise3d(smear_coord + vec3<f32>(2.3, 7.1, 0.9));
+                            let smear = smoothstep(0.55, 0.85, smear_g.x) * moisture;
+                            rough = min(rough + moisture * 0.14 * smear, 0.95);
+                            albedo *= 1.0 - pit * 0.09 + rim * 0.05;
                             let bx = dot(bub_g.yzw, t_xy);
                             let bz = bub_g.w;
                             let px = dot(pit_g.yzw, t_xy);
