@@ -776,41 +776,11 @@ impl OverhangSupportPass {
 
             // Strict XY wall clearance to prevent lateral fusing to part perimeters:
             const XY_CLEARANCE_MM: f64 = 0.60;
-            let mut min_dist_to_contour = f64::MAX;
-            // A seed outside bbox+clearance cannot be inside that polygon, so
-            // its parity test can be skipped. Its exact boundary distance is
-            // still required below to clamp branch_radius; skipping that distance
-            // would incorrectly leave distant seeds at the full 4 mm radius.
-            let boxes: Vec<Option<[f64; 4]>> = layer_contours
-                .iter()
-                .map(crate::polygon_clipper::contour_bbox_mm)
-                .collect();
-            for (poly, bb) in layer_contours.iter().zip(boxes.iter()) {
-                let outside_bbox_clearance = if let Some([x0, y0, x1, y1]) = bb {
-                    cx < x0 - XY_CLEARANCE_MM
-                        || cx > x1 + XY_CLEARANCE_MM
-                        || cy < y0 - XY_CLEARANCE_MM
-                        || cy > y1 + XY_CLEARANCE_MM
-                } else {
-                    false
-                };
-                let d_sq =
-                    crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
-                let d = sqrt_f32(d_sq as f32) as f64;
-                if d < min_dist_to_contour {
-                    min_dist_to_contour = d;
-                }
-                if !outside_bbox_clearance
-                    && crate::gyroid_infill::point_in_polygon([cx, cy], poly)
-                {
-                    min_dist_to_contour = 0.0;
-                    break;
-                }
-            }
-
-            if min_dist_to_contour < XY_CLEARANCE_MM {
+            let Some(min_dist_to_contour) =
+                min_clearance_to_contours(cx, cy, layer_contours, XY_CLEARANCE_MM)
+            else {
                 continue;
-            }
+            };
 
             // Height fraction t from bed (z=0) to overhang contact point (z=z_min_mm)
             let t = if z_min_mm > 1e-4 {
@@ -944,41 +914,11 @@ impl OverhangSupportPass {
 
             // Strict XY wall clearance to prevent lateral fusing to part perimeters:
             const XY_CLEARANCE_MM: f64 = 0.60;
-            let mut min_dist_to_contour = f64::MAX;
-            // A seed outside bbox+clearance cannot be inside that polygon, so
-            // its parity test can be skipped. Its exact boundary distance is
-            // still required below to clamp branch_radius; skipping that distance
-            // would incorrectly leave distant seeds at the full 4 mm radius.
-            let boxes: Vec<Option<[f64; 4]>> = layer_contours
-                .iter()
-                .map(crate::polygon_clipper::contour_bbox_mm)
-                .collect();
-            for (poly, bb) in layer_contours.iter().zip(boxes.iter()) {
-                let outside_bbox_clearance = if let Some([x0, y0, x1, y1]) = bb {
-                    cx < x0 - XY_CLEARANCE_MM
-                        || cx > x1 + XY_CLEARANCE_MM
-                        || cy < y0 - XY_CLEARANCE_MM
-                        || cy > y1 + XY_CLEARANCE_MM
-                } else {
-                    false
-                };
-                let d_sq =
-                    crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
-                let d = sqrt_f32(d_sq as f32) as f64;
-                if d < min_dist_to_contour {
-                    min_dist_to_contour = d;
-                }
-                if !outside_bbox_clearance
-                    && crate::gyroid_infill::point_in_polygon([cx, cy], poly)
-                {
-                    min_dist_to_contour = 0.0;
-                    break;
-                }
-            }
-
-            if min_dist_to_contour < XY_CLEARANCE_MM {
+            let Some(min_dist_to_contour) =
+                min_clearance_to_contours(cx, cy, layer_contours, XY_CLEARANCE_MM)
+            else {
                 continue;
-            }
+            };
 
             // Height fraction t from bed (z=0) to overhang contact point (z=z_contact)
             let t = if z_contact > 1e-4 {
@@ -1030,6 +970,42 @@ impl OverhangSupportPass {
 
         beads
     }
+}
+
+/// Computes minimum XY clearance from `(cx, cy)` to `layer_contours`, returning
+/// `None` if the point lies inside any contour or closer than `clearance_mm`.
+/// Tracks squared distance in the loop so `sqrt` runs at most once per surviving seed
+/// (and zero times for rejected seeds), with no per-seed bbox `Vec` allocation.
+fn min_clearance_to_contours(
+    cx: f64,
+    cy: f64,
+    layer_contours: &[crate::mesh_slicer::PolygonContour2D],
+    clearance_mm: f64,
+) -> Option<f64> {
+    let clearance_sq = clearance_mm * clearance_mm;
+    let mut min_dist_sq = f64::INFINITY;
+    for poly in layer_contours {
+        let outside_bbox_clearance =
+            if let Some([x0, y0, x1, y1]) = crate::polygon_clipper::contour_bbox_mm(poly) {
+                cx < x0 - clearance_mm
+                    || cx > x1 + clearance_mm
+                    || cy < y0 - clearance_mm
+                    || cy > y1 + clearance_mm
+            } else {
+                false
+            };
+        if !outside_bbox_clearance && crate::gyroid_infill::point_in_polygon([cx, cy], poly) {
+            return None;
+        }
+        let d_sq = crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
+        if d_sq < min_dist_sq {
+            min_dist_sq = d_sq;
+        }
+    }
+    if min_dist_sq < clearance_sq {
+        return None;
+    }
+    Some(sqrt_f32(min_dist_sq as f32) as f64)
 }
 
 #[cfg(test)]

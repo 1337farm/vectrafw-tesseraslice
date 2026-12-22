@@ -725,7 +725,8 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let macro_var = chunk_scale;
     let base_col = vec3<f32>(0.068, 0.046, 0.020) * pei_ao * macro_var * mix(0.40, 1.0, edge_fade);
 
-    let f0_coat = pow((pei_ior - 1.0) / (pei_ior + 1.0), 2.0);
+    let r0_coat = (pei_ior - 1.0) / (pei_ior + 1.0);
+    let f0_coat = r0_coat * r0_coat;
     let f0_c = vec3<f32>(f0_coat);
     let coat_tint = vec3<f32>(1.00, 0.92, 0.74);
 
@@ -754,7 +755,9 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     ltc_lookup(rough_rt, ndv, &t1_c, &t2_c);
     let basis_c = ltc_basis(n, v);
     let spec_fc = (f0_c * t2_c.x + (vec3<f32>(1.0) - f0_c) * t2_c.y) * coat_tint * 0.58;
-    let trans_top = max(1.0 - (f0_coat + (1.0 - f0_coat) * pow(1.0 - ndv, 5.0)), 0.05);
+    let om_ndv = 1.0 - ndv;
+    let om_ndv2 = om_ndv * om_ndv;
+    let trans_top = max(1.0 - (f0_coat + (1.0 - f0_coat) * (om_ndv2 * om_ndv2 * om_ndv)), 0.05);
 
     // Lobe 2 (underneath silver spring-steel sheet) LTC lookup
     let n_steel = normalize(vec3<f32>(n.x * 0.30, n.y * 0.30, 1.0));
@@ -779,11 +782,13 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     var hull_ao = 1.0;
     var refl_hit = 0.0;
     if (use_shadow) {
-        let d_sc_xy = length(world.xy - sc.xy);
-        if (d_sc_xy < sr * 1.45) {
+        let d_sc = world.xy - sc.xy;
+        let d_sc_xy2 = dot(d_sc, d_sc);
+        let sr2 = sr * sr;
+        if (d_sc_xy2 < sr2 * 2.1025) {
             hull_ao = sample_plate_overhang_ao(world);
         }
-        if (d_sc_xy < sr * 2.50) {
+        if (d_sc_xy2 < sr2 * 6.25) {
             refl_hit = sample_pei_refl_occ(world, v);
         }
     }
@@ -1119,7 +1124,8 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     var base_rough = u_real.filament_color_rough.w + 0.085 * groove_pow * relief + 0.055 * proc_groove + strata_rgh + layer_jit * 0.010 * relief;
     let sss_rad = u_real.filament_sss_ior.xyz;
     let ior = u_real.filament_sss_ior.w;
-    let f0_s = pow((ior - 1.0) / (ior + 1.0), 2.0);
+    let r0_s = (ior - 1.0) / (ior + 1.0);
+    let f0_s = r0_s * r0_s;
     let f0 = vec3<f32>(f0_s);
 
     let moisture = u_real.defect_a.y;

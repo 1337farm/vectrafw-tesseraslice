@@ -367,11 +367,13 @@ fn shade(
 
     // Backlight Subsurface Scattering (SSS) / Plastic Translucency
     let sss_wrap = max(0.0, dot(-V, back_dir + N * 0.45));
-    let sss_glow = pow(sss_wrap, 3.0) * u_globals.subsurface_strength * albedo * back_color;
+    let sss_glow = (sss_wrap * sss_wrap * sss_wrap) * u_globals.subsurface_strength * albedo * back_color;
 
     // Soft Rim Highlight (kept whisper-thin: it is a cool-white halo on
     // every silhouette and was a major haze contributor at 0.15)
-    let rim = pow(1.0 - max(dot(N, V), 0.0), 4.0) * max(dot(N, back_dir), 0.0);
+    let om_nv = 1.0 - max(dot(N, V), 0.0);
+    let om_nv2 = om_nv * om_nv;
+    let rim = (om_nv2 * om_nv2) * max(dot(N, back_dir), 0.0);
     let rim_light = rim * back_color * 0.05;
 
     // Low-intensity neutral studio ambient fill (was blue-tilted grey that

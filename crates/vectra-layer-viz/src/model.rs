@@ -399,8 +399,10 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
         } else if de > 1e-6 {
             retracted_mm = (retracted_mm - de).max(0.0);
         }
-        let dxy = ((nx - x).powi(2) + (ny - y).powi(2)).sqrt();
-        let extrude = de > 1e-9 && dxy > 1e-9;
+        let dx = nx - x;
+        let dy = ny - y;
+        let dxy_sq = dx * dx + dy * dy;
+        let extrude = de > 1e-9 && dxy_sq > 1e-18;
 
         // Layer split: extrusion at a materially different Z (see EPS note at
         // `abs_xyz` declaration). Travels — including Z-hop lift/drop pairs —
@@ -424,7 +426,7 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
                 // Extrusion below the current Z joins it (preview-safe).
             }
         }
-        if dxy > 1e-9 || de.abs() > 1e-9 {
+        if dxy_sq > 1e-18 || de.abs() > 1e-9 {
             if layers.is_empty() {
                 layers.push(Layer {
                     z: nz,
@@ -432,8 +434,9 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
                     t0,
                 });
             }
+            let dxy = dxy_sq.sqrt();
             let speed = (nf / 60.0).max(1.0);
-            let dur = ((dxy / speed).max(0.02)).max(0.02);
+            let dur = (dxy / speed).max(0.02);
             let layer_idx = layers.len().saturating_sub(1);
             let li = layers.last_mut().unwrap();
             // Heat fields: same bead-physics port as `.vir` (nominal 0.42 x

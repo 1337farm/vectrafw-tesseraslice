@@ -290,8 +290,7 @@ impl VariableWidthWallPass {
                 if let Some(last) = current_vertices.last() {
                     let dx = new_v.x - last.x;
                     let dy = new_v.y - last.y;
-                    let step_dist = sqrt_f64(dx * dx + dy * dy);
-                    if step_dist > 3.0 {
+                    if dx * dx + dy * dy > 9.0 {
                         if current_vertices.len() >= 2 {
                             beads.push(ExtrusionBeadComponent {
                                 vertices: core::mem::take(&mut current_vertices),

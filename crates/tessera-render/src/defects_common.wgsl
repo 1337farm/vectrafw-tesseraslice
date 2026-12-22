@@ -200,9 +200,7 @@ fn defect_eval_infill_field(world_pos: vec3<f32>, spacing_mm: f32, pattern: u32)
 fn defect_dist_to_bbox_corner_xy(xy: vec2<f32>) -> f32 {
     let bmin = u_defects.bounds_min.xy;
     let bmax = u_defects.bounds_max.xy;
-    let d00 = length(xy - vec2<f32>(bmin.x, bmin.y));
-    let d10 = length(xy - vec2<f32>(bmax.x, bmin.y));
-    let d01 = length(xy - vec2<f32>(bmin.x, bmax.y));
-    let d11 = length(xy - vec2<f32>(bmax.x, bmax.y));
-    return min(min(d00, d10), min(d01, d11));
+    let dx = min(abs(xy.x - bmin.x), abs(xy.x - bmax.x));
+    let dy = min(abs(xy.y - bmin.y), abs(xy.y - bmax.y));
+    return length(vec2<f32>(dx, dy));
 }

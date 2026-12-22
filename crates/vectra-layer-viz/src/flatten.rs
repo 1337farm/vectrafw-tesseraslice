@@ -194,11 +194,14 @@ fn adaptive_spans(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket) -> 
         let dx = mid[0] - chord[0];
         let dy = mid[1] - chord[1];
         let dz = mid[2] - chord[2];
-        let dev = (dx * dx + dy * dy + dz * dz).sqrt();
-        let finite = dev.is_finite()
+        let dev_sq = dx * dx + dy * dy + dz * dz;
+        let finite = dev_sq.is_finite()
             && s.iter().chain(e.iter()).chain(mid.iter()).all(|v| v.is_finite());
         // +1 for the two children replacing this span; cap counts final spans.
-        if finite && dev > SUBDIV_EPS_MM && out.len + stack_len + 2 <= SUBDIV_MAX_PIECES {
+        if finite
+            && dev_sq > SUBDIV_EPS_MM * SUBDIV_EPS_MM
+            && out.len + stack_len + 2 <= SUBDIV_MAX_PIECES
+        {
             stack[stack_len] = (m, b);
             stack[stack_len + 1] = (a, m);
             stack_len += 2;

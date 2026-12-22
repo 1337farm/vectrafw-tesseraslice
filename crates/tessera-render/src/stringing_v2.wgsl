@@ -58,7 +58,7 @@ fn vs_stringing(v: StrandVertexIn, inst: StrandInstanceIn) -> StrandVsOut {
         let u_eff = u * snap;
         p = mix(a, b, u_eff);
         let droop = 4.0 * u_eff * (1.0 - u_eff) * sag_mm;
-        let curl = pow(u, 3.0) * 1.8;
+        let curl = (u * u * u) * 1.8;
         p.z -= droop + curl * 0.6;
         p.x += sin(u * 12.0 + seed * 10.0) * curl * 0.35;
         alpha_fade = 1.0 - smoothstep(0.7, 1.0, u);
@@ -114,7 +114,12 @@ fn fs_stringing(in: StrandVsOut) -> @location(0) vec4<f32> {
     let H = normalize(L + V);
     let tdoth = dot(T, H);
     let sin_th = sqrt(max(1.0 - tdoth * tdoth, 0.0));
-    let spec = pow(sin_th, 96.0) * 1.45;
+    let s3 = sin_th * sin_th * sin_th;
+    let s6 = s3 * s3;
+    let s12 = s6 * s6;
+    let s24 = s12 * s12;
+    let s48 = s24 * s24;
+    let spec = (s48 * s48) * 1.45;
 
     let fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.2);
     let base_col = u_globals.base_color * u_globals.role_color[1].rgb;

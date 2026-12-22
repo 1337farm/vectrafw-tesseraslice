@@ -255,9 +255,11 @@ fn emit_layer_defects(
             };
             let dx = s.b[0] - s.a[0];
             let dy = s.b[1] - s.a[1];
-            let len = (dx * dx + dy * dy).sqrt();
-            // Skip tiny combing hops and the initial (0, 0) homing approach.
-            if len < MIN_TRAVEL_MM || (li == 0 && s.a[0] < 2.0 && s.a[1] < 2.0 && len > 20.0) {
+            let len_sq = dx * dx + dy * dy;
+            // Skip tiny combing hops and the initial (0, 0) homing approach before taking sqrt.
+            if len_sq < MIN_TRAVEL_MM * MIN_TRAVEL_MM
+                || (li == 0 && s.a[0] < 2.0 && s.a[1] < 2.0 && len_sq > 400.0)
+            {
                 continue;
             }
             let next_ext = layer.segs[si + 1..].iter().find(|n| n.extrude);
@@ -266,6 +268,7 @@ fn emit_layer_defects(
             if !prev_vis && !next_vis {
                 continue;
             }
+            let len = len_sq.sqrt();
             let (has_meta, file_ret, wiped) = s.retract_meta();
             let eff_ret = if has_meta {
                 file_ret * params.retraction

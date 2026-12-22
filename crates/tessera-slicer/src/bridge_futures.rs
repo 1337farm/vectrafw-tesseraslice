@@ -124,8 +124,8 @@ pub fn find_counterbore_pairs(
             }
             let dx = shelves[i].cx - shelves[j].cx;
             let dy = shelves[i].cy - shelves[j].cy;
-            let d = vectra_core::math::sqrt_f64(dx * dx + dy * dy);
-            if d > 0.0 && d <= max_gap_mm {
+            let d_sq = dx * dx + dy * dy;
+            if d_sq > 0.0 && d_sq <= max_gap_mm * max_gap_mm {
                 out.push((i, j));
             }
         }

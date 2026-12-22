@@ -596,7 +596,7 @@ impl PolygonEdgeBands {
                 crossings += 1;
             }
         }
-        crossings % 2 == 1
+        (crossings & 1) != 0
     }
 }
 
