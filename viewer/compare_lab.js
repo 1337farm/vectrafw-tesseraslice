@@ -569,6 +569,7 @@
       open: false,
       capturing: false,
       cancelled: false,
+      runId: 0,
       prevMode: 'cad',
       targetSpp: 32,
       tab: 'wipe',        // 'wipe' | 'triptych' | 'diff'
@@ -971,7 +972,9 @@
     }
 
     async function runCapture() {
-      if (state.capturing) return;
+      // Preempt any in-flight capture/PT run immediately when Recapture/Reslice is clicked.
+      var myRun = ++state.runId;
+      var isStale = function () { return state.cancelled || state.runId !== myRun; };
       state.capturing = true;
       state.cancelled = false;
       state.metrics = {};
@@ -982,7 +985,7 @@
         setStatus('Capturing 60 FPS Slicer view...', 10);
         hooks.setMode('cad');
         await nextFrame();
-        if (state.cancelled) return;
+        if (isStale()) return;
         var t0 = performance.now();
         hooks.renderNow();
         var slMs = performance.now() - t0;
@@ -995,7 +998,7 @@
         hooks.cancelPt();
         if (typeof hooks.resetPt === 'function') hooks.resetPt();
         await nextFrame();
-        if (state.cancelled) return;
+        if (isStale()) return;
         var t1 = performance.now();
         hooks.renderNow();
         var phMs = performance.now() - t1;
@@ -1007,7 +1010,7 @@
         var guard = 0;
         var maxSteps = state.targetSpp * 16 + 64;
         var lastPtFrame = null;
-        while (!state.cancelled && spp < state.targetSpp && guard < maxSteps) {
+        while (!isStale() && spp < state.targetSpp && guard < maxSteps) {
           guard++;
           var res = hooks.stepPt();
           if (!res) break;
@@ -1021,7 +1024,7 @@
           if (!res.active) break;
           await nextFrame();
         }
-        if (state.cancelled) return;
+        if (isStale()) return;
         var ptMs = performance.now() - ptStart;
         if (!lastPtFrame) {
           if (typeof hooks.presentPt === 'function') {
@@ -1038,9 +1041,9 @@
         setStatus('Ready — Slicer (' + slMs.toFixed(1) + ' ms) | Fast Photo (' + phMs.toFixed(1) + ' ms) | Render Photo ' + spp + ' SPP (' + Math.round(ptMs) + ' ms)', 100);
         renderStage();
       } catch (err) {
-        setStatus('Capture failed: ' + String((err && err.message) || err), 0);
+        if (!isStale()) setStatus('Capture failed: ' + String((err && err.message) || err), 0);
       } finally {
-        state.capturing = false;
+        if (state.runId === myRun) state.capturing = false;
       }
     }
 
@@ -1053,6 +1056,7 @@
     }
 
     function close() {
+      state.runId++;
       state.cancelled = true;
       state.open = false;
       hooks.cancelPt();
