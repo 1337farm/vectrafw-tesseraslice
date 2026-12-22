@@ -295,8 +295,8 @@ impl<'a> LayerCoverage<'a> {
         self.polys.is_empty()
     }
 
+    #[cfg(test)]
     #[inline]
-    #[allow(dead_code)]
     fn contains(&self, pt: [f64; 2]) -> bool {
         self.polys
             .iter()

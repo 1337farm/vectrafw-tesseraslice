@@ -418,20 +418,7 @@ pub fn build_flat_bvh(
         let (mut bmin, mut bmax) = (p0, p0);
         grow_pt(&mut bmin, &mut bmax, p1);
         grow_pt(&mut bmin, &mut bmax, p2);
-        if !bmin.iter().chain(&bmax).all(|v| v.is_finite()) {
-            continue;
-        }
-        let centroid = [
-            0.5 * (bmin[0] + bmax[0]),
-            0.5 * (bmin[1] + bmax[1]),
-            0.5 * (bmin[2] + bmax[2]),
-        ];
-        refs.push(PrimRef {
-            bmin,
-            bmax,
-            centroid,
-            prim_idx: t as u32,
-        });
+        push_prim_ref(&mut refs, bmin, bmax, t as u32);
     }
     if refs.is_empty() {
         return (vec![BvhNode::default()], Vec::new());
@@ -447,6 +434,24 @@ pub fn build_flat_bvh(
     (nodes, out_indices)
 }
 
+#[inline]
+fn push_prim_ref(refs: &mut Vec<PrimRef>, bmin: [f32; 3], bmax: [f32; 3], prim_idx: u32) {
+    if !bmin.iter().chain(&bmax).all(|v| v.is_finite()) {
+        return;
+    }
+    let centroid = [
+        0.5 * (bmin[0] + bmax[0]),
+        0.5 * (bmin[1] + bmax[1]),
+        0.5 * (bmin[2] + bmax[2]),
+    ];
+    refs.push(PrimRef {
+        bmin,
+        bmax,
+        centroid,
+        prim_idx,
+    });
+}
+
 /// Build a flat binary BVH over analytical [`PtBead`] elliptic capsules using
 /// iterative 3-axis 12-bin SAH. Returns `(nodes, reordered_beads)` so the GPU
 /// reads `beads[first + i]` sequentially with zero index-buffer indirection.
@@ -460,20 +465,7 @@ pub fn build_bead_bvh(
     let mut refs = Vec::with_capacity(beads.len());
     for (idx, b) in beads.iter().enumerate() {
         let (bmin, bmax) = b.aabb();
-        if !bmin.iter().chain(&bmax).all(|v| v.is_finite()) {
-            continue;
-        }
-        let centroid = [
-            0.5 * (bmin[0] + bmax[0]),
-            0.5 * (bmin[1] + bmax[1]),
-            0.5 * (bmin[2] + bmax[2]),
-        ];
-        refs.push(PrimRef {
-            bmin,
-            bmax,
-            centroid,
-            prim_idx: idx as u32,
-        });
+        push_prim_ref(&mut refs, bmin, bmax, idx as u32);
     }
     if refs.is_empty() {
         return (vec![BvhNode::default()], Vec::new());

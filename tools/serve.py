@@ -981,16 +981,21 @@ def _run_job(job):
                     job["status"] = "error"
                     job["error"] = "vectra-cli exited %d: %s" % (rc, err_tail)
                     job["events"].append({"event": "error", "error": job["error"]})
-        elif slicer == "prusa29":
-            prusa_bin = resolve_prusa_bin("prusa29")
+        elif slicer in ("prusa29", "prusa30"):
+            cfg_path, env_var, exit_label = (
+                (PRUSA29_INI, "$PRUSA29_BIN", "prusa-slicer (2.9)")
+                if slicer == "prusa29"
+                else (PRUSA30_JSON, "$PRUSA30_BIN", "prusa-slicer-3x")
+            )
+            prusa_bin = resolve_prusa_bin(slicer)
             if prusa_bin is None:
                 with _jobs_lock:
                     job["status"] = "error"
-                    job["error"] = "no usable PrusaSlicer binary for prusa29 (set $PRUSA29_BIN)"
+                    job["error"] = "no usable PrusaSlicer binary for %s (set %s)" % (slicer, env_var)
                     job["events"].append({"event": "error", "error": job["error"]})
                 return
             prusa_env = _prusa_env_for(prusa_bin)
-            cmd = [prusa_bin, "--export-gcode", "--load", PRUSA29_INI, "-o", job["out_path"], job["stl_path"]]
+            cmd = [prusa_bin, "--export-gcode", "--load", cfg_path, "-o", job["out_path"], job["stl_path"]]
             proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                     env={**os.environ, **prusa_env} if prusa_env else None)
             job["proc"] = proc
@@ -1023,51 +1028,7 @@ def _run_job(job):
                     })
                 else:
                     job["status"] = "error"
-                    job["error"] = "prusa-slicer (2.9) exited %d" % rc
-                    job["events"].append({"event": "error", "error": job["error"]})
-        elif slicer == "prusa30":
-            prusa_bin = resolve_prusa_bin("prusa30")
-            if prusa_bin is None:
-                with _jobs_lock:
-                    job["status"] = "error"
-                    job["error"] = "no usable PrusaSlicer binary for prusa30 (set $PRUSA30_BIN)"
-                    job["events"].append({"event": "error", "error": job["error"]})
-                return
-            prusa_env = _prusa_env_for(prusa_bin)
-            cmd = [prusa_bin, "--export-gcode", "--load", PRUSA30_JSON, "-o", job["out_path"], job["stl_path"]]
-            proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                    env={**os.environ, **prusa_env} if prusa_env else None)
-            job["proc"] = proc
-            for line in proc.stdout:
-                line = line.strip()
-                if not line:
-                    continue
-                m = re.match(r"^(\d+)\s*=>\s*(.*)", line)
-                if m:
-                    ev = {"event": "progress", "pct": int(m.group(1)), "message": m.group(2)}
-                else:
-                    ev = {"event": "log", "line": line[:500]}
-                with _jobs_lock:
-                    job["events"].append(ev)
-            try:
-                rc = proc.wait(timeout=SLICE_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-                raise
-            with _jobs_lock:
-                if rc == 0 and os.path.isfile(job["out_path"]):
-                    job["status"] = "done"
-                    job["events"].append({
-                        "event": "complete",
-                        "format": "gcode",
-                        "name": job["out_name"],
-                        "mesh": job.get("mesh"),
-                        "gcode_bytes": os.path.getsize(job["out_path"]),
-                    })
-                else:
-                    job["status"] = "error"
-                    job["error"] = "prusa-slicer-3x exited %d" % rc
+                    job["error"] = "%s exited %d" % (exit_label, rc)
                     job["events"].append({"event": "error", "error": job["error"]})
         else:
             with _jobs_lock:

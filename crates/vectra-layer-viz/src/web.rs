@@ -179,6 +179,39 @@ struct PendingVir {
     layer_idx_end: Vec<u32>,
 }
 
+fn build_model_swept_cache(
+    gpu: &viz::Gpu,
+    model_gen: u64,
+    layer_count: usize,
+    heat_key: (u32, u32, u32),
+    all_verts: &[tessera_render::v2::SweptVertex],
+    all_indices: &[u32],
+    layer_idx_end: Vec<u32>,
+) -> ModelSweptCache {
+    let vb = viz::upload_buffer_chunked(
+        &gpu.device,
+        &gpu.queue,
+        "swept-model-vb",
+        wgpu::BufferUsages::VERTEX,
+        bytemuck::cast_slice(all_verts),
+    );
+    let ib = viz::upload_buffer_chunked(
+        &gpu.device,
+        &gpu.queue,
+        "swept-model-ib",
+        wgpu::BufferUsages::INDEX,
+        bytemuck::cast_slice(all_indices),
+    );
+    ModelSweptCache {
+        model_gen,
+        layer_count,
+        heat_key,
+        vb,
+        ib,
+        layer_idx_end,
+    }
+}
+
 fn sweep_layers_into(
     layers: &[Layer],
     heat: &viz::HeatSpec,
@@ -657,32 +690,19 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                         &mut all_indices,
                         &mut layer_idx_end,
                     );
-                    if !all_indices.is_empty() {
-                        let vb = viz::upload_buffer_chunked(
-                            &app.gpu.device,
-                            &app.gpu.queue,
-                            "swept-model-vb",
-                            wgpu::BufferUsages::VERTEX,
-                            bytemuck::cast_slice(&all_verts),
-                        );
-                        let ib = viz::upload_buffer_chunked(
-                            &app.gpu.device,
-                            &app.gpu.queue,
-                            "swept-model-ib",
-                            wgpu::BufferUsages::INDEX,
-                            bytemuck::cast_slice(&all_indices),
-                        );
-                        app.model_swept[slot] = Some(ModelSweptCache {
-                            model_gen: app.model_gen,
-                            layer_count: m.layers.len(),
+                    app.model_swept[slot] = if !all_indices.is_empty() {
+                        Some(build_model_swept_cache(
+                            &app.gpu,
+                            app.model_gen,
+                            m.layers.len(),
                             heat_key,
-                            vb,
-                            ib,
+                            &all_verts,
+                            &all_indices,
                             layer_idx_end,
-                        });
+                        ))
                     } else {
-                        app.model_swept[slot] = None;
-                    }
+                        None
+                    };
                 }
                 if let Some(cache) = &app.model_swept[slot] {
                     let li = app.layer_idx.min(m.layers.len().saturating_sub(1));
@@ -1200,28 +1220,15 @@ fn append_parsed_layers_with_swept(
     if done {
         if let Some((heat_key, all_verts, all_indices, layer_idx_end)) = pre_swept {
             if !all_indices.is_empty() && layer_idx_end.len() == n {
-                let vb = viz::upload_buffer_chunked(
-                    &app.gpu.device,
-                    &app.gpu.queue,
-                    "swept-model-vb",
-                    wgpu::BufferUsages::VERTEX,
-                    bytemuck::cast_slice(&all_verts),
-                );
-                let ib = viz::upload_buffer_chunked(
-                    &app.gpu.device,
-                    &app.gpu.queue,
-                    "swept-model-ib",
-                    wgpu::BufferUsages::INDEX,
-                    bytemuck::cast_slice(&all_indices),
-                );
-                app.model_swept[slot] = Some(ModelSweptCache {
-                    model_gen: app.model_gen,
-                    layer_count: n,
+                app.model_swept[slot] = Some(build_model_swept_cache(
+                    &app.gpu,
+                    app.model_gen,
+                    n,
                     heat_key,
-                    vb,
-                    ib,
+                    &all_verts,
+                    &all_indices,
                     layer_idx_end,
-                });
+                ));
             }
         }
         render(app)?;

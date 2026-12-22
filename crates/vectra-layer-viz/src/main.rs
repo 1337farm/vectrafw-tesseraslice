@@ -93,6 +93,20 @@ fn file_sig(p: &str) -> String {
 const EXIT_IO: i32 = 1;
 const EXIT_NO_GPU: i32 = 2;
 
+fn encode_rgba_to_ppm(data: &[u8], w: u32, h: u32, padded_bytes_per_row: u32) -> Vec<u8> {
+    let mut ppm = Vec::with_capacity(32 + (w * h * 3) as usize);
+    ppm.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
+    let row_stride = padded_bytes_per_row as usize;
+    let row_active = (w * 4) as usize;
+    for row in 0..h as usize {
+        let row_bytes = &data[row * row_stride..row * row_stride + row_active];
+        for px in row_bytes.chunks_exact(4) {
+            ppm.extend_from_slice(&px[..3]);
+        }
+    }
+    ppm
+}
+
 fn main() {
     std::process::exit(run());
 }
@@ -749,14 +763,7 @@ fn run() -> i32 {
                     let _ = g.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
                     if matches!(rx.recv(), Ok(Ok(()))) {
                         if let Ok(data) = slice.get_mapped_range() {
-                            let mut ppm = Vec::with_capacity(32 + (w * h * 3) as usize);
-                            ppm.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
-                            for row in 0..h as usize {
-                                let row_bytes = &data[row * padded as usize..row * padded as usize + (w * 4) as usize];
-                                for px in row_bytes.chunks_exact(4) {
-                                    ppm.extend_from_slice(&px[..3]);
-                                }
-                            }
+                            let ppm = encode_rgba_to_ppm(&data, w, h, padded);
                             drop(data);
                             let frame_path = format!("{dir}/pt_{:04}.ppm", s + 1);
                             let _ = std::fs::write(frame_path, ppm);
@@ -901,15 +908,7 @@ fn run() -> i32 {
             return EXIT_IO;
         }
     };
-    let mut ppm = Vec::new();
-    ppm.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
-    for y in 0..h {
-        let row = (y * padded) as usize;
-        for x in 0..w {
-            let p = row + (x * bpp) as usize;
-            ppm.extend_from_slice(&mapped[p..p + 3]);
-        }
-    }
+    let ppm = encode_rgba_to_ppm(&mapped, w, h, padded);
     drop(mapped);
     buf.unmap();
     if let Err(e) = recovery::atomic_write(&out_pb, &ppm) {
