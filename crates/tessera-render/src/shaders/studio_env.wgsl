@@ -3,16 +3,16 @@
 // so both modes share identical sky/horizon/IBL lighting.
 
 fn eval_studio_backdrop(uv: vec2<f32>) -> vec3<f32> {
-    let top_col = vec3<f32>(0.014, 0.018, 0.025);
-    let mid_col = vec3<f32>(0.002, 0.004, 0.008);
-    let bot_col = vec3<f32>(0.002, 0.004, 0.008);
+    let top_col = vec3<f32>(0.008, 0.014, 0.023);
+    let mid_col = vec3<f32>(0.001, 0.004, 0.008);
+    let bot_col = vec3<f32>(0.001, 0.004, 0.008);
     let t_hi = smoothstep(0.0, 0.56, uv.y);
     let t_lo = smoothstep(0.56, 1.0, uv.y);
     var col = mix(top_col, mid_col, t_hi);
     col = mix(col, bot_col, t_lo);
     // Subtle overhead studio softbox falloff on the dark seamless cyclorama.
-    let d = (uv - vec2<f32>(0.45, 0.36)) * vec2<f32>(1.1, 1.45);
-    col += vec3<f32>(0.008, 0.011, 0.015) * exp(-dot(d, d) * 3.0);
+    let d = (uv - vec2<f32>(0.48, 0.36)) * vec2<f32>(1.15, 1.50);
+    col += vec3<f32>(0.005, 0.013, 0.021) * exp(-dot(d, d) * 3.2);
     // Restrained cool horizon separation behind the build plate (photographic parity).
     let hy = (uv.y - 0.54) * 4.0;
     let hx = (uv.x - 0.50) * 1.35;

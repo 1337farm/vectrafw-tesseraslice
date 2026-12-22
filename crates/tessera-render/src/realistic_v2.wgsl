@@ -692,7 +692,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     // normal-length roughness widening. Unconditional evaluation removes any
     // px_mm branch line across the plate while naturally converging to zero
     // Toksvig variance up close and smooth anti-shimmer AA at grazing angles.
-    let sub_px = px_mm * 0.55;
+    let sub_px = px_mm * 1.15;
     // Macro powder-coat sheen variance has 9-19 mm wavelength -> constant across a
     // single pixel footprint; evaluate once instead of 4x across 2x2 RGSS taps.
     let chunk_v = pei_chunk_variance(world.xy);
@@ -706,8 +706,9 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     let n3 = pei_plate_surface_with_chunk(world.xy + dpdx_xy *  0.125 + dpdy_xy * -0.375, sub_px, chunk_v, &r3, &a3, &i3);
     let n_avg = (n0 + n1 + n2 + n3) * 0.25;
     let n_len = length(n_avg);
-    let n = n_avg / max(n_len, 1e-5);
-    let toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.28, 0.0, 0.10);
+    let n_damp = vec3<f32>(n_avg.x * 0.72, n_avg.y * 0.72, n_avg.z);
+    let n = normalize(n_damp);
+    let toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.38, 0.0, 0.14);
     let rough = (r0 + r1 + r2 + r3) * 0.25;
     let pei_ao = (a0 + a1 + a2 + a3) * 0.25;
     let pei_ior = (i0 + i1 + i2 + i3) * 0.25;
@@ -747,7 +748,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     }
 
     // Exact 2x2 RGSS Toksvig AA + mild footprint floor for PEI coat roughness.
-    let rough_rt = clamp(sqrt(rough * rough + toksvig_var), 0.18, 0.42);
+    let rough_rt = clamp(sqrt(rough * rough + toksvig_var), 0.22, 0.44);
 
     // Lobe 1 (top bumped PEI coat) LTC lookup
     var t1_c: vec4<f32>;
@@ -796,7 +797,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     // cast shadows, so apply it directly under overhangs on all sides.
     let overhang_vis = hull_ao;
     let hemi_ao = solid_ao * mix(0.18, 1.0, overhang_vis);
-    let amb_ao = mix(0.18, 1.0, hemi_ao) * mix(1.0, 0.40, refl_hit);
+    let amb_ao = mix(0.24, 1.0, hemi_ao) * mix(1.0, 0.42, refl_hit);
 
     // Effective Key & Rim visibilities: softbox PCSS shadow combined with tight hull overhang contact.
     let key_vis = sh * mix(0.30, 1.0, overhang_vis);
@@ -807,7 +808,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     if (key_vis > 1e-4) {
         let kc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.lights[0], false);
         let ks = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.lights[0]);
-        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks * 1.42) * key_vis * 1.04;
+        col += u_real.lights[0].emission.xyz * (trans_top * base_col * kc.y + spec_fc * kc.x + spec_fs * ks * 1.16) * key_vis * 0.91;
     }
 
     // Quad 1: Warm Backlight Rim Strip — 220x150 mm strip PCSS shadow from `rim_shadow_map`.
@@ -822,7 +823,7 @@ fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag
     for (var b = 0u; b < 2u; b++) {
         let bc = ltc_eval_quad_triple(world, basis_c, t1_c, u_real.bounce[b], false);
         let bs = ltc_eval_quad_spec(world, basis_s, t1_s, u_real.bounce[b]);
-        col += u_real.bounce[b].emission.xyz * (0.18 * amb_ao) * (trans_top * base_col * bc.y + (spec_fc * bc.x + spec_fs * bs) * bounce_spec_occ);
+        col += u_real.bounce[b].emission.xyz * (0.21 * amb_ao) * (trans_top * base_col * bc.y + (spec_fc * bc.x + spec_fs * bs) * bounce_spec_occ);
     }
 
     // Studio environment IBL: occluded by true 3D hemisphere + overhang contact AO
@@ -1254,10 +1255,10 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let spec_fs2 = spec_f2 * spec_ao_w * (0.95 * mix(1.0, 0.72, roof_cap));
     let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
     let softbox_ao = mix(0.76, 1.0, smoothstep(0.18, 0.84, ao));
-    let sh_floor = 0.12 * mix(0.55, 1.0, ao);
+    let sh_floor = 0.16 * mix(0.60, 1.0, ao);
     let key_vis = mix(sh_floor, softbox_ao, sh) * roof_tone;
     let k_spec = spec_fs1 * k_res.x + spec_fs2 * k_spec_b;
-    col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.30) + k_spec) * key_vis + k_sss * mix(0.25, 1.0, ao));
+    col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.44) + k_spec) * key_vis + k_sss * mix(0.25, 1.0, ao));
 
     // Quad 1: Warm 4600K Backlight Rim Strip + backlit SSS glow.
     let back_scatter = pow(clamp(dot(v, -to_rim_dir), 0.0, 1.0), 2.8);
@@ -1289,7 +1290,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
         let b_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.bounce[b], false);
         let b_spec_b = select(0.0, ltc_eval_quad_spec(in.world_pos, basis, t1_b, u_real.bounce[b]), b_res.x + b_res.y > 1e-6);
         let b_spec = spec_fs1 * b_res.x + spec_fs2 * b_spec_b;
-        col += u_real.bounce[b].emission.xyz * (0.21 * mix(0.48, 1.0, ao) * overhang_env) * (kd * albedo * b_res.y + b_spec);
+        col += u_real.bounce[b].emission.xyz * (0.25 * mix(0.52, 1.0, ao) * overhang_env) * (kd * albedo * b_res.y + b_spec);
     }
 
     // Virtual enclosure bounce fill & studio IBL (with warm PEI floor bounce on downward normals).
@@ -1299,7 +1300,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // the port hole & gunwale lip (z < 18mm) retain warm 2nd-bounce red PLA inter-reflection.
     let cavity_env = mix(1.0, mix(0.76, 0.32, cabin_h), is_cavity);
     let env_n = mix(eval_studio_env(n), max(eval_studio_env(n), vec3<f32>(0.11, 0.10, 0.10) * u_real.params.z), down_face * (1.0 - cabin_h));
-    let env_diff = env_n * (overhang_env * cavity_env * 1.42);
+    let env_diff = env_n * (overhang_env * cavity_env * 1.56);
     let env_spec1 = mix(eval_studio_env(refl), env_diff, r_skin * r_skin * 0.72) * (overhang_env * cavity_env);
     let env_spec2 = mix(eval_studio_env(refl), env_diff, r_body * r_body * 0.85) * (overhang_env * cavity_env);
     let multi_bounce_ao = ao / (vec3<f32>(1.0) - clamp(albedo, vec3<f32>(0.0), vec3<f32>(0.92)) * 0.55 * (1.0 - ao));
