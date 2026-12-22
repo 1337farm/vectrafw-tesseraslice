@@ -2175,7 +2175,8 @@
       vpModeBtn.addEventListener('click', function () { setShadingMode(isRenderMode() ? 'cad' : 'render'); });
       syncTopModeBtn(isRenderMode());
     }
-    var sppBtns = Array.from(document.querySelectorAll('#pt-spp-toggle [data-pt-spp]'));
+    var sppWrap = $('pt-spp-toggle');
+    var sppBtns = sppWrap ? Array.from(sppWrap.querySelectorAll('[data-pt-spp]')) : [];
     var syncSppBtns = function () {
       sppBtns.forEach(function (b) {
         var on = parseInt(b.dataset.ptSpp, 10) === ptSppCap;
