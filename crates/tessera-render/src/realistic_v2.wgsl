@@ -1162,24 +1162,33 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
         let t_xy = select(vec3<f32>(1.0, 0.0, 0.0), t_xy_raw / t_xy_len, t_xy_len > 1e-4);
         var n_pert = n;
         if (moisture > 0.001) {
-            // Pre-extrusion trapped moisture flashes to steam in the nozzle:
-            // matte/rough micro-foamed finish + burst steam-pop craters/pits.
-            // Slight foamy pale tint appears ONLY at extreme moisture (> 0.70).
+            // Trapped moisture flashes to steam in the nozzle:
+            // matte micro-foamed plastic, raised blistered bubbles/pops, and
+            // horizontal extrusion smearing/stutter — NO dark painted spots.
             let bub_g = noise3d(wp * 2.4);
             let bub = bub_g.x;
             let coarse = noise3(wp * 0.65 + vec3<f32>(4.1, 1.7, 9.3));
-            let pit_raw = noise3(wp * 4.8 + vec3<f32>(11.3, 3.7, 5.1));
-            let pit = smoothstep(0.74 - moisture * 0.14, 0.90 - moisture * 0.08, pit_raw) * moisture;
-            let rim = smoothstep(0.62 - moisture * 0.10, 0.74 - moisture * 0.14, pit_raw) * (1.0 - pit) * moisture;
-            base_rough = min(base_rough + moisture * (0.40 + 0.24 * bub) * (0.65 + 0.35 * coarse), 0.95);
-            let foam_ext = smoothstep(0.70, 1.0, moisture);
-            albedo = mix(albedo, vec3<f32>(0.54, 0.095, 0.105), foam_ext * smoothstep(0.45, 0.85, bub) * 0.22);
-            albedo *= 1.0 - pit * 0.68 + rim * 0.08;
-            ao_mul *= 1.0 - pit * 0.56;
+            let pit_g = noise3d(wp * 4.6 + vec3<f32>(11.3, 3.7, 5.1));
+            let pit = smoothstep(0.72 - moisture * 0.14, 0.88 - moisture * 0.08, pit_g.x) * moisture;
+            let rim = smoothstep(0.60 - moisture * 0.10, 0.72 - moisture * 0.14, pit_g.x) * (1.0 - pit) * moisture;
+            // Smearing/drag streaks stretched horizontally along the bead path.
+            let smear_coord = vec3<f32>(dot(wp.xy, t_xy.xy) * 0.55, wp.z * 6.5, dot(wp.xy, vec2<f32>(-t_xy.y, t_xy.x)) * 2.2);
+            let smear_g = noise3d(smear_coord + vec3<f32>(2.3, 7.1, 0.9));
+            let smear = smoothstep(0.55, 0.85, smear_g.x) * moisture;
+            base_rough = min(base_rough + moisture * (0.40 + 0.24 * bub + 0.14 * smear) * (0.65 + 0.35 * coarse), 0.95);
+            let foam_ext = smoothstep(0.55, 1.0, moisture);
+            albedo = mix(albedo, vec3<f32>(0.54, 0.095, 0.105), foam_ext * smoothstep(0.42, 0.85, bub) * 0.18);
+            // Gentle crevice shading only — let normal relief read as physical pops/bubbles.
+            albedo *= 1.0 - pit * 0.09 + rim * 0.05;
+            ao_mul *= 1.0 - pit * 0.22 - smear * 0.08;
             if (detail_fade > 0.01) {
                 let bx = dot(bub_g.yzw, t_xy);
                 let bz = bub_g.w;
-                n_pert += (t_xy * bx + vec3<f32>(0.0, 0.0, bz)) * (moisture * 0.20 * detail_fade);
+                let px = dot(pit_g.yzw, t_xy);
+                let pz = pit_g.w;
+                let pit_relief = (rim * 0.85 - pit * 1.15);
+                let sm_z = smear_g.w * 0.45 * smear;
+                n_pert += (t_xy * (bx * 0.20 + px * pit_relief * 0.38) + vec3<f32>(0.0, 0.0, bz * 0.20 + pz * pit_relief * 0.38 + sm_z)) * (moisture * detail_fade);
             }
         }
         if (ringing > 0.001) {

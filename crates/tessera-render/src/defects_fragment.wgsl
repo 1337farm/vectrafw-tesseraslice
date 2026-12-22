@@ -150,7 +150,7 @@ fn apply_defect_fragment_shading(
         let lip = smoothstep(0.56, 0.40, vh.dist) * smoothstep(0.28, 0.40, vh.dist) * sev * aa_micro;
         let crater_grad = normalize(vh.offset + vec3<f32>(1e-5));
         N = normalize(N + crater_grad * (lip * 0.65 - crater * 1.15) * pit_depth * 5.8);
-        ao *= (1.0 - 0.58 * crater);
+        ao *= (1.0 - 0.24 * crater);
 
         // Steam-foamed plastic scatters light diffusely (matte/sandpapery, never wet/glossy).
         let micro_r = defect_value_noise3(world_pos * 12.0);

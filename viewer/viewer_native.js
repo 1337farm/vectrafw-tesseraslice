@@ -540,13 +540,19 @@
       var intra = $('intralayer-slider');
       if (intra) intra.value = String(curIntra1000);
     }
-    // role line -> feature HUD ("OW (a,b)->(c,d) @z" or "msaa=4x" without stray leading dot)
+    // role line -> feature HUD ("OW (a,b)->(c,d) @z" without stray leading dot or redundant msaa=Nx tag)
     var feat = $('hud-active-feature'), paf = $('paf-text'), nozzle = $('hud-nozzle-pos');
     var line = hudText.split('·').slice(2).map(function (s) { return s.trim(); }).filter(Boolean).join(' · ');
-    if (feat && line) setText('hud-active-feature', line);
-    if (paf && !window.__statusOverride && line) {
-      setText('paf-text', line);
-      recordAction(line);
+    var cleanLine = line.split('·').map(function (s) { return s.trim(); }).filter(function (s) {
+      return s && !/^msaa=\d+x$/i.test(s);
+    }).join(' · ');
+    if (feat) {
+      if (cleanLine) setText('hud-active-feature', cleanLine);
+      else if (line && !isRenderMode()) setText('hud-active-feature', 'Idle');
+    }
+    if (paf && !window.__statusOverride && cleanLine) {
+      setText('paf-text', cleanLine);
+      recordAction(cleanLine);
     }
     if (nozzle && line) {
       var mm = /\((-?[\d.]+),(-?[\d.]+)\)->\((-?[\d.]+),(-?[\d.]+)\) @(-?[\d.]+)/.exec(line);
@@ -881,6 +887,8 @@
     ptSettleTimer = setTimeout(function () {
       ptSettleTimer = 0;
       ptActiveLoop = true;
+      var ptStartMs = Date.now();
+      var lastPtSpp = -1;
       var scheduleNext = function (fn, presented) {
         if (typeof document !== 'undefined' && document.hidden) {
           ptBgTimer = setTimeout(fn, 4);
@@ -902,6 +910,22 @@
         try {
           var res = JSON.parse(W.viz_pt_step());
           if (res.presented && res.hud) { syncHud(res.hud); recordFrame(); }
+          if (typeof res.spp === 'number' && typeof res.max_spp === 'number' && res.max_spp > 0) {
+            var ptDone = !res.active && res.spp >= res.max_spp;
+            if (res.presented || ptDone || (res.active && res.spp !== lastPtSpp)) {
+              lastPtSpp = res.spp;
+              var pct = Math.min(100, Math.round((res.spp / res.max_spp) * 100));
+              var elapsedS = Math.max(0, (Date.now() - ptStartMs) / 1000);
+              var ptLabel = ptDone
+                ? ('PT Done · ' + res.spp + '/' + res.max_spp + ' spp · ' + elapsedS.toFixed(1) + 's')
+                : ('PT ' + res.spp + '/' + res.max_spp + ' spp · ' + pct + '% · ' + elapsedS.toFixed(1) + 's');
+              setText('hud-active-feature', ptLabel);
+              if (!window.__statusOverride) {
+                setText('paf-text', ptLabel);
+                recordAction(ptLabel);
+              }
+            }
+          }
           if (res.active) {
             scheduleNext(step, !!res.presented);
           } else {
