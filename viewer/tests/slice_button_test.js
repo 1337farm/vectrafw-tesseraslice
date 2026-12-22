@@ -23,7 +23,7 @@ function check(name, cond) {
 
 check('index.html has #file-stl accepting .stl', /<input[^>]*id="file-stl"[^>]*accept="\.stl"/.test(html));
 check('index.html has #btn-slice-benchy button', /id="btn-slice-benchy"/.test(html));
-check('index.html keeps the .vir file picker', /id="file-picker"[^>]*accept="\.vir"/.test(html));
+check('index.html keeps the .vir file picker', /id="file-picker"[^>]*accept="\.vir(,\.stl)?"/.test(html));
 check('centered loading overlay removed from the view (no #loading-indicator)', !/loading-indicator|loading-text/.test(html));
 check('no corner pill either (#slice-status fully removed)', !/slice-status/.test(html) && !/slice-status/.test(js));
 check('native wires #file-stl change handler', /\$\('file-stl'\)[\s\S]*?addEventListener\('change'/.test(js));
