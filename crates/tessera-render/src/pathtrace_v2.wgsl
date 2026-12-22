@@ -77,6 +77,8 @@ struct PtBead {
 @group(0) @binding(5) var accum_read: texture_2d<f32>;
 @group(0) @binding(6) var accum_write: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(7) var<storage, read> beads: array<PtBead>;
+@group(0) @binding(8) var pei_grain_tex: texture_2d<f32>;
+@group(0) @binding(9) var pei_sampler: sampler;
 
 // PCG32 RNG
 fn pcg_next(state: ptr<function, u32>) -> u32 {
@@ -1533,7 +1535,26 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             var pei_ior = 1.66;
             var chunk_v = vec2<f32>(0.0);
             if (is_primary) {
-                n = pei_plate_surface(p.xy, px_mm_p, &rough, &pei_ao, &pei_ior, &chunk_v);
+                // Sample the exact same baked seamless 512x512 mipmapped PEI grain
+                // texture used by Fast Photo and Slicer so grains match with zero jump
+                // across the Fast -> Full Studio PT transition. Match 8x anisotropic
+                // mip selection by clamping the grazing footprint factor at 1/8.
+                chunk_v = pei_chunk_variance(p.xy);
+                let px_mm_mip = max(hit.t * px_tan_p, px_mm_p * 0.125);
+                let lod = clamp(log2(max(px_mm_mip * (512.0 / 20.0), 1.0)), 0.0, 9.0);
+                let g_samp = textureSampleLevel(pei_grain_tex, pei_sampler, p.xy * (1.0 / 20.0), lod);
+                let n_avg = vec3<f32>(g_samp.rg * 2.0 - 1.0, max(g_samp.b, 0.05));
+                let n_len = length(n_avg);
+                let n_damp = vec3<f32>(n_avg.x * 0.88, n_avg.y * 0.88, n_avg.z);
+                n = normalize(n_damp);
+                let toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.42, 0.0, 0.14);
+                let h_comb = g_samp.a;
+                let cavity = smoothstep(0.12, 0.72, h_comb);
+                pei_ao = 0.52 + 0.48 * cavity;
+                let crest = smoothstep(0.45, 0.92, h_comb);
+                let rough_base = clamp(mix(0.38, 0.24, crest) + chunk_v.x * 0.025, 0.24, 0.48);
+                rough = clamp(sqrt(rough_base * rough_base + toksvig_var), 0.22, 0.44);
+                pei_ior = mix(1.48, 1.60, crest);
             } else {
                 // Indirect bounces skip Voronoi and use macro PEI roughness.
                 n = vec3<f32>(0.0, 0.0, 1.0);

@@ -3220,6 +3220,8 @@ fn ensure_pt_bgs(g: &mut VizGpu) {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(read_v) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(write_v) },
                 wgpu::BindGroupEntry { binding: 7, resource: mesh.beads_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&g.pei_grain_view) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::Sampler(&g.pei_sampler) },
             ],
         })
     };
