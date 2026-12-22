@@ -116,7 +116,7 @@
     }
     #sidebar-tabs {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       background: #12171f;
       border: 1px solid #252e3b;
       border-radius: 8px;
@@ -150,14 +150,50 @@
       border-bottom-color: var(--accent);
       background: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(0, 210, 106, 0.12) 100%);
     }
-    /* Compact quick-action dock modeled directly on Concept C */
+    /* Compact quick-action dock inside the Slice tab (every chip is interactive) */
     #quick-dock {
       display: flex;
       align-items: center;
       gap: 10px;
-      margin: 8px 10px 2px;
-      padding: 0;
+      padding: 10px;
+    }
+    .qd-num-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: 6px;
+      background: #181f2a;
+      border: 1px solid #2a3444;
+      color: #9aa5b4;
+      font-size: 0.67rem;
+      font-weight: 600;
+      white-space: nowrap;
       flex-shrink: 0;
+    }
+    .qd-num-chip:focus-within {
+      border-color: var(--accent);
+      color: #e6edf3;
+    }
+    .qd-num-chip input {
+      width: 34px;
+      background: transparent;
+      border: none;
+      color: #e6edf3;
+      font-size: 0.68rem;
+      font-weight: 700;
+      font-family: monospace;
+      text-align: right;
+      padding: 0;
+      outline: none;
+      font-variant-numeric: tabular-nums;
+      -moz-appearance: textfield;
+    }
+    .qd-num-chip input::-webkit-outer-spin-button,
+    .qd-num-chip input::-webkit-inner-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
     }
     .qd-actions {
       display: flex;
@@ -620,7 +656,7 @@
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.08em;
-      color: #6e7b91;
+      color: #aeb8c4;
       padding-top: 6px;
       margin-top: 4px;
       border-top: 1px solid rgba(255, 255, 255, 0.07);
@@ -638,12 +674,13 @@
       line-height: 1.35;
     }
     .hud-k {
-      color: #8b949e;
+      color: #dce3ec;
+      font-weight: 500;
       white-space: nowrap;
       flex-shrink: 0;
     }
     .hud-v {
-      color: #e6edf3;
+      color: #50fa7b;
       font-weight: 600;
       text-align: right;
       min-width: 0;
@@ -668,6 +705,8 @@
     .hud-mesh-cell .hud-k {
       display: block;
       font-size: 0.60rem;
+      font-weight: 600;
+      color: #dce3ec;
       text-transform: uppercase;
       letter-spacing: 0.05em;
     }
@@ -679,7 +718,6 @@
       color: #50fa7b;
       margin-top: 1px;
     }
-    #hud-details span { color: #50fa7b; font-weight: 600; }
 
     /* 3D Viewport Height Mode Tabs */
     #viewport-height-tabs {
@@ -1416,7 +1454,7 @@
        was deleted; see CLAIM-1140. -->
   <script src="./shots_copy.js" defer></script>
   <script src="./compare_lab.js?v=1129" defer></script>
-  <script src="./viewer_native.js?v=1131" defer></script>
+  <script src="./viewer_native.js?v=1132" defer></script>
   <script>
   // Register Service Worker for offline PWA + instant STL/WASM caching on GitHub Pages.
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
@@ -1481,41 +1519,40 @@
       </div>
 
       <div id="sidebar-tabs" role="tablist" aria-label="Controls sections">
-        <button type="button" class="sb-tab-btn active" role="tab" aria-selected="true" data-sb-tab-btn="preview">Preview</button>
+        <button type="button" class="sb-tab-btn active" role="tab" aria-selected="true" data-sb-tab-btn="slice">Slice</button>
+        <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="preview">Preview</button>
         <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="filters">Filters</button>
         <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="physics">Physics</button>
         <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="defects">Defects</button>
       </div>
 
-      <div id="quick-dock" aria-label="Quick actions and toggles">
-        <div class="qd-actions">
-          <button type="button" class="qd-act-btn" id="qd-btn-slice" title="Slice benchy.stl">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            <span>Slice</span>
-          </button>
-          <button type="button" class="qd-act-btn" id="qd-btn-open" title="Open .vir spline stream">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            <span>Open</span>
-          </button>
-        </div>
-        <div class="qd-divider"></div>
-        <div class="qd-chips">
-          <div class="qd-row">
-            <button type="button" class="qd-chip toggle active" id="qd-toggle-support" aria-pressed="true" title="Toggle Support visibility"><span class="qd-chk">✓</span><span>Support</span></button>
-            <button type="button" class="qd-chip toggle active" id="qd-toggle-brim" aria-pressed="true" title="Toggle Skirt/Brim visibility"><span class="qd-chk">✓</span><span>Brim</span></button>
-            <span class="qd-chip" id="qd-chip-layerh">↕ 0.20 mm</span>
-          </div>
-          <div class="qd-row">
-            <span class="qd-chip" id="qd-chip-temp">220°C</span>
-            <button type="button" class="qd-chip toggle" id="qd-toggle-travel" aria-pressed="true" title="Toggle Travel moves">Travel</button>
-            <span class="qd-chip" id="qd-chip-speed">60mm/s</span>
-          </div>
-        </div>
-      </div>
-
       <div class="content">
+        <!-- Quick Slicer Controls (all interactive, synced 2-way with full settings) -->
+        <div class="card" id="quick-dock" data-sb-tab="slice" aria-label="Quick slicer actions and settings">
+          <div class="qd-actions">
+            <button type="button" class="qd-act-btn" id="qd-btn-slice" title="Slice benchy.stl">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              <span>Slice</span>
+            </button>
+            <button type="button" class="qd-act-btn" id="qd-btn-open" title="Open .vir spline stream">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <span>Open</span>
+            </button>
+          </div>
+          <div class="qd-divider"></div>
+          <div class="qd-chips">
+            <div class="qd-row">
+              <label class="qd-num-chip" title="Nozzle temperature (°C)"><span>Noz</span><input type="number" id="qd-nozzle-temp" value="215" min="150" max="320" step="5"><span>°C</span></label>
+              <label class="qd-num-chip" title="Bed temperature (°C)"><span>Bed</span><input type="number" id="qd-bed-temp" value="60" min="20" max="120" step="5"><span>°C</span></label>
+            </div>
+            <div class="qd-row">
+              <button type="button" class="qd-chip toggle active" id="qd-cycle-gyroid" title="Cycle Gyroid Saddle Lock Mode">Gyroid: 1:1</button>
+              <button type="button" class="qd-chip toggle active" id="qd-cycle-overhang" title="Cycle Overhang Angle Threshold">OH: 60°</button>
+            </div>
+          </div>
+        </div>
         <!-- File Loader -->
-        <div class="card" data-sb-tab="preview">
+        <div class="card" data-sb-tab="slice">
           <div class="card-title">Live VectraIR (.vir) Spline Stream Ingest</div>
           <input type="file" id="file-picker" accept=".vir" style="display:none">
           <label for="file-picker" class="file-input-btn">📂 Open Native .vir Spline Stream</label>
@@ -2349,26 +2386,47 @@
           setSidebarTab(btn.getAttribute('data-sb-tab-btn'));
         });
       }
-      // Wire compact #quick-dock controls directly to real underlying inputs/buttons
-      function syncChipFromCheckbox(chipId, chkId) {
-        var chip = document.getElementById(chipId);
-        var chk = document.getElementById(chkId);
-        if (!chip || !chk) return;
-        function apply() {
-          chip.classList.toggle('active', !!chk.checked);
-          chip.setAttribute('aria-pressed', chk.checked ? 'true' : 'false');
-        }
-        chip.addEventListener('click', function () {
-          chk.checked = !chk.checked;
-          chk.dispatchEvent(new Event('change', { bubbles: true }));
-          apply();
+      // Wire #quick-dock controls 2-way with real underlying slicer inputs
+      function bindNumPair(quickId, srcId) {
+        var q = document.getElementById(quickId);
+        var src = document.getElementById(srcId);
+        if (!q || !src) return;
+        q.value = src.value;
+        q.addEventListener('input', function () {
+          src.value = q.value;
+          src.dispatchEvent(new Event('input', { bubbles: true }));
+          src.dispatchEvent(new Event('change', { bubbles: true }));
         });
-        chk.addEventListener('change', apply);
-        apply();
+        src.addEventListener('input', function () { q.value = src.value; });
+        src.addEventListener('change', function () { q.value = src.value; });
       }
-      syncChipFromCheckbox('qd-toggle-support', 'chk-support');
-      syncChipFromCheckbox('qd-toggle-brim', 'chk-skirt');
-      syncChipFromCheckbox('qd-toggle-travel', 'chk-travel');
+      bindNumPair('qd-nozzle-temp', 'input-nozzle-temp');
+      bindNumPair('qd-bed-temp', 'input-bed-temp');
+
+      function bindSelectCycler(btnId, selId, formatLabel) {
+        var btn = document.getElementById(btnId);
+        var sel = document.getElementById(selId);
+        if (!btn || !sel) return;
+        function sync() {
+          var opt = sel.options[sel.selectedIndex];
+          btn.textContent = formatLabel(sel.value, opt ? opt.textContent : sel.value);
+        }
+        btn.addEventListener('click', function () {
+          sel.selectedIndex = (sel.selectedIndex + 1) % sel.options.length;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          sync();
+        });
+        sel.addEventListener('change', sync);
+        sync();
+      }
+      var GYROID_SHORT = { standard: '1:1', aspect14: '1.4×Z', bulge1x: '1:1+B', bulge: '1.4×+B' };
+      bindSelectCycler('qd-cycle-gyroid', 'sel-gyroid-saddle', function (v) {
+        return 'Gyroid: ' + (GYROID_SHORT[v] || v);
+      });
+      bindSelectCycler('qd-cycle-overhang', 'sel-overhang-angle', function (v) {
+        return 'OH: ' + v + '°';
+      });
+
       var qSlice = document.getElementById('qd-btn-slice');
       if (qSlice) qSlice.addEventListener('click', function () {
         var b = document.getElementById('btn-slice-benchy');
@@ -2379,14 +2437,7 @@
         var f = document.getElementById('file-picker');
         if (f) f.click();
       });
-      var metaTemps = document.getElementById('meta-temps');
-      var chipTemp = document.getElementById('qd-chip-temp');
-      if (metaTemps && chipTemp && typeof MutationObserver !== 'undefined') {
-        new MutationObserver(function () {
-          var m = /(\d+\s*°C)/.exec(metaTemps.textContent || '');
-          if (m) chipTemp.textContent = m[1].replace(/\s+/g, '');
-        }).observe(metaTemps, { childList: true, characterData: true, subtree: true });
-      }
+
       // Keep --vp-sticky-h synced to #viewport-container height so #sidebar-tabs
       // sticks directly below the playback strip on mobile across Normal/Min modes.
       var vpEl = document.getElementById('viewport-container');
@@ -2402,7 +2453,7 @@
         }
         window.addEventListener('resize', syncVpStickyHeight);
       }
-      setSidebarTab('preview');
+      setSidebarTab('slice');
     })();
   </script>
 </body>
