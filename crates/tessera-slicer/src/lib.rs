@@ -2250,7 +2250,7 @@ mod tests {
         };
 
         // Coalesce knots with chord_tol = 4 um, width_tol = 0.015 mm, max_span = 3.0 mm
-        let knots = coalesce_bead_knots_adaptive(&dense_bead, 0.020, 0.09, 3.0);
+        let knots = coalesce_bead_knots_adaptive(&dense_bead, 0.004, 0.015, 3.0);
         assert_eq!(knots.first(), Some(&0));
         assert_eq!(knots.last(), Some(&(num_pts - 1)));
         assert!(
