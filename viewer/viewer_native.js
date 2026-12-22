@@ -214,7 +214,7 @@
       if (actionHistory.length > 200) actionHistory.shift();
     } catch (_) {}
   }
-  function formatActionHistoryText() {
+  function getActionHistoryRows() {
     var rows = actionHistory.slice();
     try {
       var el = $('paf-text');
@@ -236,8 +236,12 @@
         }
       }
     } catch (_) {}
-    if (!rows.length) return '(no actions recorded yet)';
     rows.sort(function (a, b) { return (a.ms || 0) - (b.ms || 0); });
+    return rows;
+  }
+  function formatActionHistoryText() {
+    var rows = getActionHistoryRows();
+    if (!rows.length) return '(no actions recorded yet)';
     return rows.map(function (r) { return '[' + r.ts + '] ' + r.text; }).join('\n');
   }
   function ensureHistoryOverlay() {
@@ -297,14 +301,45 @@
     historyCopyBtn = copy;
     return ov;
   }
-  function openHistoryOverlay() {
+  function openHistoryOverlay(highlightText) {
     var ov = ensureHistoryOverlay();
+    var targetEl = null;
     if (historyOverlayBody) {
-      historyOverlayBody.textContent = formatActionHistoryText();
-      try { historyOverlayBody.scrollTop = historyOverlayBody.scrollHeight; } catch (_) {}
+      var rows = getActionHistoryRows();
+      historyOverlayBody.textContent = '';
+      if (!rows.length) {
+        historyOverlayBody.textContent = '(no actions recorded yet)';
+      } else {
+        var needle = String(highlightText || '').replace(/\s+/g, ' ').trim();
+        var matchIdx = rows.length - 1;
+        if (needle) {
+          for (var i = rows.length - 1; i >= 0; i--) {
+            if (rows[i].text.indexOf(needle) !== -1) { matchIdx = i; break; }
+          }
+        }
+        for (var j = 0; j < rows.length; j++) {
+          var line = document.createElement('div');
+          line.textContent = '[' + rows[j].ts + '] ' + rows[j].text;
+          line.style.cssText = 'padding:2px 6px;border-radius:4px;border-left:3px solid transparent;';
+          if (j === matchIdx) {
+            line.style.background = 'rgba(0,210,106,0.18)';
+            line.style.borderLeftColor = '#00d26a';
+            line.style.color = '#ffffff';
+            targetEl = line;
+          }
+          historyOverlayBody.appendChild(line);
+        }
+      }
     }
     if (historyCopyBtn) historyCopyBtn.textContent = 'Copy all';
     ov.style.display = 'flex';
+    if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+      try { targetEl.scrollIntoView({ block: 'center' }); } catch (_) {
+        try { historyOverlayBody.scrollTop = historyOverlayBody.scrollHeight; } catch (__) {}
+      }
+    } else if (historyOverlayBody) {
+      try { historyOverlayBody.scrollTop = historyOverlayBody.scrollHeight; } catch (_) {}
+    }
   }
   function closeHistoryOverlay() {
     if (historyOverlay) historyOverlay.style.display = 'none';
@@ -337,7 +372,8 @@
       }
       if (e && e.stopPropagation) e.stopPropagation();
       pokeStatusToast();
-      openHistoryOverlay();
+      var txtEl = $('paf-text');
+      openHistoryOverlay(txtEl ? txtEl.textContent : '');
     });
     try {
       var txt = $('paf-text');
