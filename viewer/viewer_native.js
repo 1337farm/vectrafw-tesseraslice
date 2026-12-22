@@ -2399,6 +2399,10 @@
       var f = e.target.files && e.target.files[0];
       e.target.value = '';
       if (!f) return;
+      if (/\.stl$/i.test(f.name || '')) {
+        sliceAndLoad(f);
+        return;
+      }
       showLoading('Loading ' + f.name + '...');
       f.arrayBuffer().then(function (buf) {
         Promise.resolve(loadBytesAsModel(f.name, buf)).catch(function (err) { showError('Load failed \u2014 tap for details', 'Load failed: ' + err.message); TelemetryLog('error', 'native load failed: ' + fmtErr3d(err)); });
