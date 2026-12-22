@@ -545,15 +545,32 @@ pub fn append_model_defects_pt(
     verts: &mut Vec<PtVertex>,
     indices: &mut Vec<u32>,
 ) {
+    append_model_defects_pt_range(model, 0, layer_idx, t_frac, printed_mask, bed_z, params, verts, indices);
+}
+
+/// Append defect geometry for layers `layer_min..=layer_idx` into Tier 2B BVH buffers.
+#[allow(clippy::too_many_arguments)]
+pub fn append_model_defects_pt_range(
+    model: &Model,
+    layer_min: usize,
+    layer_idx: usize,
+    t_frac: f32,
+    printed_mask: u32,
+    bed_z: f32,
+    params: DefectParams,
+    verts: &mut Vec<PtVertex>,
+    indices: &mut Vec<u32>,
+) {
     let params = params.clamped();
     if model.layers.is_empty() || !params.has_geometry() {
         return;
     }
     let li = layer_idx.min(model.layers.len() - 1);
+    let lo = layer_min.min(li);
     let mut budget = make_budget(model.layers.len());
     let mut sink = DefectSink::Pt { verts, indices };
-    for (i, layer) in model.layers[..li].iter().enumerate() {
-        emit_layer_defects(layer, i, layer.segs.len(), None, printed_mask, bed_z, params, &mut budget, &mut sink);
+    for (offset, layer) in model.layers[lo..li].iter().enumerate() {
+        emit_layer_defects(layer, lo + offset, layer.segs.len(), None, printed_mask, bed_z, params, &mut budget, &mut sink);
     }
     let (seg_end, active) = active_cursor(&model.layers[li], t_frac);
     emit_layer_defects(&model.layers[li], li, seg_end, active, printed_mask, bed_z, params, &mut budget, &mut sink);

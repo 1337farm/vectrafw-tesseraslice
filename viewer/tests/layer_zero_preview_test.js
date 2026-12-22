@@ -3,9 +3,8 @@
 //
 // Native port (CLAIM-1140): v1 viewer/main.js was deleted. The load path is
 // syncHudFromLoad in viewer_native.js: it opens at the top layer with intra =
-// 1000 (100% drawn) and parks every slider at its loaded value, so no layer
-// ever renders blank. Role colors / skirt separation now live Rust-side
-// (tessera-render role table + audit gates), not in JS — see AGENTS.md.
+// 1000 (100% drawn) and parks both vertical layer-range sliders at [0, maxLayer],
+// so no layer ever renders blank.
 //
 // Run: node viewer/tests/layer_zero_preview_test.js (exit 0 = pass)
 'use strict';
@@ -24,16 +23,16 @@ function check(name, cond) {
   }
 }
 
-// Load opens at the top layer, 100% drawn.
+// Load opens at the top layer, 100% drawn, with bottom range at 0.
 check('syncHudFromLoad parks intralayer-slider at 1000',
   /function syncHudFromLoad[\s\S]*?intralayer-slider[\s\S]*?value\s*=\s*['"]1000['"]/.test(src));
-check('load opens at curLayer = maxLayer (top layer, never blank)',
-  /maxLayer = Math\.max\(0, n - 1\); curLayer = maxLayer; curIntra1000 = 1000;/.test(src));
+check('load opens at curLayerMin = 0, curLayer = maxLayer (full range, never blank)',
+  /maxLayer = Math\.max\(0, n - 1\); curLayerMin = 0; curLayer = maxLayer; curIntra1000 = 1000;/.test(src));
 check('load renders the top layer at full intra (setLayer(maxLayer, 1.0))',
   /setLayer\(maxLayer, 1\.0\)/.test(src));
-check('load parks both layer sliders at maxLayer',
-  /if \(s\) s\.value = String\(maxLayer\);/.test(src) &&
-  /if \(vs\) vs\.value = String\(maxLayer\);/.test(src));
+check('load parks top vertical slider at maxLayer and bottom slider at 0',
+  /if \(vs\) vs\.value = String\(maxLayer\);/.test(src) &&
+  /if \(vmin\) vmin\.value = '0';/.test(src));
 check('load announces 100% on the progress readout',
   /setText\('play-progress-display', '100%'\)/.test(src));
 
@@ -41,9 +40,9 @@ check('load announces 100% on the progress readout',
 check('slider input defaults intra to 1000 when the readout is unreadable',
   /parseFloat\(intra && intra\.value\) \|\| 1000/.test(src));
 
-// Layer-count readout follows the loaded model.
-check('setSliderMax publishes current-layer-max',
-  /function setSliderMax[\s\S]*?setText\('current-layer-max'/.test(src));
+// Vertical layer-range bar readout follows the loaded model.
+check('setSliderMax syncs the vertical layer bar readout',
+  /function setSliderMax[\s\S]*?syncVerticalLayerBar\(\)/.test(src));
 
 // Fresh bytes on every load: no stale-cache .vir.
 check('fetchFileWithFallbacks requests with cache: "no-store" by default',
@@ -54,6 +53,8 @@ check('intra-layer progress bar sits above playback-bar with a single #intralaye
   idxHtml.indexOf('id="intralayer-bar"') !== -1 &&
   idxHtml.indexOf('id="intralayer-bar"') < idxHtml.indexOf('id="playback-bar"') &&
   (idxHtml.match(/id="intralayer-slider"/g) || []).length === 1);
+check('redundant sidebar Layer Inspection & Playback card is removed',
+  !idxHtml.includes('Layer Inspection & Playback') && !idxHtml.includes('id="layer-slider"'));
 
 if (failures) {
   console.error(failures + ' check(s) failed');

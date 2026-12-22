@@ -436,29 +436,6 @@
       overflow: hidden;
     }
     #hud-file-name { max-width: 180px; }
-    #layer-range-display {
-      display: inline-block;
-      overflow: hidden;
-      min-width: 3ch;
-      text-align: right;
-    }
-    #current-layer-max {
-      display: inline-block;
-      overflow: hidden;
-      min-width: 3ch;
-      text-align: left;
-    }
-    #current-layer-z {
-      display: inline-block;
-      min-width: 5ch;
-      text-align: right;
-    }
-    #stat-layer-time {
-      display: inline-block;
-      min-width: 6.5ch;
-      text-align: right;
-      font-variant-numeric: tabular-nums;
-    }
     #play-progress-display {
       display: inline-block;
       min-width: 4ch;
@@ -556,39 +533,129 @@
       box-shadow: 0 2px 6px rgba(0, 210, 106, 0.35);
     }
 
-    /* Vertical Layer Slider overlay on right side of 3D Viewport */
+    /* Vertical Dual-Thumb Layer Range Slider overlay on right side of 3D Viewport */
     #vertical-layer-slider-container {
       position: absolute;
       top: 56px;
       bottom: 74px;
-      right: 14px;
-      width: 26px;
+      right: 12px;
+      width: 40px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
+      justify-content: space-between;
+      gap: 5px;
+      padding: 4px 0;
       z-index: 20;
       pointer-events: auto;   /* the WHOLE column is the drag hit area */
       touch-action: none;     /* touch drags the slider, never scrolls the page */
+      user-select: none;
+      -webkit-user-select: none;
     }
-    #vertical-layer-slider-container input {
-      pointer-events: auto;
+    .v-layer-num {
+      font-family: monospace;
+      font-size: 0.68rem;
+      font-weight: 700;
+      line-height: 1;
+      padding: 3px 5px;
+      min-width: 30px;
+      text-align: center;
+      border-radius: 5px;
+      background: rgba(13, 17, 23, 0.88);
+      border: 1px solid rgba(0, 210, 106, 0.45);
+      color: #50fa7b;
+      font-variant-numeric: tabular-nums;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
     }
-    #v-layer-slider {
-      -webkit-appearance: slider-vertical;
-      appearance: slider-vertical;
-      writing-mode: vertical-lr;
-      direction: rtl; /* 0 at bottom, max at top */
-      width: 100%;            /* fill the 26px container: wide hit area, thin visual track */
-      height: 100%;
+    .v-layer-num-min {
+      border-color: rgba(88, 166, 255, 0.45);
+      color: #79c0ff;
+    }
+    .v-layer-num-min.at-zero {
+      border-color: var(--panel-border);
+      color: var(--text-muted);
+    }
+    #v-layer-track-wrap {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      min-height: 60px;
       cursor: pointer;
-      accent-color: var(--accent);
-      background: rgba(16, 20, 30, 0.75);
+      touch-action: none;
+    }
+    #v-layer-rail {
+      position: absolute;
+      left: 50%;
+      top: 8px;
+      bottom: 8px;
+      width: 8px;
+      transform: translateX(-50%);
+      background: rgba(16, 20, 30, 0.82);
       border: 1px solid var(--panel-border);
-      border-radius: 4px;
-      outline: none;
-      padding: 0;
+      border-radius: 999px;
+      pointer-events: none;
+    }
+    #v-layer-range-fill {
+      position: absolute;
+      left: 50%;
+      width: 8px;
+      bottom: 8px;
+      height: calc(100% - 16px);
+      transform: translateX(-50%);
+      background: linear-gradient(180deg, #00d26a 0%, #58a6ff 100%);
+      border-radius: 999px;
+      box-shadow: 0 0 8px rgba(0, 210, 106, 0.35);
+      pointer-events: none;
+    }
+    .v-layer-thumb {
+      position: absolute;
+      left: 50%;
+      width: 24px;
+      height: 14px;
+      transform: translate(-50%, 50%);
+      border-radius: 6px;
+      border: 1.5px solid #0d1117;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+      cursor: ns-resize;
+      touch-action: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 3;
+      transition: transform 0.08s ease, box-shadow 0.1s ease;
+    }
+    .v-layer-thumb::after {
+      content: "";
+      width: 10px;
+      height: 2px;
+      border-radius: 2px;
+      background: rgba(13, 17, 23, 0.65);
+    }
+    #v-layer-thumb-max {
+      background: #00d26a;
+      bottom: calc(100% - 8px);
+      z-index: 4;
+    }
+    #v-layer-thumb-min {
+      background: #58a6ff;
+      bottom: 8px;
+      z-index: 3;
+    }
+    .v-layer-thumb.dragging {
+      transform: translate(-50%, 50%) scale(1.12);
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.22), 0 3px 10px rgba(0, 0, 0, 0.75);
+      z-index: 5;
+    }
+    #v-layer-slider,
+    #v-layer-min-slider {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+      width: 100%;
+      height: 100%;
       margin: 0;
+      padding: 0;
       touch-action: none;
     }
     input[type="range"] {
@@ -596,7 +663,9 @@
     }
     #v-layer-tooltip {
       position: absolute;
-      right: 32px;
+      right: 46px;
+      bottom: 50%;
+      transform: translateY(50%);
       background: rgba(13, 17, 23, 0.94);
       border: 1px solid var(--panel-border);
       backdrop-filter: blur(8px);
@@ -610,14 +679,14 @@
       white-space: nowrap;
       pointer-events: none;
       box-shadow: 0 4px 14px rgba(0,0,0,0.6);
-      transition: opacity 0.15s ease, bottom 0.05s ease;
+      transition: opacity 0.15s ease;
       opacity: 0;
       font-variant-numeric: tabular-nums;
-      min-width: 14ch;
+      min-width: 12ch;
       text-align: center;
     }
     #vertical-layer-slider-container:hover #v-layer-tooltip,
-    #vertical-layer-slider-container:active #v-layer-tooltip {
+    #vertical-layer-slider-container.dragging #v-layer-tooltip {
       opacity: 1;
     }
 
@@ -1318,21 +1387,6 @@
           </div>
         </div>
 
-        <!-- Layer Inspection & Playback -->
-        <div class="card">
-          <div class="card-title">
-            <span>Layer Inspection & Playback</span>
-            <span id="stat-layer-time" style="color:var(--accent); font-weight:600;">0.0 s</span>
-          </div>
-          <div class="slider-group">
-            <div class="slider-header">
-              <span>Layer: <strong id="layer-range-display" style="color:var(--accent);">0</strong> / <span id="current-layer-max">0</span></span>
-              <span>Z: <strong id="current-layer-z" style="color:#50fa7b;">0.00</strong> mm</span>
-            </div>
-            <input type="range" id="layer-slider" min="0" max="0" value="0" step="1">
-          </div>
-        </div>
-
         <!-- Render Modes & Heatmaps -->
         <div class="card">
           <div class="card-title">Visualization Heatmap Mode</div>
@@ -1821,10 +1875,19 @@
         </div>
       </div>
 
-      <!-- Vertical Layer Slider overlay on the right of the 3D preview -->
+      <!-- Vertical Dual-Thumb Layer Range Slider overlay on the right of the 3D preview -->
       <div id="vertical-layer-slider-container">
-        <div id="v-layer-tooltip">L: 0 · 0.20mm</div>
-        <input type="range" id="v-layer-slider" min="0" max="0" value="0" step="1">
+        <div id="v-layer-tooltip">L: 0 / 0 · 0.00mm</div>
+        <div id="v-layer-top-label" class="v-layer-num" title="Top visible layer">0</div>
+        <div id="v-layer-track-wrap">
+          <div id="v-layer-rail"></div>
+          <div id="v-layer-range-fill"></div>
+          <div id="v-layer-thumb-max" class="v-layer-thumb" role="slider" tabindex="0" aria-label="Top visible layer" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></div>
+          <div id="v-layer-thumb-min" class="v-layer-thumb" role="slider" tabindex="0" aria-label="Bottom visible layer" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></div>
+          <input type="range" id="v-layer-slider" min="0" max="0" value="0" step="1" aria-label="Top visible layer">
+          <input type="range" id="v-layer-min-slider" min="0" max="0" value="0" step="1" aria-label="Bottom visible layer">
+        </div>
+        <div id="v-layer-bot-label" class="v-layer-num v-layer-num-min at-zero" title="Bottom visible layer">0</div>
       </div>
 
       <!-- Intra-Layer Progress Bar above Playback Controls -->

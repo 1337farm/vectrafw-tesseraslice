@@ -338,7 +338,7 @@
   var looping = false;
   var rafId = 0;
   var lastT = 0;
-  var curLayer = 0, maxLayer = 0, curIntra1000 = 1000;
+  var curLayer = 0, curLayerMin = 0, maxLayer = 0, curIntra1000 = 1000, lastLayerZ = '0.00';
   // CLAIM-1009: last box sent to WASM (wireResize dedups identical sends to
   // avoid the wasm round-trip). Hoisted so a viewport-mode switch can reset
   // it — otherwise the observer path can shadow the new box with a stale
@@ -395,38 +395,75 @@
     setText._c[id] = v;
     var el = $(id); if (el) el.textContent = v;
   }
+  function syncVerticalLayerBar(activeThumb) {
+    var cap = Math.max(0, maxLayer | 0);
+    var hi = Math.max(0, Math.min(cap, curLayer | 0));
+    var lo = Math.max(0, Math.min(hi, curLayerMin | 0));
+    var vs = $('v-layer-slider'), vmin = $('v-layer-min-slider');
+    if (vs) { vs.max = String(cap); vs.value = String(hi); }
+    if (vmin) { vmin.max = String(cap); vmin.value = String(lo); }
+    setText('v-layer-top-label', String(hi));
+    setText('v-layer-bot-label', String(lo));
+    var botLbl = $('v-layer-bot-label');
+    if (botLbl) botLbl.classList.toggle('at-zero', lo === 0);
+    var tipText = lo > 0
+      ? ('L: ' + lo + '–' + hi + ' / ' + cap + ' · ' + lastLayerZ + 'mm')
+      : ('L: ' + hi + ' / ' + cap + ' · ' + lastLayerZ + 'mm');
+    setText('v-layer-tooltip', tipText);
+    var fHi = cap > 0 ? (hi / cap) : 1;
+    var fLo = cap > 0 ? (lo / cap) : 0;
+    var inset = 8; // px rail padding at top and bottom
+    var thumbMax = $('v-layer-thumb-max'), thumbMin = $('v-layer-thumb-min'), fill = $('v-layer-range-fill');
+    if (thumbMax) {
+      thumbMax.style.bottom = 'calc(' + inset + 'px + ' + (fHi * 100).toFixed(3) + '% - ' + (fHi * inset * 2).toFixed(3) + 'px)';
+      thumbMax.setAttribute('aria-valuemax', String(cap));
+      thumbMax.setAttribute('aria-valuenow', String(hi));
+    }
+    if (thumbMin) {
+      thumbMin.style.bottom = 'calc(' + inset + 'px + ' + (fLo * 100).toFixed(3) + '% - ' + (fLo * inset * 2).toFixed(3) + 'px)';
+      thumbMin.setAttribute('aria-valuemax', String(cap));
+      thumbMin.setAttribute('aria-valuenow', String(lo));
+    }
+    if (fill) {
+      var span = Math.max(0, fHi - fLo);
+      fill.style.bottom = 'calc(' + inset + 'px + ' + (fLo * 100).toFixed(3) + '% - ' + (fLo * inset * 2).toFixed(3) + 'px)';
+      fill.style.height = 'calc(' + (span * 100).toFixed(3) + '% - ' + (span * inset * 2).toFixed(3) + 'px)';
+    }
+    var tip = $('v-layer-tooltip');
+    if (tip) {
+      var fTip = activeThumb === 'min' ? fLo : fHi;
+      tip.style.bottom = 'calc(24px + ' + (fTip * 100).toFixed(2) + '% - ' + (fTip * 48).toFixed(2) + 'px)';
+    }
+  }
+
   function setSliderMax(v) {
-    var s = $('layer-slider'), vs = $('v-layer-slider');
-    if (s) { s.max = String(v); }
-    if (vs) { vs.max = String(v); }
-    setText('current-layer-max', String(v));
+    var cap = Math.max(0, v | 0);
+    var vs = $('v-layer-slider'), vmin = $('v-layer-min-slider');
+    if (vs) { vs.max = String(cap); }
+    if (vmin) { vmin.max = String(cap); }
+    syncVerticalLayerBar();
   }
 
   // HUD format from Rust: "layer N/M · t=P% · OW (..)->(..) @z"
-  // Same fields the smoke gate + bridge parse: layer-range-display,
-  // current-layer-max, play-progress-display, current-layer-z, HUD text.
   var lastHudText = '';
   function syncHud(hudText) {
     // Camera-only frames emit identical HUD text; skip regexes and DOM writes.
     if (!hudText || hudText === lastHudText) return;
     lastHudText = hudText;
+    var zm = /@([\d.]+)/.exec(hudText);
+    if (zm) lastLayerZ = zm[1];
     var m = /layer (\d+)\/(\d+) · t=(\d+)%/.exec(hudText);
     if (m) {
       curLayer = parseInt(m[1], 10) - 1; maxLayer = parseInt(m[2], 10) - 1;
+      if (curLayerMin > curLayer) curLayerMin = Math.max(0, curLayer);
       var tPct = parseInt(m[3], 10) || 0;
       curIntra1000 = Math.round(tPct * 10);
-      var lr = $('layer-range-display'), cm = $('current-layer-max');
-      var pe = $('play-progress-display'), s = $('layer-slider'), vs = $('v-layer-slider');
-      if (lr) setText('layer-range-display', String(Math.max(0, curLayer)));
-      if (cm) setText('current-layer-max', String(Math.max(0, maxLayer)));
+      var pe = $('play-progress-display');
       if (pe) setText('play-progress-display', tPct + '%');
-      if (s) { s.max = String(Math.max(0, maxLayer)); s.value = String(Math.max(0, curLayer)); }
-      if (vs) { vs.max = String(Math.max(0, maxLayer)); vs.value = String(Math.max(0, curLayer)); }
+      syncVerticalLayerBar();
       var intra = $('intralayer-slider');
       if (intra) intra.value = String(curIntra1000);
     }
-    var zm = /@([\d.]+)/.exec(hudText);
-    if (zm) setText('current-layer-z', zm[1]);
     // role line -> feature HUD ("OW (a,b)->(c,d) @z" or "msaa=4x" without stray leading dot)
     var feat = $('hud-active-feature'), paf = $('paf-text'), nozzle = $('hud-nozzle-pos');
     var line = hudText.split('·').slice(2).map(function (s) { return s.trim(); }).filter(Boolean).join(' · ');
@@ -834,17 +871,30 @@
     }
   }
 
-  function setLayer(i, frac1) {
+  function setLayerRange(minI, maxI, frac1) {
+    maxI = Math.max(0, Math.min(maxLayer, maxI | 0));
+    minI = Math.max(0, Math.min(maxI, minI | 0));
+    curLayerMin = minI;
+    curLayer = maxI;
+    syncVerticalLayerBar();
     if (!W || !ready) return;
     try {
-      i = Math.max(0, Math.min(maxLayer, i | 0));
-      // Both Rust setters present synchronously; viz_set_layer_frac avoids a
-      // redundant intermediate render + shadow rebuild at t = 0.
-      if (frac1 !== undefined) syncHud(W.viz_set_layer_frac(i, Math.max(0, Math.min(1, frac1))));
-      else syncHud(W.viz_set_layer(i));
+      var f = frac1 !== undefined ? Math.max(0, Math.min(1, frac1)) : (curIntra1000 / 1000);
+      if (W.viz_set_layer_range) {
+        syncHud(W.viz_set_layer_range(minI, maxI, f));
+      } else if (frac1 !== undefined) {
+        syncHud(W.viz_set_layer_frac(maxI, f));
+      } else {
+        syncHud(W.viz_set_layer(maxI));
+      }
       recordFrame();
       schedulePtSettle();
-    } catch (e) { TelemetryLog('warn', 'setLayer: ' + e); }
+    } catch (e) { TelemetryLog('warn', 'setLayerRange: ' + e); }
+  }
+
+  function setLayer(i, frac1) {
+    i = Math.max(0, Math.min(maxLayer, i | 0));
+    setLayerRange(Math.min(curLayerMin, i), i, frac1);
   }
 
   function TelemetryLog(level, msg) {
@@ -1155,22 +1205,23 @@
     var preserveView = !!(keep && keep.preserveView);
     var n = 0;
     try { n = W.viz_layer_count(); } catch (lcErr) { throw new Error('Layer count failed: ' + fmtErr3d(lcErr)); }
-    var s = $('layer-slider'), vs = $('v-layer-slider'), intra = $('intralayer-slider');
+    var vs = $('v-layer-slider'), vmin = $('v-layer-min-slider'), intra = $('intralayer-slider');
     if (preserveView) {
       maxLayer = Math.max(0, n - 1);
       curLayer = typeof keep.layer === 'number' ? Math.min(maxLayer, Math.max(0, keep.layer)) : maxLayer;
+      curLayerMin = typeof keep.layerMin === 'number' ? Math.min(curLayer, Math.max(0, keep.layerMin)) : 0;
       curIntra1000 = typeof keep.intra1000 === 'number' ? Math.min(1000, Math.max(0, keep.intra1000)) : 1000;
       setSliderMax(maxLayer);
-      if (s) s.value = String(curLayer);
       if (vs) vs.value = String(curLayer);
+      if (vmin) vmin.value = String(curLayerMin);
       if (intra) intra.value = String(curIntra1000);
       setText('play-progress-display', Math.round(curIntra1000 / 10) + '%');
-      setLayer(curLayer, curIntra1000 / 1000);
+      setLayerRange(curLayerMin, curLayer, curIntra1000 / 1000);
     } else {
-      maxLayer = Math.max(0, n - 1); curLayer = maxLayer; curIntra1000 = 1000;
+      maxLayer = Math.max(0, n - 1); curLayerMin = 0; curLayer = maxLayer; curIntra1000 = 1000;
       setSliderMax(maxLayer);
-      if (s) s.value = String(maxLayer);
       if (vs) vs.value = String(maxLayer);
+      if (vmin) vmin.value = '0';
       if (intra) intra.value = '1000';
       setText('play-progress-display', '100%');
       setLayer(maxLayer, 1.0);
@@ -1717,26 +1768,148 @@
   // lands during a busy frame waits ticks before anything presents.
   // viz_set_layer presents synchronously, so same-task flush is strictly
   // fresher; pending values still merge multi-control (layer+intra) input.
-  var pendingLayer = -1, pendingFrac1000 = -1;
-  function flushSliders() {
-    var i = pendingLayer, f = pendingFrac1000;
-    pendingLayer = -1; pendingFrac1000 = -1;
-    if (i < 0 && f < 0) return;
-    setLayer(i < 0 ? curLayer : i, f < 0 ? undefined : f / 1000);
+  // Pure push-and-spring-back range resolver:
+  // - Dragging top ('max') down past anchorMin pushes min down with it;
+  //   pulling top back up during the same drag restores min toward anchorMin.
+  // - Dragging bottom ('min') up past anchorMax pushes max up with it;
+  //   pulling bottom back down during the same drag restores max toward anchorMax.
+  function resolveLayerRangeDrag(thumb, targetVal, anchorMin, anchorMax, maxL) {
+    var cap = Math.max(0, maxL | 0);
+    var v = Math.max(0, Math.min(cap, Math.round(targetVal) || 0));
+    var aMin = Math.max(0, Math.min(cap, anchorMin | 0));
+    var aMax = Math.max(0, Math.min(cap, anchorMax | 0));
+    if (thumb === 'min') {
+      return { min: v, max: Math.max(aMax, v) };
+    }
+    return { min: Math.min(aMin, v), max: v };
   }
-  function queueSlider(i, f1000) {
+  window.__resolveLayerRangeDrag = resolveLayerRangeDrag;
+
+  var pendingLayer = -1, pendingLayerMin = -1, pendingFrac1000 = -1;
+  function flushSliders() {
+    var lo = pendingLayerMin, hi = pendingLayer, f = pendingFrac1000;
+    pendingLayerMin = -1; pendingLayer = -1; pendingFrac1000 = -1;
+    if (lo < 0 && hi < 0 && f < 0) return;
+    var nextHi = hi < 0 ? curLayer : hi;
+    var nextLo = lo < 0 ? Math.min(curLayerMin, nextHi) : Math.min(lo, nextHi);
+    setLayerRange(nextLo, nextHi, f < 0 ? undefined : f / 1000);
+  }
+  function queueSlider(i, f1000, minI) {
+    if (minI !== undefined && minI !== null) pendingLayerMin = minI;
     if (i !== undefined && i !== null) pendingLayer = i;
     if (f1000 !== undefined && f1000 !== null) pendingFrac1000 = f1000;
     flushSliders();
   }
   function wireControls() {
-    var s = $('layer-slider'), vs = $('v-layer-slider'), intra = $('intralayer-slider');
+    var vs = $('v-layer-slider'), vmin = $('v-layer-min-slider'), intra = $('intralayer-slider');
+    var container = $('vertical-layer-slider-container');
+    var track = $('v-layer-track-wrap');
+    var thumbMax = $('v-layer-thumb-max'), thumbMin = $('v-layer-thumb-min');
     var onLayerInput = function (v) {
       var i = parseInt(v, 10) || 0;
-      queueSlider(i, (parseFloat(intra && intra.value) || 1000));
+      var next = resolveLayerRangeDrag('max', i, curLayerMin, curLayer, maxLayer);
+      queueSlider(next.max, (parseFloat(intra && intra.value) || 1000), next.min);
     };
-    if (s) s.addEventListener('input', function (e) { onLayerInput(e.target.value); if (vs) vs.value = e.target.value; });
-    if (vs) vs.addEventListener('input', function (e) { onLayerInput(e.target.value); if (s) s.value = e.target.value; });
+    var onLayerMinInput = function (v) {
+      var i = parseInt(v, 10) || 0;
+      var next = resolveLayerRangeDrag('min', i, curLayerMin, curLayer, maxLayer);
+      queueSlider(next.max, (parseFloat(intra && intra.value) || 1000), next.min);
+    };
+    if (vs) vs.addEventListener('input', function (e) { onLayerInput(e.target.value); });
+    if (vmin) vmin.addEventListener('input', function (e) { onLayerMinInput(e.target.value); });
+
+    // Dual-thumb pointer drag with push-and-spring-back intersection
+    if (track) {
+      var dragThumb = null, dragPointerId = null, dragAnchorMin = 0, dragAnchorMax = 0, dragStackedStartY = null;
+      var clientYToLayer = function (clientY) {
+        var r = track.getBoundingClientRect();
+        var inset = 8;
+        var usable = Math.max(1, r.height - inset * 2);
+        var frac = 1 - ((clientY - (r.top + inset)) / usable);
+        var clamped = Math.max(0, Math.min(1, frac));
+        return Math.round(clamped * Math.max(0, maxLayer));
+      };
+      var applyDragAt = function (clientY) {
+        if (!dragThumb) return;
+        var target = clientYToLayer(clientY);
+        var next = resolveLayerRangeDrag(dragThumb, target, dragAnchorMin, dragAnchorMax, maxLayer);
+        var f1000 = parseFloat(intra && intra.value) || 1000;
+        queueSlider(next.max, f1000, next.min);
+        syncVerticalLayerBar(dragThumb);
+      };
+      track.addEventListener('pointerdown', function (e) {
+        if (e.button !== undefined && e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        dragAnchorMin = curLayerMin;
+        dragAnchorMax = curLayer;
+        dragStackedStartY = null;
+        var target = clientYToLayer(e.clientY);
+        if (e.target === thumbMax) {
+          dragThumb = 'max';
+        } else if (e.target === thumbMin) {
+          dragThumb = 'min';
+        } else if (curLayer === curLayerMin) {
+          if (target > curLayer) dragThumb = 'max';
+          else if (target < curLayerMin) dragThumb = 'min';
+          else if (curLayer === 0) dragThumb = 'max';
+          else if (curLayer >= maxLayer) dragThumb = 'min';
+          else { dragThumb = 'stacked'; dragStackedStartY = e.clientY; }
+        } else {
+          dragThumb = (Math.abs(target - curLayerMin) < Math.abs(target - curLayer)) ? 'min' : 'max';
+        }
+        dragPointerId = e.pointerId;
+        try { track.setPointerCapture(e.pointerId); } catch (_) {}
+        if (container) container.classList.add('dragging');
+        if (dragThumb === 'max' && thumbMax) thumbMax.classList.add('dragging');
+        if (dragThumb === 'min' && thumbMin) thumbMin.classList.add('dragging');
+        if (dragThumb !== 'stacked') applyDragAt(e.clientY);
+      });
+      track.addEventListener('pointermove', function (e) {
+        if (dragPointerId === null || e.pointerId !== dragPointerId) return;
+        e.preventDefault();
+        if (dragThumb === 'stacked') {
+          var dy = e.clientY - dragStackedStartY;
+          if (Math.abs(dy) < 2) return;
+          dragThumb = dy < 0 ? 'max' : 'min';
+          if (dragThumb === 'max' && thumbMax) thumbMax.classList.add('dragging');
+          if (dragThumb === 'min' && thumbMin) thumbMin.classList.add('dragging');
+        }
+        applyDragAt(e.clientY);
+      });
+      var endDrag = function (e) {
+        if (dragPointerId === null || (e && e.pointerId !== undefined && e.pointerId !== dragPointerId)) return;
+        try { track.releasePointerCapture(dragPointerId); } catch (_) {}
+        dragPointerId = null;
+        dragThumb = null;
+        dragStackedStartY = null;
+        if (container) container.classList.remove('dragging');
+        if (thumbMax) thumbMax.classList.remove('dragging');
+        if (thumbMin) thumbMin.classList.remove('dragging');
+      };
+      track.addEventListener('pointerup', endDrag);
+      track.addEventListener('pointercancel', endDrag);
+      var onThumbKey = function (thumb) {
+        return function (e) {
+          var d = 0;
+          if (e.key === 'ArrowUp' || e.key === 'ArrowRight') d = 1;
+          else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') d = -1;
+          else if (e.key === 'PageUp') d = 10;
+          else if (e.key === 'PageDown') d = -10;
+          else if (e.key === 'Home') d = -maxLayer;
+          else if (e.key === 'End') d = maxLayer;
+          else return;
+          e.preventDefault();
+          var base = thumb === 'min' ? curLayerMin : curLayer;
+          var next = resolveLayerRangeDrag(thumb, base + d, curLayerMin, curLayer, maxLayer);
+          queueSlider(next.max, (parseFloat(intra && intra.value) || 1000), next.min);
+          syncVerticalLayerBar(thumb);
+        };
+      };
+      if (thumbMax) thumbMax.addEventListener('keydown', onThumbKey('max'));
+      if (thumbMin) thumbMin.addEventListener('keydown', onThumbKey('min'));
+    }
+
     if (intra) intra.addEventListener('input', function (e) {
       if (!W || !ready) return;
       queueSlider(null, (parseFloat(e.target.value) || 0));
@@ -3041,7 +3214,7 @@
     if (gms && !gms.__nativeWired) {
       gms.__nativeWired = true;
       gms.addEventListener('change', function () {
-        pendingPreserveView = { preserveView: true, layer: curLayer, intra1000: curIntra1000 };
+        pendingPreserveView = { preserveView: true, layer: curLayer, layerMin: curLayerMin, intra1000: curIntra1000 };
         if (lastSliceSource.kind === 'file' && lastSliceSource.file) {
           sliceAndLoad(lastSliceSource.file);
         } else if (lastSliceSource.kind === 'benchmark' && lastSliceSource.modelId) {

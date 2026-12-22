@@ -77,6 +77,7 @@ pub struct PanelShadowSpec {
     pub center: [f32; 3],
     pub half_extent: f32,
     pub model_gen: usize,
+    pub layer_min: usize,
     pub layer_idx: usize,
     pub t_q: u32,
 }
@@ -89,10 +90,11 @@ impl PanelShadowSpec {
         layer_idx: usize,
         t_q: u32,
     ) -> Self {
-        Self::from_model_dir(
+        Self::from_model_dir_range(
             panel_slot,
             model,
             model_gen,
+            0,
             layer_idx,
             t_q,
             tessera_render::v2::KEY_LIGHT_DIR,
@@ -107,12 +109,25 @@ impl PanelShadowSpec {
         t_q: u32,
         light_dir: [f32; 3],
     ) -> Self {
+        Self::from_model_dir_range(panel_slot, model, model_gen, 0, layer_idx, t_q, light_dir)
+    }
+
+    pub fn from_model_dir_range(
+        panel_slot: u8,
+        model: Option<&crate::model::Model>,
+        model_gen: usize,
+        layer_min: usize,
+        layer_idx: usize,
+        t_q: u32,
+        light_dir: [f32; 3],
+    ) -> Self {
         let (center, half_extent) = model_shadow_bounds_dir(model, light_dir);
         Self {
             panel_slot,
             center,
             half_extent,
             model_gen,
+            layer_min: layer_min.min(layer_idx),
             layer_idx,
             t_q,
         }
@@ -215,6 +230,7 @@ pub fn upload_buffer_chunked(
 pub struct ShadowCacheKey {
     pub panel_slot: u8,
     pub model_gen: usize,
+    pub layer_min: usize,
     pub layer_idx: usize,
     pub t_q: u32,
     pub feature_mask: u32,
@@ -242,6 +258,7 @@ impl ShadowCacheKey {
         Self {
             panel_slot: spec.panel_slot,
             model_gen: spec.model_gen,
+            layer_min: spec.layer_min,
             layer_idx: spec.layer_idx,
             t_q: spec.t_q,
             feature_mask,
@@ -266,7 +283,7 @@ const POST_UBO_BYTES: usize = std::mem::size_of::<tessera_render::v2::PostUnifor
 const REAL_UBO_BYTES: usize = std::mem::size_of::<tessera_render::v2::RealisticUniforms>();
 
 /// Cache identity for the lazily built Tier 2B flat-BVH GPU mesh.
-pub type PtMeshKey = (usize, usize, u32, u32, u64); // (model_gen, layer_idx, t_q, printed_mask, defect_geom_key)
+pub type PtMeshKey = (usize, usize, usize, u32, u32, u64); // (model_gen, layer_min, layer_idx, t_q, printed_mask, defect_geom_key)
 
 /// Uploaded flat-BVH geometry buffers for Tier 2B path tracing (CPU copies dropped).
 pub struct PtMeshGpu {
@@ -291,7 +308,7 @@ pub struct PtState {
     pub max_spp: u32,
     pub max_bounces: u32,
     pub camera_sig: [u32; 7],
-    pub scene_sig: (usize, usize, u32, u32, u32, u32, u64),
+    pub scene_sig: (usize, usize, usize, u32, u32, u32, u32, u64),
     pub read_idx: usize,
     pub completed_spp: u32,
     pub tile_idx: u32,
@@ -311,7 +328,7 @@ impl Default for PtState {
             max_spp: tessera_render::v2::REALISTIC_MAX_SPP,
             max_bounces: 6,
             camera_sig: [u32::MAX; 7],
-            scene_sig: (usize::MAX, 0, 0, 0, 0, 0, 0),
+            scene_sig: (usize::MAX, 0, 0, 0, 0, 0, 0, 0),
             read_idx: 0,
             completed_spp: 0,
             tile_idx: 0,
@@ -342,7 +359,7 @@ impl PtState {
     }
 
     /// Update tracked camera/scene state and reset accumulation on any change.
-    pub fn sync(&mut self, cam: &crate::camera::OrbitCamera, scene_sig: (usize, usize, u32, u32, u32, u32, u64)) {
+    pub fn sync(&mut self, cam: &crate::camera::OrbitCamera, scene_sig: (usize, usize, usize, u32, u32, u32, u32, u64)) {
         let cs = Self::camera_signature(cam);
         if self.camera_sig != cs || self.scene_sig != scene_sig {
             self.camera_sig = cs;
@@ -2065,8 +2082,20 @@ pub fn prefix_instances(
     layer_idx: usize,
     heat: &HeatSpec,
 ) -> Prefix {
+    prefix_instances_range(m, 0, layer_idx, heat)
+}
+
+/// Camera-invariant content for visible prior layers `layer_min..layer_idx`
+/// (with build plate chrome preserved).
+pub fn prefix_instances_range(
+    m: &crate::model::Model,
+    layer_min: usize,
+    layer_idx: usize,
+    heat: &HeatSpec,
+) -> Prefix {
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
-    let prior = &m.layers[..li];
+    let lo = layer_min.min(li);
+    let prior = &m.layers[lo..li];
     let total_segs: usize = prior.iter().map(|l| l.segs.len()).sum();
     let mut lod_cap = 0usize;
     for prev in prior {
@@ -2083,7 +2112,7 @@ pub fn prefix_instances(
         lod: Vec::with_capacity(lod_cap),
         hero,
     };
-    // All prior layers fully drawn: beads solid, travels as hairlines.
+    // All prior layers in [lo, li) fully drawn: beads solid, travels as hairlines.
     append_layer_instances(&mut prefix, prior, heat);
     prefix
 }
@@ -2783,6 +2812,7 @@ fn hash_gtao_cache_inputs(
         p.total_idx.hash(&mut h);
         if let Some(spec) = p.shadow_spec {
             spec.model_gen.hash(&mut h);
+            spec.layer_min.hash(&mut h);
             spec.layer_idx.hash(&mut h);
             spec.t_q.hash(&mut h);
             spec.half_extent.to_bits().hash(&mut h);
@@ -3171,15 +3201,29 @@ pub fn collect_model_pt_beads(
     shift: f32,
     bed_z: f32,
 ) -> Vec<tessera_render::bvh::PtBead> {
+    collect_model_pt_beads_range(m, 0, layer_idx, t_frac, printed_mask, shift, bed_z)
+}
+
+/// Extract analytic `PtBead` primitives for layers `layer_min..=layer_idx`.
+pub fn collect_model_pt_beads_range(
+    m: &crate::model::Model,
+    layer_min: usize,
+    layer_idx: usize,
+    t_frac: f32,
+    printed_mask: u32,
+    shift: f32,
+    bed_z: f32,
+) -> Vec<tessera_render::bvh::PtBead> {
     if m.layers.is_empty() {
         return Vec::new();
     }
     let li = layer_idx.min(m.layers.len() - 1);
-    let est_segs: usize = m.layers[..=li].iter().map(|l| l.segs.len()).sum();
+    let lo = layer_min.min(li);
+    let est_segs: usize = m.layers[lo..=li].iter().map(|l| l.segs.len()).sum();
     let mut raw_beads = Vec::with_capacity(est_segs);
     const VERTICAL_OVERLAP: f32 = 1.02;
     let full_end = if t_frac >= 0.9999 { li + 1 } else { li };
-    for layer in &m.layers[..full_end] {
+    for layer in &m.layers[lo..full_end] {
         let z = layer.z;
         for seg in &layer.segs {
             if !seg.extrude {
@@ -3290,10 +3334,22 @@ pub fn ensure_pt_mesh(
     t_frac: f32,
     sides: usize,
 ) -> u32 {
+    ensure_pt_mesh_range(g, key, model, key.1, layer_idx, t_frac, sides)
+}
+
+pub fn ensure_pt_mesh_range(
+    g: &mut VizGpu,
+    key: PtMeshKey,
+    model: Option<&crate::model::Model>,
+    layer_min: usize,
+    layer_idx: usize,
+    t_frac: f32,
+    sides: usize,
+) -> u32 {
     if let Some(m) = g.pt_mesh.as_ref().filter(|m| m.key == key) {
         return m.tri_count;
     }
-    let printed_mask = key.3 & tessera_render::v2::PRINTED_ROLE_MASK;
+    let printed_mask = key.4 & tessera_render::v2::PRINTED_ROLE_MASK;
     let use_analytic_beads = !g.defects.has_geometry();
     let dummy_idx = [0u32; 3];
     let dummy_vert = [tessera_render::bvh::PtVertex::default(); 1];
@@ -3302,8 +3358,9 @@ pub fn ensure_pt_mesh(
     let (nodes_buf, indices_buf, verts_buf, beads_buf, has_tris, prim_mode, tri_count) =
         if use_analytic_beads {
             let raw_beads = if let Some(m) = model.filter(|m| !m.layers.is_empty()) {
-                collect_model_pt_beads(
+                collect_model_pt_beads_range(
                     m,
+                    layer_min,
                     layer_idx,
                     t_frac,
                     printed_mask,
@@ -3342,9 +3399,10 @@ pub fn ensure_pt_mesh(
             let mut raw_indices = Vec::new();
             if let Some(m) = model.filter(|m| !m.layers.is_empty()) {
                 let li = layer_idx.min(m.layers.len() - 1);
+                let lo = layer_min.min(li);
                 let role = HeatSpec::role();
                 let mut tmp = Prefix::default();
-                for layer in &m.layers[..li] {
+                for layer in &m.layers[lo..li] {
                     tmp.lod.clear();
                     tmp.hero.clear();
                     append_layer_instances(&mut tmp, core::slice::from_ref(layer), &role);
@@ -3369,8 +3427,8 @@ pub fn ensure_pt_mesh(
                     }
                 }
                 if g.defects.has_geometry() {
-                    crate::defects::append_model_defects_pt(
-                        m, layer_idx, t_frac, printed_mask, bed_z, g.defects, &mut verts, &mut raw_indices,
+                    crate::defects::append_model_defects_pt_range(
+                        m, lo, layer_idx, t_frac, printed_mask, bed_z, g.defects, &mut verts, &mut raw_indices,
                     );
                 }
             }
@@ -6136,6 +6194,7 @@ mod tests {
         let spec = PanelShadowSpec {
             panel_slot: 0,
             model_gen: 1,
+            layer_min: 0,
             layer_idx: 120,
             t_q: 1000,
             center: [110.0, 110.0, 24.0],
@@ -6202,5 +6261,42 @@ mod tests {
         assert_eq!(ba.len(), POST_UBO_BYTES);
         assert_eq!(ba, bytemuck::bytes_of(&b));
         assert_ne!(ba, bytemuck::bytes_of(&c));
+    }
+
+    #[test]
+    fn layer_range_filters_prefix_and_pt_beads() {
+        let mut m = crate::model::Model::default();
+        for i in 0..5 {
+            m.layers.push(crate::model::Layer {
+                z: (i + 1) as f32 * 0.2,
+                t0: i as f32,
+                segs: vec![crate::model::Seg {
+                    a: [0.0, i as f32 * 2.0],
+                    b: [10.0, i as f32 * 2.0],
+                    extrude: true,
+                    dur: 1.0,
+                    _line_reserved: 0,
+                    role: 1,
+                    temp_c: 210.0,
+                    fan_01: 1.0,
+                    heal_dh: 0.8,
+                    pressure_mpa: 10.0,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                }],
+            });
+        }
+        m.total_dur = 5.0;
+        let heat = HeatSpec::role();
+        let full = prefix_instances(&m, 4, &heat);
+        let sliced = prefix_instances_range(&m, 2, 4, &heat);
+        assert_eq!(full.hero.len() - sliced.hero.len(), 2, "layers 0..2 omitted from prefix");
+
+        let mask = tessera_render::v2::PRINTED_ROLE_MASK;
+        let full_beads = collect_model_pt_beads(&m, 4, 1.0, mask, 0.0, 0.0);
+        let sliced_beads = collect_model_pt_beads_range(&m, 2, 4, 1.0, mask, 0.0, 0.0);
+        assert_eq!(full_beads.len(), 5);
+        assert_eq!(sliced_beads.len(), 3, "only layers 2..=4 present");
+        assert!((sliced_beads[0].a_rxy[2] - 0.6).abs() < 1e-4);
     }
 }

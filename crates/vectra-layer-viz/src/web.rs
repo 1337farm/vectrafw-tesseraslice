@@ -74,6 +74,7 @@ struct App {
     aa: Option<viz::AaTargets>,
     max_tex_dim: u32,
     models: [Option<Model>; 2],
+    layer_min: usize,
     layer_idx: usize,
     t_frac: f32,
     playing: bool,
@@ -90,12 +91,12 @@ struct App {
     feature_mask: u32,
     render_flags: u32,
     model_gen: usize,
-    prefix_keys: [Option<(usize, usize)>; 2],
+    prefix_keys: [Option<(usize, usize, usize)>; 2],
     prefixes: [viz::Prefix; 2],
     /// Start index in `prefixes[slot]` that needs GPU upload on the next frame
     /// (0 = full upload, `usize::MAX` = resident prefix is already up to date).
     prefix_dirty_from: [usize; 2],
-    content_keys: [Option<(usize, usize, u32)>; 2],
+    content_keys: [Option<(usize, usize, usize, u32)>; 2],
     model_swept: [Option<ModelSweptCache>; 2],
     swept_cache: [Option<SuffixSweptCache>; 2],
     model_defects: [Option<ModelDefectCache>; 2],
@@ -180,11 +181,11 @@ struct PendingVir {
 }
 
 fn build_model_swept_cache(
-    gpu: &viz::Gpu,
-    model_gen: u64,
+    gpu: &VizGpu,
+    model_gen: usize,
     layer_count: usize,
-    heat_key: (u32, u32, u32),
-    all_verts: &[tessera_render::v2::SweptVertex],
+    heat_key: (u8, u32, u32),
+    all_verts: &[tessera_render::sweep::SweptVertex],
     all_indices: &[u32],
     layer_idx_end: Vec<u32>,
 ) -> ModelSweptCache {
@@ -436,16 +437,17 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
             Some(m) => m,
             None => &empty,
         };
-        let prefix_key = (app.model_gen, app.layer_idx);
+        let lo_min = app.layer_min.min(app.layer_idx);
+        let prefix_key = (app.model_gen, lo_min, app.layer_idx);
         let mut prefix_dirty_from = app.prefix_dirty_from[slot];
         if app.prefix_keys[slot] != Some(prefix_key) {
-            // Incremental combine (playback forward): prefix(li) = plate +
-            // layers[..li], so stepping old -> new appends only the delta
-            // layers instead of rebuilding O(all prior) pushes + a full GPU
-            // re-upload. Same generation + forward step reuses the cached
-            // stack; scrub-back / generation change still rebuilds.
+            // Incremental combine (playback forward): prefix(lo..li) = plate +
+            // layers[lo..li], so stepping old -> new with same lo appends only
+            // the delta layers instead of rebuilding O(all prior) pushes.
             let appended = match app.prefix_keys[slot] {
-                Some((g, old_idx)) if g == app.model_gen && app.layer_idx > old_idx => {
+                Some((g, old_min, old_idx))
+                    if g == app.model_gen && old_min == lo_min && app.layer_idx > old_idx =>
+                {
                     let n = m.layers.len();
                     if n == 0 {
                         None
@@ -459,9 +461,6 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
                                 &app.heat,
                             );
                             app.prefix_keys[slot] = Some(prefix_key);
-                            // LOD split moves the lod/hero boundary, so the
-                            // tail no longer tiles: full re-upload (the
-                            // layer step already paid one before LOD).
                             prefix_dirty_from = 0;
                             Some(())
                         } else {
@@ -472,12 +471,12 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
                 _ => None,
             };
             if appended.is_none() {
-                app.prefixes[slot] = viz::prefix_instances(m, app.layer_idx, &app.heat);
+                app.prefixes[slot] = viz::prefix_instances_range(m, lo_min, app.layer_idx, &app.heat);
                 app.prefix_keys[slot] = Some(prefix_key);
                 prefix_dirty_from = 0;
             }
         }
-        let content_key = (app.model_gen, app.layer_idx, app.t_frac.to_bits());
+        let content_key = (app.model_gen, lo_min, app.layer_idx, app.t_frac.to_bits());
         if app.content_keys[slot] != Some(content_key)
             || app.panels[slot].is_none()
             || prefix_dirty_from != usize::MAX
@@ -625,9 +624,10 @@ fn render(app: &mut App) -> Result<(), JsValue> {
     }
     if realistic {
         let printed_mask = app.feature_mask & tessera_render::v2::PRINTED_ROLE_MASK;
+        let lo_min = app.layer_min.min(app.layer_idx);
         app.gpu.pt.sync(
             &app.gpu.camera,
-            (app.model_gen, app.layer_idx, t_q, printed_mask, app.config.width, app.config.height, app.gpu.defects.cache_key()),
+            (app.model_gen, lo_min, app.layer_idx, t_q, printed_mask, app.config.width, app.config.height, app.gpu.defects.cache_key()),
         );
         if app.playing {
             app.gpu.pt.reset();
@@ -643,10 +643,11 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         if swept_bufs.len() >= panels.len() {
             break;
         }
-        shadow_specs.push(viz::PanelShadowSpec::from_model_dir(
+        shadow_specs.push(viz::PanelShadowSpec::from_model_dir_range(
             slot as u8,
             app.models[slot].as_ref(),
             app.model_gen,
+            app.layer_min.min(app.layer_idx),
             app.layer_idx,
             t_q,
             light_dir,
@@ -706,19 +707,26 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                 }
                 if let Some(cache) = &app.model_swept[slot] {
                     let li = app.layer_idx.min(m.layers.len().saturating_sub(1));
-                    let prior_cnt = if li > 0 {
+                    let lo = app.layer_min.min(li);
+                    let prior_start = if lo > 0 {
+                        cache.layer_idx_end.get(lo - 1).copied().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let prior_end = if li > 0 {
                         cache.layer_idx_end.get(li - 1).copied().unwrap_or(0)
                     } else {
                         0
                     };
-                    if prior_cnt > 0 {
-                        if top_down && li >= 8 {
+                    if prior_end > prior_start {
+                        let span = li.saturating_sub(lo);
+                        if top_down && span >= 8 {
                             // Draw up to 16 coarse slabs top-down so upper layers Early-Z reject lower ones.
                             const MAX_SLABS: usize = 16;
-                            let step = li.div_ceil(MAX_SLABS).max(1);
+                            let step = span.div_ceil(MAX_SLABS).max(1);
                             let mut top = li;
-                            while top > 0 {
-                                let bot = top.saturating_sub(step);
+                            while top > lo {
+                                let bot = top.saturating_sub(step).max(lo);
                                 let start = if bot > 0 { cache.layer_idx_end[bot - 1] } else { 0 };
                                 let end = cache.layer_idx_end[top - 1];
                                 if end > start {
@@ -727,7 +735,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                                 top = bot;
                             }
                         } else {
-                            prior_draws.push((cache.vb.clone(), cache.ib.clone(), 0, prior_cnt));
+                            prior_draws.push((cache.vb.clone(), cache.ib.clone(), prior_start, prior_end));
                         }
                     }
                     prior_drawn = true;
@@ -848,10 +856,12 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     }
                 }
                 let li = app.layer_idx.min(m.layers.len() - 1);
+                let lo = app.layer_min.min(li);
                 if let Some(dc) = &app.model_defects[slot] {
-                    let prior_cnt = if li > 0 { dc.layer_idx_end.get(li - 1).copied().unwrap_or(0) } else { 0 };
-                    if prior_cnt > 0 {
-                        draws.push((dc.vb.clone(), dc.ib.clone(), 0, prior_cnt));
+                    let prior_start = if lo > 0 { dc.layer_idx_end.get(lo - 1).copied().unwrap_or(0) } else { 0 };
+                    let prior_end = if li > 0 { dc.layer_idx_end.get(li - 1).copied().unwrap_or(0) } else { 0 };
+                    if prior_end > prior_start {
+                        draws.push((dc.vb.clone(), dc.ib.clone(), prior_start, prior_end));
                     }
                 }
                 let skey = (app.model_gen, li, t_q, printed_mask, def_geom_key);
@@ -1120,6 +1130,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             aa,
             max_tex_dim,
             models: [None, None],
+            layer_min: 0,
             layer_idx: 0,
             t_frac: 0.0,
             playing: false,
@@ -1195,10 +1206,11 @@ fn append_parsed_layers_with_swept(
         let mono = append_vir_layers(model, recs);
         (model.layers.len(), model.total_dur, mono)
     };
+    app.layer_min = 0;
     app.layer_idx = new_layer_idx;
     app.t_frac = 1.0;
     if monotonic
-        && app.prefix_keys[slot] == Some((app.model_gen, prev_layer_idx))
+        && app.prefix_keys[slot] == Some((app.model_gen, 0, prev_layer_idx))
         && new_layer_idx >= prev_layer_idx
     {
         if let Some(model) = app.models[slot].as_ref() {
@@ -1206,7 +1218,7 @@ fn append_parsed_layers_with_swept(
             let start = prev_layer_idx.min(end);
             viz::append_layer_instances(&mut app.prefixes[slot], &model.layers[start..end], &app.heat);
         }
-        app.prefix_keys[slot] = Some((app.model_gen, new_layer_idx));
+        app.prefix_keys[slot] = Some((app.model_gen, 0, new_layer_idx));
         app.prefix_dirty_from[slot] = 0;
     } else {
         app.model_gen = app.model_gen.wrapping_add(1);
@@ -1268,6 +1280,7 @@ pub fn viz_load_slot_begin(slot: u32, name: String, bytes: &[u8]) -> Result<Stri
         app.prefix_keys[slot] = None;
         app.content_keys[slot] = None;
         app.prefix_dirty_from[slot] = 0;
+        app.layer_min = 0;
         app.layer_idx = 0;
         app.t_frac = 0.0;
         render(app)?;
@@ -1423,6 +1436,7 @@ pub fn viz_load_stream_begin(slot: u32, name: String) -> Result<String, JsValue>
         app.model_gen = app.model_gen.wrapping_add(1);
         app.prefix_keys[slot] = None;
         app.prefix_dirty_from[slot] = 0;
+        app.layer_min = 0;
         app.layer_idx = 0;
         app.t_frac = 0.0;
         render(app)?;
@@ -1587,6 +1601,7 @@ pub fn viz_load_slot(slot: u32, name: String, bytes: &[u8]) -> Result<String, Js
         app.model_gen = app.model_gen.wrapping_add(1);
         app.prefix_keys[slot] = None;
         app.content_keys[slot] = None;
+        app.layer_min = 0;
         app.layer_idx = 0;
         app.t_frac = 0.0;
         render(app)?;
@@ -1647,6 +1662,7 @@ pub fn viz_cache_activate(slot: u32, key: String) -> Result<String, JsValue> {
         if n > 0 && app.layer_idx >= n {
             app.layer_idx = n - 1;
         }
+        app.layer_min = app.layer_min.min(app.layer_idx);
         render(app)?;
         Ok(format!(
             "{{\"hit\":true,\"layers\":{n},\"hud\":\"{}\"}}",
@@ -1681,12 +1697,29 @@ pub fn viz_set_renderer_v2(_on: bool) -> Result<String, JsValue> {
 /// Jump to layer `i` and intra-layer fraction `f` (`0..=1`, non-finite -> `0`)
 /// in a single render + shadow-map update (avoids the double rebuild when a
 /// layer slider or load updates both at once).
+/// Set the visible layer range `[min_i, max_i]` and intra-layer fraction `f`
+/// (`0..=1`, non-finite -> `0`) in a single render + shadow-map update.
+#[wasm_bindgen]
+pub fn viz_set_layer_range(min_i: u32, max_i: u32, f: f32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let max_u = max_i as usize;
+        app.layer_min = (min_i as usize).min(max_u);
+        app.layer_idx = max_u;
+        app.t_frac = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
 #[wasm_bindgen]
 pub fn viz_set_layer_frac(i: u32, f: f32) -> Result<String, JsValue> {
     APP.with(|c| {
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
         app.layer_idx = i as usize;
+        app.layer_min = app.layer_min.min(app.layer_idx);
         app.t_frac = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
         render(app)?;
         Ok(hud(app))
@@ -2030,7 +2063,11 @@ pub fn viz_tick(dt: f32) -> Result<String, JsValue> {
                     app.t_frac += dt * app.speed / ld;
                     if app.t_frac >= 1.0 {
                         app.t_frac = 0.0;
-                        app.layer_idx = if li + 1 == m.layers.len() { 0 } else { li + 1 };
+                        app.layer_idx = if li + 1 == m.layers.len() {
+                            app.layer_min.min(m.layers.len() - 1)
+                        } else {
+                            li + 1
+                        };
                     }
                 }
             }
@@ -2099,9 +2136,10 @@ pub fn viz_pt_step() -> Result<String, JsValue> {
         if app.gpu.pt.tile_idx == 0 {
             app.gpu.set_realistic_scene(center, rad, bed_z, tessera_render::v2::REALISTIC_DEFAULT_FSTOP);
         }
+        let lo_min = app.layer_min.min(app.layer_idx);
         app.gpu.pt.sync(
             &app.gpu.camera,
-            (app.model_gen, app.layer_idx, t_q, printed_mask, tw, th, app.gpu.defects.cache_key()),
+            (app.model_gen, lo_min, app.layer_idx, t_q, printed_mask, tw, th, app.gpu.defects.cache_key()),
         );
         if app.gpu.pt.completed_spp == 0 && app.gpu.pt.tile_idx == 0 {
             app.gpu.pt.auto_focus_mm = viz::compute_auto_focus_mm(
@@ -2126,10 +2164,11 @@ pub fn viz_pt_step() -> Result<String, JsValue> {
             ));
         }
         let defect_geom_key = app.gpu.defects.geom_key();
-        let _tris = viz::ensure_pt_mesh(
+        let _tris = viz::ensure_pt_mesh_range(
             &mut app.gpu,
-            (app.model_gen, app.layer_idx, t_q, printed_mask, defect_geom_key),
+            (app.model_gen, lo_min, app.layer_idx, t_q, printed_mask, defect_geom_key),
             app.models[0].as_ref(),
+            lo_min,
             app.layer_idx,
             app.t_frac,
             4,
@@ -2524,7 +2563,7 @@ pub fn viz_upload_prebuilt_pt_bvh(
         }
         let last_layer = m.layers.len() - 1;
         let mask = printed_mask & tessera_render::v2::PRINTED_ROLE_MASK;
-        let key = (app.model_gen, last_layer, 1000u32, mask, app.gpu.defects.geom_key());
+        let key = (app.model_gen, 0, last_layer, 1000u32, mask, app.gpu.defects.geom_key());
         if app.gpu.pt_mesh.as_ref().is_some_and(|pm| pm.key == key) {
             return Ok(bead_count);
         }

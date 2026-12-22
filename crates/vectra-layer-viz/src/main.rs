@@ -702,7 +702,7 @@ fn run() -> i32 {
             let t0 = std::time::Instant::now();
             let tris = viz::ensure_pt_mesh(
                 &mut g,
-                (1, layer_idx, t_q, printed_mask, defect_geom_key),
+                (1, 0, layer_idx, t_q, printed_mask, defect_geom_key),
                 Some(&m1),
                 layer_idx,
                 t_frac,
