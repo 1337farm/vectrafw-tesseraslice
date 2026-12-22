@@ -248,92 +248,7 @@ impl TravelPlanner {
         // Flat open-addressing chained grid sized to 2 * n entries (zero BTreeMap
         // or per-cell Vec allocations, exact (i64, i64) key equality, and
         // insertion-order chaining for deterministic (d, idx, flip) min selection).
-        #[derive(Clone, Copy)]
-        struct EndpointCellSlot {
-            key: (i64, i64),
-            head: u32,
-            tail: u32,
-        }
-        #[derive(Clone, Copy)]
-        struct EndpointCellEntry {
-            idx: u32,
-            flip: bool,
-            next: u32,
-        }
-        struct EndpointCellGrid {
-            slots: Vec<EndpointCellSlot>,
-            entries: Vec<EndpointCellEntry>,
-            mask: usize,
-        }
-        impl EndpointCellGrid {
-            #[inline]
-            fn hash_key(kx: i64, ky: i64) -> usize {
-                let mut h = (kx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ (ky as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                h ^= h >> 30;
-                h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                h ^= h >> 27;
-                h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
-                h ^= h >> 31;
-                h as usize
-            }
-            fn with_entry_capacity(max_entries: usize) -> Self {
-                let cap = (max_entries.max(8) * 2).next_power_of_two();
-                Self {
-                    slots: alloc::vec![
-                        EndpointCellSlot {
-                            key: (0, 0),
-                            head: u32::MAX,
-                            tail: u32::MAX,
-                        };
-                        cap
-                    ],
-                    entries: Vec::with_capacity(max_entries),
-                    mask: cap - 1,
-                }
-            }
-            fn push(&mut self, key: (i64, i64), idx: usize, flip: bool) {
-                let e_idx = self.entries.len() as u32;
-                self.entries.push(EndpointCellEntry {
-                    idx: idx as u32,
-                    flip,
-                    next: u32::MAX,
-                });
-                let mut slot_idx = Self::hash_key(key.0, key.1) & self.mask;
-                loop {
-                    let slot = &mut self.slots[slot_idx];
-                    if slot.head == u32::MAX {
-                        slot.key = key;
-                        slot.head = e_idx;
-                        slot.tail = e_idx;
-                        return;
-                    }
-                    if slot.key == key {
-                        let prev_tail = slot.tail as usize;
-                        slot.tail = e_idx;
-                        self.entries[prev_tail].next = e_idx;
-                        return;
-                    }
-                    slot_idx = (slot_idx + 1) & self.mask;
-                }
-            }
-            #[inline]
-            fn head(&self, key: (i64, i64)) -> u32 {
-                let mut slot_idx = Self::hash_key(key.0, key.1) & self.mask;
-                loop {
-                    let slot = &self.slots[slot_idx];
-                    if slot.head == u32::MAX {
-                        return u32::MAX;
-                    }
-                    if slot.key == key {
-                        return slot.head;
-                    }
-                    slot_idx = (slot_idx + 1) & self.mask;
-                }
-            }
-        }
-
-        let mut buckets = EndpointCellGrid::with_entry_capacity(2 * n);
+        let mut buckets = crate::polygon_clipper::SpatialCellGrid::with_entry_capacity(2 * n);
         for (idx, slot) in pool.iter().enumerate() {
             if let Some(u) = slot {
                 let e0 = u.entry_if(false);
@@ -372,7 +287,7 @@ impl TravelPlanner {
                             while cur != u32::MAX {
                                 let entry = buckets.entries[cur as usize];
                                 let idx = entry.idx as usize;
-                                let flip = entry.flip;
+                                let flip = entry.flag;
                                 cur = entry.next;
                                 if pool[idx].is_none() {
                                     continue;

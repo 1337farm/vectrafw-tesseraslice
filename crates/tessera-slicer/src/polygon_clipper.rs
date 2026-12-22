@@ -1295,6 +1295,99 @@ pub(crate) fn interpolate_bead_vertex(
     }
 }
 
+#[derive(Clone, Copy)]
+struct SpatialCellSlot {
+    key: (i64, i64),
+    head: u32,
+    tail: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SpatialCellEntry {
+    pub(crate) idx: u32,
+    pub(crate) flag: bool,
+    pub(crate) next: u32,
+}
+
+/// Flat open-addressing chained 2D `(i64, i64)` cell hash grid with insertion-order
+/// bucket chaining and zero per-cell allocations.
+pub(crate) struct SpatialCellGrid {
+    slots: Vec<SpatialCellSlot>,
+    pub(crate) entries: Vec<SpatialCellEntry>,
+    mask: usize,
+}
+
+impl SpatialCellGrid {
+    #[inline]
+    fn hash_key(kx: i64, ky: i64) -> usize {
+        let mut h = (kx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (ky as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^= h >> 27;
+        h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+        h ^= h >> 31;
+        h as usize
+    }
+
+    pub(crate) fn with_entry_capacity(max_entries: usize) -> Self {
+        let cap = (max_entries.max(8) * 2).next_power_of_two();
+        Self {
+            slots: alloc::vec![
+                SpatialCellSlot {
+                    key: (0, 0),
+                    head: u32::MAX,
+                    tail: u32::MAX,
+                };
+                cap
+            ],
+            entries: Vec::with_capacity(max_entries),
+            mask: cap - 1,
+        }
+    }
+
+    pub(crate) fn push(&mut self, key: (i64, i64), idx: usize, flag: bool) {
+        let e_idx = self.entries.len() as u32;
+        self.entries.push(SpatialCellEntry {
+            idx: idx as u32,
+            flag,
+            next: u32::MAX,
+        });
+        let mut slot_idx = Self::hash_key(key.0, key.1) & self.mask;
+        loop {
+            let slot = &mut self.slots[slot_idx];
+            if slot.head == u32::MAX {
+                slot.key = key;
+                slot.head = e_idx;
+                slot.tail = e_idx;
+                return;
+            }
+            if slot.key == key {
+                let prev_tail = slot.tail as usize;
+                slot.tail = e_idx;
+                self.entries[prev_tail].next = e_idx;
+                return;
+            }
+            slot_idx = (slot_idx + 1) & self.mask;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn head(&self, key: (i64, i64)) -> u32 {
+        let mut slot_idx = Self::hash_key(key.0, key.1) & self.mask;
+        loop {
+            let slot = &self.slots[slot_idx];
+            if slot.head == u32::MAX {
+                return u32::MAX;
+            }
+            if slot.key == key {
+                return slot.head;
+            }
+            slot_idx = (slot_idx + 1) & self.mask;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// LEAN pin: the Y-band containment index answers exactly like

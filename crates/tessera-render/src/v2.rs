@@ -727,11 +727,8 @@ fn light_basis() -> ([f32; 3], [f32; 3], [f32; 3]) {
     light_basis_dir(KEY_LIGHT_DIR)
 }
 
-/// Orthonormal `(right, up, fwd)` basis for any light direction (`fwd` points
-/// from the light toward the scene).
-fn light_basis_dir(l: [f32; 3]) -> ([f32; 3], [f32; 3], [f32; 3]) {
-    let len = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt().max(1e-6);
-    let fwd = [-l[0] / len, -l[1] / len, -l[2] / len];
+/// Orthonormal `(right, up, fwd)` basis from a unit forward vector and `+Z` up hint.
+fn orthonormal_basis_from_fwd(fwd: [f32; 3]) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let up_hint = [0.0f32, 0.0, 1.0];
     let rx = fwd[1] * up_hint[2] - fwd[2] * up_hint[1];
     let ry = fwd[2] * up_hint[0] - fwd[0] * up_hint[2];
@@ -744,6 +741,13 @@ fn light_basis_dir(l: [f32; 3]) -> ([f32; 3], [f32; 3], [f32; 3]) {
         right[0] * fwd[1] - right[1] * fwd[0],
     ];
     (right, up, fwd)
+}
+
+/// Orthonormal `(right, up, fwd)` basis for any light direction (`fwd` points
+/// from the light toward the scene).
+fn light_basis_dir(l: [f32; 3]) -> ([f32; 3], [f32; 3], [f32; 3]) {
+    let len = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt().max(1e-6);
+    orthonormal_basis_from_fwd([-l[0] / len, -l[1] / len, -l[2] / len])
 }
 
 /// World-space depth span `far - near` (mm) for `build_light_view_proj`.
@@ -915,18 +919,7 @@ pub fn build_studio_perspective_light_view_proj(
     let dy = target[1] - light_pos[1];
     let dz = target[2] - light_pos[2];
     let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0);
-    let fwd = [dx / dist, dy / dist, dz / dist];
-    let up_hint = [0.0f32, 0.0, 1.0];
-    let rx = fwd[1] * up_hint[2] - fwd[2] * up_hint[1];
-    let ry = fwd[2] * up_hint[0] - fwd[0] * up_hint[2];
-    let rz = fwd[0] * up_hint[1] - fwd[1] * up_hint[0];
-    let rlen = (rx * rx + ry * ry + rz * rz).sqrt().max(1e-6);
-    let right = [rx / rlen, ry / rlen, rz / rlen];
-    let up = [
-        right[1] * fwd[2] - right[2] * fwd[1],
-        right[2] * fwd[0] - right[0] * fwd[2],
-        right[0] * fwd[1] - right[1] * fwd[0],
-    ];
+    let (right, up, fwd) = orthonormal_basis_from_fwd([dx / dist, dy / dist, dz / dist]);
     let near = (dist - he * 1.45).clamp(25.0, dist * 0.45);
     let far = (dist + he * 2.8).max(near + 10.0);
     let tan_half = ((he * 1.25) / (dist - he * 0.55).max(60.0)).clamp(0.12, 1.15);

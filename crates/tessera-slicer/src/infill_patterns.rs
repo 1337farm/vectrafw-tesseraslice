@@ -1571,92 +1571,7 @@ impl MultiPatternInfillGenerator {
         // Flat open-addressing chained grid storing `(i64, i64)` keys and
         // `(segment idx, is_p0)` entries in insertion order (zero BTreeMap /
         // per-cell Vec allocations).
-        #[derive(Clone, Copy)]
-        struct CellSlot {
-            key: (i64, i64),
-            head: u32,
-            tail: u32,
-        }
-        #[derive(Clone, Copy)]
-        struct CellEntry {
-            seg_idx: u32,
-            is_p0: bool,
-            next: u32,
-        }
-        struct FlatCellGrid {
-            slots: Vec<CellSlot>,
-            entries: Vec<CellEntry>,
-            mask: usize,
-        }
-        impl FlatCellGrid {
-            #[inline]
-            fn hash_key(kx: i64, ky: i64) -> usize {
-                let mut h = (kx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ (ky as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                h ^= h >> 30;
-                h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                h ^= h >> 27;
-                h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
-                h ^= h >> 31;
-                h as usize
-            }
-            fn with_entry_capacity(max_entries: usize) -> Self {
-                let cap = (max_entries.max(8) * 2).next_power_of_two();
-                Self {
-                    slots: alloc::vec![
-                        CellSlot {
-                            key: (0, 0),
-                            head: u32::MAX,
-                            tail: u32::MAX,
-                        };
-                        cap
-                    ],
-                    entries: Vec::with_capacity(max_entries),
-                    mask: cap - 1,
-                }
-            }
-            fn push(&mut self, key: (i64, i64), seg_idx: usize, is_p0: bool) {
-                let e_idx = self.entries.len() as u32;
-                self.entries.push(CellEntry {
-                    seg_idx: seg_idx as u32,
-                    is_p0,
-                    next: u32::MAX,
-                });
-                let mut slot_idx = Self::hash_key(key.0, key.1) & self.mask;
-                loop {
-                    let slot = &mut self.slots[slot_idx];
-                    if slot.head == u32::MAX {
-                        slot.key = key;
-                        slot.head = e_idx;
-                        slot.tail = e_idx;
-                        return;
-                    }
-                    if slot.key == key {
-                        let prev_tail = slot.tail as usize;
-                        slot.tail = e_idx;
-                        self.entries[prev_tail].next = e_idx;
-                        return;
-                    }
-                    slot_idx = (slot_idx + 1) & self.mask;
-                }
-            }
-            #[inline]
-            fn head(&self, key: (i64, i64)) -> u32 {
-                let mut slot_idx = Self::hash_key(key.0, key.1) & self.mask;
-                loop {
-                    let slot = &self.slots[slot_idx];
-                    if slot.head == u32::MAX {
-                        return u32::MAX;
-                    }
-                    if slot.key == key {
-                        return slot.head;
-                    }
-                    slot_idx = (slot_idx + 1) & self.mask;
-                }
-            }
-        }
-
-        let mut buckets = FlatCellGrid::with_entry_capacity(segments.len() * 2);
+        let mut buckets = crate::polygon_clipper::SpatialCellGrid::with_entry_capacity(segments.len() * 2);
         for (j, seg) in segments.iter().enumerate() {
             buckets.push(quant(seg.p0), j, true);
             buckets.push(quant(seg.p1), j, false);
@@ -1687,8 +1602,8 @@ impl MultiPatternInfillGenerator {
                         let mut cur = buckets.head((kx, ky));
                         while cur != u32::MAX {
                             let entry = buckets.entries[cur as usize];
-                            let j = entry.seg_idx as usize;
-                            let is_p0 = entry.is_p0;
+                            let j = entry.idx as usize;
+                            let is_p0 = entry.flag;
                             cur = entry.next;
                             if used[j] {
                                 continue;
