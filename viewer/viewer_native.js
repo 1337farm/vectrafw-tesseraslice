@@ -209,7 +209,8 @@
       var clean = String(text || '').replace(/\s+/g, ' ').trim();
       if (!clean) return;
       if (actionHistory.length > 0 && actionHistory[actionHistory.length - 1].text === clean) return;
-      actionHistory.push({ ts: formatActionTime(new Date()), text: clean });
+      var now = new Date();
+      actionHistory.push({ ms: now.getTime(), ts: formatActionTime(now), text: clean });
       if (actionHistory.length > 200) actionHistory.shift();
     } catch (_) {}
   }
@@ -219,10 +220,24 @@
       var el = $('paf-text');
       var cur = el ? String(el.textContent || '').replace(/\s+/g, ' ').trim() : '';
       if (cur && (rows.length === 0 || rows[rows.length - 1].text !== cur)) {
-        rows.push({ ts: formatActionTime(new Date()), text: cur });
+        var now = new Date();
+        rows.push({ ms: now.getTime(), ts: formatActionTime(now), text: cur });
+      }
+    } catch (_) {}
+    try {
+      var tel = window.Telemetry && window.Telemetry.entries;
+      if (Array.isArray(tel)) {
+        for (var i = 0; i < tel.length; i++) {
+          var e = tel[i];
+          if (!e || !e.message) continue;
+          var lvl = String(e.level || 'info').toUpperCase();
+          var ts = e.ms ? formatActionTime(new Date(e.ms)) : String(e.ts || '');
+          rows.push({ ms: e.ms || 0, ts: ts, text: lvl + ': ' + e.message });
+        }
       }
     } catch (_) {}
     if (!rows.length) return '(no actions recorded yet)';
+    rows.sort(function (a, b) { return (a.ms || 0) - (b.ms || 0); });
     return rows.map(function (r) { return '[' + r.ts + '] ' + r.text; }).join('\n');
   }
   function ensureHistoryOverlay() {
@@ -235,7 +250,7 @@
     var head = document.createElement('div');
     head.style.cssText = 'padding:10px 14px;border-bottom:1px solid #252b3d;display:flex;align-items:center;justify-content:space-between;font-weight:700;font-size:13px;color:#8be9fd;';
     var title = document.createElement('span');
-    title.textContent = 'Action History';
+    title.textContent = 'Action History & System Activity';
     var xbtn = document.createElement('button');
     xbtn.type = 'button';
     xbtn.textContent = '\u00D7';
@@ -298,7 +313,7 @@
     var pill = $('playback-active-feature');
     if (!pill || pill.__historyWired) return;
     pill.__historyWired = true;
-    pill.title = 'Tap to view action history';
+    pill.title = 'Tap to view action history & system activity';
     pill.addEventListener('click', function (e) {
       if (window.__statusError && lastErrorFull) {
         openErrorOverlay();

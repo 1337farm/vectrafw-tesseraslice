@@ -1018,24 +1018,6 @@
     }
     /* Slider thumbs deliberately do NOT pulse — the badge carries the slicing indicator. */
 
-    #log-console {
-      max-height: 110px;
-      overflow-y: auto;
-      font-family: monospace;
-      font-size: 0.7rem;
-      background: #0d1117;
-      padding: 8px;
-      border-radius: 4px;
-      border: 1px solid #21262d;
-      color: #8b949e;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .log-entry.error { color: #ff6e6e; }
-    .log-entry.info { color: #5af78e; }
-    .log-entry.warn { color: #f3f99d; }
-
     @media (max-width: 840px) {
       #app-container { flex-direction: column-reverse; }
       #viewport-container {
@@ -1128,19 +1110,18 @@
 
   <script>
     // --- Frontend Telemetry & API Error Reporting ---
+    // Stored in-memory and surfaced inside the render-view Action History overlay.
     const Telemetry = {
       endpoint: '/api/log',
+      entries: [{ ms: Date.now(), ts: new Date().toLocaleTimeString(), level: 'info', message: '[Engine] VectraFW Thermal HIL Visualizer ready.' }],
       log(level, message, details = {}) {
-        const consoleEl = document.getElementById('log-console');
-        if (consoleEl) {
-          const entry = document.createElement('div');
-          entry.className = `log-entry ${level}`;
-          entry.textContent = `[${new Date().toLocaleTimeString()}] ${level.toUpperCase()}: ${message}`;
-          consoleEl.appendChild(entry);
-          consoleEl.scrollTop = consoleEl.scrollHeight;
-        }
-        if (level === 'error') {
-          this.reportToServer(message, details);
+        const now = new Date();
+        const lvl = String(level || 'info').toLowerCase();
+        const msg = String(message || '');
+        this.entries.push({ ms: now.getTime(), ts: now.toLocaleTimeString(), level: lvl, message: msg });
+        if (this.entries.length > 300) this.entries.shift();
+        if (lvl === 'error') {
+          this.reportToServer(msg, details);
         }
       },
       reportToServer(message, details = {}) {
@@ -1160,14 +1141,10 @@
         } catch (e) {}
       },
       copyLogs() {
-        const consoleEl = document.getElementById('log-console');
         const btn = document.getElementById('btn-copy-telemetry');
-        let text = '';
-        if (consoleEl) {
-          const entries = Array.from(consoleEl.querySelectorAll('.log-entry')).map(e => e.textContent.trim());
-          text = entries.join('\n');
-        }
-        if (!text) text = '[Engine] VectraFW Thermal HIL Visualizer ready.';
+        const text = this.entries.length
+          ? this.entries.map(e => `[${e.ts}] ${e.level.toUpperCase()}: ${e.message}`).join('\n')
+          : '[Engine] VectraFW Thermal HIL Visualizer ready.';
 
         const flashSuccess = () => {
           if (btn) {
@@ -1207,12 +1184,6 @@
     };
     window.addEventListener('error', e => Telemetry.log('error', e.message, { stack: e.error ? e.error.stack : null }));
     window.addEventListener('unhandledrejection', e => Telemetry.log('error', 'Unhandled Rejection: ' + e.reason));
-    document.addEventListener('DOMContentLoaded', () => {
-      const copyBtn = document.getElementById('btn-copy-telemetry');
-      if (copyBtn) {
-        copyBtn.addEventListener('click', () => Telemetry.copyLogs());
-      }
-    });
   </script>
 
   <!-- Native viewer (CLAIM-1140 v1 retirement): self-written DOM + Rust WASM renderer
@@ -1785,19 +1756,6 @@
           </div>
         </div>
 
-        <!-- System Event Telemetry -->
-        <div class="card">
-          <div class="card-title" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <span>Telemetry & System Activity</span>
-            <button id="btn-copy-telemetry" class="btn-mini" style="min-height:22px; height:24px; padding:2px 8px; font-size:0.70rem; font-weight:600; display:inline-flex; align-items:center; gap:5px; border-radius:4px; background:#1c2233; border:1px solid #3d4b66; color:#cdd6f4; cursor:pointer;" title="Copy all telemetry and system activity logs to clipboard">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-              <span>Copy Logs</span>
-            </button>
-          </div>
-          <div id="log-console">
-            <div class="log-entry info">[Engine] VectraFW Thermal HIL Visualizer ready.</div>
-          </div>
-        </div>
       </div>
     </div>
 
