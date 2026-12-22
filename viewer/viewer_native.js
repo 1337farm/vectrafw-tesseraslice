@@ -916,13 +916,16 @@
               lastPtSpp = res.spp;
               var pct = Math.min(100, Math.round((res.spp / res.max_spp) * 100));
               var elapsedS = Math.max(0, (Date.now() - ptStartMs) / 1000);
-              var ptLabel = ptDone
+              var ptFull = ptDone
                 ? ('PT Done · ' + res.spp + '/' + res.max_spp + ' spp · ' + elapsedS.toFixed(1) + 's')
                 : ('PT ' + res.spp + '/' + res.max_spp + ' spp · ' + pct + '% · ' + elapsedS.toFixed(1) + 's');
-              setText('hud-active-feature', ptLabel);
+              var ptPill = ptDone
+                ? ('PT ' + res.spp + '/' + res.max_spp + ' Done · ' + elapsedS.toFixed(0) + 's')
+                : ('PT ' + res.spp + '/' + res.max_spp + ' (' + pct + '%) ' + elapsedS.toFixed(0) + 's');
+              setText('hud-active-feature', ptFull);
               if (!window.__statusOverride) {
-                setText('paf-text', ptLabel);
-                recordAction(ptLabel);
+                setText('paf-text', ptPill);
+                recordAction(ptFull);
               }
             }
           }
