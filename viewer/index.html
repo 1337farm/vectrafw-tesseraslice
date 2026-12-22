@@ -107,11 +107,48 @@
     }
 
     .card {
-      background: var(--card-bg);
-      border: 1px solid var(--panel-border);
-      border-radius: 8px;
+      background: #12171f;
+      border: 1px solid #252e3b;
+      border-radius: 10px;
       padding: 12px;
       flex-shrink: 0;
+    }
+    #sidebar-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      background: #0d1219;
+      border-bottom: 1px solid #252e3b;
+      padding: 0 6px;
+      gap: 2px;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      flex-shrink: 0;
+    }
+    .sb-tab-btn {
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: #8b949e;
+      font-size: 0.74rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      padding: 9px 4px;
+      cursor: pointer;
+      transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+      white-space: nowrap;
+      touch-action: manipulation;
+    }
+    .sb-tab-btn:hover {
+      color: #e6edf3;
+    }
+    .sb-tab-btn.active {
+      color: #ffffff;
+      border-bottom-color: var(--accent);
+      background: linear-gradient(180deg, transparent 60%, rgba(0, 210, 106, 0.10) 100%);
+    }
+    #sidebar .content > .card.sb-hidden {
+      display: none !important;
     }
     .card-title {
       font-size: 0.72rem;
@@ -172,21 +209,25 @@
       gap: 5px;
     }
     .btn-mini {
-      padding: 6px 4px;
+      padding: 6px 8px;
       font-size: 0.73rem;
       min-height: 32px;
-      border-radius: 4px;
-      background: #1c2233;
-      border: 1px solid var(--panel-border);
-      color: var(--text);
+      border-radius: 8px;
+      background: #181f2a;
+      border: 1px solid #252e3b;
+      color: #c9d1d9;
       cursor: pointer;
+      font-weight: 500;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      touch-action: manipulation;
     }
-    .btn-mini:hover { background: #283149; }
+    .btn-mini:hover { background: #212a38; color: #f0f6fc; border-color: #354152; }
     .btn-mini.active {
-      background: var(--accent);
-      color: #0c1a10;
-      font-weight: bold;
-      border-color: var(--accent);
+      background: rgba(0, 210, 106, 0.16);
+      color: #5af78e;
+      font-weight: 600;
+      border-color: rgba(0, 210, 106, 0.55);
+      box-shadow: inset 0 0 0 1px rgba(0, 210, 106, 0.15);
     }
 
     .stat-grid {
@@ -1278,9 +1319,16 @@
         <div class="build-line" id="build-version" title="Build identity (commit + timestamp, served live by tools/serve.py /api/version)">…</div>
       </div>
 
+      <div id="sidebar-tabs" role="tablist" aria-label="Controls sections">
+        <button type="button" class="sb-tab-btn active" role="tab" aria-selected="true" data-sb-tab-btn="preview">Preview</button>
+        <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="filters">Filters</button>
+        <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="physics">Physics</button>
+        <button type="button" class="sb-tab-btn" role="tab" aria-selected="false" data-sb-tab-btn="defects">Defects</button>
+      </div>
+
       <div class="content">
         <!-- File Loader -->
-        <div class="card">
+        <div class="card" data-sb-tab="preview">
           <div class="card-title">Live VectraIR (.vir) Spline Stream Ingest</div>
           <input type="file" id="file-picker" accept=".vir" style="display:none">
           <label for="file-picker" class="file-input-btn">📂 Open Native .vir Spline Stream</label>
@@ -1381,7 +1429,7 @@
         </div>
 
         <!-- Render Modes & Heatmaps -->
-        <div class="card">
+        <div class="card" data-sb-tab="preview">
           <div class="card-title">Visualization Heatmap Mode</div>
           <div class="btn-group">
             <button class="btn-mini active" data-mode="role">Feature</button>
@@ -1403,7 +1451,7 @@
         </div>
 
         <!-- Thermal Boundary Condition Parameters -->
-        <div class="card">
+        <div class="card" data-sb-tab="physics">
           <div class="card-title">Thermal Dynamics Boundary Inputs</div>
           <div class="thermal-row">
             <div class="thermal-field">
@@ -1423,7 +1471,7 @@
         </div>
 
         <!-- Tri-Core Hardware & Firmware HIL Virtual Twin Emulator -->
-        <div class="card" id="card-emulator">
+        <div class="card" id="card-emulator" data-sb-tab="physics">
           <div class="card-title" style="display:flex; justify-content:space-between; align-items:center;">
             <span>Hardware & Firmware Emulation</span>
             <span id="emu-status-tag" style="font-size:0.65rem; padding:2px 6px; border-radius:4px; background:#1b35ff; color:#fff;">Standby</span>
@@ -1472,7 +1520,7 @@
         </div>
 
         <!-- Feature Filter / Visibility Chips -->
-        <div class="card">
+        <div class="card" data-sb-tab="filters">
           <div class="card-title">Feature Visibility Filter</div>
           <div class="toggle-grid">
             <label class="toggle-chip">
@@ -1539,7 +1587,7 @@
         </div>
 
         <!-- Deterministic Overhang Physics & Cooling (Cura / Vectra Integration) -->
-        <div class="card">
+        <div class="card" data-sb-tab="physics">
           <div class="card-title">Deterministic Overhang Physics & Cooling</div>
           <div style="display:flex; flex-direction:column; gap:8px; font-size:11px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -1579,7 +1627,7 @@
         </div>
 
         <!-- Volumetric Fluid Bead & Rheology Engine -->
-        <div class="card">
+        <div class="card" data-sb-tab="physics">
           <div class="card-title">Volumetric Fluid Dynamics & Kinodynamics</div>
           <div class="btn-group" id="shading-mode-toggle" role="group" aria-label="Shading Mode" style="margin-bottom:8px;">
             <button type="button" class="btn-mini active" id="btn-mode-cad" aria-pressed="true" title="Interactive Slicer view with layer role colors, travel lines, nozzle, and studio PEI shading">Slicer</button>
@@ -1616,7 +1664,7 @@
         </div>
 
         <!-- Print Oddities / Imperfections (Render Mode only) -->
-        <div class="card" id="card-print-defects">
+        <div class="card" id="card-print-defects" data-sb-tab="defects">
           <div class="card-title" style="display:flex; justify-content:space-between; align-items:center;">
             <span>Print Oddities (Photo)</span>
             <span id="val-defect-preset" style="color:var(--accent); font-size:0.68rem; font-weight:600;">Off / Clean</span>
@@ -1663,7 +1711,7 @@
 
 
         <!-- Print Defect Simulation (Modular WGSL @group(3)) -->
-        <div class="card">
+        <div class="card" data-sb-tab="defects">
           <div class="card-title">FDM Print Defect Simulation</div>
           <div class="btn-group" style="margin-bottom:8px;">
             <button class="btn-mini" data-defect-preset="none">None</button>
@@ -1696,7 +1744,7 @@
         </div>
 
         <!-- Camera Perspective Views -->
-        <div class="card">
+        <div class="card" data-sb-tab="preview">
           <div class="card-title">Camera Angles & Projections</div>
           <div class="btn-group">
             <button class="btn-mini" id="cam-iso" title="Isometric camera angle (45° yaw, ~35° pitch); pair with 0° Orthographic for true isometric">Isometric</button>
@@ -2079,5 +2127,30 @@
       </div>
     </div>
   </div>
+  <script>
+    (function () {
+      function setSidebarTab(tab) {
+        var btns = document.querySelectorAll('[data-sb-tab-btn]');
+        for (var i = 0; i < btns.length; i++) {
+          var active = btns[i].getAttribute('data-sb-tab-btn') === tab;
+          btns[i].classList.toggle('active', active);
+          btns[i].setAttribute('aria-selected', active ? 'true' : 'false');
+        }
+        var cards = document.querySelectorAll('#sidebar .content > .card[data-sb-tab]');
+        for (var j = 0; j < cards.length; j++) {
+          cards[j].classList.toggle('sb-hidden', cards[j].getAttribute('data-sb-tab') !== tab);
+        }
+      }
+      var tabBar = document.getElementById('sidebar-tabs');
+      if (tabBar) {
+        tabBar.addEventListener('click', function (e) {
+          var btn = e.target && e.target.closest ? e.target.closest('[data-sb-tab-btn]') : null;
+          if (!btn) return;
+          setSidebarTab(btn.getAttribute('data-sb-tab-btn'));
+        });
+      }
+      setSidebarTab('preview');
+    })();
+  </script>
 </body>
 </html>
