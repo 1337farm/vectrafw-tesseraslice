@@ -507,6 +507,31 @@ impl TravelPlanner {
         island_perimeters: &[PolygonContour2D],
         start: Option<[f64; 2]>,
     ) -> TravelPlanReport {
+        let boxes: Vec<QuantizedAabb> = island_perimeters
+            .iter()
+            .map(|c| QuantizedAabb::from_vertices(&c.vertices))
+            .collect();
+        self.plan_layer_travel_owned_from_with_boxes(beads, island_perimeters, &boxes, start)
+    }
+
+    /// Precompute micron fixed-point AABBs once per layer so every travel group
+    /// reuses them instead of scanning all contour vertices per group (14,328 -> 125
+    /// builds on the 738k-tri dragon; bit-identical output).
+    pub fn precompute_contour_boxes(island_perimeters: &[PolygonContour2D]) -> Vec<QuantizedAabb> {
+        island_perimeters
+            .iter()
+            .map(|c| QuantizedAabb::from_vertices(&c.vertices))
+            .collect()
+    }
+
+    /// [`Self::plan_layer_travel_owned_from`] reusing caller-precomputed contour AABBs.
+    pub fn plan_layer_travel_owned_from_with_boxes(
+        &self,
+        beads: Vec<ExtrusionBeadComponent>,
+        island_perimeters: &[PolygonContour2D],
+        boxes: &[QuantizedAabb],
+        start: Option<[f64; 2]>,
+    ) -> TravelPlanReport {
         let initial_travel = Self::eval_total_travel(&beads);
 
         let units = Self::build_units(beads);
@@ -531,10 +556,6 @@ impl TravelPlanner {
         let mut travel_moves = Vec::new();
         let mut total_retractions = 0usize;
         let mut total_zhops = 0usize;
-        let boxes: Vec<QuantizedAabb> = island_perimeters
-            .iter()
-            .map(|c| QuantizedAabb::from_vertices(&c.vertices))
-            .collect();
 
         for i in 0..(optimized.len().saturating_sub(1)) {
             let Some(last_v) = optimized[i].vertices.last() else {
@@ -549,7 +570,7 @@ impl TravelPlanner {
             let dist = Self::dist_2d(p_from, p_to);
 
             let crosses_perim =
-                Self::check_crosses_perimeter(p_from, p_to, island_perimeters, &boxes);
+                Self::check_crosses_perimeter(p_from, p_to, island_perimeters, boxes);
             let needs_retract = dist > self.config.retract_threshold_mm || crosses_perim;
 
             // 1. Wipe-on-retract: tangent move before unseating

@@ -307,18 +307,113 @@ impl EdgeIndex {
 
 /// A lookahead layer's contours paired with their bounds, so a point can be checked
 /// for coverage without a ray cast against every contour on that layer.
+const POLY_BAND_INV: f64 = 0.5; // 2.0 mm Y bands for LayerCoverage CSR
+const POLY_BAND_MIN_POLYS: usize = 16;
+
 struct LayerCoverage<'a> {
     polys: &'a [PolygonContour2D],
     bounds: Vec<PolyBbox>,
     edges: Vec<EdgeIndex>,
+    poly_origin_y: f64,
+    poly_band_count: usize,
+    poly_band_off: Vec<u32>,
+    poly_band_ids: Vec<u32>,
 }
 
 impl<'a> LayerCoverage<'a> {
     fn new(polys: &'a [PolygonContour2D]) -> Self {
+        let bounds: Vec<PolyBbox> = polys.iter().map(PolyBbox::of).collect();
+        let edges: Vec<EdgeIndex> = polys.iter().map(EdgeIndex::of).collect();
+        if polys.len() < POLY_BAND_MIN_POLYS {
+            return Self {
+                polys,
+                bounds,
+                edges,
+                poly_origin_y: 0.0,
+                poly_band_count: 0,
+                poly_band_off: Vec::new(),
+                poly_band_ids: Vec::new(),
+            };
+        }
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for b in &bounds {
+            if b.min_y.is_finite() && b.max_y.is_finite() && b.min_y <= b.max_y {
+                min_y = min_y.min(b.min_y);
+                max_y = max_y.max(b.max_y);
+            }
+        }
+        if !min_y.is_finite() || !max_y.is_finite() {
+            return Self {
+                polys,
+                bounds,
+                edges,
+                poly_origin_y: 0.0,
+                poly_band_count: 0,
+                poly_band_off: Vec::new(),
+                poly_band_ids: Vec::new(),
+            };
+        }
+        let poly_origin_y = min_y;
+        let raw_bands = (floor_to_i64((max_y - poly_origin_y) * POLY_BAND_INV) + 1).max(1) as usize;
+        if raw_bands > 512 {
+            return Self {
+                polys,
+                bounds,
+                edges,
+                poly_origin_y: 0.0,
+                poly_band_count: 0,
+                poly_band_off: Vec::new(),
+                poly_band_ids: Vec::new(),
+            };
+        }
+        let last_band = raw_bands - 1;
+        let mut counts = alloc::vec![0u32; raw_bands];
+        for b in &bounds {
+            if !b.min_y.is_finite() || !b.max_y.is_finite() || b.min_y > b.max_y {
+                continue;
+            }
+            let first = floor_to_i64((b.min_y - poly_origin_y) * POLY_BAND_INV).max(0) as usize;
+            let last = (floor_to_i64((b.max_y - poly_origin_y) * POLY_BAND_INV).max(0) as usize)
+                .min(last_band);
+            if first <= last {
+                for c in &mut counts[first..=last] {
+                    *c += 1;
+                }
+            }
+        }
+        let mut poly_band_off = alloc::vec![0u32; raw_bands + 1];
+        let mut total = 0u32;
+        for (i, &c) in counts.iter().enumerate() {
+            poly_band_off[i] = total;
+            total += c;
+        }
+        poly_band_off[raw_bands] = total;
+        let mut cursor = poly_band_off[..raw_bands].to_vec();
+        let mut poly_band_ids = alloc::vec![0u32; total as usize];
+        for (idx, b) in bounds.iter().enumerate() {
+            if !b.min_y.is_finite() || !b.max_y.is_finite() || b.min_y > b.max_y {
+                continue;
+            }
+            let first = floor_to_i64((b.min_y - poly_origin_y) * POLY_BAND_INV).max(0) as usize;
+            let last = (floor_to_i64((b.max_y - poly_origin_y) * POLY_BAND_INV).max(0) as usize)
+                .min(last_band);
+            if first <= last {
+                let id = idx as u32;
+                for c in &mut cursor[first..=last] {
+                    poly_band_ids[*c as usize] = id;
+                    *c += 1;
+                }
+            }
+        }
         Self {
             polys,
-            bounds: polys.iter().map(PolyBbox::of).collect(),
-            edges: polys.iter().map(EdgeIndex::of).collect(),
+            bounds,
+            edges,
+            poly_origin_y,
+            poly_band_count: raw_bands,
+            poly_band_off,
+            poly_band_ids,
         }
     }
 
@@ -344,6 +439,24 @@ impl<'a> LayerCoverage<'a> {
     /// and returns `false` (air), preserving `contains` empty semantics.
     #[inline]
     fn contains_solid(&self, pt: [f64; 2]) -> bool {
+        if self.poly_band_count != 0 {
+            let raw = floor_to_i64((pt[1] - self.poly_origin_y) * POLY_BAND_INV);
+            if raw < 0 || raw as usize >= self.poly_band_count {
+                return false;
+            }
+            let band = raw as usize;
+            let start = self.poly_band_off[band] as usize;
+            let end = self.poly_band_off[band + 1] as usize;
+            let mut depth = 0usize;
+            for &id in &self.poly_band_ids[start..end] {
+                let i = id as usize;
+                let b = &self.bounds[i];
+                if b.may_contain(pt) && self.edges[i].contains(pt, &self.polys[i]) {
+                    depth += 1;
+                }
+            }
+            return depth % 2 == 1;
+        }
         let mut depth = 0usize;
         for ((poly, b), index) in self
             .polys
@@ -369,6 +482,39 @@ impl<'a> LayerCoverage<'a> {
         let max_x = a[0].max(b[0]);
         let min_y = a[1].min(b[1]);
         let max_y = a[1].max(b[1]);
+        if self.poly_band_count != 0 {
+            let first_raw = floor_to_i64((min_y - self.poly_origin_y) * POLY_BAND_INV);
+            let last_raw = floor_to_i64((max_y - self.poly_origin_y) * POLY_BAND_INV);
+            if last_raw < 0 || first_raw >= self.poly_band_count as i64 {
+                return;
+            }
+            let first_band = first_raw.max(0) as usize;
+            let last_band = (last_raw.max(0) as usize).min(self.poly_band_count - 1);
+            for band in first_band..=last_band {
+                let start = self.poly_band_off[band] as usize;
+                let end = self.poly_band_off[band + 1] as usize;
+                for &id in &self.poly_band_ids[start..end] {
+                    let i = id as usize;
+                    let bounds = &self.bounds[i];
+                    if band > first_band {
+                        let p_first = floor_to_i64((bounds.min_y - self.poly_origin_y) * POLY_BAND_INV)
+                            .max(0) as usize;
+                        if p_first != band {
+                            continue;
+                        }
+                    }
+                    if bounds.max_x < min_x
+                        || bounds.min_x > max_x
+                        || bounds.max_y < min_y
+                        || bounds.min_y > max_y
+                    {
+                        continue;
+                    }
+                    self.edges[i].add_segment_intersections(a, b, &self.polys[i], out, candidates);
+                }
+            }
+            return;
+        }
         for ((poly, bounds), index) in self.polys.iter().zip(&self.bounds).zip(&self.edges) {
             if bounds.max_x < min_x
                 || bounds.min_x > max_x
@@ -449,42 +595,38 @@ impl<'a> SolidRegionClassifier<'a> {
         // vacuous all-solid edge. above[k] must be layer i+1+k (empties preserved);
         // filtering empties shifts k and hides air gaps. Gated by N_top>0 so
         // solid_layers_top=0 never yields solid.
-        let is_top_surface = self.solid_layers_top > 0
-            && !self.above.is_empty()
-            && !self.above[0].contains_solid(pt);
-
-        // 2. Multi-layer roof lookahead (layers i+2 .. i+N_top; k=0 is gate 1 above).
-        // above[k] empty == air == contains_solid()==false, so the predicate is !contains_solid.
-        let needs_top = if is_top_surface {
-            true
-        } else {
-            (1..self.solid_layers_top)
-                .any(|k| k < self.above.len() && !self.above[k].contains_solid(pt))
-        };
+        if self.solid_layers_top > 0 && !self.above.is_empty() {
+            if !self.above[0].contains_solid(pt) {
+                return InfillRegionKind::TopSurface;
+            }
+            // 2. Multi-layer roof lookahead (layers i+2 .. i+N_top; k=0 is gate 1 above).
+            // above[k] empty == air == contains_solid()==false, so the predicate is !contains_solid.
+            for k in 1..self.solid_layers_top {
+                if k < self.above.len() && !self.above[k].contains_solid(pt) {
+                    return InfillRegionKind::SolidTop;
+                }
+            }
+        }
 
         // 3. Multi-layer floor lookbehind (layers i-1 .. i-N_bottom)
-        let needs_bottom = if self.is_bottom_zone {
-            true
-        } else {
-            (0..self.solid_layers_bottom).any(|k| {
-                k < self.below.len()
-                    && (self.below[k].is_empty() || !self.below[k].contains_solid(pt))
-            })
-        };
-
-        if is_top_surface {
-            InfillRegionKind::TopSurface
-        } else if needs_top {
-            InfillRegionKind::SolidTop
-        } else if needs_bottom {
-            InfillRegionKind::SolidBottom
-        } else {
-            InfillRegionKind::SparseInternal
+        if self.is_bottom_zone {
+            return InfillRegionKind::SolidBottom;
         }
+        for k in 0..self.solid_layers_bottom {
+            if k < self.below.len()
+                && (self.below[k].is_empty() || !self.below[k].contains_solid(pt))
+            {
+                return InfillRegionKind::SolidBottom;
+            }
+        }
+        InfillRegionKind::SparseInternal
     }
 
     /// `true` where the point belongs to a roof, floor or top surface rather than the sparse core.
     pub fn is_solid(&self, pt: [f64; 2]) -> bool {
+        if self.is_bottom_zone {
+            return true;
+        }
         self.kind_at(pt) != InfillRegionKind::SparseInternal
     }
 
@@ -558,6 +700,12 @@ impl<'a> SolidRegionClassifier<'a> {
     ) {
         breakpoints.clear();
         intervals.clear();
+        if self.is_bottom_zone {
+            if want_solid && ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])) > 0.0 {
+                intervals.push((0.0, 1.0));
+            }
+            return;
+        }
         breakpoints.push(0.0);
         breakpoints.push(1.0);
         for layer in self.above.iter().chain(self.below.iter()) {

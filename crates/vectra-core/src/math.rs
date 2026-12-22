@@ -192,7 +192,25 @@ pub const fn crc32c(bytes: &[u8]) -> u32 {
     crc32c_update(0, bytes)
 }
 
-/// Resumes a finalized CRC-32C digest over the next byte chunk.
+/// Slicing-by-8 lookup tables for Castagnoli CRC-32C (polynomial `0x82F63B78` reflected),
+/// derived directly from `CRC32C_TABLE` at compile time (`8 KiB` rodata, zero `unsafe`).
+const CRC32C_TABLE_8: [[u32; 256]; 8] = {
+    let mut tables = [[0u32; 256]; 8];
+    tables[0] = CRC32C_TABLE;
+    let mut t = 1usize;
+    while t < 8 {
+        let mut i = 0usize;
+        while i < 256 {
+            let prev = tables[t - 1][i];
+            tables[t][i] = (prev >> 8) ^ CRC32C_TABLE[(prev & 0xff) as usize];
+            i += 1;
+        }
+        t += 1;
+    }
+    tables
+};
+
+/// Resumes a finalized CRC-32C digest over the next byte chunk using slicing-by-8.
 ///
 /// The one-shot algorithm processes with an internal state of `!0` and returns
 /// `!state`. Therefore a finalized digest is resumed with `state = !crc`, and
@@ -201,9 +219,23 @@ pub const fn crc32c(bytes: &[u8]) -> u32 {
 #[inline(always)]
 pub const fn crc32c_update(crc: u32, bytes: &[u8]) -> u32 {
     let mut state = !crc;
-    let mut i = 0;
-    while i < bytes.len() {
-        state = (state >> 8) ^ CRC32C_TABLE[((state ^ bytes[i] as u32) & 0xff) as usize];
+    let mut i = 0usize;
+    let len = bytes.len();
+    while i + 8 <= len {
+        let lo = u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) ^ state;
+        let hi = u32::from_le_bytes([bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]]);
+        state = CRC32C_TABLE_8[7][(lo & 0xff) as usize]
+            ^ CRC32C_TABLE_8[6][((lo >> 8) & 0xff) as usize]
+            ^ CRC32C_TABLE_8[5][((lo >> 16) & 0xff) as usize]
+            ^ CRC32C_TABLE_8[4][(lo >> 24) as usize]
+            ^ CRC32C_TABLE_8[3][(hi & 0xff) as usize]
+            ^ CRC32C_TABLE_8[2][((hi >> 8) & 0xff) as usize]
+            ^ CRC32C_TABLE_8[1][((hi >> 16) & 0xff) as usize]
+            ^ CRC32C_TABLE_8[0][(hi >> 24) as usize];
+        i += 8;
+    }
+    while i < len {
+        state = (state >> 8) ^ CRC32C_TABLE_8[0][((state ^ bytes[i] as u32) & 0xff) as usize];
         i += 1;
     }
     !state

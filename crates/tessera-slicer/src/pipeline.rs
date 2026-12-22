@@ -1072,11 +1072,13 @@ impl<'a> SolidRegion<'a> {
             .near_void_boundary(p, SOLID_BOUNDARY_EPS_MM, self.band.as_deref())
     }
 
-    /// Parameters in `0..1` where segment `a`–`b` crosses a contour edge.
-    fn boundary_parameters(&self, a: [f64; 2], b: [f64; 2]) -> Vec<f64> {
+    /// Parameters in `0..1` where segment `a`–`b` crosses a contour edge,
+    /// written into caller-owned `ts` to avoid per-segment heap allocations.
+    fn boundary_parameters_into(&self, a: [f64; 2], b: [f64; 2], ts: &mut Vec<f64>) {
+        ts.clear();
         let grid = &self.grid;
         if grid.band_off.is_empty() {
-            return Vec::new();
+            return;
         }
         let lo_y = a[1].min(b[1]);
         let hi_y = a[1].max(b[1]);
@@ -1084,13 +1086,12 @@ impl<'a> SolidRegion<'a> {
         let last_band = grid.band_off.len() as isize - 2;
         let last = floor_to_isize((hi_y - grid.min_y) / grid.band_h).min(last_band);
         if first > last {
-            return Vec::new();
+            return;
         }
         let seg_min_x = a[0].min(b[0]) - 1e-6;
         let seg_max_x = a[0].max(b[0]) + 1e-6;
         let seg_min_y = a[1].min(b[1]) - 1e-6;
         let seg_max_y = a[1].max(b[1]) + 1e-6;
-        let mut ts = Vec::new();
         for band in first..=last {
             let band = band as usize;
             for &idx in
@@ -1109,7 +1110,6 @@ impl<'a> SolidRegion<'a> {
                 }
             }
         }
-        ts
     }
 }
 
@@ -1227,13 +1227,25 @@ fn segment_intersection_t(a: [f64; 2], b: [f64; 2], p: [f64; 2], q: [f64; 2]) ->
 /// Clips a segment by splitting it at contour crossings and keeping the solid
 /// intervals. This is exact (no fixed subdivision depth), so it neither walks a
 /// full 2^7 tree per segment nor misses features narrower than the sampling step.
+#[cfg(test)]
 pub(crate) fn clip_segment_exact(
     a: BeadVertex,
     b: BeadVertex,
     region: &SolidRegion<'_>,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
 ) {
-    let mut ts = region.boundary_parameters([a.x, a.y], [b.x, b.y]);
+    let mut ts = Vec::new();
+    clip_segment_exact_with_buf(a, b, region, &mut ts, out);
+}
+
+fn clip_segment_exact_with_buf(
+    a: BeadVertex,
+    b: BeadVertex,
+    region: &SolidRegion<'_>,
+    ts: &mut Vec<f64>,
+    out: &mut Vec<(BeadVertex, BeadVertex)>,
+) {
+    region.boundary_parameters_into([a.x, a.y], [b.x, b.y], ts);
     if ts.is_empty() {
         let mid = interpolate_vertex(&a, &b, 0.5);
         if region.contains([mid.x, mid.y], false) {
@@ -1282,29 +1294,34 @@ fn clip_segment_to_solid(
     region: &SolidRegion<'_>,
     honour_band: bool,
     depth: u8,
+    ts: &mut Vec<f64>,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
 ) {
     if honour_band {
-        clip_segment_to_solid_sampled(a, b, region, honour_band, depth, out);
+        let solid_a = region.contains([a.x, a.y], honour_band);
+        let solid_b = region.contains([b.x, b.y], honour_band);
+        clip_segment_to_solid_sampled(a, b, solid_a, solid_b, region, honour_band, depth, out);
     } else {
-        clip_segment_exact(a, b, region, out);
+        clip_segment_exact_with_buf(a, b, region, ts, out);
     }
 }
 
 /// Recursively clips one segment to the solid region, returning zero or more
 /// solid sub-segments. Splitting at the midpoint recovers narrow solids/voids that
-/// a single midpoint test would miss.
+/// a single midpoint test would miss. Endpoint containment flags are passed down
+/// to avoid re-probing already-tested vertices at each recursion level.
+#[allow(clippy::too_many_arguments)]
 fn clip_segment_to_solid_sampled(
     a: BeadVertex,
     b: BeadVertex,
+    solid_a: bool,
+    solid_b: bool,
     region: &SolidRegion<'_>,
     honour_band: bool,
     depth: u8,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
 ) {
     let mid = interpolate_vertex(&a, &b, 0.5);
-    let solid_a = region.contains([a.x, a.y], honour_band);
-    let solid_b = region.contains([b.x, b.y], honour_band);
     let solid_m = region.contains([mid.x, mid.y], honour_band);
 
     if solid_a && solid_b && solid_m {
@@ -1320,8 +1337,8 @@ fn clip_segment_to_solid_sampled(
         return;
     }
 
-    clip_segment_to_solid_sampled(a, mid, region, honour_band, depth + 1, out);
-    clip_segment_to_solid_sampled(mid, b, region, honour_band, depth + 1, out);
+    clip_segment_to_solid_sampled(a, mid, solid_a, solid_m, region, honour_band, depth + 1, out);
+    clip_segment_to_solid_sampled(mid, b, solid_m, solid_b, region, honour_band, depth + 1, out);
 }
 
 fn clip_bead_with_region(
@@ -1340,6 +1357,8 @@ fn clip_bead_with_region(
     let mut changed = false;
     let mut polylines: Vec<Vec<BeadVertex>> = Vec::new();
     let mut current: Vec<BeadVertex> = Vec::new();
+    let mut pieces: Vec<(BeadVertex, BeadVertex)> = Vec::new();
+    let mut ts_buf: Vec<f64> = Vec::new();
 
     for i in 0..seg_count {
         let a = bead.vertices[i];
@@ -1348,13 +1367,13 @@ fn clip_bead_with_region(
             continue;
         }
 
-        let mut pieces = Vec::new();
-        clip_segment_to_solid(a, b, region, honour_band, 0, &mut pieces);
+        pieces.clear();
+        clip_segment_to_solid(a, b, region, honour_band, 0, &mut ts_buf, &mut pieces);
         if pieces.len() != 1 || pieces[0].0 != a || pieces[0].1 != b {
             changed = true;
         }
 
-        for (p, q) in pieces {
+        for &(p, q) in &pieces {
             if let Some(last) = current.last() {
                 let gap_sq = (last.x - p.x) * (last.x - p.x) + (last.y - p.y) * (last.y - p.y);
                 if gap_sq > 1e-8 {
@@ -2014,7 +2033,7 @@ impl TesseraStreamingPipeline {
                     }
                     groups
                 });
-            for group in groups {
+                        for group in groups {
                 if group.is_empty() {
                     continue;
                 }
@@ -2618,6 +2637,27 @@ impl TesseraStreamingPipeline {
             None
         };
 
+        // Hoist ring-0 overhang lookup indexes once per layer (both are owned
+        // and pure functions of the constant previous slice / support centroids).
+        let overhang_active_layer = layer_index > 0
+            && self.profile.overhang_wall_config.overhanging_wall_angle_deg < 90.0;
+        let prev_slice_for_layer: Option<&[PolygonContour2D]> = if overhang_active_layer {
+            below_stack_slices
+                .and_then(|s| s.first().copied())
+                .or(self.previous_contours.as_deref())
+        } else {
+            None
+        };
+        let hoisted_prev_index = prev_slice_for_layer
+            .map(|prev| ParityIndex::build(prev, GENERATING_PASS_CLEARANCE_MM));
+        let hoisted_centroid_grid = if prev_slice_for_layer.is_some() {
+            self.overhang_centroids
+                .as_ref()
+                .map(|cents| CentroidGrid::build(cents))
+        } else {
+            None
+        };
+
         // 1. Generate multi-wall concentric perimeter loops and innermost infill boundary
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
@@ -2786,26 +2826,8 @@ impl TesseraStreamingPipeline {
                 // layer's rings — so building them once per layer answers every
                 // ring-0 query with the bit-identical index a per-ring rebuild
                 // would have produced.
-                let overhang_active = layer_index > 0
-                    && self.profile.overhang_wall_config.overhanging_wall_angle_deg < 90.0;
-                let prev_slice_opt: Option<&[PolygonContour2D]> = if overhang_active {
-                    below_stack_slices
-                        .and_then(|s| s.first().copied())
-                        .or(self.previous_contours.as_deref())
-                } else {
-                    None
-                };
-                let prev_index = prev_slice_opt
-                    .map(|prev| ParityIndex::build(prev, GENERATING_PASS_CLEARANCE_MM));
-                // Built exactly when the pre-change code built it: inside
-                // `if let Some(prev_slice_opt)` (i.e. a previous slice exists).
-                let centroid_grid = if prev_slice_opt.is_some() {
-                    self.overhang_centroids
-                        .as_ref()
-                        .map(|cents| CentroidGrid::build(cents))
-                } else {
-                    None
-                };
+                let prev_index = hoisted_prev_index.as_ref();
+                let centroid_grid = hoisted_centroid_grid.as_ref();
                 for (ring, poly) in rings {
                     // The brick pass (step 4) is the single Z authority: it
                     // staggers plain slab beads from (z_mm, h_mm) into chained
@@ -2885,8 +2907,7 @@ impl TesseraStreamingPipeline {
                     // per-layer builds (CLAIM-327 banded index, CLAIM-330 grid);
                     // identical answers to the per-ring builds they replace.
                     if ring == 0 {
-                        if let Some(prev_index) = prev_index.as_ref() {
-                            let centroid_grid = centroid_grid.as_ref();
+                        if let Some(prev_index) = prev_index {
                             let cfg = &self.profile.overhang_wall_config;
                             let threshold_angle = cfg.overhanging_wall_angle_deg;
                             let n_pts = poly.vertices.len();
@@ -2911,13 +2932,16 @@ impl TesseraStreamingPipeline {
                                     continue;
                                 }
 
-                                let cantilever_d = sqrt_f64(prev_index.exact_min_dist_sq([mx, my]));
+                                let cantilever_d_sq = prev_index.exact_min_dist_sq([mx, my]);
+                                let half_w = 0.5 * wall_w;
 
                                 // Less than half overhanging is not treated as overhang
-                                if cantilever_d <= 0.5 * wall_w {
+                                // (skip sqrt on the supported/short-cantilever fast path).
+                                if cantilever_d_sq <= half_w * half_w {
                                     consecutive_len = 0.0;
                                     continue;
                                 }
+                                let cantilever_d = sqrt_f64(cantilever_d_sq);
 
                                 // Supported by support pillar/tree is not treated as overhang.
                                 // CLAIM-330: grid-bucketed query, bit-identical to the
@@ -4032,6 +4056,11 @@ impl TesseraStreamingPipeline {
             .profile
             .enable_travel_opt
             .then(|| TravelPlanner::new(TravelPlannerConfig::new_default()));
+        let contour_boxes = if planner.is_some() {
+            TravelPlanner::precompute_contour_boxes(contours)
+        } else {
+            Vec::new()
+        };
         let mut emitted = 0usize;
         for (island, phase) in schedule {
             let Some(ids) = island_phase_groups.get(&island).map(|g| &g[phase]) else {
@@ -4050,9 +4079,10 @@ impl TesseraStreamingPipeline {
                 let report = crate::lean_profile::stage(
                     crate::lean_profile::Stage::Travel,
                     || {
-                        planner.plan_layer_travel_owned_from(
+                        planner.plan_layer_travel_owned_from_with_boxes(
                             group,
                             contours,
+                            &contour_boxes,
                             self.last_layer_exit_xy,
                         )
                     },
