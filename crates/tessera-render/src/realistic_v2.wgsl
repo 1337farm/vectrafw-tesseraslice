@@ -703,14 +703,14 @@ fn eval_pei_plate(world: vec3<f32>, _dpdx_xy: vec2<f32>, _dpdy_xy: vec2<f32>, fr
     let uv_b = vec2<f32>(world.x * rc - world.y * rs, world.x * rs + world.y * rc) * (1.0 / 27.4) + vec2<f32>(0.371, 0.619);
     let ga = textureSample(pei_grain_tex, pei_sampler, uv_a);
     let gb = textureSample(pei_grain_tex, pei_sampler, uv_b);
-    let mask_raw = 0.5 + 0.5 * (sin(world.x * 0.173 + sin(world.y * 0.119) * 1.4) * cos(world.y * 0.157 - cos(world.x * 0.103) * 1.3));
-    let w_blend = smoothstep(0.18, 0.82, clamp(mask_raw + (gb.a - ga.a) * 0.45, 0.0, 1.0));
+    // Aperiodic Simplex macro blend mask eliminates periodic sin*cos dark bands
+    // when zoomed out over the full 220x220 mm plate.
+    let w_blend = smoothstep(-0.22, 0.22, chunk_v.x);
     let na_avg = vec3<f32>(ga.rg * 2.0 - 1.0, max(ga.b, 0.05));
     let nb_raw = gb.rg * 2.0 - 1.0;
     let nb_rot = vec2<f32>(nb_raw.x * rc + nb_raw.y * rs, -nb_raw.x * rs + nb_raw.y * rc);
     let nb_avg = vec3<f32>(nb_rot, max(gb.b, 0.05));
-    let n_var_gain = 1.0 / max(sqrt(w_blend * w_blend + (1.0 - w_blend) * (1.0 - w_blend)), 0.72);
-    let n_xy_blend = mix(na_avg.xy, nb_avg.xy, w_blend) * n_var_gain;
+    let n_xy_blend = mix(na_avg.xy, nb_avg.xy, w_blend);
     let n_z_blend = mix(na_avg.z, nb_avg.z, w_blend);
     let n_len = mix(length(na_avg), length(nb_avg), w_blend);
     let n_damp = vec3<f32>(n_xy_blend.x * 0.88, n_xy_blend.y * 0.88, n_z_blend);
