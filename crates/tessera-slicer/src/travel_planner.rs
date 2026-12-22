@@ -371,25 +371,65 @@ impl TravelPlanner {
         if n <= 3 {
             return units;
         }
+        #[inline(always)]
+        fn dist_sq(a: [f64; 2], b: [f64; 2]) -> f64 {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            dx * dx + dy * dy
+        }
+
+        // Flat cache-hot endpoints + edge lengths avoid pointer-chasing into
+        // `Unit -> Vec<ExtrusionBeadComponent> -> Vec<BeadVertex>` on every `(i, j)` pair.
+        let mut meta: Vec<([f64; 2], [f64; 2], bool)> = units
+            .iter()
+            .map(|u| (u.entry(), u.exit(), u.reversible))
+            .collect();
+        let mut edge_dist: Vec<f64> = (0..(n - 1))
+            .map(|k| Self::dist_2d(meta[k].1, meta[k + 1].0))
+            .collect();
+
         for _ in 0..self.config.max_2opt_iterations.max(1) {
             let mut improved = false;
             for i in 0..(n - 2) {
-                if !units[i + 1].reversible {
+                if !meta[i + 1].2 {
                     continue;
                 }
+                let exit_i = meta[i].1;
+                let entry_i1 = meta[i + 1].0;
+                let d_cur_i = edge_dist[i];
                 for j in (i + 1)..(n - 1) {
-                    if !units[j].reversible {
+                    if !meta[j].2 {
                         break;
                     }
-                    let cur = Self::dist_2d(units[i].exit(), units[i + 1].entry())
-                        + Self::dist_2d(units[j].exit(), units[j + 1].entry());
-                    let swp = Self::dist_2d(units[i].exit(), units[j].exit())
-                        + Self::dist_2d(units[i + 1].entry(), units[j + 1].entry());
-                    if swp < cur - 1e-4 {
+                    let budget = d_cur_i + edge_dist[j] - 1e-4;
+                    if budget <= 0.0 {
+                        continue;
+                    }
+                    let budget_sq = budget * budget;
+                    let exit_j = meta[j].1;
+                    let swp1_sq = dist_sq(exit_i, exit_j);
+                    if swp1_sq >= budget_sq {
+                        continue;
+                    }
+                    let entry_j1 = meta[j + 1].0;
+                    let swp2_sq = dist_sq(entry_i1, entry_j1);
+                    if swp2_sq >= budget_sq {
+                        continue;
+                    }
+                    let swp1 = sqrt_f64(swp1_sq);
+                    let swp2 = sqrt_f64(swp2_sq);
+                    if swp1 + swp2 < budget {
                         units[i + 1..=j].reverse();
                         for u in &mut units[i + 1..=j] {
                             u.flip();
                         }
+                        meta[i + 1..=j].reverse();
+                        for m in &mut meta[i + 1..=j] {
+                            core::mem::swap(&mut m.0, &mut m.1);
+                        }
+                        edge_dist[i + 1..j].reverse();
+                        edge_dist[i] = swp1;
+                        edge_dist[j] = swp2;
                         improved = true;
                         break;
                     }

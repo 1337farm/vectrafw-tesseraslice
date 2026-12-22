@@ -535,39 +535,34 @@ fn sweep_run_into(
     }
 
     let pts = &scratch.pts;
-    for k in 0..n {
-        let t = if k == 0 {
-            norm3([
-                pts[1][0] - pts[0][0],
-                pts[1][1] - pts[0][1],
-                pts[1][2] - pts[0][2],
-            ])
-        } else if k + 1 == n {
-            norm3([
-                pts[n - 1][0] - pts[n - 2][0],
-                pts[n - 1][1] - pts[n - 2][1],
-                pts[n - 1][2] - pts[n - 2][2],
-            ])
+    // Carry `prev_dir` across stations so each segment direction is normalized
+    // once instead of twice.
+    let mut prev_dir = norm3([
+        pts[1][0] - pts[0][0],
+        pts[1][1] - pts[0][1],
+        pts[1][2] - pts[0][2],
+    ]);
+    scratch.tangents.push(prev_dir);
+    for k in 1..(n - 1) {
+        let next_dir = norm3([
+            pts[k + 1][0] - pts[k][0],
+            pts[k + 1][1] - pts[k][1],
+            pts[k + 1][2] - pts[k][2],
+        ]);
+        let sum = [
+            prev_dir[0] + next_dir[0],
+            prev_dir[1] + next_dir[1],
+            prev_dir[2] + next_dir[2],
+        ];
+        let t = if sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] > 1e-6 {
+            norm3(sum)
         } else {
-            let d0 = norm3([
-                pts[k][0] - pts[k - 1][0],
-                pts[k][1] - pts[k - 1][1],
-                pts[k][2] - pts[k - 1][2],
-            ]);
-            let d1 = norm3([
-                pts[k + 1][0] - pts[k][0],
-                pts[k + 1][1] - pts[k][1],
-                pts[k + 1][2] - pts[k][2],
-            ]);
-            let sum = [d0[0] + d1[0], d0[1] + d1[1], d0[2] + d1[2]];
-            if sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] > 1e-6 {
-                norm3(sum)
-            } else {
-                d1
-            }
+            next_dir
         };
         scratch.tangents.push(t);
+        prev_dir = next_dir;
     }
+    scratch.tangents.push(prev_dir);
 
     parallel_transport_frames_from_iter(
         n,
@@ -584,8 +579,8 @@ fn sweep_run_into(
 
     for r in 0..n {
         let pos_r = scratch.pts[r];
-        let w2 = scratch.widths[r] / 2.0;
-        let h2 = scratch.heights[r] / 2.0;
+        let w2 = scratch.widths[r] * 0.5;
+        let h2 = scratch.heights[r] * 0.5;
         let w2s = w2.max(1e-9);
         let h2s = h2.max(1e-9);
         let nrm = scratch.normals[r];

@@ -244,18 +244,49 @@ fn build_bvh_from_refs(refs: &mut [PrimRef], max_leaf_prims: usize) -> Vec<BvhNo
 
     const BINS: usize = 12;
     const MAX_DEPTH: u32 = 30;
-    // Iterative work stack: (node_idx, start, len, depth).
-    let mut stack: Vec<(usize, usize, usize, u32)> = Vec::with_capacity(64);
-    stack.push((0, 0, prim_count, 0));
+    // Compute root bounds once; every child inherits its bounds directly from
+    // the partition loop, eliminating one full `PrimRef` scan per tree level.
+    let (mut root_bmin, mut root_bmax) = empty_aabb();
+    let (mut root_cmin, mut root_cmax) = empty_aabb();
+    for r in refs.iter() {
+        grow_aabb(&mut root_bmin, &mut root_bmax, r.bmin, r.bmax);
+        grow_pt(&mut root_cmin, &mut root_cmax, r.centroid);
+    }
 
-    while let Some((node_idx, start, len, depth)) = stack.pop() {
-        let slice = &mut refs[start..start + len];
-        let (mut bmin, mut bmax) = empty_aabb();
-        let (mut cmin, mut cmax) = empty_aabb();
-        for r in slice.iter() {
-            grow_aabb(&mut bmin, &mut bmax, r.bmin, r.bmax);
-            grow_pt(&mut cmin, &mut cmax, r.centroid);
-        }
+    struct WorkItem {
+        node_idx: usize,
+        start: usize,
+        len: usize,
+        depth: u32,
+        bmin: [f32; 3],
+        bmax: [f32; 3],
+        cmin: [f32; 3],
+        cmax: [f32; 3],
+    }
+
+    let mut stack: Vec<WorkItem> = Vec::with_capacity(64);
+    stack.push(WorkItem {
+        node_idx: 0,
+        start: 0,
+        len: prim_count,
+        depth: 0,
+        bmin: root_bmin,
+        bmax: root_bmax,
+        cmin: root_cmin,
+        cmax: root_cmax,
+    });
+
+    while let Some(item) = stack.pop() {
+        let WorkItem {
+            node_idx,
+            start,
+            len,
+            depth,
+            mut bmin,
+            mut bmax,
+            cmin,
+            cmax,
+        } = item;
         // Pad degenerate zero-thickness slabs by 1e-4 mm so axis-aligned ray
         // slab intersection never suffers exact-equality misses.
         for a in 0..3 {
@@ -272,9 +303,16 @@ fn build_bvh_from_refs(refs: &mut [PrimRef], max_leaf_prims: usize) -> Vec<BvhNo
             }
         }
 
+        let slice = &mut refs[start..start + len];
         let extent = [cmax[0] - cmin[0], cmax[1] - cmin[1], cmax[2] - cmin[2]];
 
         let mut mid = len / 2;
+        let (mut lbmin, mut lbmax) = empty_aabb();
+        let (mut lcmin, mut lcmax) = empty_aabb();
+        let (mut rbmin, mut rbmax) = empty_aabb();
+        let (mut rcmin, mut rcmax) = empty_aabb();
+        let mut bounds_computed = false;
+
         if depth < MAX_DEPTH - 2 {
             // Full 3-axis binned SAH: evaluates X, Y, and Z splits and picks the
             // globally lowest-cost partition. For layered 3D prints (flat Z-slabs +
@@ -296,7 +334,27 @@ fn build_bvh_from_refs(refs: &mut [PrimRef], max_leaf_prims: usize) -> Vec<BvhNo
                     active[axis] = true;
                 }
             }
-            if active[0] || active[1] || active[2] {
+            if active[0] && active[1] && active[2] {
+                let s0 = scale[0];
+                let s1 = scale[1];
+                let s2 = scale[2];
+                let c0 = cmin[0];
+                let c1 = cmin[1];
+                let c2 = cmin[2];
+                for r in slice.iter() {
+                    let b0 = (((r.centroid[0] - c0) * s0) as usize).min(BINS - 1);
+                    bin_cnt[0][b0] += 1;
+                    grow_aabb(&mut bin_min[0][b0], &mut bin_max[0][b0], r.bmin, r.bmax);
+
+                    let b1 = (((r.centroid[1] - c1) * s1) as usize).min(BINS - 1);
+                    bin_cnt[1][b1] += 1;
+                    grow_aabb(&mut bin_min[1][b1], &mut bin_max[1][b1], r.bmin, r.bmax);
+
+                    let b2 = (((r.centroid[2] - c2) * s2) as usize).min(BINS - 1);
+                    bin_cnt[2][b2] += 1;
+                    grow_aabb(&mut bin_min[2][b2], &mut bin_max[2][b2], r.bmin, r.bmax);
+                }
+            } else if active[0] || active[1] || active[2] {
                 for r in slice.iter() {
                     if active[0] {
                         let b = (((r.centroid[0] - cmin[0]) * scale[0]) as usize).min(BINS - 1);
@@ -314,6 +372,8 @@ fn build_bvh_from_refs(refs: &mut [PrimRef], max_leaf_prims: usize) -> Vec<BvhNo
                         grow_aabb(&mut bin_min[2][b], &mut bin_max[2][b], r.bmin, r.bmax);
                     }
                 }
+            }
+            if active[0] || active[1] || active[2] {
                 for axis in 0..3usize {
                     if !active[axis] {
                         continue;
@@ -355,16 +415,37 @@ fn build_bvh_from_refs(refs: &mut [PrimRef], max_leaf_prims: usize) -> Vec<BvhNo
                 let mut i = 0usize;
                 let mut j = len;
                 while i < j {
-                    if slice[i].centroid[best_axis] < best_split_pos {
+                    let r = slice[i];
+                    if r.centroid[best_axis] < best_split_pos {
+                        grow_aabb(&mut lbmin, &mut lbmax, r.bmin, r.bmax);
+                        grow_pt(&mut lcmin, &mut lcmax, r.centroid);
                         i += 1;
                     } else {
+                        grow_aabb(&mut rbmin, &mut rbmax, r.bmin, r.bmax);
+                        grow_pt(&mut rcmin, &mut rcmax, r.centroid);
                         j -= 1;
                         slice.swap(i, j);
                     }
                 }
                 if i > 0 && i < len {
                     mid = i;
+                    bounds_computed = true;
                 }
+            }
+        }
+
+        if !bounds_computed {
+            (lbmin, lbmax) = empty_aabb();
+            (lcmin, lcmax) = empty_aabb();
+            (rbmin, rbmax) = empty_aabb();
+            (rcmin, rcmax) = empty_aabb();
+            for r in &slice[..mid] {
+                grow_aabb(&mut lbmin, &mut lbmax, r.bmin, r.bmax);
+                grow_pt(&mut lcmin, &mut lcmax, r.centroid);
+            }
+            for r in &slice[mid..] {
+                grow_aabb(&mut rbmin, &mut rbmax, r.bmin, r.bmax);
+                grow_pt(&mut rcmin, &mut rcmax, r.centroid);
             }
         }
 
@@ -377,12 +458,32 @@ fn build_bvh_from_refs(refs: &mut [PrimRef], max_leaf_prims: usize) -> Vec<BvhNo
         // DFS stack compact and matches front-to-back cache locality).
         let left_len = mid;
         let right_len = len - mid;
+        let left_item = WorkItem {
+            node_idx: left_idx,
+            start,
+            len: left_len,
+            depth: depth + 1,
+            bmin: lbmin,
+            bmax: lbmax,
+            cmin: lcmin,
+            cmax: lcmax,
+        };
+        let right_item = WorkItem {
+            node_idx: right_idx,
+            start: start + mid,
+            len: right_len,
+            depth: depth + 1,
+            bmin: rbmin,
+            bmax: rbmax,
+            cmin: rcmin,
+            cmax: rcmax,
+        };
         if left_len >= right_len {
-            stack.push((left_idx, start, left_len, depth + 1));
-            stack.push((right_idx, start + mid, right_len, depth + 1));
+            stack.push(left_item);
+            stack.push(right_item);
         } else {
-            stack.push((right_idx, start + mid, right_len, depth + 1));
-            stack.push((left_idx, start, left_len, depth + 1));
+            stack.push(right_item);
+            stack.push(left_item);
         }
     }
 

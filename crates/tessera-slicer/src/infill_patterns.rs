@@ -1466,19 +1466,29 @@ impl MultiPatternInfillGenerator {
                     continue;
                 }
 
-                let e0 = interp(c0, c1, v0, v1); // bottom
-                let e1 = interp(c1, c2, v1, v2); // right
-                let e2 = interp(c3, c2, v3, v2); // top
-                let e3 = interp(c0, c3, v0, v3); // left
-
                 match case_idx {
-                    1 | 14 => segments.push(LineSeg { p0: e3, p1: e0 }),
-                    2 | 13 => segments.push(LineSeg { p0: e0, p1: e1 }),
-                    3 | 12 => segments.push(LineSeg { p0: e3, p1: e1 }),
-                    4 | 11 => segments.push(LineSeg { p0: e1, p1: e2 }),
+                    1 | 14 => segments.push(LineSeg {
+                        p0: interp(c0, c3, v0, v3),
+                        p1: interp(c0, c1, v0, v1),
+                    }),
+                    2 | 13 => segments.push(LineSeg {
+                        p0: interp(c0, c1, v0, v1),
+                        p1: interp(c1, c2, v1, v2),
+                    }),
+                    3 | 12 => segments.push(LineSeg {
+                        p0: interp(c0, c3, v0, v3),
+                        p1: interp(c1, c2, v1, v2),
+                    }),
+                    4 | 11 => segments.push(LineSeg {
+                        p0: interp(c1, c2, v1, v2),
+                        p1: interp(c3, c2, v3, v2),
+                    }),
                     5 => {
-                        let center_val = 0.25 * (v0 + v1 + v2 + v3);
-                        if center_val >= 0.0 {
+                        let e0 = interp(c0, c1, v0, v1);
+                        let e1 = interp(c1, c2, v1, v2);
+                        let e2 = interp(c3, c2, v3, v2);
+                        let e3 = interp(c0, c3, v0, v3);
+                        if 0.25 * (v0 + v1 + v2 + v3) >= 0.0 {
                             segments.push(LineSeg { p0: e3, p1: e2 });
                             segments.push(LineSeg { p0: e0, p1: e1 });
                         } else {
@@ -1486,11 +1496,20 @@ impl MultiPatternInfillGenerator {
                             segments.push(LineSeg { p0: e1, p1: e2 });
                         }
                     }
-                    6 | 9 => segments.push(LineSeg { p0: e0, p1: e2 }),
-                    7 | 8 => segments.push(LineSeg { p0: e3, p1: e2 }),
+                    6 | 9 => segments.push(LineSeg {
+                        p0: interp(c0, c1, v0, v1),
+                        p1: interp(c3, c2, v3, v2),
+                    }),
+                    7 | 8 => segments.push(LineSeg {
+                        p0: interp(c0, c3, v0, v3),
+                        p1: interp(c3, c2, v3, v2),
+                    }),
                     10 => {
-                        let center_val = 0.25 * (v0 + v1 + v2 + v3);
-                        if center_val >= 0.0 {
+                        let e0 = interp(c0, c1, v0, v1);
+                        let e1 = interp(c1, c2, v1, v2);
+                        let e2 = interp(c3, c2, v3, v2);
+                        let e3 = interp(c0, c3, v0, v3);
+                        if 0.25 * (v0 + v1 + v2 + v3) >= 0.0 {
                             segments.push(LineSeg { p0: e3, p1: e0 });
                             segments.push(LineSeg { p0: e1, p1: e2 });
                         } else {
