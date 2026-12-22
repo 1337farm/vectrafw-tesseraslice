@@ -274,6 +274,32 @@ fn intersect_tri_any(orig: vec3<f32>, dir: vec3<f32>, tri_idx: u32, t_max: f32) 
 // entry hits are returned, eliminating self-occlusion at overlapping layer welds.
 // When `allow_inside` is true (Random-Walk SSS), exit hits from inside the bead
 // are also returned.
+fn intersect_bead_cap(
+    rd: vec3<f32>,
+    oc: vec3<f32>,
+    rd2: f32,
+    inv_rd2: f32,
+    r2: f32,
+    t_max: f32,
+    exit_hit: bool,
+) -> f32 {
+    let bs = dot(rd, oc);
+    let cs = dot(oc, oc) - r2;
+    // Entry root (-bs - sqrt(hs))/rd2 cannot exceed 0 when both bs >= 0 and cs >= 0.
+    if (!exit_hit && bs >= 0.0 && cs >= 0.0) {
+        return INF_T;
+    }
+    let hs = bs * bs - rd2 * cs;
+    if (hs > 0.0) {
+        let shs = sqrt(hs);
+        let t_cap = select(-bs - shs, -bs + shs, exit_hit) * inv_rd2;
+        if (t_cap > 1e-4 && t_cap < t_max) {
+            return t_cap;
+        }
+    }
+    return INF_T;
+}
+
 fn intersect_bead(orig: vec3<f32>, dir: vec3<f32>, bead_idx: u32, t_max: f32, allow_inside: bool) -> f32 {
     let bd = beads[bead_idx];
     let r = bd.a_rxy.w;
@@ -300,10 +326,12 @@ fn intersect_bead(orig: vec3<f32>, dir: vec3<f32>, bead_idx: u32, t_max: f32, al
     if (h < 0.0) {
         return INF_T;
     }
+    let inv_rd2 = 1.0 / rd2;
 
     if (a > 1e-10 * baba * rd2) {
         let sh = sqrt(h);
-        let t_cyl = (-b - sh) / a;
+        let inv_a = 1.0 / a;
+        let t_cyl = (-b - sh) * inv_a;
         let y = baoa + t_cyl * bard;
         if (y > 0.0 && y < baba) {
             if (t_cyl > 1e-4 && t_cyl < t_max) {
@@ -311,18 +339,13 @@ fn intersect_bead(orig: vec3<f32>, dir: vec3<f32>, bead_idx: u32, t_max: f32, al
             }
         } else {
             let oc = select(oa, oa - ba, y > 0.0);
-            let bs = dot(rd, oc);
-            let cs = dot(oc, oc) - r2;
-            let hs = bs * bs - rd2 * cs;
-            if (hs > 0.0) {
-                let t_cap = (-bs - sqrt(hs)) / rd2;
-                if (t_cap > 1e-4 && t_cap < t_max) {
-                    return t_cap;
-                }
+            let t_cap = intersect_bead_cap(rd, oc, rd2, inv_rd2, r2, t_max, false);
+            if (t_cap < t_max) {
+                return t_cap;
             }
         }
         if (allow_inside) {
-            let t_exit = (-b + sh) / a;
+            let t_exit = (-b + sh) * inv_a;
             let y_exit = baoa + t_exit * bard;
             if (y_exit > 0.0 && y_exit < baba) {
                 if (t_exit > 1e-4 && t_exit < t_max) {
@@ -330,14 +353,9 @@ fn intersect_bead(orig: vec3<f32>, dir: vec3<f32>, bead_idx: u32, t_max: f32, al
                 }
             } else {
                 let oc = select(oa, oa - ba, y_exit > 0.0);
-                let bs = dot(rd, oc);
-                let cs = dot(oc, oc) - r2;
-                let hs = bs * bs - rd2 * cs;
-                if (hs > 0.0) {
-                    let t_cap = (-bs + sqrt(hs)) / rd2;
-                    if (t_cap > 1e-4 && t_cap < t_max) {
-                        return t_cap;
-                    }
+                let t_cap = intersect_bead_cap(rd, oc, rd2, inv_rd2, r2, t_max, true);
+                if (t_cap < t_max) {
+                    return t_cap;
                 }
             }
         }
@@ -345,26 +363,13 @@ fn intersect_bead(orig: vec3<f32>, dir: vec3<f32>, bead_idx: u32, t_max: f32, al
     }
 
     let oc_near = select(oa - ba, oa, bard > 0.0);
-    let bs_n = dot(rd, oc_near);
-    let cs_n = dot(oc_near, oc_near) - r2;
-    let hs_n = bs_n * bs_n - rd2 * cs_n;
-    if (hs_n > 0.0) {
-        let t_cap = (-bs_n - sqrt(hs_n)) / rd2;
-        if (t_cap > 1e-4 && t_cap < t_max) {
-            return t_cap;
-        }
+    let t_near = intersect_bead_cap(rd, oc_near, rd2, inv_rd2, r2, t_max, false);
+    if (t_near < t_max) {
+        return t_near;
     }
     if (allow_inside) {
         let oc_far = select(oa, oa - ba, bard > 0.0);
-        let bs_f = dot(rd, oc_far);
-        let cs_f = dot(oc_far, oc_far) - r2;
-        let hs_f = bs_f * bs_f - rd2 * cs_f;
-        if (hs_f > 0.0) {
-            let t_cap = (-bs_f + sqrt(hs_f)) / rd2;
-            if (t_cap > 1e-4 && t_cap < t_max) {
-                return t_cap;
-            }
-        }
+        return intersect_bead_cap(rd, oc_far, rd2, inv_rd2, r2, t_max, true);
     }
     return INF_T;
 }
@@ -436,17 +441,15 @@ fn trace_mesh(orig: vec3<f32>, dir: vec3<f32>, t_max_in: f32, any_hit: bool, all
     var stack: array<u32, 32>;
     var stack_t: array<f32, 32>;
     var sp = 0u;
-    var node_idx = 0u;
-    let root = bvh_nodes[0u];
-    if (intersect_aabb(orig_inv, inv_d, vec3<f32>(root.min_x, root.min_y, root.min_z), vec3<f32>(root.max_x, root.max_y, root.max_z), best.t) >= best.t) {
+    var cur = bvh_nodes[0u];
+    if (intersect_aabb(orig_inv, inv_d, vec3<f32>(cur.min_x, cur.min_y, cur.min_z), vec3<f32>(cur.max_x, cur.max_y, cur.max_z), best.t) >= best.t) {
         return best;
     }
     loop {
-        let node = bvh_nodes[node_idx];
-        let cnt = node.count_and_right & 0xFFu;
+        let cnt = cur.count_and_right & 0xFFu;
         var need_pop = false;
         if (cnt > 0u) {
-            let first = node.left_or_first;
+            let first = cur.left_or_first;
             if (USE_ANALYTIC_BEADS) {
                 for (var i = 0u; i < cnt; i++) {
                     let bi = first + i;
@@ -478,8 +481,8 @@ fn trace_mesh(orig: vec3<f32>, dir: vec3<f32>, t_max_in: f32, any_hit: bool, all
             }
             need_pop = true;
         } else {
-            let li = node.left_or_first;
-            let ri = node.count_and_right >> 8u;
+            let li = cur.left_or_first;
+            let ri = cur.count_and_right >> 8u;
             let nl = bvh_nodes[li];
             let nr = bvh_nodes[ri];
             let tl = intersect_aabb(orig_inv, inv_d, vec3<f32>(nl.min_x, nl.min_y, nl.min_z), vec3<f32>(nl.max_x, nl.max_y, nl.max_z), best.t);
@@ -487,17 +490,21 @@ fn trace_mesh(orig: vec3<f32>, dir: vec3<f32>, t_max_in: f32, any_hit: bool, all
             let hl = tl < best.t;
             let hr = tr < best.t;
             if (hl && hr) {
-                let near_i = select(ri, li, tl <= tr);
-                let far_i = select(li, ri, tl <= tr);
-                let far_t = max(tl, tr);
+                let left_near = tl <= tr;
                 if (sp < 32u) {
-                    stack[sp] = far_i;
-                    stack_t[sp] = far_t;
+                    stack[sp] = select(li, ri, left_near);
+                    stack_t[sp] = max(tl, tr);
                     sp += 1u;
                 }
-                node_idx = near_i;
-            } else if (hl || hr) {
-                node_idx = select(ri, li, hl);
+                if (left_near) {
+                    cur = nl;
+                } else {
+                    cur = nr;
+                }
+            } else if (hl) {
+                cur = nl;
+            } else if (hr) {
+                cur = nr;
             } else {
                 need_pop = true;
             }
@@ -507,7 +514,7 @@ fn trace_mesh(orig: vec3<f32>, dir: vec3<f32>, t_max_in: f32, any_hit: bool, all
             while (sp > 0u) {
                 sp -= 1u;
                 if (stack_t[sp] < best.t) {
-                    node_idx = stack[sp];
+                    cur = bvh_nodes[stack[sp]];
                     found = true;
                     break;
                 }
@@ -894,6 +901,60 @@ fn eval_pei_dual_pdf_only(
     return p_coat * pdf_coat + p_steel * pdf_steel + p_diff * pdf_diff;
 }
 
+struct AreaLightSample {
+    l: vec3<f32>,
+    cos_s: f32,
+    emission: vec3<f32>,
+    pdf_light: f32,
+    valid: bool,
+}
+
+fn sample_area_light_vis(
+    li: u32,
+    p: vec3<f32>,
+    shade_n: vec3<f32>,
+    bias_n: vec3<f32>,
+    use_qmc: bool,
+    px_f: vec2<f32>,
+    spp: u32,
+    rng: ptr<function, u32>,
+) -> AreaLightSample {
+    var out: AreaLightSample;
+    out.valid = false;
+    let q = u_real.lights[li];
+    var uv_l = vec2<f32>(rand01(rng), rand01(rng));
+    if (use_qmc) {
+        uv_l = r2_sample(px_f, spp, 23.7 + f32(li) * 17.6);
+    }
+    let rx = uv_l.x * 2.0 - 1.0;
+    let ry = uv_l.y * 2.0 - 1.0;
+    let lpt = q.pos_hw.xyz + q.u_hh.xyz * (rx * q.pos_hw.w) + q.v_area.xyz * (ry * q.u_hh.w);
+    let to_l = lpt - p;
+    let dist2 = dot(to_l, to_l);
+    let dist = sqrt(dist2);
+    let l = to_l / max(dist, 1e-6);
+    let cos_s = dot(shade_n, l);
+    let cos_l = dot(q.n_pad.xyz, -l);
+    if (cos_s <= 1e-4 || cos_l <= 1e-4) {
+        return out;
+    }
+    let abs_cos_b = abs(dot(bias_n, l));
+    let sh_bias = select(
+        0.085 + 0.075 * (1.0 - abs_cos_b),
+        0.018 + 0.018 * (1.0 - abs_cos_b),
+        USE_ANALYTIC_BEADS,
+    );
+    if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
+        return out;
+    }
+    out.l = l;
+    out.cos_s = cos_s;
+    out.emission = q.emission.xyz;
+    out.pdf_light = dist2 / max(cos_l * q.v_area.w, 1e-5);
+    out.valid = true;
+    return out;
+}
+
 fn sample_direct_lights_pei(
     p: vec3<f32>,
     v: vec3<f32>,
@@ -924,42 +985,20 @@ fn sample_direct_lights_pei(
     let l_end = select(2u, pick + 1u, single_light);
     let l_weight = select(1.0, 2.0, single_light);
     for (var li = l_start; li < l_end; li++) {
-        let q = u_real.lights[li];
-        var uv_l = vec2<f32>(rand01(rng), rand01(rng));
-        if (use_qmc) {
-            uv_l = r2_sample(px_f, spp, 23.7 + f32(li) * 17.6);
-        }
-        let rx = uv_l.x * 2.0 - 1.0;
-        let ry = uv_l.y * 2.0 - 1.0;
-        let lpt = q.pos_hw.xyz + q.u_hh.xyz * (rx * q.pos_hw.w) + q.v_area.xyz * (ry * q.u_hh.w);
-        let to_l = lpt - p;
-        let dist2 = dot(to_l, to_l);
-        let dist = sqrt(dist2);
-        let l = to_l / max(dist, 1e-6);
-        let cos_g = dot(bias_n, l);
-        let cos_l = dot(q.n_pad.xyz, -l);
-        if (cos_g <= 1e-4 || cos_l <= 1e-4) {
-            continue;
-        }
-        let sh_bias = select(
-            0.085 + 0.075 * (1.0 - max(abs(cos_g), 0.0)),
-            0.018 + 0.018 * (1.0 - max(abs(cos_g), 0.0)),
-            USE_ANALYTIC_BEADS,
-        );
-        if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
+        let ls = sample_area_light_vis(li, p, bias_n, bias_n, use_qmc, px_f, spp, rng);
+        if (!ls.valid) {
             continue;
         }
         var pdf_bsdf = 0.0;
         let brdf_cos = eval_pei_dual_bsdf_pdf(
-            v, l, n_coat, t_coat, b_coat, n_steel, t_steel, b_steel,
+            v, ls.l, n_coat, t_coat, b_coat, n_steel, t_steel, b_steel,
             albedo, a_coat, f0_coat, a_steel, steel_tint, p_coat, p_steel, &pdf_bsdf,
         );
         if (pdf_bsdf <= 1e-6) {
             continue;
         }
-        let pdf_light = dist2 / max(cos_l * q.v_area.w, 1e-5);
-        let w = power_mis(pdf_light, pdf_bsdf);
-        sum += min((q.emission.xyz * brdf_cos * (w * l_weight)) / pdf_light, vec3<f32>(firefly_cap));
+        let w = power_mis(ls.pdf_light, pdf_bsdf);
+        sum += min((ls.emission * brdf_cos * (w * l_weight)) / ls.pdf_light, vec3<f32>(firefly_cap));
     }
     return sum;
 }
@@ -1093,32 +1132,11 @@ fn sample_direct_lights_pla(
     let l_end = select(2u, pick + 1u, single_light);
     let l_weight = select(1.0, 2.0, single_light);
     for (var li = l_start; li < l_end; li++) {
-        let q = u_real.lights[li];
-        var uv_l = vec2<f32>(rand01(rng), rand01(rng));
-        if (use_qmc) {
-            uv_l = r2_sample(px_f, spp, 23.7 + f32(li) * 17.6);
-        }
-        let rx = uv_l.x * 2.0 - 1.0;
-        let ry = uv_l.y * 2.0 - 1.0;
-        let lpt = q.pos_hw.xyz + q.u_hh.xyz * (rx * q.pos_hw.w) + q.v_area.xyz * (ry * q.u_hh.w);
-        let to_l = lpt - p;
-        let dist2 = dot(to_l, to_l);
-        let dist = sqrt(dist2);
-        let l = to_l / max(dist, 1e-6);
-        let cos_s = dot(n, l);
-        let cos_l = dot(q.n_pad.xyz, -l);
-        if (cos_s <= 1e-4 || cos_l <= 1e-4) {
+        let ls = sample_area_light_vis(li, p, n, bias_n, use_qmc, px_f, spp, rng);
+        if (!ls.valid) {
             continue;
         }
-        let sh_bias = select(
-            0.085 + 0.075 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
-            0.018 + 0.018 * (1.0 - max(abs(dot(bias_n, l)), 0.0)),
-            USE_ANALYTIC_BEADS,
-        );
-        if (trace_scene_any(p + bias_n * sh_bias, l, max(dist - sh_bias - 0.02, 0.01))) {
-            continue;
-        }
-        let ll = vec3<f32>(dot(l, t), dot(l, b), cos_s);
+        let ll = vec3<f32>(dot(ls.l, t), dot(ls.l, b), ls.cos_s);
         var pdf_bsdf = 0.0;
         let brdf_cos = eval_pla_dual_bsdf_pdf(
             vl, ll, albedo, spec_ao, ax1, ay1, f0_1, ax2, ay2, f0_2, p_skin, p_body, &pdf_bsdf,
@@ -1126,9 +1144,8 @@ fn sample_direct_lights_pla(
         if (pdf_bsdf <= 1e-6) {
             continue;
         }
-        let pdf_light = dist2 / max(cos_l * q.v_area.w, 1e-5);
-        let w = power_mis(pdf_light, pdf_bsdf);
-        sum += min((q.emission.xyz * brdf_cos * (w * l_weight)) / pdf_light, vec3<f32>(firefly_cap));
+        let w = power_mis(ls.pdf_light, pdf_bsdf);
+        sum += min((ls.emission * brdf_cos * (w * l_weight)) / ls.pdf_light, vec3<f32>(firefly_cap));
     }
     return sum;
 }

@@ -360,8 +360,19 @@ fn flatten_one_layer(
     if !(h_mm > 0.05) {
         h_mm = 0.2; // degenerate elevation: fall back to nominal
     }
-    let mut typed: [Vec<ToolpathSegmentInstance>; 4] =
-        [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    use tessera_render::line_type_for_role_code;
+    // Single-pass pre-count per role bucket so `typed` allocates once without
+    // growth reallocations across straight-packet layers.
+    let mut bucket_counts = [0usize; 4];
+    for pkt in packets {
+        bucket_counts[line_type_for_role_code(pkt.reserved_pad) as usize] += 1;
+    }
+    let mut typed: [Vec<ToolpathSegmentInstance>; 4] = [
+        Vec::with_capacity(bucket_counts[0]),
+        Vec::with_capacity(bucket_counts[1]),
+        Vec::with_capacity(bucket_counts[2]),
+        Vec::with_capacity(bucket_counts[3]),
+    ];
     // Jump-derived travel hairlines (5th lane, outside the role buckets).
     let mut travels: Vec<ToolpathSegmentInstance> = Vec::new();
     // Playback segments stored directly in packet order alongside a `u8`
@@ -371,6 +382,18 @@ fn flatten_one_layer(
     let mut playback_buckets: Vec<u8> = Vec::with_capacity(packets.len());
     let mut bbox_min = [f32::INFINITY; 3];
     let mut bbox_max = [f32::NEG_INFINITY; 3];
+    let extend_bbox = |bmin: &mut [f32; 3], bmax: &mut [f32; 3], p: [f32; 3], q: [f32; 3]| {
+        for pt in [p, q] {
+            for ax in 0..3 {
+                if pt[ax] < bmin[ax] {
+                    bmin[ax] = pt[ax];
+                }
+                if pt[ax] > bmax[ax] {
+                    bmax[ax] = pt[ax];
+                }
+            }
+        }
+    };
     // Previous packet end + fan state: seeded from the previous layer's
     // last packet (`prev_end`), then chained packet-to-packet. The hop from
     // the previous layer belongs to the entering layer. Empty layers return
@@ -398,7 +421,6 @@ fn flatten_one_layer(
     let mut prev_retract_mm = 0.0f32;
     let mut prev_wiped = false;
     let mut saw_retract = false;
-    use tessera_render::line_type_for_role_code;
     for pkt in packets {
         // Adaptive spans tile [0,1] exactly: straight packets yield one
         // span, curved packets bisect until the midpoint-chord deviation
@@ -409,6 +431,8 @@ fn flatten_one_layer(
         let mut elapsed_duration = 0.0;
         let line_type = pkt.reserved_pad; // raw role code 0..12, not bucketed
         let width = (pkt.area_poly[0] / h_mm).clamp(0.05, 2.5);
+        let const_area =
+            pkt.area_poly[1] == 0.0 && pkt.area_poly[2] == 0.0 && pkt.area_poly[3] == 0.0;
         let fan_01 = pkt.part_fan_pwm as f32 / 255.0;
         let bucket = line_type_for_role_code(pkt.reserved_pad) as usize;
         let mut s = pkt.eval_position(0.0);
@@ -417,75 +441,41 @@ fn flatten_one_layer(
         // the 5th lane. Dwell endpoints join the bbox (the nozzle travels
         // there during this layer); non-finite jumps cannot.
         if let Some((a, fan)) = prev_state {
-            match derive_travel(a, s) {
+            let travel_dur = match derive_travel(a, s) {
                 TravelEmit::Skip => {
                     // Snap contiguous f32-rounded junction bit-exactly to `a`
                     // so downstream swept-tube stitching shares the exact vertex.
                     if a.iter().all(|v| v.is_finite()) {
                         s = a;
                     }
+                    None
                 }
-                TravelEmit::Dwell(dur) => {
-                    for p in [a, s] {
-                        for ax in 0..3 {
-                            if p[ax] < bbox_min[ax] {
-                                bbox_min[ax] = p[ax];
-                            }
-                            if p[ax] > bbox_max[ax] {
-                                bbox_max[ax] = p[ax];
-                            }
-                        }
-                    }
-                    playback_buckets.push(u8::MAX);
-                    playback.push(PlaybackSegment {
-                        instance_index: None,
-                        extrude: false,
-                        start_pos: a,
-                        end_pos: s,
-                        role: 0,
-                        duration_secs: dur,
-                        temp_c: 25.0,
-                        fan_01: fan,
-                        heal_dh: 0.0,
-                        pressure_mpa: 0.0,
-                        width_mm: TRAVEL_WIDTH_MM,
-                        height_mm: TRAVEL_HEIGHT_MM,
-                        retract_mm: prev_retract_mm,
-                        wiped: prev_wiped,
-                        has_retract: saw_retract,
-                    });
-                }
+                TravelEmit::Dwell(dur) => Some(dur),
                 TravelEmit::Draw(inst, dur) => {
-                    for p in [a, s] {
-                        for ax in 0..3 {
-                            if p[ax] < bbox_min[ax] {
-                                bbox_min[ax] = p[ax];
-                            }
-                            if p[ax] > bbox_max[ax] {
-                                bbox_max[ax] = p[ax];
-                            }
-                        }
-                    }
                     travels.push(inst);
-                    playback_buckets.push(u8::MAX);
-                    playback.push(PlaybackSegment {
-                        instance_index: None,
-                        extrude: false,
-                        start_pos: a,
-                        end_pos: s,
-                        role: 0,
-                        duration_secs: dur,
-                        temp_c: 25.0,
-                        fan_01: fan,
-                        heal_dh: 0.0,
-                        pressure_mpa: 0.0,
-                        width_mm: TRAVEL_WIDTH_MM,
-                        height_mm: TRAVEL_HEIGHT_MM,
-                        retract_mm: prev_retract_mm,
-                        wiped: prev_wiped,
-                        has_retract: saw_retract,
-                    });
+                    Some(dur)
                 }
+            };
+            if let Some(dur) = travel_dur {
+                extend_bbox(&mut bbox_min, &mut bbox_max, a, s);
+                playback_buckets.push(u8::MAX);
+                playback.push(PlaybackSegment {
+                    instance_index: None,
+                    extrude: false,
+                    start_pos: a,
+                    end_pos: s,
+                    role: 0,
+                    duration_secs: dur,
+                    temp_c: 25.0,
+                    fan_01: fan,
+                    heal_dh: 0.0,
+                    pressure_mpa: 0.0,
+                    width_mm: TRAVEL_WIDTH_MM,
+                    height_mm: TRAVEL_HEIGHT_MM,
+                    retract_mm: prev_retract_mm,
+                    wiped: prev_wiped,
+                    has_retract: saw_retract,
+                });
             }
         }
         let piece_count = spans.len();
@@ -501,28 +491,23 @@ fn flatten_one_layer(
             };
             elapsed_duration += duration;
             // Evaluate area_poly(u) = a0 + a1*u + a2*u^2 + a3*u^3 across the span
-            // so variable-width swell (e.g. gyroid pinch flow bulge) tapers smoothly.
-            let area_at = |u: f32| {
-                pkt.area_poly[0]
-                    + u * (pkt.area_poly[1] + u * (pkt.area_poly[2] + u * pkt.area_poly[3]))
+            // when non-constant (e.g. gyroid pinch flow bulge); fast-path constant area.
+            let (w0, w1, span_width) = if const_area {
+                (width, width, width)
+            } else {
+                let area_at = |u: f32| {
+                    pkt.area_poly[0]
+                        + u * (pkt.area_poly[1] + u * (pkt.area_poly[2] + u * pkt.area_poly[3]))
+                };
+                let w0 = (area_at(*u0) / h_mm).clamp(0.05, 2.5);
+                let w1 = (area_at(*u1) / h_mm).clamp(0.05, 2.5);
+                (w0, w1, 0.5 * (w0 + w1))
             };
-            let w0 = (area_at(*u0) / h_mm).clamp(0.05, 2.5);
-            let w1 = (area_at(*u1) / h_mm).clamp(0.05, 2.5);
-            let span_width = 0.5 * (w0 + w1);
             let inst =
                 ToolpathSegmentInstance::new(s, e, line_type as u32, w0, w1, h_mm, h_mm);
             let len_sq = inst.len_sq();
             if len_sq > 1e-12 {
-                for p in [s, e] {
-                    for a in 0..3 {
-                        if p[a] < bbox_min[a] {
-                            bbox_min[a] = p[a];
-                        }
-                        if p[a] > bbox_max[a] {
-                            bbox_max[a] = p[a];
-                        }
-                    }
-                }
+                extend_bbox(&mut bbox_min, &mut bbox_max, s, e);
                 // Per-span bead physics (legacy `simulateThermalProfile`
                 // port): 3D span speed + packet fan/nozzle + layer Z give
                 // the decayed bead temp, reptation healing and melt

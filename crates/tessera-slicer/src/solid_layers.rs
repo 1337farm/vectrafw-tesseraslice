@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use crate::gyroid_infill::point_in_polygon;
-use crate::infill_patterns::{build_scanline_bands, scanline_k_range, ScanParityIndex};
+use crate::infill_patterns::{build_scanline_bands, ScanParityIndex};
 use crate::mesh_slicer::PolygonContour2D;
 use vectra_core::math::{abs_f64, ceil_f64, cos_f32, sin_f32, sqrt_f64};
 
@@ -119,13 +119,25 @@ impl PolyBbox {
 struct EdgeIndex {
     /// `y` coordinate of bucket 0 (`floor` of the contour's minimum `y`).
     origin_y: f64,
-    /// Vertex indices of the edges spanning each 1 mm band.
-    buckets: Vec<Vec<u32>>,
+    /// Number of 1 mm bands.
+    band_count: usize,
+    /// CSR offsets into `band_edges` (length `band_count + 1` when non-empty).
+    band_off: Vec<u32>,
+    /// Flat vertex indices of the edges spanning each 1 mm band.
+    band_edges: Vec<u32>,
 }
 
 impl EdgeIndex {
     fn of(poly: &PolygonContour2D) -> Self {
         let n = poly.vertices.len();
+        if n < 3 {
+            return Self {
+                origin_y: 0.0,
+                band_count: 0,
+                band_off: Vec::new(),
+                band_edges: Vec::new(),
+            };
+        }
         let mut min_y = f64::MAX;
         let mut max_y = f64::MIN;
         for v in &poly.vertices {
@@ -136,49 +148,70 @@ impl EdgeIndex {
                 max_y = v[1];
             }
         }
-        if n < 3 {
-            return Self {
-                origin_y: 0.0,
-                buckets: Vec::new(),
-            };
-        }
 
         let origin_y = floor_to_i64(min_y) as f64;
         let band_count = (floor_to_i64(max_y - origin_y) as usize).saturating_add(1);
-        let mut buckets: Vec<Vec<u32>> = (0..band_count).map(|_| Vec::new()).collect();
-
+        let last_band = band_count - 1;
+        let mut counts = alloc::vec![0u32; band_count];
+        for i in 0..n {
+            let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
+            let b = poly.vertices[i][1];
+            let first = floor_to_i64(a.min(b) - origin_y).max(0) as usize;
+            let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
+            if first <= last {
+                for c in &mut counts[first..=last] {
+                    *c += 1;
+                }
+            }
+        }
+        let mut band_off = Vec::with_capacity(band_count + 1);
+        let mut total = 0u32;
+        band_off.push(0);
+        for &c in &counts {
+            total += c;
+            band_off.push(total);
+        }
+        let mut cursor = band_off[..band_count].to_vec();
+        let mut band_edges = alloc::vec![0u32; total as usize];
         for i in 0..n {
             // Edge `i` joins vertex `i - 1` to vertex `i`, matching the ray-cast pairing below.
             let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
             let b = poly.vertices[i][1];
-            let lo = a.min(b);
-            let hi = a.max(b);
-            let first = floor_to_i64(lo - origin_y).max(0) as usize;
-            let last = (floor_to_i64(hi - origin_y).max(0) as usize).min(band_count - 1);
+            let first = floor_to_i64(a.min(b) - origin_y).max(0) as usize;
+            let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
             if first <= last {
-                for band in &mut buckets[first..=last] {
-                    band.push(i as u32);
+                let edge_id = i as u32;
+                for c in &mut cursor[first..=last] {
+                    band_edges[*c as usize] = edge_id;
+                    *c += 1;
                 }
             }
         }
 
-        Self { origin_y, buckets }
+        Self {
+            origin_y,
+            band_count,
+            band_off,
+            band_edges,
+        }
     }
 
     #[inline]
     fn contains(&self, pt: [f64; 2], poly: &PolygonContour2D) -> bool {
         let n = poly.vertices.len();
-        if n < 3 || self.buckets.is_empty() {
+        if n < 3 || self.band_count == 0 {
             return false;
         }
         let band = floor_to_i64(pt[1] - self.origin_y).max(0) as usize;
-        let Some(edges) = self.buckets.get(band) else {
+        if band >= self.band_count {
             return false;
-        };
+        }
+        let start = self.band_off[band] as usize;
+        let end = self.band_off[band + 1] as usize;
 
         let (px, py) = (pt[0], pt[1]);
         let mut inside = false;
-        for &edge in edges {
+        for &edge in &self.band_edges[start..end] {
             let i = edge as usize;
             let j = if i == 0 { n - 1 } else { i - 1 };
             let (xi, yi) = (poly.vertices[i][0], poly.vertices[i][1]);
@@ -204,18 +237,18 @@ impl EdgeIndex {
         _candidates: &mut Vec<u32>,
     ) {
         let n = poly.vertices.len();
-        if n < 3 || self.buckets.is_empty() {
+        if n < 3 || self.band_count == 0 {
             return;
         }
 
         let path_min_y = a[1].min(b[1]);
         let path_max_y = a[1].max(b[1]);
         let first_band = floor_to_i64(path_min_y - self.origin_y).max(0) as usize;
-        let last_band =
-            (floor_to_i64(path_max_y - self.origin_y).max(0) as usize).min(self.buckets.len() - 1);
-        if first_band >= self.buckets.len() {
+        if first_band >= self.band_count {
             return;
         }
+        let last_band =
+            (floor_to_i64(path_max_y - self.origin_y).max(0) as usize).min(self.band_count - 1);
 
         let rx = b[0] - a[0];
         let ry = b[1] - a[1];
@@ -226,16 +259,15 @@ impl EdgeIndex {
             return;
         }
 
-        // Walk the buckets directly and reject each edge by its bounding box before
-        // any intersection math. The old path gathered every edge in the spanned
-        // y-bands, then sorted and deduped them (78 candidates per segment on
-        // benchy, of which almost none cross); x is the axis the y-bands cannot
-        // filter, so rejecting here is what makes the gather cheap. Candidate order
-        // is irrelevant — the caller sorts the resulting parameters — and an edge
-        // spanning several bands may be visited more than once, which only repeats
-        // an identical `t` that the caller's 1e-10 dedup already collapses.
-        for bucket in &self.buckets[first_band..=last_band] {
-            for &edge in bucket.iter() {
+        // Walk the CSR slice spanning `first_band..=last_band` directly in one
+        // contiguous range and reject each edge by its bounding box before any
+        // intersection math. Candidate order is irrelevant — the caller sorts the
+        // resulting parameters — and duplicate edges across adjacent bands repeat
+        // an identical `t` collapsed by the caller's 1e-10 dedup.
+        let slice_start = self.band_off[first_band] as usize;
+        let slice_end = self.band_off[last_band + 1] as usize;
+        for &edge in &self.band_edges[slice_start..slice_end] {
+            {
                 let i = edge as usize;
                 let j = if i == 0 { n - 1 } else { i - 1 };
                 let p = poly.vertices[j];
@@ -1001,17 +1033,8 @@ impl SolidLayersPass {
         // greedy dedup below, which depends on insertion order) is identical.
         let start_c = min_c + 0.5 * spacing;
         let n_scan = ceil_f64((max_c - start_c) / spacing).max(0.0) as usize + 1;
-        let mut edge_bands: Vec<Vec<usize>> = alloc::vec![Vec::new(); n_scan];
-        for i in 0..n_verts {
-            let j = if i + 1 == n_verts { 0 } else { i + 1 };
-            // CLAIM-340: hoisted per-vertex projection.
-            let c0 = cvals[i];
-            let c1 = cvals[j];
-            let (k_lo, k_hi) = scanline_k_range(c0.min(c1), c0.max(c1), start_c, spacing, n_scan);
-            for k in k_lo..=k_hi {
-                edge_bands[k].push(i);
-            }
-        }
+        let (outer_band_off, outer_band_edges) =
+            build_scanline_bands(&contour_current.vertices, nx, ny, start_c, spacing, n_scan);
         // CLAIM-329: per-hole CSR scanline bands + one pad-0 banded parity
         // index over contour (ci 0) + holes (ci 1..), replacing the full
         // O(V) edge scans per scanline and the full `point_in_polygon` probes.
@@ -1073,8 +1096,12 @@ impl SolidLayersPass {
             surviving_chords.clear();
             line_segments.clear();
 
-            // CLAIM-329: only the outer edges banded into this scanline.
-            for &i in &edge_bands[line_idx.min(n_scan - 1)] {
+            // CLAIM-329: only the outer edges banded into this scanline (CSR).
+            let bk = line_idx.min(n_scan - 1);
+            let b_start = outer_band_off[bk] as usize;
+            let b_end = outer_band_off[bk + 1] as usize;
+            for &i_u32 in &outer_band_edges[b_start..b_end] {
+                let i = i_u32 as usize;
                 let j = if i + 1 == n_verts { 0 } else { i + 1 };
                 let p0 = contour_current.vertices[i];
                 let p1 = contour_current.vertices[j];
@@ -1578,7 +1605,7 @@ mod tests {
                 signed_area_mm2: 0.0,
             };
             let index = EdgeIndex::of(&poly);
-            assert!(index.buckets.is_empty());
+            assert_eq!(index.band_count, 0);
             assert!(!index.contains([0.5, 0.5], &poly));
         }
     }

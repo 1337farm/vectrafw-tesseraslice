@@ -422,37 +422,32 @@ pub fn remove_miter_hairpin_spikes(vertices: &[[f64; 2]], max_spike_len_mm: f64)
     cur
 }
 
-/// Validates a contour after offsetting: checks area, self-intersection, and minimum size.
-/// Returns `Some(contour)` if valid, `None` if the contour has collapsed or self-intersected.
-fn validate_offset_contour(
+/// Validates a contour after offsetting: checks area, sign preservation, and minimum size.
+/// Returns `true` if valid without cloning the vertex buffer.
+fn is_valid_offset_contour(
     contour: &PolygonContour2D,
     original_area: f64,
     is_inward: bool,
-) -> Option<PolygonContour2D> {
+) -> bool {
     if contour.vertices.len() < 3 {
-        return None;
+        return false;
     }
 
     let area = polygon_signed_area_mm2(contour);
     if area.abs() < 0.01 {
-        return None;
+        return false;
     }
 
     // Inward offset of CCW must reduce area magnitude.
     // Allow up to 20% temporary area increase from miter joins at concave corners.
     if is_inward && area.abs() > original_area.abs() * 1.20 {
-        return None;
+        return false;
     }
 
     // Sign must not flip
     if (area >= 0.0) != (original_area >= 0.0) {
-        return None;
+        return false;
     }
-
-    // Self-intersection check - disabled for now as it's too sensitive to miter joins
-    // if polygon_self_intersects(contour) {
-    //     return None;
-    // }
 
     // Bounding box check
     let mut min_x = contour.vertices[0][0];
@@ -465,11 +460,7 @@ fn validate_offset_contour(
         min_y = min_y.min(p[1]);
         max_y = max_y.max(p[1]);
     }
-    if (max_x - min_x) < 0.01 || (max_y - min_y) < 0.01 {
-        return None;
-    }
-
-    Some(contour.clone())
+    (max_x - min_x) >= 0.01 && (max_y - min_y) >= 0.01
 }
 
 /// Drops offset-ring vertices on the wrong side of the base contour.
@@ -504,11 +495,15 @@ fn validate_offset_contour(
 /// same `(pts[i], pts[i - 1])` order and evaluated with the same predicate, so the
 /// crossing toggles — and hence the parity — match exactly.
 /// `banded_contains_matches_point_in_polygon` pins it.
+/// Flat CSR Y-band edge index: two contiguous allocations instead of one `Vec`
+/// per Y band, reusable across every concentric wall ring of the same base contour.
 struct PolygonEdgeBands {
     edges: Vec<([f64; 2], [f64; 2])>,
     band_min_y: f64,
-    band_h: f64,
-    bands: Vec<Vec<u32>>,
+    inv_band_h: f64,
+    band_count: usize,
+    band_off: Vec<u32>,
+    band_edges: Vec<u32>,
 }
 
 impl PolygonEdgeBands {
@@ -529,42 +524,71 @@ impl PolygonEdgeBands {
             }
             if !edges.is_empty() {
                 let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
-                let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
-                let mut bands: Vec<Vec<u32>> = vec![Vec::new(); band_count];
-                for (i, (a, b)) in edges.iter().enumerate() {
-                    let lo = (((a[1].min(b[1]) - min_y) / band_h) as isize).max(0) as usize;
-                    let hi = (((a[1].max(b[1]) - min_y) / band_h) as isize).max(0) as usize;
-                    for band in bands.iter_mut().take(hi.min(band_count - 1) + 1).skip(lo) {
-                        band.push(i as u32);
+                let inv_band_h = 1.0 / band_h;
+                let band_count = (((max_y - min_y) * inv_band_h) as usize).saturating_add(2);
+                let last_band = band_count - 1;
+                let mut counts = vec![0u32; band_count];
+                for &(a, b) in &edges {
+                    let lo = (((a[1].min(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize;
+                    let hi = ((((a[1].max(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize)
+                        .min(last_band);
+                    for c in &mut counts[lo..=hi] {
+                        *c += 1;
+                    }
+                }
+                let mut band_off = Vec::with_capacity(band_count + 1);
+                let mut total = 0u32;
+                band_off.push(0);
+                for &c in &counts {
+                    total += c;
+                    band_off.push(total);
+                }
+                let mut cursor = band_off[..band_count].to_vec();
+                let mut band_edges = vec![0u32; total as usize];
+                for (i, &(a, b)) in edges.iter().enumerate() {
+                    let lo = (((a[1].min(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize;
+                    let hi = ((((a[1].max(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize)
+                        .min(last_band);
+                    let edge_id = i as u32;
+                    for c in &mut cursor[lo..=hi] {
+                        band_edges[*c as usize] = edge_id;
+                        *c += 1;
                     }
                 }
                 return Self {
                     edges,
                     band_min_y: min_y,
-                    band_h,
-                    bands,
+                    inv_band_h,
+                    band_count,
+                    band_off,
+                    band_edges,
                 };
             }
         }
         Self {
             edges,
             band_min_y: 0.0,
-            band_h: 1.0,
-            bands: Vec::new(),
+            inv_band_h: 1.0,
+            band_count: 0,
+            band_off: Vec::new(),
+            band_edges: Vec::new(),
         }
     }
 
     #[inline]
     fn contains(&self, px: f64, py: f64) -> bool {
-        if self.bands.is_empty() {
+        if self.band_count == 0 {
             return false;
         }
-        let band = ((py - self.band_min_y) / self.band_h) as isize;
-        if band < 0 || band as usize >= self.bands.len() {
+        let band = ((py - self.band_min_y) * self.inv_band_h) as isize;
+        if band < 0 || band as usize >= self.band_count {
             return false;
         }
+        let b_idx = band as usize;
+        let start = self.band_off[b_idx] as usize;
+        let end = self.band_off[b_idx + 1] as usize;
         let mut crossings = 0usize;
-        for &idx in &self.bands[band as usize] {
+        for &idx in &self.band_edges[start..end] {
             let (a, b) = self.edges[idx as usize];
             let (xi, yi) = (a[0], a[1]);
             let (xj, yj) = (b[0], b[1]);
@@ -576,9 +600,11 @@ impl PolygonEdgeBands {
     }
 }
 
-fn contain_ring_vertices(
+fn contain_ring_vertices_indexed(
     poly: &PolygonContour2D,
     base: &PolygonContour2D,
+    base_bands: &PolygonEdgeBands,
+    bb: Option<[f64; 4]>,
     want_inside: bool,
 ) -> Option<PolygonContour2D> {
     const EPS_SQ: f64 = 0.01 * 0.01; // 10 µm: below printer resolution and the veto guard
@@ -588,11 +614,7 @@ fn contain_ring_vertices(
     //  - want_inside=true  -> old code would drop it (not inside, too far) -> skip
     //  - want_inside=false -> old code keeps it (not inside == want)      -> keep
     // Both decisions are exactly equivalent (byte-identical output).
-    let bb = contour_bbox_mm(base);
     let mut kept: Vec<[f64; 2]> = Vec::with_capacity(poly.vertices.len());
-    // LEAN: one Y-band index for the whole ring instead of O(base verts) ray casts
-    // per ring vertex (identical answers; see `PolygonEdgeBands`).
-    let base_bands = PolygonEdgeBands::new(&base.vertices);
     for v in &poly.vertices {
         if let Some([min_x, min_y, max_x, max_y]) = bb {
             if v[0] < min_x - EPS || v[0] > max_x + EPS || v[1] < min_y - EPS || v[1] > max_y + EPS
@@ -622,6 +644,17 @@ fn contain_ring_vertices(
         vertices: kept,
         signed_area_mm2: area,
     })
+}
+
+#[cfg(test)]
+fn contain_ring_vertices(
+    poly: &PolygonContour2D,
+    base: &PolygonContour2D,
+    want_inside: bool,
+) -> Option<PolygonContour2D> {
+    let bb = contour_bbox_mm(base);
+    let base_bands = PolygonEdgeBands::new(&base.vertices);
+    contain_ring_vertices_indexed(poly, base, &base_bands, bb, want_inside)
 }
 
 /// Removes sub-resolution hairpin reversals from a closed contour: vertex B is
@@ -717,10 +750,15 @@ pub fn generate_multiwall_perimeters(
     };
     let base_contour = &cleaned_base;
 
+    // Build Y-band edge index and bbox ONCE per base contour and reuse across
+    // all concentric wall rings and the infill boundary.
+    let base_bb = contour_bbox_mm(base_contour);
+    let base_bands = PolygonEdgeBands::new(&base_contour.vertices);
+
     for k in 0..wall_count {
         let offset = -(k as f64 + 0.5) * wall_width_mm;
         let mut attempt = offset_polygon_contour(base_contour, offset, 2.5)
-            .filter(|p| validate_offset_contour(p, orig_area, true).is_some());
+            .filter(|p| is_valid_offset_contour(p, orig_area, true));
         // DOT-GEOMETRY FALLBACK (BROKEN-007): when ring 0's nominal inset collapses
         // the loop (island narrower than one wall width, e.g. a 0.4 mm dot with a
         // 0.42 mm wall inverts the miter square), retry with a halved inset until a
@@ -732,7 +770,7 @@ pub fn generate_multiwall_perimeters(
             while inset > 0.005 {
                 inset *= 0.5;
                 if let Some(p) = offset_polygon_contour(base_contour, -inset, 2.5) {
-                    if validate_offset_contour(&p, orig_area, true).is_some() {
+                    if is_valid_offset_contour(&p, orig_area, true) {
                         attempt = Some(p);
                         break;
                     }
@@ -744,7 +782,7 @@ pub fn generate_multiwall_perimeters(
             // (sub-resolution stitch zigzags fold the ring across the boundary
             // and trip the whole-bead veto downstream — benchy L25 lost all
             // hull walls this way).
-            match contain_ring_vertices(&poly, base_contour, true) {
+            match contain_ring_vertices_indexed(&poly, base_contour, &base_bands, base_bb, true) {
                 Some(clean) => perimeters.push(clean),
                 None => break,
             }
@@ -755,8 +793,8 @@ pub fn generate_multiwall_perimeters(
 
     let infill_offset = -(wall_count as f64) * wall_width_mm;
     let infill_boundary = offset_polygon_contour(base_contour, infill_offset, 2.5)
-        .and_then(|b| validate_offset_contour(&b, orig_area, true))
-        .and_then(|b| contain_ring_vertices(&b, base_contour, true));
+        .filter(|b| is_valid_offset_contour(b, orig_area, true))
+        .and_then(|b| contain_ring_vertices_indexed(&b, base_contour, &base_bands, base_bb, true));
 
     (perimeters, infill_boundary)
 }
@@ -819,18 +857,27 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
     let outset = outset_mm.max(0.0);
     const HOLE_MAX_AREA_RATIO: f64 = 5.0;
 
+    let base_bb = contour_bbox_mm(base_contour);
+    let base_bands = PolygonEdgeBands::new(&base_contour.vertices);
+
     for k in 0..wall_count {
         let offset = (k as f64 + 0.5) * wall_width_mm + outset;
         if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
             // Validate: stop if ring would self-intersect or collapse
             // Outward offset of void (CCW) increases area
-            if validate_offset_contour(&poly, orig_area, false).is_none() {
+            if !is_valid_offset_contour(&poly, orig_area, false) {
                 break;
             }
             // Containment (mirror of the inward-wall case): hole walls live in
             // the material around the void, so drop miter-spike vertices that
             // fall back inside it.
-            let poly = match contain_ring_vertices(&poly, base_contour, false) {
+            let poly = match contain_ring_vertices_indexed(
+                &poly,
+                base_contour,
+                &base_bands,
+                base_bb,
+                false,
+            ) {
                 Some(clean) => clean,
                 None => break,
             };
@@ -853,7 +900,7 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
 
     let outermost_offset = (wall_count as f64) * wall_width_mm + outset;
     let outermost_boundary = offset_polygon_contour(base_contour, outermost_offset, 2.5)
-        .and_then(|b| validate_offset_contour(&b, orig_area, false));
+        .filter(|b| is_valid_offset_contour(b, orig_area, false));
 
     (perimeters, outermost_boundary)
 }
