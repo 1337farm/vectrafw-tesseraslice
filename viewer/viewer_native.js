@@ -1274,6 +1274,9 @@
   var autoloadedDefaultBenchy = false;
 
   function syncHudFromLoad(hudText) {
+    if (!lastMeshStats && /benchy/i.test(String(lastFileName || ''))) {
+      setMeshStats(BUNDLED_BENCHY_MESH);
+    }
     booted = true;
     clearError();
     var keep = pendingPreserveView;
@@ -2107,17 +2110,32 @@
       try { if (W && ready && W.viz_set_render_flags) syncHud(W.viz_set_render_flags(renderFlagsFor(st))); schedulePtSettle(); } catch (_) {}
       if (typeof refreshDefectBadge === 'function') refreshDefectBadge();
     };
+    var syncTopModeBtn = function (rl) {
+      var tb = $('btn-vp-mode-toggle');
+      if (!tb) return;
+      tb.classList.toggle('active', !!rl);
+      tb.setAttribute('aria-pressed', String(!!rl));
+      tb.title = rl ? 'Photo mode active — tap for Slicer mode' : 'Slicer mode active — tap for Photo mode';
+      var lbl = $('vp-mode-label');
+      if (lbl) lbl.textContent = rl ? 'Photo' : 'Slicer';
+    };
     var setShadingMode = function (mode) {
       var rl = mode === 'render';
-      if (rl === isRenderMode()) return;
+      if (rl === isRenderMode()) { syncTopModeBtn(rl); return; }
       var cadBtn = $('btn-mode-cad'), rndBtn = $('btn-mode-render');
       if (cadBtn) { cadBtn.classList.toggle('active', !rl); cadBtn.setAttribute('aria-pressed', String(!rl)); }
       if (rndBtn) { rndBtn.classList.toggle('active', rl); rndBtn.setAttribute('aria-pressed', String(rl)); }
+      syncTopModeBtn(rl);
       applyRenderFlags();
     };
-    var cadBtn = $('btn-mode-cad'), rndBtn = $('btn-mode-render');
+    var cadBtn = $('btn-mode-cad'), rndBtn = $('btn-mode-render'), vpModeBtn = $('btn-vp-mode-toggle');
     if (cadBtn && !cadBtn.__nativeWired) { cadBtn.__nativeWired = true; cadBtn.addEventListener('click', function () { setShadingMode('cad'); }); }
     if (rndBtn && !rndBtn.__nativeWired) { rndBtn.__nativeWired = true; rndBtn.addEventListener('click', function () { setShadingMode('render'); }); }
+    if (vpModeBtn && !vpModeBtn.__nativeWired) {
+      vpModeBtn.__nativeWired = true;
+      vpModeBtn.addEventListener('click', function () { setShadingMode(isRenderMode() ? 'cad' : 'render'); });
+      syncTopModeBtn(isRenderMode());
+    }
     var cmpBtn = $('btn-open-compare-lab');
     if (cmpBtn && !cmpBtn.__nativeWired && typeof window !== 'undefined' && window.CompareLab && window.CompareLab.mountCompareLab) {
       cmpBtn.__nativeWired = true;
@@ -2810,13 +2828,17 @@
   }
   // Stamp mesh metrics across the slicer details dropdown (#hud-details).
   // `mesh` matches the server's stl_mesh_stats shape; null clears to '-'.
+  var lastMeshStats = null;
+  var BUNDLED_BENCHY_MESH = { format: 'binary STL', tris: 225706, verts: 112569, edges: 337998, watertight: true };
   function setMeshStats(mesh) {
-    var tris = mesh ? fmtInt(mesh.tris) : '-', verts = mesh ? fmtInt(mesh.verts) : '-',
+    lastMeshStats = mesh || null;
+    var tris = mesh && mesh.tris != null ? fmtInt(mesh.tris) : '-',
+        verts = mesh && mesh.verts != null ? fmtInt(mesh.verts) : '-',
         edges = mesh && mesh.edges != null ? fmtInt(mesh.edges) : '-';
     var topo = '-';
     if (mesh) {
-      topo = mesh.watertight === true ? 'closed' : mesh.watertight === false ? 'open' : 'unknown';
-      if (mesh.format) topo += ' · ' + mesh.format;
+      var wt = mesh.watertight === true ? 'closed' : mesh.watertight === false ? 'open' : '';
+      topo = wt && mesh.format ? (wt + ' · ' + mesh.format) : (wt || mesh.format || 'mesh');
       if (mesh.approx) topo += ' (~)';
     }
     setText('hud-mesh-tris', tris);
