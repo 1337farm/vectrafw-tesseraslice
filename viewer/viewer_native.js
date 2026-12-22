@@ -867,6 +867,13 @@
   var ptSettleTimer = 0;
   var ptRafId = 0;
   var ptBgTimer = 0;
+  var ptSppCap = (function () {
+    try {
+      var saved = parseInt(localStorage.getItem('tessera_pt_spp_cap') || '64', 10);
+      if ([16, 32, 64, 128, 256].indexOf(saved) !== -1) return saved;
+    } catch (_) {}
+    return 64;
+  })();
   var ptActiveLoop = false;
   var ptStepFn = null;
   function cancelPtSettle() {
@@ -909,19 +916,24 @@
         }
         try {
           var res = JSON.parse(W.viz_pt_step());
+          var targetSpp = (typeof res.max_spp === 'number' && res.max_spp > 0)
+            ? Math.min(ptSppCap, res.max_spp)
+            : ptSppCap;
+          var reachedCap = (typeof res.spp === 'number') && res.spp >= targetSpp;
+          var keepGoing = !!res.active && !reachedCap;
           if (res.presented && res.hud) { syncHud(res.hud); recordFrame(); }
-          if (typeof res.spp === 'number' && typeof res.max_spp === 'number' && res.max_spp > 0) {
-            var ptDone = !res.active && res.spp >= res.max_spp;
-            if (res.presented || ptDone || (res.active && res.spp !== lastPtSpp)) {
+          if (typeof res.spp === 'number' && targetSpp > 0) {
+            var ptDone = !keepGoing && res.spp >= targetSpp;
+            if (res.presented || ptDone || (keepGoing && res.spp !== lastPtSpp)) {
               lastPtSpp = res.spp;
-              var pct = Math.min(100, Math.round((res.spp / res.max_spp) * 100));
+              var pct = Math.min(100, Math.round((res.spp / targetSpp) * 100));
               var elapsedS = Math.max(0, (Date.now() - ptStartMs) / 1000);
               var ptFull = ptDone
-                ? ('PT Done · ' + res.spp + '/' + res.max_spp + ' spp · ' + elapsedS.toFixed(1) + 's')
-                : ('PT ' + res.spp + '/' + res.max_spp + ' spp · ' + pct + '% · ' + elapsedS.toFixed(1) + 's');
+                ? ('PT Done · ' + res.spp + '/' + targetSpp + ' spp · ' + elapsedS.toFixed(1) + 's')
+                : ('PT ' + res.spp + '/' + targetSpp + ' spp · ' + pct + '% · ' + elapsedS.toFixed(1) + 's');
               var ptPill = ptDone
-                ? ('PT ' + res.spp + '/' + res.max_spp + ' Done · ' + elapsedS.toFixed(0) + 's')
-                : ('PT ' + res.spp + '/' + res.max_spp + ' (' + pct + '%) ' + elapsedS.toFixed(0) + 's');
+                ? ('PT ' + res.spp + '/' + targetSpp + ' Done · ' + elapsedS.toFixed(0) + 's')
+                : ('PT ' + res.spp + '/' + targetSpp + ' (' + pct + '%) ' + elapsedS.toFixed(0) + 's');
               setText('hud-active-feature', ptFull);
               if (!window.__statusOverride) {
                 setText('paf-text', ptPill);
@@ -929,7 +941,7 @@
               }
             }
           }
-          if (res.active) {
+          if (keepGoing) {
             scheduleNext(step, !!res.presented);
           } else {
             ptActiveLoop = false;
@@ -2162,6 +2174,32 @@
       vpModeBtn.__nativeWired = true;
       vpModeBtn.addEventListener('click', function () { setShadingMode(isRenderMode() ? 'cad' : 'render'); });
       syncTopModeBtn(isRenderMode());
+    }
+    var sppBtns = Array.from(document.querySelectorAll('#pt-spp-toggle [data-pt-spp]'));
+    var syncSppBtns = function () {
+      sppBtns.forEach(function (b) {
+        var on = parseInt(b.dataset.ptSpp, 10) === ptSppCap;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+    };
+    if (sppBtns.length) {
+      syncSppBtns();
+      sppBtns.forEach(function (b) {
+        if (b.__nativeWired) return;
+        b.__nativeWired = true;
+        b.addEventListener('click', function () {
+          var v = parseInt(b.dataset.ptSpp, 10);
+          if (!v) return;
+          ptSppCap = v;
+          try { localStorage.setItem('tessera_pt_spp_cap', String(v)); } catch (_) {}
+          syncSppBtns();
+          if (isRenderMode()) {
+            try { if (W && ready && W.viz_pt_reset) W.viz_pt_reset(); } catch (_) {}
+            schedulePtSettle();
+          }
+        });
+      });
     }
     var cmpBtn = $('btn-open-compare-lab');
     if (cmpBtn && !cmpBtn.__nativeWired && typeof window !== 'undefined' && window.CompareLab && window.CompareLab.mountCompareLab) {

@@ -1455,7 +1455,7 @@
        was deleted; see CLAIM-1140. -->
   <script src="./shots_copy.js" defer></script>
   <script src="./compare_lab.js?v=1130" defer></script>
-  <script src="./viewer_native.js?v=1134" defer></script>
+  <script src="./viewer_native.js?v=1135" defer></script>
   <script>
   // Register Service Worker for offline PWA + instant STL/WASM caching on GitHub Pages.
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
@@ -1858,6 +1858,13 @@
             <button type="button" class="btn-mini active" id="btn-mode-cad" aria-pressed="true" title="Interactive Slicer view with layer role colors, travel lines, nozzle, and studio PEI shading">Slicer</button>
             <button type="button" class="btn-mini" id="btn-mode-render" aria-pressed="false" title="Photorealistic single-color Deep Satin Crimson PLA (including brim, skirt, and supports) with studio softboxes, DoF, and progressive path tracing (hides travels and nozzle)">Photo</button>
             <button type="button" class="btn-mini" id="btn-open-compare-lab" title="Open live Renderer Compare Lab: Split-Screen Wipe, 3-Way Triptych (Slicer / CAD | Fast Photo | Render Photo), 3x Diff Heatmap, and Objective 16-Zone Metrics">Compare</button>
+          </div>
+          <div class="btn-group" id="pt-spp-toggle" role="group" aria-label="Path Trace Samples" style="margin-bottom:8px;" title="Max samples per pixel for progressive Photo (PT) rendering">
+            <button type="button" class="btn-mini" data-pt-spp="16" aria-pressed="false">16 spp</button>
+            <button type="button" class="btn-mini" data-pt-spp="32" aria-pressed="false">32 spp</button>
+            <button type="button" class="btn-mini active" data-pt-spp="64" aria-pressed="true">64 spp</button>
+            <button type="button" class="btn-mini" data-pt-spp="128" aria-pressed="false">128</button>
+            <button type="button" class="btn-mini" data-pt-spp="256" aria-pressed="false">256</button>
           </div>
           <div class="toggle-grid">
             <label class="toggle-chip">
