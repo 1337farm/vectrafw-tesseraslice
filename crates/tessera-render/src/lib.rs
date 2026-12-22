@@ -11,6 +11,7 @@ pub mod bvh;
 pub mod defects;
 pub mod frustum;
 pub mod instance;
+pub mod pei_bake;
 pub mod sweep;
 pub mod tube;
 pub mod shader_plugins;

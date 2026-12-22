@@ -70,6 +70,8 @@ struct RealisticUniforms {
 @group(2) @binding(2) var ltc1_tex: texture_2d<f32>;
 @group(2) @binding(3) var ltc2_tex: texture_2d<f32>;
 @group(2) @binding(4) var lin_sampler: sampler;
+@group(2) @binding(5) var pei_grain_tex: texture_2d<f32>;
+@group(2) @binding(6) var pei_sampler: sampler;
 
 // ign() shared via shaders/color_display.wgsl.
 
@@ -686,32 +688,24 @@ fn vs_plate(@location(0) pos: vec3<f32>) -> PlateOut {
     return out;
 }
 
-fn eval_pei_plate(world: vec3<f32>, dpdx_xy: vec2<f32>, dpdy_xy: vec2<f32>, frag_xy: vec2<f32>, px_mm: f32, edge_fw: f32, use_shadow: bool) -> vec3<f32> {
-    // Unconditional anisotropic 2x2 Rotated-Grid Supersampling (RGSS) over the
-    // exact pixel footprint (dpdx_xy, dpdy_xy), paired with exact Toksvig
-    // normal-length roughness widening. Unconditional evaluation removes any
-    // px_mm branch line across the plate while naturally converging to zero
-    // Toksvig variance up close and smooth anti-shimmer AA at grazing angles.
-    let sub_px = px_mm * 1.15;
-    // Macro powder-coat sheen variance has 9-19 mm wavelength -> constant across a
-    // single pixel footprint; evaluate once instead of 4x across 2x2 RGSS taps.
+fn eval_pei_plate(world: vec3<f32>, _dpdx_xy: vec2<f32>, _dpdy_xy: vec2<f32>, frag_xy: vec2<f32>, _px_mm: f32, edge_fw: f32, use_shadow: bool) -> vec3<f32> {
+    // Shared baked seamless 512x512 mipmapped PEI grain with 8x hardware
+    // anisotropic filtering (replaces 4x RGSS x 4 Simplex octaves per pixel).
+    // Preserves crisp 3D powder-coat relief at deep grazing angles while the
+    // unnormalized mip-averaged normal length drives exact Toksvig AA.
     let chunk_v = pei_chunk_variance(world.xy);
-    var r0 = 0.22; var a0 = 1.0; var i0 = 1.54;
-    var r1 = 0.22; var a1 = 1.0; var i1 = 1.54;
-    var r2 = 0.22; var a2 = 1.0; var i2 = 1.54;
-    var r3 = 0.22; var a3 = 1.0; var i3 = 1.54;
-    let n0 = pei_plate_surface_with_chunk(world.xy + dpdx_xy *  0.375 + dpdy_xy *  0.125, sub_px, chunk_v, &r0, &a0, &i0);
-    let n1 = pei_plate_surface_with_chunk(world.xy + dpdx_xy * -0.125 + dpdy_xy *  0.375, sub_px, chunk_v, &r1, &a1, &i1);
-    let n2 = pei_plate_surface_with_chunk(world.xy + dpdx_xy * -0.375 + dpdy_xy * -0.125, sub_px, chunk_v, &r2, &a2, &i2);
-    let n3 = pei_plate_surface_with_chunk(world.xy + dpdx_xy *  0.125 + dpdy_xy * -0.375, sub_px, chunk_v, &r3, &a3, &i3);
-    let n_avg = (n0 + n1 + n2 + n3) * 0.25;
+    let g_samp = textureSample(pei_grain_tex, pei_sampler, world.xy * (1.0 / 20.0));
+    let n_avg = vec3<f32>(g_samp.rg * 2.0 - 1.0, max(g_samp.b, 0.05));
     let n_len = length(n_avg);
-    let n_damp = vec3<f32>(n_avg.x * 0.72, n_avg.y * 0.72, n_avg.z);
+    let n_damp = vec3<f32>(n_avg.x * 0.88, n_avg.y * 0.88, n_avg.z);
     let n = normalize(n_damp);
-    let toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.38, 0.0, 0.14);
-    let rough = (r0 + r1 + r2 + r3) * 0.25;
-    let pei_ao = (a0 + a1 + a2 + a3) * 0.25;
-    let pei_ior = (i0 + i1 + i2 + i3) * 0.25;
+    let toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.42, 0.0, 0.14);
+    let h_comb = g_samp.a;
+    let cavity = smoothstep(0.12, 0.72, h_comb);
+    let pei_ao = 0.52 + 0.48 * cavity;
+    let crest = smoothstep(0.45, 0.92, h_comb);
+    let rough = clamp(mix(0.38, 0.24, crest) + chunk_v.x * 0.025, 0.24, 0.48);
+    let pei_ior = mix(1.48, 1.60, crest);
     let v_vec = u_globals.camera_pos - world;
     let v = v_vec / max(length(v_vec), 1e-6);
     let ndv = max(dot(n, v), 0.0);

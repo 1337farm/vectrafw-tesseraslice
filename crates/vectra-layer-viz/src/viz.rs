@@ -813,6 +813,8 @@ pub struct VizGpu {
     pub post_pipeline: wgpu::RenderPipeline,
     pub ltc1_view: wgpu::TextureView,
     pub ltc2_view: wgpu::TextureView,
+    pub pei_grain_view: wgpu::TextureView,
+    pub pei_sampler: wgpu::Sampler,
     pub real_ubo: wgpu::Buffer,
     real_ubo_bytes: Option<[u8; REAL_UBO_BYTES]>,
     pub real_dummy_bg: wgpu::BindGroup,
@@ -1717,6 +1719,8 @@ pub fn init_with_hdr_samples(
         contents: &init_real_bytes,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
+    let (_pei_grain_tex, pei_grain_view, pei_sampler) =
+        tessera_render::pei_bake::create_pei_grain_resources(&device, &queue);
     let real_dummy_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("real-dummy-bg"),
         layout: &real_bgl,
@@ -1726,6 +1730,8 @@ pub fn init_with_hdr_samples(
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&ltc1_view) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&ltc2_view) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&gtao_sampler) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&pei_grain_view) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&pei_sampler) },
         ],
     });
     let blit_bgl = tessera_render::v2::create_blit_bgl(&device);
@@ -1804,6 +1810,8 @@ pub fn init_with_hdr_samples(
         post_pipeline,
         ltc1_view,
         ltc2_view,
+        pei_grain_view,
+        pei_sampler,
         real_ubo,
         real_ubo_bytes: Some(init_real_bytes),
         real_dummy_bg,
@@ -2774,6 +2782,8 @@ fn ensure_editor_targets(g: &mut VizGpu, tw: u32, th: u32) {
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&g.ltc1_view) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&g.ltc2_view) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&g.gtao_sampler) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&g.pei_grain_view) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&g.pei_sampler) },
         ],
     });
     let et_size = (tw, th);
