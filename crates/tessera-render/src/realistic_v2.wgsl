@@ -694,13 +694,29 @@ fn eval_pei_plate(world: vec3<f32>, _dpdx_xy: vec2<f32>, _dpdy_xy: vec2<f32>, fr
     // Preserves crisp 3D powder-coat relief at deep grazing angles while the
     // unnormalized mip-averaged normal length drives exact Toksvig AA.
     let chunk_v = pei_chunk_variance(world.xy);
-    let g_samp = textureSample(pei_grain_tex, pei_sampler, world.xy * (1.0 / 20.0));
-    let n_avg = vec3<f32>(g_samp.rg * 2.0 - 1.0, max(g_samp.b, 0.05));
-    let n_len = length(n_avg);
-    let n_damp = vec3<f32>(n_avg.x * 0.88, n_avg.y * 0.88, n_avg.z);
+    // Dual-tap rotated + incommensurately scaled stochastic blend breaks up
+    // 20 mm repeating tile patterns across the 220x220 mm plate while preserving
+    // crisp 3D powder-coat relief via variance-preserving normal weighting.
+    let uv_a = world.xy * (1.0 / 20.0);
+    let rc = 0.809017; // cos(36 deg)
+    let rs = 0.587785; // sin(36 deg)
+    let uv_b = vec2<f32>(world.x * rc - world.y * rs, world.x * rs + world.y * rc) * (1.0 / 27.4) + vec2<f32>(0.371, 0.619);
+    let ga = textureSample(pei_grain_tex, pei_sampler, uv_a);
+    let gb = textureSample(pei_grain_tex, pei_sampler, uv_b);
+    let mask_raw = 0.5 + 0.5 * (sin(world.x * 0.173 + sin(world.y * 0.119) * 1.4) * cos(world.y * 0.157 - cos(world.x * 0.103) * 1.3));
+    let w_blend = smoothstep(0.18, 0.82, clamp(mask_raw + (gb.a - ga.a) * 0.45, 0.0, 1.0));
+    let na_avg = vec3<f32>(ga.rg * 2.0 - 1.0, max(ga.b, 0.05));
+    let nb_raw = gb.rg * 2.0 - 1.0;
+    let nb_rot = vec2<f32>(nb_raw.x * rc + nb_raw.y * rs, -nb_raw.x * rs + nb_raw.y * rc);
+    let nb_avg = vec3<f32>(nb_rot, max(gb.b, 0.05));
+    let n_var_gain = 1.0 / max(sqrt(w_blend * w_blend + (1.0 - w_blend) * (1.0 - w_blend)), 0.72);
+    let n_xy_blend = mix(na_avg.xy, nb_avg.xy, w_blend) * n_var_gain;
+    let n_z_blend = mix(na_avg.z, nb_avg.z, w_blend);
+    let n_len = mix(length(na_avg), length(nb_avg), w_blend);
+    let n_damp = vec3<f32>(n_xy_blend.x * 0.88, n_xy_blend.y * 0.88, n_z_blend);
     let n = normalize(n_damp);
     let toksvig_var = clamp((1.0 - n_len) / max(n_len, 0.25) * 0.42, 0.0, 0.14);
-    let h_comb = g_samp.a;
+    let h_comb = mix(ga.a, gb.a, w_blend);
     let cavity = smoothstep(0.12, 0.72, h_comb);
     let pei_ao = 0.52 + 0.48 * cavity;
     let crest = smoothstep(0.45, 0.92, h_comb);
