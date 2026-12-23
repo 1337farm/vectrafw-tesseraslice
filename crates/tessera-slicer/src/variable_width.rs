@@ -224,9 +224,11 @@ impl VariableWidthWallPass {
             }
             let nx = (max_gx - min_gx + 1).max(1) as usize;
             let ny = (max_gy - min_gy + 1).max(1) as usize;
-            if nx.saturating_mul(ny) <= 65_536 {
+            let max_cells = n.saturating_mul(8).clamp(512, 16_384);
+            if nx.saturating_mul(ny) <= max_cells {
                 let n_cells = nx * ny;
-                let mut counts = alloc::vec![0u32; n_cells];
+                // Single allocation for counts -> prefix sums -> scatter cursors -> shifted offsets.
+                let mut off = alloc::vec![0u32; n_cells + 1];
                 for j in 0..n {
                     let a = contour.vertices[j];
                     let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
@@ -237,16 +239,18 @@ impl VariableWidthWallPass {
                     for gy in y0..=y1 {
                         let row = (gy - min_gy) as usize * nx;
                         for gx in x0..=x1 {
-                            counts[row + (gx - min_gx) as usize] += 1;
+                            off[row + (gx - min_gx) as usize + 1] += 1;
                         }
                     }
                 }
-                let mut off = alloc::vec![0u32; n_cells + 1];
+                let mut total = 0u32;
                 for ci in 0..n_cells {
-                    off[ci + 1] = off[ci] + counts[ci];
+                    let c = off[ci + 1];
+                    off[ci] = total;
+                    total += c;
                 }
-                let mut idx = alloc::vec![0u32; off[n_cells] as usize];
-                let mut cursor = off[..n_cells].to_vec();
+                off[n_cells] = total;
+                let mut idx = alloc::vec![0u32; total as usize];
                 for j in 0..n {
                     let a = contour.vertices[j];
                     let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
@@ -258,11 +262,15 @@ impl VariableWidthWallPass {
                         let row = (gy - min_gy) as usize * nx;
                         for gx in x0..=x1 {
                             let ci = row + (gx - min_gx) as usize;
-                            idx[cursor[ci] as usize] = j as u32;
-                            cursor[ci] += 1;
+                            idx[off[ci] as usize] = j as u32;
+                            off[ci] += 1;
                         }
                     }
                 }
+                for ci in (1..=n_cells).rev() {
+                    off[ci] = off[ci - 1];
+                }
+                off[0] = 0;
                 Some(EdgeCsrGrid { min_gx, min_gy, nx, ny, off, idx })
             } else {
                 None
@@ -431,9 +439,11 @@ impl VariableWidthWallPass {
             }
             let nx = (max_gx - min_gx + 1).max(1) as usize;
             let ny = (max_gy - min_gy + 1).max(1) as usize;
-            if nx.saturating_mul(ny) <= 65_536 {
+            let max_cells = n.saturating_mul(8).clamp(512, 16_384);
+            if nx.saturating_mul(ny) <= max_cells {
                 let n_cells = nx * ny;
-                let mut counts = alloc::vec![0u32; n_cells];
+                // Single allocation for counts -> prefix sums -> scatter cursors -> shifted offsets.
+                let mut off = alloc::vec![0u32; n_cells + 1];
                 for j in 0..n {
                     let a = contour.vertices[j];
                     let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
@@ -444,16 +454,18 @@ impl VariableWidthWallPass {
                     for gy in y0..=y1 {
                         let row = (gy - min_gy) as usize * nx;
                         for gx in x0..=x1 {
-                            counts[row + (gx - min_gx) as usize] += 1;
+                            off[row + (gx - min_gx) as usize + 1] += 1;
                         }
                     }
                 }
-                let mut off = alloc::vec![0u32; n_cells + 1];
+                let mut total = 0u32;
                 for ci in 0..n_cells {
-                    off[ci + 1] = off[ci] + counts[ci];
+                    let c = off[ci + 1];
+                    off[ci] = total;
+                    total += c;
                 }
-                let mut idx = alloc::vec![0u32; off[n_cells] as usize];
-                let mut cursor = off[..n_cells].to_vec();
+                off[n_cells] = total;
+                let mut idx = alloc::vec![0u32; total as usize];
                 for j in 0..n {
                     let a = contour.vertices[j];
                     let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
@@ -465,11 +477,15 @@ impl VariableWidthWallPass {
                         let row = (gy - min_gy) as usize * nx;
                         for gx in x0..=x1 {
                             let ci = row + (gx - min_gx) as usize;
-                            idx[cursor[ci] as usize] = j as u32;
-                            cursor[ci] += 1;
+                            idx[off[ci] as usize] = j as u32;
+                            off[ci] += 1;
                         }
                     }
                 }
+                for ci in (1..=n_cells).rev() {
+                    off[ci] = off[ci - 1];
+                }
+                off[0] = 0;
                 Some(EdgeCsrGrid { min_gx, min_gy, nx, ny, off, idx })
             } else {
                 None
