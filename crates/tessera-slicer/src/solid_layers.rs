@@ -152,26 +152,25 @@ impl EdgeIndex {
         let origin_y = floor_to_i64(min_y) as f64;
         let band_count = (floor_to_i64(max_y - origin_y) as usize).saturating_add(1);
         let last_band = band_count - 1;
-        let mut counts = alloc::vec![0u32; band_count];
+        let mut band_off = alloc::vec![0u32; band_count + 1];
         for i in 0..n {
             let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
             let b = poly.vertices[i][1];
             let first = floor_to_i64(a.min(b) - origin_y).max(0) as usize;
             let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
             if first <= last {
-                for c in &mut counts[first..=last] {
+                for c in &mut band_off[first + 1..=last + 1] {
                     *c += 1;
                 }
             }
         }
-        let mut band_off = Vec::with_capacity(band_count + 1);
         let mut total = 0u32;
-        band_off.push(0);
-        for &c in &counts {
+        for i in 0..band_count {
+            let c = band_off[i + 1];
+            band_off[i] = total;
             total += c;
-            band_off.push(total);
         }
-        let mut cursor = band_off[..band_count].to_vec();
+        band_off[band_count] = total;
         let mut band_edges = alloc::vec![0u32; total as usize];
         for i in 0..n {
             // Edge `i` joins vertex `i - 1` to vertex `i`, matching the ray-cast pairing below.
@@ -181,12 +180,16 @@ impl EdgeIndex {
             let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
             if first <= last {
                 let edge_id = i as u32;
-                for c in &mut cursor[first..=last] {
+                for c in &mut band_off[first..=last] {
                     band_edges[*c as usize] = edge_id;
                     *c += 1;
                 }
             }
         }
+        for i in (1..=band_count).rev() {
+            band_off[i] = band_off[i - 1];
+        }
+        band_off[0] = 0;
 
         Self {
             origin_y,
@@ -368,7 +371,7 @@ impl<'a> LayerCoverage<'a> {
             };
         }
         let last_band = raw_bands - 1;
-        let mut counts = alloc::vec![0u32; raw_bands];
+        let mut poly_band_off = alloc::vec![0u32; raw_bands + 1];
         for b in &bounds {
             if !b.min_y.is_finite() || !b.max_y.is_finite() || b.min_y > b.max_y {
                 continue;
@@ -377,19 +380,18 @@ impl<'a> LayerCoverage<'a> {
             let last = (floor_to_i64((b.max_y - poly_origin_y) * POLY_BAND_INV).max(0) as usize)
                 .min(last_band);
             if first <= last {
-                for c in &mut counts[first..=last] {
+                for c in &mut poly_band_off[first + 1..=last + 1] {
                     *c += 1;
                 }
             }
         }
-        let mut poly_band_off = alloc::vec![0u32; raw_bands + 1];
         let mut total = 0u32;
-        for (i, &c) in counts.iter().enumerate() {
+        for i in 0..raw_bands {
+            let c = poly_band_off[i + 1];
             poly_band_off[i] = total;
             total += c;
         }
         poly_band_off[raw_bands] = total;
-        let mut cursor = poly_band_off[..raw_bands].to_vec();
         let mut poly_band_ids = alloc::vec![0u32; total as usize];
         for (idx, b) in bounds.iter().enumerate() {
             if !b.min_y.is_finite() || !b.max_y.is_finite() || b.min_y > b.max_y {
@@ -400,12 +402,16 @@ impl<'a> LayerCoverage<'a> {
                 .min(last_band);
             if first <= last {
                 let id = idx as u32;
-                for c in &mut cursor[first..=last] {
+                for c in &mut poly_band_off[first..=last] {
                     poly_band_ids[*c as usize] = id;
                     *c += 1;
                 }
             }
         }
+        for i in (1..=raw_bands).rev() {
+            poly_band_off[i] = poly_band_off[i - 1];
+        }
+        poly_band_off[0] = 0;
         Self {
             polys,
             bounds,

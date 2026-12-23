@@ -788,12 +788,14 @@ impl BridgingPass {
                     off[b + 1] += 1;
                 }
             }
+            let mut total = 0u32;
             for b in 0..n_bands {
-                off[b + 1] += off[b];
+                let c = off[b + 1];
+                off[b] = total;
+                total += c;
             }
-            let total = off[n_bands] as usize;
-            let mut edges = alloc::vec![0u32; total];
-            let mut cursor = off[..n_bands].to_vec();
+            off[n_bands] = total;
+            let mut edges = alloc::vec![0u32; total as usize];
             for i in 0..n {
                 let j = if i + 1 == n { 0 } else { i + 1 };
                 let c0 = cv[i];
@@ -806,11 +808,15 @@ impl BridgingPass {
                 let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
                 let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
                 for b in b0..=b1 {
-                    let dst = cursor[b] as usize;
+                    let dst = off[b] as usize;
                     edges[dst] = i as u32;
-                    cursor[b] += 1;
+                    off[b] = (dst + 1) as u32;
                 }
             }
+            for b in (1..=n_bands).rev() {
+                off[b] = off[b - 1];
+            }
+            off[0] = 0;
             (off, edges)
         };
 
