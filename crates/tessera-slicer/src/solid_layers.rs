@@ -1115,6 +1115,17 @@ pub(crate) fn mask_solid_regions_iter_into(
     kept: &mut Vec<ExtrusionBeadComponent>,
     scratch: &mut MaskSolidScratch,
 ) {
+    let mut local_pool = Vec::new();
+    mask_solid_regions_iter_with_pool_into(beads, classifier, kept, scratch, &mut local_pool);
+}
+
+pub(crate) fn mask_solid_regions_iter_with_pool_into(
+    beads: impl ExactSizeIterator<Item = ExtrusionBeadComponent>,
+    classifier: &SolidRegionClassifier<'_>,
+    kept: &mut Vec<ExtrusionBeadComponent>,
+    scratch: &mut MaskSolidScratch,
+    vertex_pool: &mut Vec<Vec<BeadVertex>>,
+) {
     if beads.len() == 0 {
         return;
     }
@@ -1127,6 +1138,11 @@ pub(crate) fn mask_solid_regions_iter_into(
 
     for bead in beads {
         if bead.vertices.len() < 2 {
+            if bead.vertices.capacity() > 0 && vertex_pool.len() < 4096 {
+                let mut v = bead.vertices;
+                v.clear();
+                vertex_pool.push(v);
+            }
             continue;
         }
         runs.clear();
@@ -1156,7 +1172,8 @@ pub(crate) fn mask_solid_regions_iter_into(
 
             if intervals.is_empty() {
                 if current.len() >= 2 {
-                    runs.push(core::mem::take(current));
+                    let next = vertex_pool.pop().unwrap_or_default();
+                    runs.push(core::mem::replace(current, next));
                 } else {
                     current.clear();
                 }
@@ -1173,7 +1190,8 @@ pub(crate) fn mask_solid_regions_iter_into(
                 });
                 if !current.is_empty() && !joins {
                     if current.len() >= 2 {
-                        runs.push(core::mem::take(current));
+                        let next = vertex_pool.pop().unwrap_or_default();
+                        runs.push(core::mem::replace(current, next));
                     } else {
                         current.clear();
                     }
@@ -1191,17 +1209,18 @@ pub(crate) fn mask_solid_regions_iter_into(
         }
 
         if !changed {
-            if current.capacity() == 0 {
-                if let Some(mut recycled) = runs.pop() {
+            for mut recycled in runs.drain(..) {
+                if recycled.capacity() > 0 && vertex_pool.len() < 4096 {
                     recycled.clear();
-                    *current = recycled;
+                    vertex_pool.push(recycled);
                 }
             }
             kept.push(bead);
             continue;
         }
         if current.len() >= 2 {
-            runs.push(core::mem::take(current));
+            let next = vertex_pool.pop().unwrap_or_default();
+            runs.push(core::mem::replace(current, next));
         }
 
         // A closed loop can still reach the rebuild path with a single full-loop
@@ -1250,20 +1269,23 @@ pub(crate) fn mask_solid_regions_iter_into(
             }
         }
 
-        if runs.is_empty() && bead.vertices.capacity() > current.capacity() {
+        if bead.vertices.capacity() > 0 && vertex_pool.len() < 4096 {
             let mut recycled = bead.vertices;
             recycled.clear();
-            *current = recycled;
+            vertex_pool.push(recycled);
         }
-        kept.extend(
-            runs.drain(..)
-                .filter(|vertices| vertices.len() >= 2)
-                .map(|vertices| ExtrusionBeadComponent {
+        for mut vertices in runs.drain(..) {
+            if vertices.len() >= 2 {
+                kept.push(ExtrusionBeadComponent {
                     vertices,
                     is_closed_loop: keep_closed,
                     role_tag: bead.role_tag,
-                }),
-        );
+                });
+            } else if vertices.capacity() > 0 && vertex_pool.len() < 4096 {
+                vertices.clear();
+                vertex_pool.push(vertices);
+            }
+        }
     }
 
 }

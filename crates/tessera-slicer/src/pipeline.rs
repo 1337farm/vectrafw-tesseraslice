@@ -3724,11 +3724,12 @@ impl TesseraStreamingPipeline {
                                         crate::lean_profile::stage(
                                             crate::lean_profile::Stage::SkinMerge,
                                             || {
-                                                crate::solid_layers::mask_solid_regions_iter_into(
+                                                crate::solid_layers::mask_solid_regions_iter_with_pool_into(
                                                     sparse_beads_buf.drain(..),
                                                     classifier,
                                                     classified_beads_buf,
                                                     mask_scratch,
+                                                    &mut gyroid_scratch.vertex_pool,
                                                 );
                                             },
                                         );
@@ -3986,6 +3987,7 @@ impl TesseraStreamingPipeline {
                                         next_b_idx = next_b_idx.saturating_add(1);
                                     }
                                 }
+                                gyroid_scratch.recycle_vertex_buf(bead.vertices);
                             } else {
                                 let meta = PerimeterLoopComponent {
                                     island_id: 50_000 + (island_idx as u32 * 1_000) + next_b_idx,
