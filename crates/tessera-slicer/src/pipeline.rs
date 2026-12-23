@@ -4487,136 +4487,256 @@ impl TesseraStreamingPipeline {
             })
         };
 
+        struct WallBandIndex {
+            segs: Vec<WallSeg>,
+            band_off: Vec<u32>,
+            band_idx: Vec<u32>,
+            min_y: f64,
+            inv_band_h: f64,
+            band_count: usize,
+        }
+
+        impl WallBandIndex {
+            fn build(segs: Vec<WallSeg>) -> Self {
+                if segs.is_empty() {
+                    return Self {
+                        segs,
+                        band_off: Vec::new(),
+                        band_idx: Vec::new(),
+                        min_y: 0.0,
+                        inv_band_h: 0.0,
+                        band_count: 0,
+                    };
+                }
+                let mut min_y = f64::INFINITY;
+                let mut max_y = f64::NEG_INFINITY;
+                for b in &segs {
+                    if b.min_y < min_y {
+                        min_y = b.min_y;
+                    }
+                    if b.max_y > max_y {
+                        max_y = b.max_y;
+                    }
+                }
+                let span = (max_y - min_y).max(1e-6);
+                let band_count = (segs.len() / 8).clamp(1, 256);
+                let inv_band_h = band_count as f64 / span;
+                let last = (band_count - 1) as isize;
+                let mut counts = alloc::vec![0u32; band_count];
+                for b in &segs {
+                    let lo = (floor_to_isize((b.min_y - min_y) * inv_band_h)).clamp(0, last) as usize;
+                    let hi = (floor_to_isize((b.max_y - min_y) * inv_band_h)).clamp(0, last) as usize;
+                    for c in &mut counts[lo..=hi] {
+                        *c += 1;
+                    }
+                }
+                let mut band_off = alloc::vec![0u32; band_count + 1];
+                for i in 0..band_count {
+                    band_off[i + 1] = band_off[i] + counts[i];
+                }
+                let total = band_off[band_count] as usize;
+                let mut band_idx = alloc::vec![0u32; total];
+                let mut cursor = band_off[..band_count].to_vec();
+                for (si, b) in segs.iter().enumerate() {
+                    let lo = (floor_to_isize((b.min_y - min_y) * inv_band_h)).clamp(0, last) as usize;
+                    let hi = (floor_to_isize((b.max_y - min_y) * inv_band_h)).clamp(0, last) as usize;
+                    for band in lo..=hi {
+                        band_idx[cursor[band] as usize] = si as u32;
+                        cursor[band] += 1;
+                    }
+                }
+                Self {
+                    segs,
+                    band_off,
+                    band_idx,
+                    min_y,
+                    inv_band_h,
+                    band_count,
+                }
+            }
+
+            #[inline]
+            fn collect_candidates(
+                &self,
+                min_x: f64,
+                max_x: f64,
+                min_y: f64,
+                max_y: f64,
+                out: &mut Vec<u32>,
+            ) {
+                out.clear();
+                if self.band_count == 0 {
+                    return;
+                }
+                let lo_raw = floor_to_isize((min_y - self.min_y) * self.inv_band_h);
+                let hi_raw = floor_to_isize((max_y - self.min_y) * self.inv_band_h);
+                let last = (self.band_count - 1) as isize;
+                if hi_raw < 0 || lo_raw > last {
+                    return;
+                }
+                let lo = lo_raw.clamp(0, last) as usize;
+                let hi = hi_raw.clamp(0, last) as usize;
+                for band in lo..=hi {
+                    let start = self.band_off[band] as usize;
+                    let end = self.band_off[band + 1] as usize;
+                    for &idx in &self.band_idx[start..end] {
+                        let b = &self.segs[idx as usize];
+                        if max_x >= b.min_x
+                            && min_x <= b.max_x
+                            && max_y >= b.min_y
+                            && min_y <= b.max_y
+                        {
+                            out.push(idx);
+                        }
+                    }
+                }
+                if out.len() > 1 {
+                    out.sort_unstable();
+                    out.dedup();
+                }
+            }
+        }
+
         // Role 1 is never a trim target below, so outer walls are immutable
         // across all three ordered rounds. Holes (role 11) are trimmed against
         // outers and must still be rebuilt from the updated segments each round.
-        let outers: Vec<WallSeg> = segs
-            .iter()
-            .filter(|s| s.role == 1)
-            .filter_map(|s| make_wall_seg(s.x0, s.y0, s.x1, s.y1))
-            .collect();
-        for _ in 0..3 {
-            let holes: Vec<WallSeg> = segs
-                .iter()
-                .filter(|s| s.role == 11)
+        let outers = WallBandIndex::build(
+            segs.iter()
+                .filter(|s| s.role == 1)
                 .filter_map(|s| make_wall_seg(s.x0, s.y0, s.x1, s.y1))
-                .collect();
+                .collect(),
+        );
+        let mut cands: Vec<u32> = Vec::new();
+        for _ in 0..3 {
+            let holes = WallBandIndex::build(
+                segs.iter()
+                    .filter(|s| s.role == 11)
+                    .filter_map(|s| make_wall_seg(s.x0, s.y0, s.x1, s.y1))
+                    .collect(),
+            );
 
-            if outers.is_empty() && holes.is_empty() {
+            if outers.segs.is_empty() && holes.segs.is_empty() {
                 break;
             }
 
             for s in &mut segs {
-                let trim_against = |s: &mut SegData, bounds: &[WallSeg]| {
-                    let mut s_min_x = s.x0.min(s.x1);
-                    let mut s_max_x = s.x0.max(s.x1);
-                    let mut s_min_y = s.y0.min(s.y1);
-                    let mut s_max_y = s.y0.max(s.y1);
-                    for b in bounds {
-                        if s_max_x < b.min_x
-                            || s_min_x > b.max_x
-                            || s_max_y < b.min_y
-                            || s_min_y > b.max_y
-                        {
-                            continue;
+                if !matches!(s.role, 2 | 3 | 4 | 11 | 12) {
+                    continue;
+                }
+                let trim_against =
+                    |s: &mut SegData, index: &WallBandIndex, cands: &mut Vec<u32>| {
+                        if index.segs.is_empty() {
+                            return;
                         }
+                        let mut s_min_x = s.x0.min(s.x1);
+                        let mut s_max_x = s.x0.max(s.x1);
+                        let mut s_min_y = s.y0.min(s.y1);
+                        let mut s_max_y = s.y0.max(s.y1);
+                        index.collect_candidates(s_min_x, s_max_x, s_min_y, s_max_y, cands);
+                        for &idx in cands.iter() {
+                            let b = &index.segs[idx as usize];
+                            if s_max_x < b.min_x
+                                || s_min_x > b.max_x
+                                || s_max_y < b.min_y
+                                || s_min_y > b.max_y
+                            {
+                                continue;
+                            }
 
-                        let dx = s.x1 - s.x0;
-                        let dy = s.y1 - s.y0;
-                        let dist = sqrt_f64(dx * dx + dy * dy);
-                        if dist < 1e-4 {
-                            break;
-                        }
-                        let ux = dx / dist;
-                        let uy = dy / dist;
+                            let dx = s.x1 - s.x0;
+                            let dy = s.y1 - s.y0;
+                            let dist = sqrt_f64(dx * dx + dy * dy);
+                            if dist < 1e-4 {
+                                break;
+                            }
+                            let ux = dx / dist;
+                            let uy = dy / dist;
 
-                        let _b_dist = b.b_dist;
-                        let wx = b.wx;
-                        let wy = b.wy;
-                        let bx0 = b.bx0;
-                        let by0 = b.by0;
-                        let bx1 = b.bx1;
-                        let by1 = b.by1;
+                            let _b_dist = b.b_dist;
+                            let wx = b.wx;
+                            let wy = b.wy;
+                            let bx0 = b.bx0;
+                            let by0 = b.by0;
+                            let bx1 = b.bx1;
+                            let by1 = b.by1;
 
-                        // Check collinear overlap
-                        let cross = (ux * wy - uy * wx).abs();
-                        if cross < 1e-5 {
-                            let perp_c = ((bx0 - s.x0) * uy - (by0 - s.y0) * ux).abs();
-                            let perp_d = ((bx1 - s.x0) * uy - (by1 - s.y0) * ux).abs();
-                            if perp_c < 0.05 && perp_d < 0.05 {
-                                let tc = (bx0 - s.x0) * ux + (by0 - s.y0) * uy;
-                                let td = (bx1 - s.x0) * ux + (by1 - s.y0) * uy;
-                                let t_min = tc.min(td);
-                                let t_max = tc.max(td);
+                            // Check collinear overlap
+                            let cross = (ux * wy - uy * wx).abs();
+                            if cross < 1e-5 {
+                                let perp_c = ((bx0 - s.x0) * uy - (by0 - s.y0) * ux).abs();
+                                let perp_d = ((bx1 - s.x0) * uy - (by1 - s.y0) * ux).abs();
+                                if perp_c < 0.05 && perp_d < 0.05 {
+                                    let tc = (bx0 - s.x0) * ux + (by0 - s.y0) * uy;
+                                    let td = (bx1 - s.x0) * ux + (by1 - s.y0) * uy;
+                                    let t_min = tc.min(td);
+                                    let t_max = tc.max(td);
 
-                                let overlap_start = 0.0_f64.max(t_min);
-                                let overlap_end = dist.min(t_max);
-                                let overlap = overlap_end - overlap_start;
+                                    let overlap_start = 0.0_f64.max(t_min);
+                                    let overlap_end = dist.min(t_max);
+                                    let overlap = overlap_end - overlap_start;
 
-                                if overlap > 0.05 {
-                                    if (overlap_start <= 0.05 && overlap_end >= dist - 0.05)
-                                        || overlap >= dist * 0.75
-                                    {
-                                        s.x1 = s.x0;
-                                        s.y1 = s.y0;
-                                        break;
-                                    } else if overlap_start <= 0.05 {
-                                        s.x0 += ux * (overlap_end + 0.05);
-                                        s.y0 += uy * (overlap_end + 0.05);
-                                    } else if overlap_end >= dist - 0.05 {
-                                        s.x1 = s.x0 + ux * (overlap_start - 0.05);
-                                        s.y1 = s.y0 + uy * (overlap_start - 0.05);
-                                    } else {
-                                        if overlap_start >= dist - overlap_end {
+                                    if overlap > 0.05 {
+                                        if (overlap_start <= 0.05 && overlap_end >= dist - 0.05)
+                                            || overlap >= dist * 0.75
+                                        {
+                                            s.x1 = s.x0;
+                                            s.y1 = s.y0;
+                                            break;
+                                        } else if overlap_start <= 0.05 {
+                                            s.x0 += ux * (overlap_end + 0.05);
+                                            s.y0 += uy * (overlap_end + 0.05);
+                                        } else if overlap_end >= dist - 0.05 {
+                                            s.x1 = s.x0 + ux * (overlap_start - 0.05);
+                                            s.y1 = s.y0 + uy * (overlap_start - 0.05);
+                                        } else if overlap_start >= dist - overlap_end {
                                             s.x1 = s.x0 + ux * (overlap_start - 0.05);
                                             s.y1 = s.y0 + uy * (overlap_start - 0.05);
                                         } else {
                                             s.x0 += ux * (overlap_end + 0.05);
                                             s.y0 += uy * (overlap_end + 0.05);
                                         }
+                                        s_min_x = s.x0.min(s.x1);
+                                        s_max_x = s.x0.max(s.x1);
+                                        s_min_y = s.y0.min(s.y1);
+                                        s_max_y = s.y0.max(s.y1);
+                                        continue;
                                     }
-                                    s_min_x = s.x0.min(s.x1);
-                                    s_max_x = s.x0.max(s.x1);
-                                    s_min_y = s.y0.min(s.y1);
-                                    s_max_y = s.y0.max(s.y1);
-                                    continue;
                                 }
                             }
-                        }
 
-                        if let Some((px, py, t, _)) =
-                            line_intersection(s.x0, s.y0, s.x1, s.y1, bx0, by0, bx1, by1)
-                        {
-                            let cur_dx = s.x1 - s.x0;
-                            let cur_dy = s.y1 - s.y0;
-                            let cur_dist = sqrt_f64(cur_dx * cur_dx + cur_dy * cur_dy);
-                            if cur_dist > 1e-4 {
-                                let cur_ux = cur_dx / cur_dist;
-                                let cur_uy = cur_dy / cur_dist;
-                                if t > 0.5 {
-                                    s.x1 = px - cur_ux * 0.05;
-                                    s.y1 = py - cur_uy * 0.05;
-                                } else {
-                                    s.x0 = px + cur_ux * 0.05;
-                                    s.y0 = py + cur_uy * 0.05;
+                            if let Some((px, py, t, _)) =
+                                line_intersection(s.x0, s.y0, s.x1, s.y1, bx0, by0, bx1, by1)
+                            {
+                                let cur_dx = s.x1 - s.x0;
+                                let cur_dy = s.y1 - s.y0;
+                                let cur_dist = sqrt_f64(cur_dx * cur_dx + cur_dy * cur_dy);
+                                if cur_dist > 1e-4 {
+                                    let cur_ux = cur_dx / cur_dist;
+                                    let cur_uy = cur_dy / cur_dist;
+                                    if t > 0.5 {
+                                        s.x1 = px - cur_ux * 0.05;
+                                        s.y1 = py - cur_uy * 0.05;
+                                    } else {
+                                        s.x0 = px + cur_ux * 0.05;
+                                        s.y0 = py + cur_uy * 0.05;
+                                    }
                                 }
+                                s_min_x = s.x0.min(s.x1);
+                                s_max_x = s.x0.max(s.x1);
+                                s_min_y = s.y0.min(s.y1);
+                                s_max_y = s.y0.max(s.y1);
                             }
-                            s_min_x = s.x0.min(s.x1);
-                            s_max_x = s.x0.max(s.x1);
-                            s_min_y = s.y0.min(s.y1);
-                            s_max_y = s.y0.max(s.y1);
                         }
-                    }
-                };
+                    };
 
                 if s.role == 3 || s.role == 4 {
-                    trim_against(s, &outers);
-                    trim_against(s, &holes);
+                    trim_against(s, &outers, &mut cands);
+                    trim_against(s, &holes, &mut cands);
                 } else if s.role == 2 || s.role == 12 {
-                    trim_against(s, &holes);
-                    trim_against(s, &outers);
+                    trim_against(s, &holes, &mut cands);
+                    trim_against(s, &outers, &mut cands);
                 } else if s.role == 11 {
-                    trim_against(s, &outers);
+                    trim_against(s, &outers, &mut cands);
                 }
             }
         }
