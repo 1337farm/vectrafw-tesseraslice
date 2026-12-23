@@ -465,7 +465,14 @@ impl MultiPatternInfillGenerator {
         let phase_offset = phase_mm % spacing_mm;
         let start_c = min_c + 0.5 * spacing_mm + phase_offset;
 
-        let mut scanlines_data: Vec<ScanlineSamples> = Vec::new();
+        struct SegmentNode {
+            l_idx: usize,
+            c: f64,
+            s0: f64,
+            s1: f64,
+        }
+        let mut all_segments: Vec<SegmentNode> = Vec::new();
+        let mut line_off: Vec<usize> = Vec::new();
         let mut line_idx = 0usize;
         let mut c = start_c;
 
@@ -792,70 +799,40 @@ impl MultiPatternInfillGenerator {
                 }
             }
             if !line_segs.is_empty() {
-                scanlines_data.push((c, line_idx, core::mem::take(&mut line_segs)));
+                let l_idx = line_off.len();
+                line_off.push(all_segments.len());
+                for &(s0, s1) in &line_segs {
+                    all_segments.push(SegmentNode {
+                        l_idx,
+                        c,
+                        s0,
+                        s1,
+                    });
+                }
             }
 
             c += spacing_mm;
             line_idx += 1;
         }
 
-        if scanlines_data.is_empty() {
+        if all_segments.is_empty() {
             return Vec::new();
         }
+        let line_count = line_off.len();
+        line_off.push(all_segments.len());
 
         // --- Strictly Monotonic Branch & Backtrack Ordering ---
         // Prevents wall hopping and premature diagonal crossings.
-        // Builds an adjacency graph connecting overlapping intervals across adjacent scanlines.
-        struct SegmentNode {
-            l_idx: usize,
-            c: f64,
-            s0: f64,
-            s1: f64,
-        }
-
-        let mut all_segments: Vec<SegmentNode> = Vec::new();
-        let mut line_seg_indices: Vec<Vec<usize>> = Vec::new();
-
-        for (l_idx, &(c_val, _, ref segs)) in scanlines_data.iter().enumerate() {
-            let mut node_ids = Vec::with_capacity(segs.len());
-            for &(s0, s1) in segs {
-                let id = all_segments.len();
-                all_segments.push(SegmentNode {
-                    l_idx,
-                    c: c_val,
-                    s0,
-                    s1,
-                });
-                node_ids.push(id);
-            }
-            line_seg_indices.push(node_ids);
-        }
-
+        // Queries adjacent scanline segment ranges directly in the flat CSR arrays
+        // (zero per-scanline / per-node heap allocations; identical neighbor order).
         let total_nodes = all_segments.len();
-        let mut adj: Vec<Vec<usize>> = alloc::vec![Vec::new(); total_nodes];
-
-        for u in 0..total_nodes {
-            let l_curr = all_segments[u].l_idx;
-            if l_curr + 1 < line_seg_indices.len() {
-                let s0_u = all_segments[u].s0;
-                let s1_u = all_segments[u].s1;
-                for &v in &line_seg_indices[l_curr + 1] {
-                    let s0_v = all_segments[v].s0;
-                    let s1_v = all_segments[v].s1;
-                    // Connect adjacent scanline segments if their chord intervals overlap or touch
-                    let overlap = (s1_u.min(s1_v) - s0_u.max(s0_v)) + 0.60;
-                    if overlap > 0.0 {
-                        adj[u].push(v);
-                    }
-                }
-            }
-        }
 
         // Traverse greedily to the farthest reachable scanline in the current contiguous branch,
         // pushing alternative branches onto a backtrack stack to be resumed in LIFO order.
         let mut visited = alloc::vec![false; total_nodes];
         let mut ordered_nodes = Vec::with_capacity(total_nodes);
         let mut stack: Vec<usize> = Vec::new();
+        let mut candidates: Vec<(f64, usize)> = Vec::new();
 
         for start_id in 0..total_nodes {
             if !visited[start_id] {
@@ -865,13 +842,23 @@ impl MultiPatternInfillGenerator {
                 let mut curr = start_id;
                 loop {
                     // Collect unvisited candidates in the next adjacent scanline
-                    let mut candidates = Vec::new();
-                    for &nxt in &adj[curr] {
-                        if !visited[nxt] {
-                            let ov = (all_segments[curr].s1.min(all_segments[nxt].s1)
-                                - all_segments[curr].s0.max(all_segments[nxt].s0))
-                            .max(0.0);
-                            candidates.push((ov, nxt));
+                    candidates.clear();
+                    let l_curr = all_segments[curr].l_idx;
+                    if l_curr + 1 < line_count {
+                        let s0_u = all_segments[curr].s0;
+                        let s1_u = all_segments[curr].s1;
+                        let next_start = line_off[l_curr + 1];
+                        let next_end = line_off[l_curr + 2];
+                        for nxt in next_start..next_end {
+                            if !visited[nxt] {
+                                let s0_v = all_segments[nxt].s0;
+                                let s1_v = all_segments[nxt].s1;
+                                let overlap = (s1_u.min(s1_v) - s0_u.max(s0_v)) + 0.60;
+                                if overlap > 0.0 {
+                                    let ov = (s1_u.min(s1_v) - s0_u.max(s0_v)).max(0.0);
+                                    candidates.push((ov, nxt));
+                                }
+                            }
                         }
                     }
 
