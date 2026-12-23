@@ -31,7 +31,7 @@ use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile};
 use crate::ironing::{IroningConfig, IroningPass};
 use crate::island_schedule::{
-    build_island_schedule_for_layer, is_pre_key, nearest_neighbour_order,
+    build_island_schedule_from_flat, is_pre_key, nearest_neighbour_order,
     IslandLocator, schedule_key_indexed,
 };
 use crate::mesh_slicer::{
@@ -4234,87 +4234,107 @@ impl TesseraStreamingPipeline {
                 self.world.topological_sort_entities(&raw_layer_entities)
             });
 
-        let mut packets = Vec::new();
         self.last_ordered_layer_beads.clear();
         // Capture the extruder position before this layer's encode pass so we
         // can compute the per-layer filament delta after encoding.
         let extruder_before_layer = self.cumulative_extruder_mm;
         // Island-major schedule (island_schedule.rs; Lean §19 `schedule_complete`,
-        // `layer0_global_prewall_drain`, `island_major_changes_le_islands`). Groups hold
-        // EntityIds only; bead geometry is cloned once, and only when the travel planner
-        // needs an owned copy to flip.
-        // LEAN-STAGE: the whole island-major grouping + centroid tour + schedule
-        // build is timed under OrderGroups (previously unattributed inside the
-        // layer pass). `stage` compiles to a direct call when `lean-profile`
-        // is off, so ship builds are byte-identical.
-        let (island_phase_groups, grouped, schedule) = crate::lean_profile::stage(
+        // `layer0_global_prewall_drain`, `island_major_changes_le_islands`).
+        // Flat CSR grouping by `(key, phase, seq)` eliminates per-island BTreeMap nodes
+        // and per-phase Vec allocations while preserving exact per-group entity order.
+        let (grouped_ids, flat_groups, grouped, total_verts, schedule) = crate::lean_profile::stage(
             crate::lean_profile::Stage::OrderGroups,
             || {
-        let mut island_phase_groups: BTreeMap<u32, Vec<Vec<EntityId>>> = BTreeMap::new();
-        let mut grouped = 0usize;
-        {
-            let locator = IslandLocator::new(contours);
-            let contour_refs: Vec<&PolygonContour2D> = contours.iter().collect();
-            let parity = crate::infill_patterns::ScanParityIndex::build(&contour_refs);
-            for id in &layer_entities {
-                if let (Some(bead), Some(meta)) =
-                    (self.world.beads.get(id), self.world.perimeters.get(id))
+                let mut entries: Vec<(u32, u8, u32, EntityId)> =
+                    Vec::with_capacity(layer_entities.len());
+                let mut total_verts = 0usize;
                 {
-                    let phase = print_order_rank(bead.role_tag) as usize;
-                    let first = bead.vertices.first().map(|v| [v.x, v.y]);
-                    let key = schedule_key_indexed(
-                        phase,
-                        first,
-                        canonical_island_id(meta.island_id),
-                        &locator,
-                        &parity,
-                    );
-                    island_phase_groups
-                        .entry(key)
-                        .or_insert_with(|| alloc::vec![Vec::new(); PRINT_ORDER_PHASES])[phase]
-                        .push(*id);
-                    grouped += 1;
-                }
-            }
-        }
-
-        // Centroids computed once per key: the nearest-neighbour tour is O(K²), not O(K²·N).
-        let tour = {
-            let mut items = Vec::with_capacity(island_phase_groups.len());
-            for (&key, phases) in &island_phase_groups {
-                if is_pre_key(key) {
-                    continue;
-                }
-                let (mut sx, mut sy, mut n) = (0.0f64, 0.0f64, 0usize);
-                for id in phases.iter().flatten() {
-                    if let Some(v) = self.world.beads.get(id).and_then(|b| b.vertices.first()) {
-                        sx += v.x;
-                        sy += v.y;
-                        n += 1;
+                    let locator = IslandLocator::new(contours);
+                    let contour_refs: Vec<&PolygonContour2D> = contours.iter().collect();
+                    let parity = crate::infill_patterns::ScanParityIndex::build(&contour_refs);
+                    for (seq, id) in layer_entities.iter().enumerate() {
+                        if let (Some(bead), Some(meta)) =
+                            (self.world.beads.get(id), self.world.perimeters.get(id))
+                        {
+                            let phase = print_order_rank(bead.role_tag);
+                            let first = bead.vertices.first().map(|v| [v.x, v.y]);
+                            let key = schedule_key_indexed(
+                                phase as usize,
+                                first,
+                                canonical_island_id(meta.island_id),
+                                &locator,
+                                &parity,
+                            );
+                            entries.push((key, phase, seq as u32, *id));
+                            total_verts += bead.vertices.len();
+                        }
                     }
                 }
-                let c = if n > 0 {
-                    [sx / n as f64, sy / n as f64]
-                } else {
-                    [100.0, 100.0]
+                entries.sort_unstable_by_key(|&(k, p, seq, _)| (k, p, seq));
+                let grouped = entries.len();
+                let mut grouped_ids: Vec<EntityId> = Vec::with_capacity(grouped);
+                let mut flat_groups: Vec<(u32, [core::ops::Range<usize>; PRINT_ORDER_PHASES])> =
+                    Vec::new();
+                let mut i = 0usize;
+                while i < entries.len() {
+                    let key = entries[i].0;
+                    let mut ranges: [core::ops::Range<usize>; PRINT_ORDER_PHASES] =
+                        core::array::from_fn(|_| 0..0);
+                    while i < entries.len() && entries[i].0 == key {
+                        let phase = entries[i].1 as usize;
+                        let start = grouped_ids.len();
+                        while i < entries.len()
+                            && entries[i].0 == key
+                            && entries[i].1 as usize == phase
+                        {
+                            grouped_ids.push(entries[i].3);
+                            i += 1;
+                        }
+                        ranges[phase] = start..grouped_ids.len();
+                    }
+                    flat_groups.push((key, ranges));
+                }
+
+                // Centroids computed once per key: the nearest-neighbour tour is O(K²), not O(K²·N).
+                let tour = {
+                    let mut items = Vec::with_capacity(flat_groups.len());
+                    for (key, ranges) in &flat_groups {
+                        if is_pre_key(*key) {
+                            continue;
+                        }
+                        let (mut sx, mut sy, mut n) = (0.0f64, 0.0f64, 0usize);
+                        for r in ranges {
+                            for id in &grouped_ids[r.clone()] {
+                                if let Some(v) =
+                                    self.world.beads.get(id).and_then(|b| b.vertices.first())
+                                {
+                                    sx += v.x;
+                                    sy += v.y;
+                                    n += 1;
+                                }
+                            }
+                        }
+                        let c = if n > 0 {
+                            [sx / n as f64, sy / n as f64]
+                        } else {
+                            [100.0, 100.0]
+                        };
+                        items.push((*key, c));
+                    }
+                    nearest_neighbour_order(
+                        items,
+                        self.last_layer_exit_xy.unwrap_or([100.0, 100.0]),
+                    )
                 };
-                items.push((key, c));
-            }
-            nearest_neighbour_order(items, self.last_layer_exit_xy.unwrap_or([100.0, 100.0]))
-        };
-        // Bottom layers (layer_index < solid_layers_bottom): all walls (incl. text
-        // walls) before any bottom solid fill — see island_schedule doc.
-        let is_bottom = layer_index < self.profile.solid_layers_bottom as u32;
-        let schedule = build_island_schedule_for_layer(
-            &island_phase_groups,
-            &tour,
-            PRINT_ORDER_PHASES,
-            is_bottom,
-        );
-                (island_phase_groups, grouped, schedule)
+                // Bottom layers (layer_index < solid_layers_bottom): all walls (incl. text
+                // walls) before any bottom solid fill — see island_schedule doc.
+                let is_bottom = layer_index < self.profile.solid_layers_bottom as u32;
+                let schedule = build_island_schedule_from_flat(&flat_groups, &tour, is_bottom);
+                (grouped_ids, flat_groups, grouped, total_verts, schedule)
             },
         );
 
+        let mut packets = Vec::with_capacity(total_verts);
         let planner = self
             .profile
             .enable_travel_opt
@@ -4329,34 +4349,34 @@ impl TesseraStreamingPipeline {
             .map(|_| crate::stray_veto::PrebuiltLayerCoverage::from_contours(contours));
         let mut emitted = 0usize;
         let mut spline_scratch = crate::mesh_slicer::SplineEncodeScratch::default();
-        for (island, phase) in schedule {
-            let Some(ids) = island_phase_groups.get(&island).map(|g| &g[phase]) else {
-                continue;
-            };
-            if ids.is_empty() {
+        let mut travel_group: Vec<ExtrusionBeadComponent> = Vec::new();
+        let mut travel_scratch = crate::travel_planner::TravelScratch::default();
+        for (group_idx, phase) in schedule {
+            let range = flat_groups[group_idx].1[phase].clone();
+            if range.is_empty() {
                 continue;
             }
+            let ids = &grouped_ids[range];
             if let Some(planner) = &planner {
-                let group: Vec<ExtrusionBeadComponent> = ids
-                    .iter()
-                    .filter_map(|id| self.world.beads.get(id).cloned())
-                    .collect();
+                travel_group.clear();
+                travel_group.extend(ids.iter().filter_map(|id| self.world.beads.get(id).cloned()));
                 // LEAN-STAGE: per-group NN + 2-opt travel plan timed under Travel
                 // (previously unattributed inside the layer pass).
-                let report = crate::lean_profile::stage(
+                let travel_time_s = crate::lean_profile::stage(
                     crate::lean_profile::Stage::Travel,
                     || {
-                        planner.plan_layer_travel_owned_from_with_context(
-                            group,
+                        planner.plan_layer_travel_into(
+                            &mut travel_group,
                             contours,
                             &contour_boxes,
                             prebuilt_veto.as_ref(),
                             self.last_layer_exit_xy,
+                            &mut travel_scratch,
                         )
                     },
                 );
-                self.cumulative_travel_time_s += report.travel_time_s;
-                for bead in report.ordered_beads {
+                self.cumulative_travel_time_s += travel_time_s;
+                for bead in travel_group.drain(..) {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }

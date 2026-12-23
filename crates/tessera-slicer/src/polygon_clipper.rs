@@ -1468,13 +1468,21 @@ pub(crate) struct SpatialCellEntry {
 
 /// Flat open-addressing chained 2D `(i64, i64)` cell hash grid with insertion-order
 /// bucket chaining and zero per-cell allocations.
+#[derive(Default)]
 pub(crate) struct SpatialCellGrid {
     slots: Vec<SpatialCellSlot>,
+    touched_slots: Vec<u32>,
     pub(crate) entries: Vec<SpatialCellEntry>,
     mask: usize,
 }
 
 impl SpatialCellGrid {
+    const EMPTY_SLOT: SpatialCellSlot = SpatialCellSlot {
+        key: (0, 0),
+        head: u32::MAX,
+        tail: u32::MAX,
+    };
+
     #[inline]
     fn hash_key(kx: i64, ky: i64) -> usize {
         let mut h = (kx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -1488,18 +1496,28 @@ impl SpatialCellGrid {
     }
 
     pub(crate) fn with_entry_capacity(max_entries: usize) -> Self {
+        let mut g = Self::default();
+        g.reset_with_entry_capacity(max_entries);
+        g
+    }
+
+    pub(crate) fn reset_with_entry_capacity(&mut self, max_entries: usize) {
+        self.entries.clear();
+        if self.entries.capacity() < max_entries {
+            self.entries.reserve(max_entries - self.entries.len());
+        }
         let cap = (max_entries.max(8) * 2).next_power_of_two();
-        Self {
-            slots: alloc::vec![
-                SpatialCellSlot {
-                    key: (0, 0),
-                    head: u32::MAX,
-                    tail: u32::MAX,
-                };
-                cap
-            ],
-            entries: Vec::with_capacity(max_entries),
-            mask: cap - 1,
+        if self.slots.len() >= cap {
+            for &s in &self.touched_slots {
+                self.slots[s as usize].head = u32::MAX;
+                self.slots[s as usize].tail = u32::MAX;
+            }
+            self.touched_slots.clear();
+        } else {
+            self.touched_slots.clear();
+            self.slots.clear();
+            self.slots.resize(cap, Self::EMPTY_SLOT);
+            self.mask = cap - 1;
         }
     }
 
@@ -1517,6 +1535,7 @@ impl SpatialCellGrid {
                 slot.key = key;
                 slot.head = e_idx;
                 slot.tail = e_idx;
+                self.touched_slots.push(slot_idx as u32);
                 return;
             }
             if slot.key == key {

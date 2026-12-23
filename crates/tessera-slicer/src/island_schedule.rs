@@ -330,6 +330,76 @@ pub fn build_island_schedule_for_layer<T>(
     schedule
 }
 
+/// Flat-slice twin of [`build_island_schedule_for_layer`] operating on a sorted
+/// `&[(key, [Range<usize>; N])]` table with zero `BTreeMap` or per-group `Vec` allocations.
+/// Returns `(group_index, phase)` pairs in the exact same order.
+pub fn build_island_schedule_from_flat<const PHASES: usize>(
+    groups: &[(u32, [core::ops::Range<usize>; PHASES])],
+    tour: &[u32],
+    bottom_layer: bool,
+) -> Vec<(usize, usize)> {
+    let ng = groups.len();
+    let mut seen = alloc::vec![false; ng];
+    let mut part_order: Vec<usize> = Vec::with_capacity(ng);
+    for &k in tour {
+        if !is_pre_key(k) {
+            if let Ok(idx) = groups.binary_search_by_key(&k, |g| g.0) {
+                if !seen[idx] {
+                    seen[idx] = true;
+                    part_order.push(idx);
+                }
+            }
+        }
+    }
+    let mut pre: Vec<usize> = Vec::new();
+    for (idx, (k, _)) in groups.iter().enumerate() {
+        if is_pre_key(*k) {
+            pre.push(idx);
+        } else if !seen[idx] {
+            seen[idx] = true;
+            part_order.push(idx);
+        }
+    }
+
+    let nonempty = |idx: usize, p: usize| p < PHASES && !groups[idx].1[p].is_empty();
+
+    let mut schedule = Vec::with_capacity(ng * 2);
+    // Stage 0: global pre-wall drain.
+    for p in 0..=PRE_WALL_LAST_PHASE.min(PHASES.saturating_sub(1)) {
+        for &idx in pre.iter().chain(part_order.iter()) {
+            if nonempty(idx, p) {
+                schedule.push((idx, p));
+            }
+        }
+    }
+    let layer_has_bridges = PHASES > 6 && groups.iter().any(|(_, r)| !r[6].is_empty());
+    if layer_has_bridges || bottom_layer {
+        for &idx in part_order.iter().chain(pre.iter()) {
+            for p in (PRE_WALL_LAST_PHASE + 1)..=6.min(PHASES.saturating_sub(1)) {
+                if nonempty(idx, p) {
+                    schedule.push((idx, p));
+                }
+            }
+        }
+        for &idx in part_order.iter().chain(pre.iter()) {
+            for p in 7..PHASES {
+                if nonempty(idx, p) {
+                    schedule.push((idx, p));
+                }
+            }
+        }
+    } else {
+        for &idx in part_order.iter().chain(pre.iter()) {
+            for p in (PRE_WALL_LAST_PHASE + 1)..PHASES {
+                if nonempty(idx, p) {
+                    schedule.push((idx, p));
+                }
+            }
+        }
+    }
+    schedule
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
