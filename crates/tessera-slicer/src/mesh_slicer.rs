@@ -366,7 +366,7 @@ impl ActiveSweepPlaneHorizon {
 /// - Fallback grid: 100 µm ($0.10\text{ mm}$), scale factor $10.0\text{ mm}^{-1}$
 /// Reusable across-layer scratch buffers for [`stitch_segments_topological_fixed_point_scratch`].
 #[derive(Default)]
-pub(crate) struct StitchScratch {
+pub struct StitchScratch {
     g20: EndpointGrid,
     g100: EndpointGrid,
     used: Vec<bool>,
@@ -380,7 +380,7 @@ pub fn stitch_segments_topological_fixed_point(
     stitch_segments_inner(segments, false, Some(&mut scratch))
 }
 
-pub(crate) fn stitch_segments_topological_fixed_point_scratch(
+pub fn stitch_segments_topological_fixed_point_scratch(
     segments: &[LineSegment2D],
     scratch: &mut StitchScratch,
 ) -> Vec<PolygonContour2D> {

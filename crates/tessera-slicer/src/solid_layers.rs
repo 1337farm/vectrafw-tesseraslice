@@ -312,8 +312,8 @@ impl EdgeIndex {
 const POLY_BAND_INV: f64 = 0.5; // 2.0 mm Y bands for LayerCoverage CSR
 const POLY_BAND_MIN_POLYS: usize = 16;
 
-struct LayerCoverage<'a> {
-    polys: &'a [PolygonContour2D],
+/// Owned, lifetime-free spatial coverage index for one layer's contours.
+pub struct LayerCoverageIndex {
     bounds: Vec<PolyBbox>,
     edges: Vec<EdgeIndex>,
     poly_origin_y: f64,
@@ -322,13 +322,12 @@ struct LayerCoverage<'a> {
     poly_band_ids: Vec<u32>,
 }
 
-impl<'a> LayerCoverage<'a> {
-    fn new(polys: &'a [PolygonContour2D]) -> Self {
+impl LayerCoverageIndex {
+    pub fn build(polys: &[PolygonContour2D]) -> Self {
         let bounds: Vec<PolyBbox> = polys.iter().map(PolyBbox::of).collect();
         let edges: Vec<EdgeIndex> = polys.iter().map(EdgeIndex::of).collect();
         if polys.len() < POLY_BAND_MIN_POLYS {
             return Self {
-                polys,
                 bounds,
                 edges,
                 poly_origin_y: 0.0,
@@ -347,7 +346,6 @@ impl<'a> LayerCoverage<'a> {
         }
         if !min_y.is_finite() || !max_y.is_finite() {
             return Self {
-                polys,
                 bounds,
                 edges,
                 poly_origin_y: 0.0,
@@ -360,7 +358,6 @@ impl<'a> LayerCoverage<'a> {
         let raw_bands = (floor_to_i64((max_y - poly_origin_y) * POLY_BAND_INV) + 1).max(1) as usize;
         if raw_bands > 512 {
             return Self {
-                polys,
                 bounds,
                 edges,
                 poly_origin_y: 0.0,
@@ -412,13 +409,53 @@ impl<'a> LayerCoverage<'a> {
         }
         poly_band_off[0] = 0;
         Self {
-            polys,
             bounds,
             edges,
             poly_origin_y,
             poly_band_count: raw_bands,
             poly_band_off,
             poly_band_ids,
+        }
+    }
+
+}
+
+enum CoverageIndexRef<'a> {
+    Owned(LayerCoverageIndex),
+    Borrowed(&'a LayerCoverageIndex),
+}
+
+impl<'a> core::ops::Deref for CoverageIndexRef<'a> {
+    type Target = LayerCoverageIndex;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(idx) => idx,
+            Self::Borrowed(idx) => idx,
+        }
+    }
+}
+
+pub(crate) struct LayerCoverage<'a> {
+    polys: &'a [PolygonContour2D],
+    index: CoverageIndexRef<'a>,
+}
+
+impl<'a> LayerCoverage<'a> {
+    pub(crate) fn new(polys: &'a [PolygonContour2D]) -> Self {
+        Self {
+            polys,
+            index: CoverageIndexRef::Owned(LayerCoverageIndex::build(polys)),
+        }
+    }
+
+    pub(crate) fn from_borrowed(
+        polys: &'a [PolygonContour2D],
+        index: &'a LayerCoverageIndex,
+    ) -> Self {
+        Self {
+            polys,
+            index: CoverageIndexRef::Borrowed(index),
         }
     }
 
@@ -432,8 +469,8 @@ impl<'a> LayerCoverage<'a> {
     fn contains(&self, pt: [f64; 2]) -> bool {
         self.polys
             .iter()
-            .zip(self.bounds.iter())
-            .zip(self.edges.iter())
+            .zip(self.index.bounds.iter())
+            .zip(self.index.edges.iter())
             .any(|((poly, b), index)| b.may_contain(pt) && index.contains(pt, poly))
     }
 
@@ -444,19 +481,19 @@ impl<'a> LayerCoverage<'a> {
     /// and returns `false` (air), preserving `contains` empty semantics.
     #[inline]
     fn contains_solid(&self, pt: [f64; 2]) -> bool {
-        if self.poly_band_count != 0 {
-            let raw = floor_to_i64((pt[1] - self.poly_origin_y) * POLY_BAND_INV);
-            if raw < 0 || raw as usize >= self.poly_band_count {
+        if self.index.poly_band_count != 0 {
+            let raw = floor_to_i64((pt[1] - self.index.poly_origin_y) * POLY_BAND_INV);
+            if raw < 0 || raw as usize >= self.index.poly_band_count {
                 return false;
             }
             let band = raw as usize;
-            let start = self.poly_band_off[band] as usize;
-            let end = self.poly_band_off[band + 1] as usize;
+            let start = self.index.poly_band_off[band] as usize;
+            let end = self.index.poly_band_off[band + 1] as usize;
             let mut depth = 0usize;
-            for &id in &self.poly_band_ids[start..end] {
+            for &id in &self.index.poly_band_ids[start..end] {
                 let i = id as usize;
-                let b = &self.bounds[i];
-                if b.may_contain(pt) && self.edges[i].contains(pt, &self.polys[i]) {
+                let b = &self.index.bounds[i];
+                if b.may_contain(pt) && self.index.edges[i].contains(pt, &self.polys[i]) {
                     depth += 1;
                 }
             }
@@ -466,8 +503,8 @@ impl<'a> LayerCoverage<'a> {
         for ((poly, b), index) in self
             .polys
             .iter()
-            .zip(self.bounds.iter())
-            .zip(self.edges.iter())
+            .zip(self.index.bounds.iter())
+            .zip(self.index.edges.iter())
         {
             if b.may_contain(pt) && index.contains(pt, poly) {
                 depth += 1;
@@ -487,20 +524,20 @@ impl<'a> LayerCoverage<'a> {
         let max_x = a[0].max(b[0]);
         let min_y = a[1].min(b[1]);
         let max_y = a[1].max(b[1]);
-        if self.poly_band_count != 0 {
-            let first_raw = floor_to_i64((min_y - self.poly_origin_y) * POLY_BAND_INV);
-            let last_raw = floor_to_i64((max_y - self.poly_origin_y) * POLY_BAND_INV);
-            if last_raw < 0 || first_raw >= self.poly_band_count as i64 {
+        if self.index.poly_band_count != 0 {
+            let first_raw = floor_to_i64((min_y - self.index.poly_origin_y) * POLY_BAND_INV);
+            let last_raw = floor_to_i64((max_y - self.index.poly_origin_y) * POLY_BAND_INV);
+            if last_raw < 0 || first_raw >= self.index.poly_band_count as i64 {
                 return;
             }
             let first_band = first_raw.max(0) as usize;
-            let last_band = (last_raw.max(0) as usize).min(self.poly_band_count - 1);
+            let last_band = (last_raw.max(0) as usize).min(self.index.poly_band_count - 1);
             for band in first_band..=last_band {
-                let start = self.poly_band_off[band] as usize;
-                let end = self.poly_band_off[band + 1] as usize;
-                for &id in &self.poly_band_ids[start..end] {
+                let start = self.index.poly_band_off[band] as usize;
+                let end = self.index.poly_band_off[band + 1] as usize;
+                for &id in &self.index.poly_band_ids[start..end] {
                     let i = id as usize;
-                    let bounds = &self.bounds[i];
+                    let bounds = &self.index.bounds[i];
                     if bounds.max_x < min_x
                         || bounds.min_x > max_x
                         || bounds.max_y < min_y
@@ -509,18 +546,18 @@ impl<'a> LayerCoverage<'a> {
                         continue;
                     }
                     if band > first_band {
-                        let p_first = floor_to_i64((bounds.min_y - self.poly_origin_y) * POLY_BAND_INV)
+                        let p_first = floor_to_i64((bounds.min_y - self.index.poly_origin_y) * POLY_BAND_INV)
                             .max(0) as usize;
                         if p_first != band {
                             continue;
                         }
                     }
-                    self.edges[i].add_segment_intersections(a, b, &self.polys[i], out, candidates);
+                    self.index.edges[i].add_segment_intersections(a, b, &self.polys[i], out, candidates);
                 }
             }
             return;
         }
-        for ((poly, bounds), index) in self.polys.iter().zip(&self.bounds).zip(&self.edges) {
+        for ((poly, bounds), index) in self.polys.iter().zip(&self.index.bounds).zip(&self.index.edges) {
             if bounds.max_x < min_x
                 || bounds.min_x > max_x
                 || bounds.max_y < min_y
@@ -538,9 +575,26 @@ impl<'a> LayerCoverage<'a> {
 /// The coverage indexes are built once so a caller can ask about many points: the skin
 /// scanlines first, then the pattern infill that fills the remaining core. `kind_at` is the
 /// single source of truth for the region classification both paths use.
+enum CoverageSlot<'a> {
+    Owned(LayerCoverage<'a>),
+    Borrowed(&'a LayerCoverage<'a>),
+}
+
+impl<'a> core::ops::Deref for CoverageSlot<'a> {
+    type Target = LayerCoverage<'a>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(c) => c,
+            Self::Borrowed(c) => c,
+        }
+    }
+}
+
 pub struct SolidRegionClassifier<'a> {
-    above: Vec<LayerCoverage<'a>>,
-    below: Vec<LayerCoverage<'a>>,
+    above: Vec<CoverageSlot<'a>>,
+    below: Vec<CoverageSlot<'a>>,
     solid_layers_top: usize,
     solid_layers_bottom: usize,
     is_bottom_zone: bool,
@@ -555,8 +609,14 @@ impl<'a> SolidRegionClassifier<'a> {
         layer_index: u32,
     ) -> Self {
         Self {
-            above: layers_above.iter().map(|l| LayerCoverage::new(l)).collect(),
-            below: layers_below.iter().map(|l| LayerCoverage::new(l)).collect(),
+            above: layers_above
+                .iter()
+                .map(|l| CoverageSlot::Owned(LayerCoverage::new(l)))
+                .collect(),
+            below: layers_below
+                .iter()
+                .map(|l| CoverageSlot::Owned(LayerCoverage::new(l)))
+                .collect(),
             solid_layers_top,
             solid_layers_bottom,
             is_bottom_zone: layer_index < solid_layers_bottom as u32,
@@ -575,11 +635,35 @@ impl<'a> SolidRegionClassifier<'a> {
         Self {
             above: layers_above
                 .iter()
-                .map(|&l| LayerCoverage::new(l))
+                .map(|&l| CoverageSlot::Owned(LayerCoverage::new(l)))
                 .collect(),
             below: layers_below
                 .iter()
-                .map(|&l| LayerCoverage::new(l))
+                .map(|&l| CoverageSlot::Owned(LayerCoverage::new(l)))
+                .collect(),
+            solid_layers_top,
+            solid_layers_bottom,
+            is_bottom_zone: layer_index < solid_layers_bottom as u32,
+        }
+    }
+
+    /// Borrows pre-built per-layer [`LayerCoverage`] indexes so each layer's
+    /// edge index is built once per print instead of `N_top + N_bottom` times.
+    pub(crate) fn new_from_coverages(
+        layers_above: &[&'a LayerCoverage<'a>],
+        layers_below: &[&'a LayerCoverage<'a>],
+        solid_layers_top: usize,
+        solid_layers_bottom: usize,
+        layer_index: u32,
+    ) -> Self {
+        Self {
+            above: layers_above
+                .iter()
+                .map(|&c| CoverageSlot::Borrowed(c))
+                .collect(),
+            below: layers_below
+                .iter()
+                .map(|&c| CoverageSlot::Borrowed(c))
                 .collect(),
             solid_layers_top,
             solid_layers_bottom,

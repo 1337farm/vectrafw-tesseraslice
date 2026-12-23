@@ -1273,8 +1273,12 @@ where
     // is capped at active_indices.len() each plane and reused via clear().
     horizon.reserve(triangles.len());
     let mut plane_segs = Vec::with_capacity(horizon.active_indices.capacity());
-    let mut ring: std::collections::VecDeque<Vec<PolygonContour2D>> =
-        std::collections::VecDeque::with_capacity(n_top + n_bottom + 2);
+    let mut stitch_scratch = tessera_slicer::mesh_slicer::StitchScratch::default();
+    let empty_cov = tessera_slicer::solid_layers::LayerCoverageIndex::build(&[]);
+    let mut ring: std::collections::VecDeque<(
+        Vec<PolygonContour2D>,
+        tessera_slicer::solid_layers::LayerCoverageIndex,
+    )> = std::collections::VecDeque::with_capacity(n_top + n_bottom + 2);
     let mut ring_front = 0usize; // layer index stored at ring[0]
                                  // A plane is non-empty iff some triangle spans it; derive the last printable
                                  // layer from the mesh z-extent instead of scanning all contours.
@@ -1305,14 +1309,19 @@ where
         {
             let next_layer = ring_front + ring.len();
             let z_next = layer_z(next_layer);
-            let segs = stage(Stage::MeshSlice, || {
+            stage(Stage::MeshSlice, || {
                 horizon.advance_and_slice_into(triangles, z_next, &mut plane_segs);
-                // swap: take the filled buffer, hand back an empty one for next plane
-                core::mem::take(&mut plane_segs)
             });
-            ring.push_back(stage(Stage::Stitch, || {
-                stitch_segments_topological_fixed_point(&segs)
-            }));
+            let layer_contours = stage(Stage::Stitch, || {
+                tessera_slicer::mesh_slicer::stitch_segments_topological_fixed_point_scratch(
+                    &plane_segs,
+                    &mut stitch_scratch,
+                )
+            });
+            let cov = stage(Stage::SolidClassifierBuild, || {
+                tessera_slicer::solid_layers::LayerCoverageIndex::build(&layer_contours)
+            });
+            ring.push_back((layer_contours, cov));
         }
         // Drop layers below the lookbehind window.
         while ring_front + n_bottom < layer_idx as usize && !ring.is_empty() {
@@ -1320,7 +1329,7 @@ where
             ring_front += 1;
         }
         let cur = layer_idx as usize - ring_front;
-        let contours = &ring[cur];
+        let contours = &ring[cur].0;
 
         if contours.is_empty() {
             // Keep layer indexing intact in the VIR structure, but emit no toolpaths
@@ -1348,34 +1357,35 @@ where
         let n_top = pipeline.profile.solid_layers_top as usize;
         let n_bottom = pipeline.profile.solid_layers_bottom as usize;
 
-        let mut next_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_top);
+        let mut next_indexed: Vec<(
+            &[PolygonContour2D],
+            &tessera_slicer::solid_layers::LayerCoverageIndex,
+        )> = Vec::with_capacity(n_top);
         for k in 1..=n_top {
             let next_idx = (layer_idx as usize) + k;
             if next_idx < total_layers as usize && next_idx - ring_front < ring.len() {
-                // Preserve empty planes: an empty contour means air (exposed
-                // roof). Filtering them out shifts indices so above[k] no
-                // longer corresponds to layer i+k, hiding air gaps under far
-                // future geometry (e.g. cabin roof over deck air) and turning
-                // true TopSurface into SparseInternal.
-                next_slices.push(ring[next_idx - ring_front].as_slice());
+                let entry = &ring[next_idx - ring_front];
+                next_indexed.push((entry.0.as_slice(), &entry.1));
             } else {
-                // Past the top of the mesh: air.
-                next_slices.push(&[][..]);
+                next_indexed.push((&[][..], &empty_cov));
             }
         }
 
-        let mut prev_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_bottom);
+        let mut prev_indexed: Vec<(
+            &[PolygonContour2D],
+            &tessera_slicer::solid_layers::LayerCoverageIndex,
+        )> = Vec::with_capacity(n_bottom);
         for k in 1..=n_bottom {
             if (layer_idx as usize) >= k {
                 let prev_idx = (layer_idx as usize) - k;
                 if prev_idx >= ring_front && prev_idx - ring_front < ring.len() {
-                    prev_slices.push(ring[prev_idx - ring_front].as_slice());
+                    let entry = &ring[prev_idx - ring_front];
+                    prev_indexed.push((entry.0.as_slice(), &entry.1));
                 } else {
-                    prev_slices.push(&[][..]);
+                    prev_indexed.push((&[][..], &empty_cov));
                 }
             } else {
-                // Below the bottom of the mesh: air (floor).
-                prev_slices.push(&[][..]);
+                prev_indexed.push((&[][..], &empty_cov));
             }
         }
 
@@ -1387,30 +1397,17 @@ where
                 density: 0.20,
                 feedrate_mm_s: 120.0,
             };
-            if let Some(allocation) = adaptive_layers.get(layer_idx as usize) {
-                pipeline.execute_full_layer_with_infill_supports_and_lookahead_with_allocation(
-                    contours,
-                    &triangles[b_start..b_end],
-                    triangles,
-                    layer_idx,
-                    total_layers,
-                    spec,
-                    allocation,
-                    Some(&next_slices),
-                    Some(&prev_slices),
-                )
-            } else {
-                pipeline.execute_full_layer_with_infill_supports_and_lookahead(
-                    contours,
-                    &triangles[b_start..b_end],
-                    triangles,
-                    layer_idx,
-                    total_layers,
-                    spec,
-                    Some(&next_slices),
-                    Some(&prev_slices),
-                )
-            }
+            pipeline.execute_full_layer_with_infill_supports_and_indexed_lookahead(
+                contours,
+                &triangles[b_start..b_end],
+                triangles,
+                layer_idx,
+                total_layers,
+                spec,
+                adaptive_layers.get(layer_idx as usize),
+                &next_indexed,
+                &prev_indexed,
+            )
         });
 
         if !layer_packets.is_empty() {

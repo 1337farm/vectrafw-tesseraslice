@@ -71,6 +71,7 @@ fn segment_intersection_t(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]
 
 /// Clips an open polyline against a closed `contour` by splitting each segment at exact
 /// polygon-edge intersections and retaining sub-runs whose midpoints lie inside `contour`.
+#[derive(Default)]
 struct ContourEdgeIndex {
     edges: Vec<([f64; 2], [f64; 2])>,
     band_off: Vec<u32>,
@@ -82,20 +83,18 @@ struct ContourEdgeIndex {
 }
 
 impl ContourEdgeIndex {
-    fn build(contour: &PolygonContour2D) -> Self {
+    fn rebuild(&mut self, contour: &PolygonContour2D) {
+        self.edges.clear();
         let n = contour.vertices.len();
         if n < 3 {
-            return Self {
-                edges: Vec::new(),
-                band_off: Vec::new(),
-                band_idx: Vec::new(),
-                min_y: 0.0,
-                max_y: 0.0,
-                inv_band_h: 0.0,
-                band_count: 0,
-            };
+            self.band_off.clear();
+            self.band_idx.clear();
+            self.min_y = 0.0;
+            self.max_y = 0.0;
+            self.inv_band_h = 0.0;
+            self.band_count = 0;
+            return;
         }
-        let mut edges = Vec::with_capacity(n);
         let mut min_y = f64::INFINITY;
         let mut max_y = f64::NEG_INFINITY;
         for i in 0..n {
@@ -107,7 +106,7 @@ impl ContourEdgeIndex {
             if a[1] > max_y {
                 max_y = a[1];
             }
-            edges.push((a, b));
+            self.edges.push((a, b));
         }
         let span = (max_y - min_y).max(1e-6);
         let band_count = (n / 4).clamp(1, 256);
@@ -116,51 +115,47 @@ impl ContourEdgeIndex {
         let band_of = |y: f64| -> usize {
             let v = (y - min_y) * inv_band_h;
             let f = floor_f32(v as f32) as isize;
-            // Guard float-narrowing edge case so range is always a superset.
             let mut b = f;
             while (b as f64) > v {
                 b -= 1;
             }
             b.clamp(0, last) as usize
         };
-        let mut band_off = alloc::vec![0u32; band_count + 1];
-        for &(a, b) in &edges {
+        self.band_off.clear();
+        self.band_off.resize(band_count + 1, 0);
+        for &(a, b) in &self.edges {
             let lo = band_of(a[1].min(b[1]));
             let hi = band_of(a[1].max(b[1]));
-            for c in &mut band_off[lo + 1..=hi + 1] {
+            for c in &mut self.band_off[lo + 1..=hi + 1] {
                 *c += 1;
             }
         }
         let mut total = 0u32;
         for i in 0..band_count {
-            let c = band_off[i + 1];
-            band_off[i] = total;
+            let c = self.band_off[i + 1];
+            self.band_off[i] = total;
             total += c;
         }
-        band_off[band_count] = total;
-        let mut band_idx = alloc::vec![0u32; total as usize];
-        for (ei, &(a, b)) in edges.iter().enumerate() {
+        self.band_off[band_count] = total;
+        self.band_idx.clear();
+        self.band_idx.resize(total as usize, 0);
+        for (ei, &(a, b)) in self.edges.iter().enumerate() {
             let lo = band_of(a[1].min(b[1]));
             let hi = band_of(a[1].max(b[1]));
             for band in lo..=hi {
-                let pos = band_off[band] as usize;
-                band_idx[pos] = ei as u32;
-                band_off[band] = (pos + 1) as u32;
+                let pos = self.band_off[band] as usize;
+                self.band_idx[pos] = ei as u32;
+                self.band_off[band] = (pos + 1) as u32;
             }
         }
         for i in (1..=band_count).rev() {
-            band_off[i] = band_off[i - 1];
+            self.band_off[i] = self.band_off[i - 1];
         }
-        band_off[0] = 0;
-        Self {
-            edges,
-            band_off,
-            band_idx,
-            min_y,
-            max_y,
-            inv_band_h,
-            band_count,
-        }
+        self.band_off[0] = 0;
+        self.min_y = min_y;
+        self.max_y = max_y;
+        self.inv_band_h = inv_band_h;
+        self.band_count = band_count;
     }
 
     #[inline]
@@ -200,6 +195,7 @@ impl ContourEdgeIndex {
 /// Reusable per-layer scratch buffers for [`GyroidLatticeInfillPass`].
 #[derive(Default)]
 pub(crate) struct GyroidScratch {
+    edge_index: ContourEdgeIndex,
     splits_buf: Vec<f64>,
     active_buf: Vec<[f64; 2]>,
     cands_buf: Vec<u32>,
@@ -604,7 +600,8 @@ impl GyroidLatticeInfillPass {
 
         // Emit clipped wave polylines directly into ExtrusionBeadComponent to avoid
         // intermediate Vec<Vec<[f64; 2]>> churn per wave.
-        let edge_index = ContourEdgeIndex::build(contour);
+        scratch.edge_index.rebuild(contour);
+        let edge_index = &scratch.edge_index;
         let bead_cfg = GyroidBeadCfg {
             z_mm,
             layer_height_mm,

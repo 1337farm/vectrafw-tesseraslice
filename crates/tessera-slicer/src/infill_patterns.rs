@@ -67,6 +67,7 @@ use crate::polygon_clipper::floor_to_isize;
 /// edge; every banded edge is re-tested with the exact per-edge predicate.
 /// Contours with < 3 vertices store no edges, matching the
 /// `point_in_polygon_vertices` early `false` for `n < 3`.
+#[derive(Default)]
 pub(crate) struct ScanParityIndex {
     /// `(xi, yi, xj, yj, ci)` in `point_in_polygon_vertices` orientation:
     /// `(xi, yi) = pts[i]`, `(xj, yj) = pts[i-1]` (wrapping), contour `ci`.
@@ -83,17 +84,31 @@ pub(crate) struct ScanParityIndex {
 
 impl ScanParityIndex {
     pub(crate) fn build(contours: &[&PolygonContour2D]) -> Self {
-        let boxes: Vec<Option<[f64; 4]>> = contours
-            .iter()
-            .map(|c| crate::polygon_clipper::contour_bbox_mm(c))
-            .collect();
-        let mut edges: Vec<(f64, f64, f64, f64, u32)> = Vec::new();
+        let mut idx = Self::default();
+        idx.rebuild(contours);
+        idx
+    }
+
+    pub(crate) fn rebuild(&mut self, contours: &[&PolygonContour2D]) {
+        self.rebuild_iter(contours.iter().copied());
+    }
+
+    pub(crate) fn rebuild_with_holes(
+        &mut self,
+        outer: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+    ) {
+        self.rebuild_iter(core::iter::once(outer).chain(holes.iter()));
+    }
+
+    fn rebuild_iter<'a>(&mut self, contours: impl Iterator<Item = &'a PolygonContour2D>) {
+        self.boxes.clear();
+        self.edges.clear();
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
-        for (ci, c) in contours.iter().enumerate() {
+        for (ci, c) in contours.enumerate() {
+            self.boxes.push(crate::polygon_clipper::contour_bbox_mm(c));
             let n = c.vertices.len();
             if n < 3 {
-                // `point_in_polygon_vertices` returns false for n < 3 before
-                // scanning any edge: such contours contribute no crossings.
                 continue;
             }
             for i in 0..n {
@@ -102,81 +117,70 @@ impl ScanParityIndex {
                 let (xj, yj) = (c.vertices[j][0], c.vertices[j][1]);
                 min_y = min_y.min(yi).min(yj);
                 max_y = max_y.max(yi).max(yj);
-                edges.push((xi, yi, xj, yj, ci as u32));
+                self.edges.push((xi, yi, xj, yj, ci as u32));
             }
         }
-        if edges.is_empty() {
-            return Self {
-                edges,
-                boxes,
-                band_off: Vec::new(),
-                band_idx: Vec::new(),
-                min_y: 0.0,
-                band_h: 1.0,
-            };
+        if self.edges.is_empty() {
+            self.band_off.clear();
+            self.band_idx.clear();
+            self.min_y = 0.0;
+            self.band_h = 1.0;
+            return;
         }
-        // Same free-band-height choice as `EdgeGrid`/`ParityIndex`
-        // (CLAIM-326): any band_h > 0 is bit-identical; target ~1024 bands,
-        // capped so registrations stay <= ~16 per edge on average.
         let span = max_y - min_y;
-        let total_span: f64 = edges.iter().map(|e| e.1.max(e.3) - e.1.min(e.3)).sum();
+        let total_span: f64 = self.edges.iter().map(|e| e.1.max(e.3) - e.1.min(e.3)).sum();
         let reg_cap = if total_span > 0.0 {
-            total_span / (16.0 * edges.len() as f64)
+            total_span / (16.0 * self.edges.len() as f64)
         } else {
             f64::MAX
         };
         let band_h = (span / 1024.0).max(reg_cap).max(1e-9);
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
-        // CSR build: count registrations per band, prefix-sum, then fill.
-        let mut band_off = alloc::vec![0u32; band_count + 1];
-        for e in &edges {
+        self.band_off.clear();
+        self.band_off.resize(band_count + 1, 0);
+        for e in &self.edges {
             let lo = floor_to_isize((e.1.min(e.3) - min_y) / band_h).max(0) as usize;
             let hi = (floor_to_isize((e.1.max(e.3) - min_y) / band_h).max(0) as usize)
                 .min(band_count - 1);
-            for c in &mut band_off[lo + 1..=hi + 1] {
+            for c in &mut self.band_off[lo + 1..=hi + 1] {
                 *c += 1;
             }
         }
         let mut acc = 0u32;
         for b in 0..band_count {
-            let c = band_off[b + 1];
-            band_off[b] = acc;
+            let c = self.band_off[b + 1];
+            self.band_off[b] = acc;
             acc += c;
         }
-        band_off[band_count] = acc;
-        let mut band_idx = alloc::vec![0u32; acc as usize];
-        for (i, e) in edges.iter().enumerate() {
+        self.band_off[band_count] = acc;
+        self.band_idx.clear();
+        self.band_idx.resize(acc as usize, 0);
+        for (i, e) in self.edges.iter().enumerate() {
             let lo = floor_to_isize((e.1.min(e.3) - min_y) / band_h).max(0) as usize;
             let hi = (floor_to_isize((e.1.max(e.3) - min_y) / band_h).max(0) as usize)
                 .min(band_count - 1);
             for band in lo..=hi {
-                let at = band_off[band] as usize;
-                band_idx[at] = i as u32;
-                band_off[band] = (at + 1) as u32;
+                let at = self.band_off[band] as usize;
+                self.band_idx[at] = i as u32;
+                self.band_off[band] = (at + 1) as u32;
             }
         }
         for b in (1..=band_count).rev() {
-            band_off[b] = band_off[b - 1];
+            self.band_off[b] = self.band_off[b - 1];
         }
-        band_off[0] = 0;
+        self.band_off[0] = 0;
         #[cfg(debug_assertions)]
         for b in 0..band_count {
-            let slice = &band_idx[band_off[b] as usize..band_off[b + 1] as usize];
+            let slice = &self.band_idx[self.band_off[b] as usize..self.band_off[b + 1] as usize];
             for w in slice.windows(2) {
                 debug_assert!(
-                    edges[w[0] as usize].4 <= edges[w[1] as usize].4,
+                    self.edges[w[0] as usize].4 <= self.edges[w[1] as usize].4,
                     "ScanParityIndex band_idx must be non-decreasing in contour index"
                 );
             }
         }
-        Self {
-            edges,
-            boxes,
-            band_off,
-            band_idx,
-            min_y,
-            band_h,
-        }
+        self.min_y = min_y;
+        self.band_h = band_h;
     }
 
     fn band_of(&self, py: f64) -> usize {

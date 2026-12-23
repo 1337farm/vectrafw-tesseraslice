@@ -2561,6 +2561,55 @@ impl TesseraStreamingPipeline {
             planned_allocation.as_ref(),
             above_stack_slices,
             below_stack_slices,
+            None,
+        )
+    }
+
+    /// Executes a layer borrowing pre-built [`crate::solid_layers::LayerCoverageIndex`]
+    /// entries for its lookahead/lookbehind slices so each layer's coverage index is
+    /// built once in the caller's ring buffer instead of `N_top + N_bottom` times.
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_full_layer_with_infill_supports_and_indexed_lookahead<'a>(
+        &mut self,
+        contours: &[PolygonContour2D],
+        triangles: &[QuantizedTriangleMicron],
+        observe_triangles: &[QuantizedTriangleMicron],
+        layer_index: u32,
+        total_layers: u32,
+        spec: LayerInfillSpec,
+        allocation: Option<&LayerAllocation>,
+        above_indexed: &[(&'a [PolygonContour2D], &'a crate::solid_layers::LayerCoverageIndex)],
+        below_indexed: &[(&'a [PolygonContour2D], &'a crate::solid_layers::LayerCoverageIndex)],
+    ) -> Vec<VectraIrQuinticSplinePacket> {
+        let mut above_slices: Vec<&'a [PolygonContour2D]> =
+            Vec::with_capacity(above_indexed.len());
+        let mut above_covs: Vec<crate::solid_layers::LayerCoverage<'a>> =
+            Vec::with_capacity(above_indexed.len());
+        for &(p, idx) in above_indexed {
+            above_slices.push(p);
+            above_covs.push(crate::solid_layers::LayerCoverage::from_borrowed(p, idx));
+        }
+        let mut below_slices: Vec<&'a [PolygonContour2D]> =
+            Vec::with_capacity(below_indexed.len());
+        let mut below_covs: Vec<crate::solid_layers::LayerCoverage<'a>> =
+            Vec::with_capacity(below_indexed.len());
+        for &(p, idx) in below_indexed {
+            below_slices.push(p);
+            below_covs.push(crate::solid_layers::LayerCoverage::from_borrowed(p, idx));
+        }
+        let above_refs: Vec<&crate::solid_layers::LayerCoverage<'a>> = above_covs.iter().collect();
+        let below_refs: Vec<&crate::solid_layers::LayerCoverage<'a>> = below_covs.iter().collect();
+        self.execute_full_layer_with_infill_supports_and_lookahead_inner(
+            contours,
+            triangles,
+            observe_triangles,
+            layer_index,
+            total_layers,
+            spec,
+            allocation,
+            Some(&above_slices),
+            Some(&below_slices),
+            Some((&above_refs, &below_refs)),
         )
     }
 
@@ -2588,6 +2637,7 @@ impl TesseraStreamingPipeline {
             Some(allocation),
             above_stack_slices,
             below_stack_slices,
+            None,
         )
     }
 
@@ -2602,6 +2652,10 @@ impl TesseraStreamingPipeline {
         allocation: Option<&LayerAllocation>,
         above_stack_slices: Option<&[&'a [PolygonContour2D]]>,
         below_stack_slices: Option<&[&'a [PolygonContour2D]]>,
+        precomputed_coverages: Option<(
+            &[&'a crate::solid_layers::LayerCoverage<'a>],
+            &[&'a crate::solid_layers::LayerCoverage<'a>],
+        )>,
     ) -> Vec<VectraIrQuinticSplinePacket> {
         self.last_layer_zwave_overhangs.clear();
         self.last_zwave_safety_violations.clear();
@@ -2766,20 +2820,42 @@ impl TesseraStreamingPipeline {
         } else {
             None
         };
-        let cached_classifier = if let (Some(solid_pass), Some(above_s), Some(below_s)) =
-            (cached_solid_pass.as_ref(), above_stack_slices, below_stack_slices)
-        {
-            if above_s.is_empty()
-                && !is_top_layer_hoisted
-                && !is_bottom_layer_hoisted
-                && self.profile.solid_layers_top > 0
-            {
-                self.fallback_lookahead_used = true;
+        let cached_classifier = if let Some(solid_pass) = cached_solid_pass.as_ref() {
+            if let Some((above_cov, below_cov)) = precomputed_coverages {
+                if above_cov.is_empty()
+                    && !is_top_layer_hoisted
+                    && !is_bottom_layer_hoisted
+                    && self.profile.solid_layers_top > 0
+                {
+                    self.fallback_lookahead_used = true;
+                }
+                Some(crate::lean_profile::stage(
+                    crate::lean_profile::Stage::SolidClassifierBuild,
+                    || {
+                        crate::solid_layers::SolidRegionClassifier::new_from_coverages(
+                            above_cov,
+                            below_cov,
+                            solid_pass.config.solid_layers_top,
+                            solid_pass.config.solid_layers_bottom,
+                            layer_index,
+                        )
+                    },
+                ))
+            } else if let (Some(above_s), Some(below_s)) = (above_stack_slices, below_stack_slices) {
+                if above_s.is_empty()
+                    && !is_top_layer_hoisted
+                    && !is_bottom_layer_hoisted
+                    && self.profile.solid_layers_top > 0
+                {
+                    self.fallback_lookahead_used = true;
+                }
+                Some(crate::lean_profile::stage(
+                    crate::lean_profile::Stage::SolidClassifierBuild,
+                    || solid_pass.build_classifier_from_slices(above_s, below_s, layer_index),
+                ))
+            } else {
+                None
             }
-            Some(crate::lean_profile::stage(
-                crate::lean_profile::Stage::SolidClassifierBuild,
-                || solid_pass.build_classifier_from_slices(above_s, below_s, layer_index),
-            ))
         } else {
             None
         };
@@ -2812,6 +2888,7 @@ impl TesseraStreamingPipeline {
         let mut classified_scratch = crate::solid_layers::ClassifiedInfillScratch::default();
         let mut mask_scratch = crate::solid_layers::MaskSolidScratch::default();
         let mut gyroid_scratch = crate::gyroid_infill::GyroidScratch::default();
+        let mut shared_parity = crate::infill_patterns::ScanParityIndex::default();
 
         for (island_idx, contour) in contours.iter().enumerate() {
             // Void contours only receive boundary walls, never skin or infill.
@@ -3465,15 +3542,12 @@ impl TesseraStreamingPipeline {
                                         .as_ref()
                                         .or(fallback_classifier.as_ref())
                                         .unwrap();
-                                    let shared_parity = expanded_holes.is_empty().then(|| {
-                                        crate::infill_patterns::ScanParityIndex::build(
-                                            core::slice::from_ref(&&infill_poly),
-                                        )
-                                    });
+                                    shared_parity.rebuild_with_holes(&infill_poly, &expanded_holes);
+                                    let sparse_parity = expanded_holes.is_empty().then_some(&shared_parity);
                                     let classified = crate::lean_profile::stage(
                                         crate::lean_profile::Stage::SolidClassifiedGen,
-                                        || match shared_parity.as_ref() {
-                                            Some(parity) => solid_pass
+                                        || {
+                                            solid_pass
                                                 .generate_classified_infill_multilayer_with_holes_and_parity_scratch(
                                                     classifier,
                                                     &infill_poly,
@@ -3482,31 +3556,9 @@ impl TesseraStreamingPipeline {
                                                     layer_index,
                                                     h_mm,
                                                     self.effective_width_for_role("Skin::SolidTop"),
-                                                    parity,
+                                                    &shared_parity,
                                                     &mut classified_scratch,
-                                                ),
-                                            None => {
-                                                let mut all_contours: Vec<&PolygonContour2D> =
-                                                    Vec::with_capacity(1 + expanded_holes.len());
-                                                all_contours.push(&infill_poly);
-                                                all_contours.extend(expanded_holes.iter());
-                                                let parity =
-                                                    crate::infill_patterns::ScanParityIndex::build(
-                                                        &all_contours,
-                                                    );
-                                                solid_pass
-                                                    .generate_classified_infill_multilayer_with_holes_and_parity_scratch(
-                                                        classifier,
-                                                        &infill_poly,
-                                                        &expanded_holes,
-                                                        z_mm,
-                                                        layer_index,
-                                                        h_mm,
-                                                        self.effective_width_for_role("Skin::SolidTop"),
-                                                        &parity,
-                                                        &mut classified_scratch,
-                                                    )
-                                            }
+                                                )
                                         },
                                     );
                                     // Bottom-zone layers classify every point solid, so sparse
@@ -3529,7 +3581,7 @@ impl TesseraStreamingPipeline {
                                                     self.effective_width_for_role("Infill::Sparse"),
                                                     infill_density,
                                                     self.profile.gyroid_saddle_mode,
-                                                    shared_parity.as_ref(),
+                                                    sparse_parity,
                                                     &mut gyroid_scratch,
                                                 )
                                             },
@@ -5287,13 +5339,38 @@ impl TesseraStreamingPipeline {
         let n_top = self.profile.solid_layers_top as usize;
         let n_bottom = self.profile.solid_layers_bottom as usize;
 
+        // Prebuild each layer's coverage index ONCE instead of rebuilding it
+        // (n_top + n_bottom) times across lookahead/lookbehind windows.
+        let empty_coverage = crate::solid_layers::LayerCoverage::new(&[]);
+        let all_coverages: Vec<crate::solid_layers::LayerCoverage<'_>> =
+            if self.profile.enable_solid_skin_detection {
+                crate::lean_profile::stage(
+                    crate::lean_profile::Stage::SolidClassifierBuild,
+                    || {
+                        all_contours
+                            .iter()
+                            .map(|c| crate::solid_layers::LayerCoverage::new(c.as_slice()))
+                            .collect()
+                    },
+                )
+            } else {
+                Vec::new()
+            };
+
+        let mut next_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_top.max(1));
+        let mut prev_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_bottom.max(1));
+        let mut next_covs: Vec<&crate::solid_layers::LayerCoverage<'_>> =
+            Vec::with_capacity(n_top.max(1));
+        let mut prev_covs: Vec<&crate::solid_layers::LayerCoverage<'_>> =
+            Vec::with_capacity(n_bottom.max(1));
+
         for layer_idx in 0..total_layers {
             let contours = &all_contours[layer_idx as usize];
             if contours.is_empty() {
                 sink(layer_idx, Vec::new());
                 continue;
             }
-            let mut next_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_top.max(1));
+            next_slices.clear();
             for k in 1..=n_top.max(1) {
                 let ni = layer_idx as usize + k;
                 if ni < all_contours.len() {
@@ -5302,7 +5379,7 @@ impl TesseraStreamingPipeline {
                     next_slices.push(&[][..]);
                 }
             }
-            let mut prev_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_bottom.max(1));
+            prev_slices.clear();
             for k in 1..=n_bottom.max(1) {
                 if (layer_idx as usize) >= k {
                     let pi = layer_idx as usize - k;
@@ -5311,6 +5388,29 @@ impl TesseraStreamingPipeline {
                     prev_slices.push(&[][..]);
                 }
             }
+            let precomputed = if !all_coverages.is_empty() {
+                next_covs.clear();
+                for k in 1..=n_top.max(1) {
+                    let ni = layer_idx as usize + k;
+                    if ni < all_coverages.len() {
+                        next_covs.push(&all_coverages[ni]);
+                    } else {
+                        next_covs.push(&empty_coverage);
+                    }
+                }
+                prev_covs.clear();
+                for k in 1..=n_bottom.max(1) {
+                    if (layer_idx as usize) >= k {
+                        let pi = layer_idx as usize - k;
+                        prev_covs.push(&all_coverages[pi]);
+                    } else {
+                        prev_covs.push(&empty_coverage);
+                    }
+                }
+                Some((next_covs.as_slice(), prev_covs.as_slice()))
+            } else {
+                None
+            };
 
             let layer_pkts = self.execute_full_layer_with_infill_supports_and_lookahead_inner(
                 contours,
@@ -5326,6 +5426,7 @@ impl TesseraStreamingPipeline {
                 adaptive_layers.get(layer_idx as usize),
                 Some(&next_slices),
                 Some(&prev_slices),
+                precomputed,
             );
             sink(layer_idx, layer_pkts);
         }
