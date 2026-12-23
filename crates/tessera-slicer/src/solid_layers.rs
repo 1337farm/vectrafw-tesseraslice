@@ -115,26 +115,31 @@ impl PolyBbox {
 /// Horizontal ray-cast containment over a contour whose edges are bucketed by
 /// 1 mm `y` bands. Every edge the full scan would test but reject is absent from
 /// the bucket, so the surviving edges produce the same parity as a full ray cast.
+#[derive(Clone, Copy)]
 struct EdgeIndex {
     /// `y` coordinate of bucket 0 (`floor` of the contour's minimum `y`).
     origin_y: f64,
     /// Number of 1 mm bands.
     band_count: usize,
-    /// CSR offsets into `band_edges` (length `band_count + 1` when non-empty).
-    band_off: Vec<u32>,
-    /// Flat vertex indices of the edges spanning each 1 mm band.
-    band_edges: Vec<u32>,
+    /// Base offset into `LayerCoverageIndex::all_band_off` (length `band_count + 1`).
+    off_base: u32,
+    /// Base offset into `LayerCoverageIndex::all_band_edges`.
+    edges_base: u32,
 }
 
 impl EdgeIndex {
-    fn of(poly: &PolygonContour2D) -> Self {
+    fn push_into(
+        poly: &PolygonContour2D,
+        all_band_off: &mut Vec<u32>,
+        all_band_edges: &mut Vec<u32>,
+    ) -> Self {
         let n = poly.vertices.len();
         if n < 3 {
             return Self {
                 origin_y: 0.0,
                 band_count: 0,
-                band_off: Vec::new(),
-                band_edges: Vec::new(),
+                off_base: 0,
+                edges_base: 0,
             };
         }
         let mut min_y = f64::MAX;
@@ -151,55 +156,67 @@ impl EdgeIndex {
         let origin_y = floor_to_i64(min_y) as f64;
         let band_count = (floor_to_i64(max_y - origin_y) as usize).saturating_add(1);
         let last_band = band_count - 1;
-        let mut band_off = alloc::vec![0u32; band_count + 1];
-        for i in 0..n {
-            let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
-            let b = poly.vertices[i][1];
-            let first = floor_to_i64(a.min(b) - origin_y).max(0) as usize;
-            let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
-            if first <= last {
-                for c in &mut band_off[first + 1..=last + 1] {
-                    *c += 1;
+        let off_base = all_band_off.len();
+        let edges_base = all_band_edges.len();
+        all_band_off.resize(off_base + band_count + 1, 0);
+        {
+            let band_off = &mut all_band_off[off_base..off_base + band_count + 1];
+            for i in 0..n {
+                let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
+                let b = poly.vertices[i][1];
+                let first = floor_to_i64(a.min(b) - origin_y).max(0) as usize;
+                let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
+                if first <= last {
+                    for c in &mut band_off[first + 1..=last + 1] {
+                        *c += 1;
+                    }
                 }
             }
-        }
-        let mut total = 0u32;
-        for i in 0..band_count {
-            let c = band_off[i + 1];
-            band_off[i] = total;
-            total += c;
-        }
-        band_off[band_count] = total;
-        let mut band_edges = alloc::vec![0u32; total as usize];
-        for i in 0..n {
-            // Edge `i` joins vertex `i - 1` to vertex `i`, matching the ray-cast pairing below.
-            let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
-            let b = poly.vertices[i][1];
-            let first = floor_to_i64(a.min(b) - origin_y).max(0) as usize;
-            let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
-            if first <= last {
-                let edge_id = i as u32;
-                for c in &mut band_off[first..=last] {
-                    band_edges[*c as usize] = edge_id;
-                    *c += 1;
+            let mut total = 0u32;
+            for i in 0..band_count {
+                let c = band_off[i + 1];
+                band_off[i] = total;
+                total += c;
+            }
+            band_off[band_count] = total;
+            all_band_edges.resize(edges_base + total as usize, 0);
+            let band_edges = &mut all_band_edges[edges_base..edges_base + total as usize];
+            for i in 0..n {
+                // Edge `i` joins vertex `i - 1` to vertex `i`, matching the ray-cast pairing below.
+                let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
+                let b = poly.vertices[i][1];
+                let first = floor_to_i64(a.min(b) - origin_y).max(0) as usize;
+                let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
+                if first <= last {
+                    let edge_id = i as u32;
+                    for c in &mut band_off[first..=last] {
+                        band_edges[*c as usize] = edge_id;
+                        *c += 1;
+                    }
                 }
             }
+            for i in (1..=band_count).rev() {
+                band_off[i] = band_off[i - 1];
+            }
+            band_off[0] = 0;
         }
-        for i in (1..=band_count).rev() {
-            band_off[i] = band_off[i - 1];
-        }
-        band_off[0] = 0;
 
         Self {
             origin_y,
             band_count,
-            band_off,
-            band_edges,
+            off_base: off_base as u32,
+            edges_base: edges_base as u32,
         }
     }
 
     #[inline]
-    fn contains(&self, pt: [f64; 2], poly: &PolygonContour2D) -> bool {
+    fn contains(
+        &self,
+        pt: [f64; 2],
+        poly: &PolygonContour2D,
+        all_band_off: &[u32],
+        all_band_edges: &[u32],
+    ) -> bool {
         let n = poly.vertices.len();
         if n < 3 || self.band_count == 0 {
             return false;
@@ -208,12 +225,14 @@ impl EdgeIndex {
         if band >= self.band_count {
             return false;
         }
-        let start = self.band_off[band] as usize;
-        let end = self.band_off[band + 1] as usize;
+        let off_base = self.off_base as usize;
+        let edges_base = self.edges_base as usize;
+        let start = edges_base + all_band_off[off_base + band] as usize;
+        let end = edges_base + all_band_off[off_base + band + 1] as usize;
 
         let (px, py) = (pt[0], pt[1]);
         let mut inside = false;
-        for &edge in &self.band_edges[start..end] {
+        for &edge in &all_band_edges[start..end] {
             let i = edge as usize;
             let j = if i == 0 { n - 1 } else { i - 1 };
             let (xi, yi) = (poly.vertices[i][0], poly.vertices[i][1]);
@@ -235,6 +254,8 @@ impl EdgeIndex {
         a: [f64; 2],
         b: [f64; 2],
         poly: &PolygonContour2D,
+        all_band_off: &[u32],
+        all_band_edges: &[u32],
         out: &mut Vec<f64>,
         _candidates: &mut Vec<u32>,
     ) {
@@ -266,9 +287,11 @@ impl EdgeIndex {
         // intersection math. Candidate order is irrelevant — the caller sorts the
         // resulting parameters — and duplicate edges across adjacent bands repeat
         // an identical `t` collapsed by the caller's 1e-10 dedup.
-        let slice_start = self.band_off[first_band] as usize;
-        let slice_end = self.band_off[last_band + 1] as usize;
-        for &edge in &self.band_edges[slice_start..slice_end] {
+        let off_base = self.off_base as usize;
+        let edges_base = self.edges_base as usize;
+        let slice_start = edges_base + all_band_off[off_base + first_band] as usize;
+        let slice_end = edges_base + all_band_off[off_base + last_band + 1] as usize;
+        for &edge in &all_band_edges[slice_start..slice_end] {
             {
                 let i = edge as usize;
                 let j = if i == 0 { n - 1 } else { i - 1 };
@@ -316,6 +339,8 @@ const POLY_BAND_MIN_POLYS: usize = 16;
 pub struct LayerCoverageIndex {
     bounds: Vec<PolyBbox>,
     edges: Vec<EdgeIndex>,
+    all_band_off: Vec<u32>,
+    all_band_edges: Vec<u32>,
     poly_origin_y: f64,
     poly_band_count: usize,
     poly_band_off: Vec<u32>,
@@ -325,11 +350,42 @@ pub struct LayerCoverageIndex {
 impl LayerCoverageIndex {
     pub fn build(polys: &[PolygonContour2D]) -> Self {
         let bounds: Vec<PolyBbox> = polys.iter().map(PolyBbox::of).collect();
-        let edges: Vec<EdgeIndex> = polys.iter().map(EdgeIndex::of).collect();
+        let mut total_bands = 0usize;
+        let mut total_edges = 0usize;
+        for (poly, b) in polys.iter().zip(&bounds) {
+            let n = poly.vertices.len();
+            if n >= 3 && b.min_y.is_finite() && b.max_y.is_finite() && b.min_y <= b.max_y {
+                let oy = floor_to_i64(b.min_y) as f64;
+                let bc = (floor_to_i64(b.max_y - oy) as usize).saturating_add(1);
+                let last_band = bc - 1;
+                total_bands += bc + 1;
+                for i in 0..n {
+                    let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
+                    let bv = poly.vertices[i][1];
+                    let first = floor_to_i64(a.min(bv) - oy).max(0) as usize;
+                    let last = (floor_to_i64(a.max(bv) - oy).max(0) as usize).min(last_band);
+                    if first <= last {
+                        total_edges += last - first + 1;
+                    }
+                }
+            }
+        }
+        let mut all_band_off = Vec::with_capacity(total_bands);
+        let mut all_band_edges = Vec::with_capacity(total_edges);
+        let mut edges = Vec::with_capacity(polys.len());
+        for poly in polys {
+            edges.push(EdgeIndex::push_into(
+                poly,
+                &mut all_band_off,
+                &mut all_band_edges,
+            ));
+        }
         if polys.len() < POLY_BAND_MIN_POLYS {
             return Self {
                 bounds,
                 edges,
+                all_band_off,
+                all_band_edges,
                 poly_origin_y: 0.0,
                 poly_band_count: 0,
                 poly_band_off: Vec::new(),
@@ -348,6 +404,8 @@ impl LayerCoverageIndex {
             return Self {
                 bounds,
                 edges,
+                all_band_off,
+                all_band_edges,
                 poly_origin_y: 0.0,
                 poly_band_count: 0,
                 poly_band_off: Vec::new(),
@@ -360,6 +418,8 @@ impl LayerCoverageIndex {
             return Self {
                 bounds,
                 edges,
+                all_band_off,
+                all_band_edges,
                 poly_origin_y: 0.0,
                 poly_band_count: 0,
                 poly_band_off: Vec::new(),
@@ -411,6 +471,8 @@ impl LayerCoverageIndex {
         Self {
             bounds,
             edges,
+            all_band_off,
+            all_band_edges,
             poly_origin_y,
             poly_band_count: raw_bands,
             poly_band_off,
@@ -471,7 +533,7 @@ impl<'a> LayerCoverage<'a> {
             .iter()
             .zip(self.index.bounds.iter())
             .zip(self.index.edges.iter())
-            .any(|((poly, b), index)| b.may_contain(pt) && index.contains(pt, poly))
+            .any(|((poly, b), index)| b.may_contain(pt) && index.contains(pt, poly, &self.index.all_band_off, &self.index.all_band_edges))
     }
 
     /// Depth-aware coverage: `true` iff `pt` lies in solid material on this
@@ -493,7 +555,7 @@ impl<'a> LayerCoverage<'a> {
             for &id in &self.index.poly_band_ids[start..end] {
                 let i = id as usize;
                 let b = &self.index.bounds[i];
-                if b.may_contain(pt) && self.index.edges[i].contains(pt, &self.polys[i]) {
+                if b.may_contain(pt) && self.index.edges[i].contains(pt, &self.polys[i], &self.index.all_band_off, &self.index.all_band_edges) {
                     depth += 1;
                 }
             }
@@ -506,7 +568,7 @@ impl<'a> LayerCoverage<'a> {
             .zip(self.index.bounds.iter())
             .zip(self.index.edges.iter())
         {
-            if b.may_contain(pt) && index.contains(pt, poly) {
+            if b.may_contain(pt) && index.contains(pt, poly, &self.index.all_band_off, &self.index.all_band_edges) {
                 depth += 1;
             }
         }
@@ -552,7 +614,7 @@ impl<'a> LayerCoverage<'a> {
                             continue;
                         }
                     }
-                    self.index.edges[i].add_segment_intersections(a, b, &self.polys[i], out, candidates);
+                    self.index.edges[i].add_segment_intersections(a, b, &self.polys[i], &self.index.all_band_off, &self.index.all_band_edges, out, candidates);
                 }
             }
             return;
@@ -565,7 +627,7 @@ impl<'a> LayerCoverage<'a> {
             {
                 continue;
             }
-            index.add_segment_intersections(a, b, poly, out, candidates);
+            index.add_segment_intersections(a, b, poly, &self.index.all_band_off, &self.index.all_band_edges, out, candidates);
         }
     }
 }
@@ -2085,9 +2147,11 @@ mod tests {
                 vertices: verts,
                 signed_area_mm2: 0.0,
             };
-            let index = EdgeIndex::of(&poly);
+            let mut all_off = Vec::new();
+            let mut all_edges = Vec::new();
+            let index = EdgeIndex::push_into(&poly, &mut all_off, &mut all_edges);
             assert_eq!(index.band_count, 0);
-            assert!(!index.contains([0.5, 0.5], &poly));
+            assert!(!index.contains([0.5, 0.5], &poly, &all_off, &all_edges));
         }
     }
 
@@ -2118,13 +2182,15 @@ mod tests {
             ],
             signed_area_mm2: 64.0,
         };
-        let index = EdgeIndex::of(&poly);
+        let mut all_off = Vec::new();
+        let mut all_edges = Vec::new();
+        let index = EdgeIndex::push_into(&poly, &mut all_off, &mut all_edges);
 
         for iy in 0..=110 {
             for ix in 0..=110 {
                 let pt = [ix as f64 * 0.1 - 0.5, iy as f64 * 0.1 - 0.5];
                 assert_eq!(
-                    index.contains(pt, &poly),
+                    index.contains(pt, &poly, &all_off, &all_edges),
                     point_in_polygon(pt, &poly),
                     "bucketed ray cast disagreed at {pt:?}"
                 );
