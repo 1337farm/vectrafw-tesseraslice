@@ -1191,6 +1191,12 @@ pub(crate) fn mask_solid_regions_iter_into(
         }
 
         if !changed {
+            if current.capacity() == 0 {
+                if let Some(mut recycled) = runs.pop() {
+                    recycled.clear();
+                    *current = recycled;
+                }
+            }
             kept.push(bead);
             continue;
         }
@@ -1244,6 +1250,11 @@ pub(crate) fn mask_solid_regions_iter_into(
             }
         }
 
+        if runs.is_empty() && bead.vertices.capacity() > current.capacity() {
+            let mut recycled = bead.vertices;
+            recycled.clear();
+            *current = recycled;
+        }
         kept.extend(
             runs.drain(..)
                 .filter(|vertices| vertices.len() >= 2)
