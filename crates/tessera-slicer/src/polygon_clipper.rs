@@ -269,8 +269,11 @@ pub fn offset_polygon_contour(
     }
 
     // Filter out local edge inversions (bowties where adjacent vertices crossed due to sharp curvature)
-    let mut cleaned_pts: Vec<[f64; 2]> = Vec::with_capacity(candidate.vertices.len());
-    if offset_mm < 0.0 && candidate.vertices.len() == n {
+    // Compact in-place inside `candidate.vertices` (w <= i always holds; save v0 for wraparound).
+    let mut cleaned_pts = candidate.vertices;
+    if offset_mm < 0.0 && cleaned_pts.len() == n {
+        let v0 = cleaned_pts[0];
+        let mut w = 0usize;
         let mut skip_next = false;
         for i in 0..n {
             if skip_next {
@@ -280,20 +283,23 @@ pub fn offset_polygon_contour(
             let next_i = if i + 1 == n { 0 } else { i + 1 };
             let orig_dx = contour.vertices[next_i][0] - contour.vertices[i][0];
             let orig_dy = contour.vertices[next_i][1] - contour.vertices[i][1];
-            let new_dx = candidate.vertices[next_i][0] - candidate.vertices[i][0];
-            let new_dy = candidate.vertices[next_i][1] - candidate.vertices[i][1];
+            let vi = cleaned_pts[i];
+            let v_next = if next_i == 0 { v0 } else { cleaned_pts[next_i] };
+            let new_dx = v_next[0] - vi[0];
+            let new_dy = v_next[1] - vi[1];
             if orig_dx * new_dx + orig_dy * new_dy <= 0.0 {
                 // Merge the inverted short edge into its midpoint
-                let mx = 0.5 * (candidate.vertices[i][0] + candidate.vertices[next_i][0]);
-                let my = 0.5 * (candidate.vertices[i][1] + candidate.vertices[next_i][1]);
-                cleaned_pts.push([mx, my]);
+                let mx = 0.5 * (vi[0] + v_next[0]);
+                let my = 0.5 * (vi[1] + v_next[1]);
+                cleaned_pts[w] = [mx, my];
+                w += 1;
                 skip_next = true;
             } else {
-                cleaned_pts.push(candidate.vertices[i]);
+                cleaned_pts[w] = vi;
+                w += 1;
             }
         }
-    } else {
-        cleaned_pts = candidate.vertices;
+        cleaned_pts.truncate(w);
     }
 
     if cleaned_pts.len() < 3 {
@@ -497,6 +503,7 @@ fn is_valid_offset_contour(
 /// `banded_contains_matches_point_in_polygon` pins it.
 /// Flat CSR Y-band edge index: two contiguous allocations instead of one `Vec`
 /// per Y band, reusable across every concentric wall ring of the same base contour.
+#[derive(Default)]
 struct PolygonEdgeBands {
     edges: Vec<([f64; 2], [f64; 2])>,
     band_min_y: f64,
@@ -506,10 +513,25 @@ struct PolygonEdgeBands {
     band_edges: Vec<u32>,
 }
 
+/// Reusable per-layer scratch buffers for multi-wall perimeter generation.
+#[derive(Default)]
+pub(crate) struct WallOffsetScratch {
+    bands: PolygonEdgeBands,
+    hairpin_cur: Vec<[f64; 2]>,
+    hairpin_out: Vec<[f64; 2]>,
+}
+
 impl PolygonEdgeBands {
+    #[cfg(test)]
     fn new(pts: &[[f64; 2]]) -> Self {
+        let mut s = Self::default();
+        s.rebuild(pts);
+        s
+    }
+
+    fn rebuild(&mut self, pts: &[[f64; 2]]) {
+        self.edges.clear();
         let n = pts.len();
-        let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(n);
         if n >= 3 {
             let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
             for i in 0..n {
@@ -520,63 +542,58 @@ impl PolygonEdgeBands {
                 }
                 min_y = min_y.min(a[1]).min(b[1]);
                 max_y = max_y.max(a[1]).max(b[1]);
-                edges.push((a, b));
+                self.edges.push((a, b));
             }
-            if !edges.is_empty() {
+            if !self.edges.is_empty() {
                 let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
                 let inv_band_h = 1.0 / band_h;
                 let band_count = (((max_y - min_y) * inv_band_h) as usize).saturating_add(2);
                 let last_band = band_count - 1;
-                let mut band_off = vec![0u32; band_count + 1];
-                for &(a, b) in &edges {
+                self.band_off.clear();
+                self.band_off.resize(band_count + 1, 0);
+                for &(a, b) in &self.edges {
                     let lo = (((a[1].min(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize;
                     let hi = ((((a[1].max(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize)
                         .min(last_band);
-                    for c in &mut band_off[lo + 1..=hi + 1] {
+                    for c in &mut self.band_off[lo + 1..=hi + 1] {
                         *c += 1;
                     }
                 }
                 let mut total = 0u32;
                 for b in 0..band_count {
-                    let c = band_off[b + 1];
-                    band_off[b] = total;
+                    let c = self.band_off[b + 1];
+                    self.band_off[b] = total;
                     total += c;
                 }
-                band_off[band_count] = total;
-                let mut band_edges = vec![0u32; total as usize];
-                for (i, &(a, b)) in edges.iter().enumerate() {
+                self.band_off[band_count] = total;
+                self.band_edges.clear();
+                self.band_edges.resize(total as usize, 0);
+                for (i, &(a, b)) in self.edges.iter().enumerate() {
                     let lo = (((a[1].min(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize;
                     let hi = ((((a[1].max(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize)
                         .min(last_band);
                     let edge_id = i as u32;
-                    for slot in &mut band_off[lo..=hi] {
+                    for slot in &mut self.band_off[lo..=hi] {
                         let dst = *slot as usize;
-                        band_edges[dst] = edge_id;
+                        self.band_edges[dst] = edge_id;
                         *slot = (dst + 1) as u32;
                     }
                 }
                 for b in (1..=band_count).rev() {
-                    band_off[b] = band_off[b - 1];
+                    self.band_off[b] = self.band_off[b - 1];
                 }
-                band_off[0] = 0;
-                return Self {
-                    edges,
-                    band_min_y: min_y,
-                    inv_band_h,
-                    band_count,
-                    band_off,
-                    band_edges,
-                };
+                self.band_off[0] = 0;
+                self.band_min_y = min_y;
+                self.inv_band_h = inv_band_h;
+                self.band_count = band_count;
+                return;
             }
         }
-        Self {
-            edges,
-            band_min_y: 0.0,
-            inv_band_h: 1.0,
-            band_count: 0,
-            band_off: Vec::new(),
-            band_edges: Vec::new(),
-        }
+        self.band_min_y = 0.0;
+        self.inv_band_h = 1.0;
+        self.band_count = 0;
+        self.band_off.clear();
+        self.band_edges.clear();
     }
 
     #[inline]
@@ -651,49 +668,31 @@ impl PolygonEdgeBands {
 }
 
 fn contain_ring_vertices_indexed(
-    poly: &PolygonContour2D,
-    _base: &PolygonContour2D,
+    mut poly: PolygonContour2D,
     base_bands: &PolygonEdgeBands,
     bb: Option<[f64; 4]>,
     want_inside: bool,
 ) -> Option<PolygonContour2D> {
     const EPS_SQ: f64 = 0.01 * 0.01; // 10 µm: below printer resolution and the veto guard
     const EPS: f64 = 0.01;
-    // LEAN: bbox prefilter. A vertex outside the base bbox by more than EPS is
-    // necessarily outside the polygon AND more than EPS from its boundary:
-    //  - want_inside=true  -> old code would drop it (not inside, too far) -> skip
-    //  - want_inside=false -> old code keeps it (not inside == want)      -> keep
-    // Both decisions are exactly equivalent (byte-identical output).
-    let mut kept: Vec<[f64; 2]> = Vec::with_capacity(poly.vertices.len());
-    for v in &poly.vertices {
+    poly.vertices.retain(|v| {
         if let Some([min_x, min_y, max_x, max_y]) = bb {
             if v[0] < min_x - EPS || v[0] > max_x + EPS || v[1] < min_y - EPS || v[1] > max_y + EPS
             {
-                if !want_inside {
-                    kept.push(*v);
-                }
-                continue;
+                return !want_inside;
             }
         }
         let inside = base_bands.contains(v[0], v[1]);
         if inside == want_inside {
-            kept.push(*v);
-            continue;
+            return true;
         }
-        if base_bands.is_within_eps(v[0], v[1], EPS, EPS_SQ) {
-            kept.push(*v); // boundary fuzz: tolerated downstream
-        }
-        // else: offset spike outside its territory — drop it; the chord across
-        // its (inside) neighbours restores the intended wall path.
-    }
-    if kept.len() < 3 {
+        base_bands.is_within_eps(v[0], v[1], EPS, EPS_SQ)
+    });
+    if poly.vertices.len() < 3 {
         return None;
     }
-    let area = PolygonContour2D::compute_signed_area(&kept);
-    Some(PolygonContour2D {
-        vertices: kept,
-        signed_area_mm2: area,
-    })
+    poly.signed_area_mm2 = PolygonContour2D::compute_signed_area(&poly.vertices);
+    Some(poly)
 }
 
 #[cfg(test)]
@@ -704,7 +703,7 @@ fn contain_ring_vertices(
 ) -> Option<PolygonContour2D> {
     let bb = contour_bbox_mm(base);
     let base_bands = PolygonEdgeBands::new(&base.vertices);
-    contain_ring_vertices_indexed(poly, base, &base_bands, bb, want_inside)
+    contain_ring_vertices_indexed(poly.clone(), &base_bands, bb, want_inside)
 }
 
 /// Removes sub-resolution hairpin reversals from a closed contour: vertex B is
@@ -715,14 +714,65 @@ fn contain_ring_vertices(
 /// the whole-bead veto. 0.1 mm is below printer resolution and the veto guard
 /// band, so no printable feature is altered; closed loops stay closed.
 /// Iterated to fixpoint (≤3).
+/// Returns `true` if any hairpin was removed (writing the cleaned contour into
+/// `cur`), or `false` if `vertices` had zero hairpins (zero allocations).
+#[cfg(test)]
 fn remove_hairpin_reversals(vertices: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    if vertices.len() < 4 {
-        return vertices.to_vec();
+    let mut cur = Vec::new();
+    let mut out = Vec::new();
+    if remove_hairpin_reversals_into(vertices, &mut cur, &mut out) {
+        cur
+    } else {
+        vertices.to_vec()
     }
-    const HAIRPIN_MAX_MM: f64 = 0.1;
-    let mut cur: Vec<[f64; 2]> = vertices.to_vec();
-    let mut out: Vec<[f64; 2]> = Vec::with_capacity(cur.len());
-    for _ in 0..3 {
+}
+
+fn remove_hairpin_reversals_into(
+    vertices: &[[f64; 2]],
+    cur: &mut Vec<[f64; 2]>,
+    out: &mut Vec<[f64; 2]>,
+) -> bool {
+    let n0 = vertices.len();
+    if n0 < 4 {
+        return false;
+    }
+    const HAIRPIN_MAX_SQ: f64 = 0.1 * 0.1;
+    // Fast read-only check on pass 0: if zero hairpins exist, skip all copies.
+    let mut first_bad = None;
+    for i in 0..n0 {
+        let a = vertices[if i == 0 { n0 - 1 } else { i - 1 }];
+        let b = vertices[i];
+        let c = vertices[if i + 1 == n0 { 0 } else { i + 1 }];
+        let ab = [b[0] - a[0], b[1] - a[1]];
+        let bc = [c[0] - b[0], c[1] - b[1]];
+        let lab2 = ab[0] * ab[0] + ab[1] * ab[1];
+        let lbc2 = bc[0] * bc[0] + bc[1] * bc[1];
+        if (lab2 < HAIRPIN_MAX_SQ || lbc2 < HAIRPIN_MAX_SQ) && ab[0] * bc[0] + ab[1] * bc[1] < 0.0 {
+            first_bad = Some(i);
+            break;
+        }
+    }
+    let Some(start_bad) = first_bad else {
+        return false;
+    };
+    // Complete pass 0 into `cur`.
+    cur.clear();
+    cur.extend_from_slice(&vertices[..start_bad]);
+    for i in (start_bad + 1)..n0 {
+        let a = vertices[if i == 0 { n0 - 1 } else { i - 1 }];
+        let b = vertices[i];
+        let c = vertices[if i + 1 == n0 { 0 } else { i + 1 }];
+        let ab = [b[0] - a[0], b[1] - a[1]];
+        let bc = [c[0] - b[0], c[1] - b[1]];
+        let lab2 = ab[0] * ab[0] + ab[1] * ab[1];
+        let lbc2 = bc[0] * bc[0] + bc[1] * bc[1];
+        if (lab2 < HAIRPIN_MAX_SQ || lbc2 < HAIRPIN_MAX_SQ) && ab[0] * bc[0] + ab[1] * bc[1] < 0.0 {
+            continue;
+        }
+        cur.push(b);
+    }
+    // Up to 2 more fixpoint passes (3 total, identical to previous loop).
+    for _ in 1..3 {
         if cur.len() < 4 {
             break;
         }
@@ -737,21 +787,20 @@ fn remove_hairpin_reversals(vertices: &[[f64; 2]]) -> Vec<[f64; 2]> {
             let bc = [c[0] - b[0], c[1] - b[1]];
             let lab2 = ab[0] * ab[0] + ab[1] * ab[1];
             let lbc2 = bc[0] * bc[0] + bc[1] * bc[1];
-            if lab2 < HAIRPIN_MAX_MM * HAIRPIN_MAX_MM || lbc2 < HAIRPIN_MAX_MM * HAIRPIN_MAX_MM {
-                // At least one micro edge: check for doubling back.
-                if ab[0] * bc[0] + ab[1] * bc[1] < 0.0 {
-                    removed += 1;
-                    continue; // micro backtrack: drop B, chord A→C instead
-                }
+            if (lab2 < HAIRPIN_MAX_SQ || lbc2 < HAIRPIN_MAX_SQ)
+                && ab[0] * bc[0] + ab[1] * bc[1] < 0.0
+            {
+                removed += 1;
+                continue;
             }
             out.push(b);
         }
         if removed == 0 {
             break;
         }
-        core::mem::swap(&mut cur, &mut out);
+        core::mem::swap(cur, out);
     }
-    cur
+    true
 }
 
 /// Generates `wall_count` concentric inward perimeter loops with ring-collapse protection.
@@ -762,6 +811,16 @@ pub fn generate_multiwall_perimeters(
     outer_contour: &PolygonContour2D,
     wall_count: usize,
     wall_width_mm: f64,
+) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
+    let mut scratch = WallOffsetScratch::default();
+    generate_multiwall_perimeters_scratch(outer_contour, wall_count, wall_width_mm, &mut scratch)
+}
+
+pub(crate) fn generate_multiwall_perimeters_scratch(
+    outer_contour: &PolygonContour2D,
+    wall_count: usize,
+    wall_width_mm: f64,
+    scratch: &mut WallOffsetScratch,
 ) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
     let mut perimeters = Vec::with_capacity(wall_count);
 
@@ -783,38 +842,32 @@ pub fn generate_multiwall_perimeters(
 
     let orig_area = area.abs();
 
-    // Strip sub-resolution hairpin reversals before offsetting: stitch
-    // zigzags fold miter rings across the boundary and trip the whole-bead
-    // veto downstream (benchy L25 lost all hull walls this way). Closed loops
-    // stay closed; falls back to the raw contour if cleaning degenerates it.
-    let cleaned_base = {
-        let v = remove_hairpin_reversals(&base_contour.vertices);
-        if v.len() >= 3 {
-            PolygonContour2D {
-                vertices: v,
-                signed_area_mm2: base_contour.signed_area_mm2,
-            }
-        } else {
-            base_contour.clone()
-        }
+    // Strip sub-resolution hairpin reversals before offsetting (zero-alloc when none exist).
+    let mut cleaned_owned = None;
+    let base_contour = if remove_hairpin_reversals_into(
+        &base_contour.vertices,
+        &mut scratch.hairpin_cur,
+        &mut scratch.hairpin_out,
+    ) && scratch.hairpin_cur.len() >= 3
+    {
+        cleaned_owned = Some(PolygonContour2D {
+            vertices: core::mem::take(&mut scratch.hairpin_cur),
+            signed_area_mm2: base_contour.signed_area_mm2,
+        });
+        cleaned_owned.as_ref().unwrap()
+    } else {
+        base_contour
     };
-    let base_contour = &cleaned_base;
 
-    // Build Y-band edge index and bbox ONCE per base contour and reuse across
-    // all concentric wall rings and the infill boundary.
+    // Rebuild reusable Y-band edge index and bbox ONCE per base contour.
     let base_bb = contour_bbox_mm(base_contour);
-    let base_bands = PolygonEdgeBands::new(&base_contour.vertices);
+    scratch.bands.rebuild(&base_contour.vertices);
+    let base_bands = &scratch.bands;
 
     for k in 0..wall_count {
         let offset = -(k as f64 + 0.5) * wall_width_mm;
         let mut attempt = offset_polygon_contour(base_contour, offset, 2.5)
             .filter(|p| is_valid_offset_contour(p, orig_area, true));
-        // DOT-GEOMETRY FALLBACK (BROKEN-007): when ring 0's nominal inset collapses
-        // the loop (island narrower than one wall width, e.g. a 0.4 mm dot with a
-        // 0.42 mm wall inverts the miter square), retry with a halved inset until a
-        // valid loop survives, so every solid island keeps at least its outer wall.
-        // Inner rings (k > 0) keep the plain break: they exist only where they
-        // geometrically fit. Behaviour for islands wider than one wall is unchanged.
         if attempt.is_none() && k == 0 {
             let mut inset = 0.5 * wall_width_mm;
             while inset > 0.005 {
@@ -828,11 +881,7 @@ pub fn generate_multiwall_perimeters(
             }
         }
         if let Some(poly) = attempt {
-            // Containment: drop miter-spike vertices outside the base contour
-            // (sub-resolution stitch zigzags fold the ring across the boundary
-            // and trip the whole-bead veto downstream — benchy L25 lost all
-            // hull walls this way).
-            match contain_ring_vertices_indexed(&poly, base_contour, &base_bands, base_bb, true) {
+            match contain_ring_vertices_indexed(poly, base_bands, base_bb, true) {
                 Some(clean) => perimeters.push(clean),
                 None => break,
             }
@@ -844,7 +893,11 @@ pub fn generate_multiwall_perimeters(
     let infill_offset = -(wall_count as f64) * wall_width_mm;
     let infill_boundary = offset_polygon_contour(base_contour, infill_offset, 2.5)
         .filter(|b| is_valid_offset_contour(b, orig_area, true))
-        .and_then(|b| contain_ring_vertices_indexed(&b, base_contour, &base_bands, base_bb, true));
+        .and_then(|b| contain_ring_vertices_indexed(b, base_bands, base_bb, true));
+
+    if let Some(owned) = cleaned_owned {
+        scratch.hairpin_cur = owned.vertices;
+    }
 
     (perimeters, infill_boundary)
 }
@@ -885,6 +938,23 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
     wall_width_mm: f64,
     outset_mm: f64,
 ) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
+    let mut scratch = WallOffsetScratch::default();
+    generate_multiwall_perimeters_around_hole_with_outset_scratch(
+        hole_contour,
+        wall_count,
+        wall_width_mm,
+        outset_mm,
+        &mut scratch,
+    )
+}
+
+pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_scratch(
+    hole_contour: &PolygonContour2D,
+    wall_count: usize,
+    wall_width_mm: f64,
+    outset_mm: f64,
+    scratch: &mut WallOffsetScratch,
+) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
     let mut perimeters = Vec::with_capacity(wall_count);
 
     if wall_count == 0 || wall_width_mm <= 0.0 {
@@ -908,26 +978,16 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
     const HOLE_MAX_AREA_RATIO: f64 = 5.0;
 
     let base_bb = contour_bbox_mm(base_contour);
-    let base_bands = PolygonEdgeBands::new(&base_contour.vertices);
+    scratch.bands.rebuild(&base_contour.vertices);
+    let base_bands = &scratch.bands;
 
     for k in 0..wall_count {
         let offset = (k as f64 + 0.5) * wall_width_mm + outset;
         if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
-            // Validate: stop if ring would self-intersect or collapse
-            // Outward offset of void (CCW) increases area
             if !is_valid_offset_contour(&poly, orig_area, false) {
                 break;
             }
-            // Containment (mirror of the inward-wall case): hole walls live in
-            // the material around the void, so drop miter-spike vertices that
-            // fall back inside it.
-            let poly = match contain_ring_vertices_indexed(
-                &poly,
-                base_contour,
-                &base_bands,
-                base_bb,
-                false,
-            ) {
+            let poly = match contain_ring_vertices_indexed(poly, base_bands, base_bb, false) {
                 Some(clean) => clean,
                 None => break,
             };

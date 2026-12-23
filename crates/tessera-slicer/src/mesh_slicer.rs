@@ -364,10 +364,27 @@ impl ActiveSweepPlaneHorizon {
 /// Uses quantized integer coordinates:
 /// - Primary grid: 20 µm ($0.02\text{ mm}$), scale factor $50.0\text{ mm}^{-1}$
 /// - Fallback grid: 100 µm ($0.10\text{ mm}$), scale factor $10.0\text{ mm}^{-1}$
+/// Reusable across-layer scratch buffers for [`stitch_segments_topological_fixed_point_scratch`].
+#[derive(Default)]
+pub(crate) struct StitchScratch {
+    g20: EndpointGrid,
+    g100: EndpointGrid,
+    used: Vec<bool>,
+    chain: Vec<[f64; 2]>,
+}
+
 pub fn stitch_segments_topological_fixed_point(
     segments: &[LineSegment2D],
 ) -> Vec<PolygonContour2D> {
-    stitch_segments_inner(segments, false)
+    let mut scratch = StitchScratch::default();
+    stitch_segments_inner(segments, false, Some(&mut scratch))
+}
+
+pub(crate) fn stitch_segments_topological_fixed_point_scratch(
+    segments: &[LineSegment2D],
+    scratch: &mut StitchScratch,
+) -> Vec<PolygonContour2D> {
+    stitch_segments_inner(segments, false, Some(scratch))
 }
 
 /// CLAIM-310 test seam: the legacy BTreeMap-grid implementation (no
@@ -375,7 +392,7 @@ pub fn stitch_segments_topological_fixed_point(
 /// equivalence property test asserts both produce bit-identical contours.
 #[cfg(test)]
 pub(crate) fn stitch_segments_legacy(segments: &[LineSegment2D]) -> Vec<PolygonContour2D> {
-    stitch_segments_inner(segments, true)
+    stitch_segments_inner(segments, true, None)
 }
 
 /// CLAIM-310: deterministic open-addressing endpoint grid (no_std + alloc,
@@ -385,6 +402,7 @@ pub(crate) fn stitch_segments_legacy(segments: &[LineSegment2D]) -> Vec<PolygonC
 /// first-strict-minimum selection — is identical (property test pins
 /// bit-identical contours; Lean `SlicerStitch.argmin_zero_is_final` proves
 /// the accompanying zero-distance early exit cannot change the winner).
+#[derive(Default)]
 struct EndpointGrid {
     mask: u64,
     heads: Vec<i32>,
@@ -395,19 +413,33 @@ struct EndpointGrid {
 }
 
 impl EndpointGrid {
+    #[cfg(test)]
     #[inline]
     fn new(n_endpoints: usize) -> Self {
+        let mut s = Self::default();
+        s.reset(n_endpoints);
+        s
+    }
+
+    #[inline]
+    fn reset(&mut self, n_endpoints: usize) {
         let cap = (n_endpoints * 2).max(16).next_power_of_two();
-        Self {
-            mask: (cap - 1) as u64,
-            heads: alloc::vec![-1; cap],
-            tails: alloc::vec![-1; cap],
-            // Stage B (CLAIM-1139): pre-size chains to the exact endpoint count.
-            // Both callers pass segments.len()*2 with 2 inserts per segment,
-            // so n_endpoints is the exact final len — zero reallocs, zero waste.
-            keys: Vec::with_capacity(n_endpoints),
-            next: Vec::with_capacity(n_endpoints),
-            vals: Vec::with_capacity(n_endpoints),
+        self.mask = (cap - 1) as u64;
+        self.heads.clear();
+        self.heads.resize(cap, -1);
+        self.tails.clear();
+        self.tails.resize(cap, -1);
+        self.keys.clear();
+        self.next.clear();
+        self.vals.clear();
+        if self.keys.capacity() < n_endpoints {
+            self.keys.reserve(n_endpoints - self.keys.capacity());
+        }
+        if self.next.capacity() < n_endpoints {
+            self.next.reserve(n_endpoints - self.next.capacity());
+        }
+        if self.vals.capacity() < n_endpoints {
+            self.vals.reserve(n_endpoints - self.vals.capacity());
         }
     }
 
@@ -452,7 +484,11 @@ impl EndpointGrid {
     }
 }
 
-fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<PolygonContour2D> {
+fn stitch_segments_inner(
+    segments: &[LineSegment2D],
+    legacy_maps: bool,
+    mut scratch: Option<&mut StitchScratch>,
+) -> Vec<PolygonContour2D> {
     if segments.is_empty() {
         return Vec::new();
     }
@@ -481,10 +517,19 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
     // open-addressing chained grids (zero per-key allocations, tail-inserted
     // so per-key visit order is identical). Same candidate sets, same per-key
     // order -> same first-strict-minimum selection.
+    let mut local_scratch = if scratch.is_none() {
+        Some(StitchScratch::default())
+    } else {
+        None
+    };
+    let sc = match scratch.as_deref_mut() {
+        Some(s) => s,
+        None => local_scratch.as_mut().unwrap(),
+    };
+
     let map_20um: Option<BTreeMap<(i64, i64), Vec<(usize, u8)>>>;
     let map_100um: Option<BTreeMap<(i64, i64), Vec<(usize, u8)>>>;
-    let grid_20: Option<EndpointGrid>;
-    let grid_100: Option<EndpointGrid>;
+    let mut g100_built = false;
     if legacy_maps {
         let mut m20: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
         let mut m100: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
@@ -501,29 +546,22 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
         }
         map_20um = Some(m20);
         map_100um = Some(m100);
-        grid_20 = None;
-        grid_100 = None;
     } else {
-        let mut g20 = EndpointGrid::new(segments.len() * 2);
-        let mut g100 = EndpointGrid::new(segments.len() * 2);
+        sc.g20.reset(segments.len() * 2);
         for (idx, seg) in segments.iter().enumerate() {
-            let k0_20 = to_grid_20um(seg.p0);
-            g20.insert(k0_20, (idx, 0));
-            let k0_100 = to_grid_100um(seg.p0);
-            g100.insert(k0_100, (idx, 0));
-
-            let k1_20 = to_grid_20um(seg.p1);
-            g20.insert(k1_20, (idx, 1));
-            let k1_100 = to_grid_100um(seg.p1);
-            g100.insert(k1_100, (idx, 1));
+            sc.g20.insert(to_grid_20um(seg.p0), (idx, 0));
+            sc.g20.insert(to_grid_20um(seg.p1), (idx, 1));
         }
         map_20um = None;
         map_100um = None;
-        grid_20 = Some(g20);
-        grid_100 = Some(g100);
     }
 
-    let mut used = alloc::vec![false; segments.len()];
+    sc.used.clear();
+    sc.used.resize(segments.len(), false);
+    let used = &mut sc.used;
+    let chain = &mut sc.chain;
+    let g20 = &sc.g20;
+    let g100 = &mut sc.g100;
     let mut polygons = Vec::new();
 
     const MAX_STITCH_GAP_MM: f64 = 0.25;
@@ -535,7 +573,7 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
         }
         used[start_idx] = true;
 
-        let mut chain = Vec::new();
+        chain.clear();
         chain.push(segments[start_idx].p0);
         let mut curr_end = segments[start_idx].p1;
 
@@ -612,8 +650,6 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
                 // dist == 0.0 is the strict-argmin best, no later candidate
                 // (distance >= 0) can strictly beat it, so the remaining
                 // cells are skipped without changing the winner.
-                let g20 = grid_20.as_ref().unwrap();
-                let g100 = grid_100.as_ref().unwrap();
                 // 1. Search primary 20um grid in 3x3 neighborhood
                 let (gx20, gy20) = to_grid_20um(curr_end);
                 'scan20: for dx in -1..=1 {
@@ -647,8 +683,16 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
                     }
                 }
 
-                // 2. If not found, search fallback 100um grid in 3x3 neighborhood
+                // 2. If not found, lazily build and search fallback 100um grid in 3x3 neighborhood
                 if best_candidate.is_none() {
+                    if !g100_built {
+                        g100.reset(segments.len() * 2);
+                        for (idx, seg) in segments.iter().enumerate() {
+                            g100.insert(to_grid_100um(seg.p0), (idx, 0));
+                            g100.insert(to_grid_100um(seg.p1), (idx, 1));
+                        }
+                        g100_built = true;
+                    }
                     let (gx100, gy100) = to_grid_100um(curr_end);
                     'scan100: for dx in -1..=1 {
                         for dy in -1..=1 {
@@ -716,7 +760,7 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
                     area = abs_area;
                 }
                 // Fast micro-chord collinearity decimation for dense STL triangle intersections
-                if chain.len() > 16 {
+                let vertices = if chain.len() > 16 {
                     let mut decimated = Vec::with_capacity(chain.len() / 4 + 4);
                     decimated.push(chain[0]);
                     let mut anchor = chain[0];
@@ -747,11 +791,15 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
                     let last_pt = chain[chain.len() - 1];
                     decimated.push(last_pt);
                     if decimated.len() >= 3 {
-                        chain = decimated;
+                        decimated
+                    } else {
+                        chain.clone()
                     }
-                }
+                } else {
+                    chain.clone()
+                };
                 polygons.push(PolygonContour2D {
-                    vertices: chain,
+                    vertices,
                     signed_area_mm2: area,
                 });
             }
@@ -3138,7 +3186,7 @@ mod tests {
         }
         for (ci, segs) in cases.iter().enumerate() {
             for legacy in [false, true] {
-                let new = stitch_segments_inner(segs, legacy);
+                let new = stitch_segments_inner(segs, legacy, None);
                 let old = stitch_segments_inner_ref(segs, legacy);
                 assert_eq!(
                     contour_bits(&new),

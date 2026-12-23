@@ -36,7 +36,7 @@ use crate::island_schedule::{
 };
 use crate::mesh_slicer::{
     chain_segments_into_polygons, encode_bead_to_vectra_ir_splines, intersect_triangle_at_z,
-    stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
+    ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use crate::overhang_support::{OverhangSupportPass, ZWaveOverhang, ZWaveOverhangDetector};
 use crate::plugin_hooks::{HookExecutionContext, SlicerHookStage, SlicerPluginManager};
@@ -2808,6 +2808,7 @@ impl TesseraStreamingPipeline {
         // 1. Generate multi-wall concentric perimeter loops and innermost infill boundary
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
+        let mut wall_offset_scratch = crate::polygon_clipper::WallOffsetScratch::default();
         let mut classified_scratch = crate::solid_layers::ClassifiedInfillScratch::default();
         let mut mask_scratch = crate::solid_layers::MaskSolidScratch::default();
         let mut gyroid_scratch = crate::gyroid_infill::GyroidScratch::default();
@@ -2835,20 +2836,22 @@ impl TesseraStreamingPipeline {
             // Standard slicers use 1 wall for holes (the boundary). Additional walls
             // deposit into surrounding solid, causing over-extrusion.
             let hole_wall_count = 1usize;
-            let gen_walls =
+            let mut gen_walls =
                 |base: &PolygonContour2D| -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
                     if is_hole {
-                        generate_multiwall_perimeters_around_hole_with_outset(
+                        crate::polygon_clipper::generate_multiwall_perimeters_around_hole_with_outset_scratch(
                             base,
                             hole_wall_count,
                             self.profile.outer_wall_width_mm as f64,
                             hole_outset_mm,
+                            &mut wall_offset_scratch,
                         )
                     } else {
-                        generate_multiwall_perimeters(
+                        crate::polygon_clipper::generate_multiwall_perimeters_scratch(
                             base,
                             self.profile.perimeter_count as usize,
                             self.profile.outer_wall_width_mm as f64,
+                            &mut wall_offset_scratch,
                         )
                     }
                 };
@@ -5265,6 +5268,7 @@ impl TesseraStreamingPipeline {
         let mut all_contours: Vec<Vec<PolygonContour2D>> =
             Vec::with_capacity(total_layers as usize);
         let mut segments = Vec::new();
+        let mut stitch_scratch = crate::mesh_slicer::StitchScratch::default();
         for layer_idx in 0..total_layers {
             let z_layer = if self.profile.enable_adaptive_layers {
                 adaptive_layers[layer_idx as usize].z_mm
@@ -5272,7 +5276,12 @@ impl TesseraStreamingPipeline {
                 Self::layer_cut_plane_z(z_min_mm, h_mm, layer_idx)
             };
             horizon.advance_and_slice_into(triangles, z_layer, &mut segments);
-            all_contours.push(stitch_segments_topological_fixed_point(&segments));
+            all_contours.push(
+                crate::mesh_slicer::stitch_segments_topological_fixed_point_scratch(
+                    &segments,
+                    &mut stitch_scratch,
+                ),
+            );
         }
 
         let n_top = self.profile.solid_layers_top as usize;
@@ -7969,8 +7978,8 @@ mod tests {
             let expected_segs = h_alloc.advance_and_slice(&tris, z);
             h_reuse.advance_and_slice_into(&tris, z, &mut segs_buf);
             assert_eq!(segs_buf, expected_segs, "layer {layer} z={z}");
-            let expected_contours = stitch_segments_topological_fixed_point(&expected_segs);
-            let got_contours = stitch_segments_topological_fixed_point(&segs_buf);
+            let expected_contours = crate::mesh_slicer::stitch_segments_topological_fixed_point(&expected_segs);
+            let got_contours = crate::mesh_slicer::stitch_segments_topological_fixed_point(&segs_buf);
             assert_eq!(got_contours, expected_contours, "contours layer {layer}");
         }
     }
