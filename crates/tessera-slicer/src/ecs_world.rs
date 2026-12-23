@@ -181,11 +181,38 @@ impl SliceWorld {
     /// ascending Z elevation (ensuring monotonic Z progression for the 3D nozzle cone check).
     /// Optimized to $O(V + E)$ using pre-grouped adjacency lists.
     pub fn topological_sort_entities(&self, candidates: &[EntityId]) -> Vec<EntityId> {
+        let z_of = |id: &EntityId| -> f64 {
+            self.beads
+                .get(id)
+                .and_then(|bd| bd.vertices.first())
+                .map(|v| v.z)
+                .unwrap_or(0.0)
+        };
+        let cmp_desc = |a: &(f64, EntityId), b: &(f64, EntityId)| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(core::cmp::Ordering::Equal)
+                .then_with(|| b.1.cmp(&a.1))
+        };
+
         let mut in_degree: BTreeMap<EntityId, usize> = BTreeMap::new();
-        let mut adj: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
         for &id in candidates {
             in_degree.insert(id, 0);
         }
+
+        // Fast path: when there are no constraint edges at all, sort unique
+        // candidates directly by cached (z, id) ascending.
+        if self.order_constraints.is_empty() {
+            let mut items: Vec<(f64, EntityId)> =
+                in_degree.keys().map(|&id| (z_of(&id), id)).collect();
+            items.sort_unstable_by(|a, b| {
+                a.0.partial_cmp(&b.0)
+                    .unwrap_or(core::cmp::Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            return items.into_iter().map(|(_, id)| id).collect();
+        }
+
+        let mut adj: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
         for edge in &self.order_constraints {
             if in_degree.contains_key(&edge.predecessor) && in_degree.contains_key(&edge.successor)
             {
@@ -198,29 +225,27 @@ impl SliceWorld {
             }
         }
 
-        let z_of = |id: &EntityId| -> f64 {
-            self.beads
-                .get(id)
-                .and_then(|bd| bd.vertices.first())
-                .map(|v| v.z)
-                .unwrap_or(0.0)
-        };
+        if adj.is_empty() {
+            let mut items: Vec<(f64, EntityId)> =
+                in_degree.keys().map(|&id| (z_of(&id), id)).collect();
+            items.sort_unstable_by(|a, b| {
+                a.0.partial_cmp(&b.0)
+                    .unwrap_or(core::cmp::Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            return items.into_iter().map(|(_, id)| id).collect();
+        }
 
-        // Sort descending so pop() returns the minimal element in O(1) without shifting elements
-        let mut ready: Vec<EntityId> = in_degree
+        // Sort descending by cached (z, id) so pop() returns the minimal element in O(1).
+        let mut ready: Vec<(f64, EntityId)> = in_degree
             .iter()
             .filter(|(_, &deg)| deg == 0)
-            .map(|(&id, _)| id)
+            .map(|(&id, _)| (z_of(&id), id))
             .collect();
-        ready.sort_by(|a, b| {
-            z_of(b)
-                .partial_cmp(&z_of(a))
-                .unwrap_or(core::cmp::Ordering::Equal)
-                .then_with(|| b.cmp(a))
-        });
+        ready.sort_unstable_by(cmp_desc);
 
         let mut ordered = Vec::with_capacity(candidates.len());
-        while let Some(current) = ready.pop() {
+        while let Some((_, current)) = ready.pop() {
             ordered.push(current);
 
             if let Some(neighbors) = adj.get(&current) {
@@ -229,13 +254,11 @@ impl SliceWorld {
                         if *deg > 0 {
                             *deg -= 1;
                             if *deg == 0 {
-                                ready.push(successor);
-                                ready.sort_by(|a, b| {
-                                    z_of(b)
-                                        .partial_cmp(&z_of(a))
-                                        .unwrap_or(core::cmp::Ordering::Equal)
-                                        .then_with(|| b.cmp(a))
+                                let item = (z_of(&successor), successor);
+                                let pos = ready.partition_point(|x| {
+                                    cmp_desc(x, &item) == core::cmp::Ordering::Less
                                 });
+                                ready.insert(pos, item);
                             }
                         }
                     }
@@ -245,18 +268,17 @@ impl SliceWorld {
 
         // If any cycle existed, append remaining nodes sorted by ascending Z
         if ordered.len() < in_degree.len() {
-            let mut remaining: Vec<EntityId> = in_degree
+            let mut remaining: Vec<(f64, EntityId)> = in_degree
                 .iter()
                 .filter(|&(_, &deg)| deg > 0)
-                .map(|(&id, _)| id)
+                .map(|(&id, _)| (z_of(&id), id))
                 .collect();
-            remaining.sort_by(|a, b| {
-                z_of(a)
-                    .partial_cmp(&z_of(b))
+            remaining.sort_unstable_by(|a, b| {
+                a.0.partial_cmp(&b.0)
                     .unwrap_or(core::cmp::Ordering::Equal)
-                    .then_with(|| a.cmp(b))
+                    .then_with(|| a.1.cmp(&b.1))
             });
-            ordered.append(&mut remaining);
+            ordered.extend(remaining.into_iter().map(|(_, id)| id));
         }
 
         ordered

@@ -667,7 +667,13 @@ impl ParityIndex {
                     crossings += 1;
                 }
             }
-            if b.contains(p, clearance_mm) {
+            if !near_boundary
+                && px >= e.xj.min(e.xi) - clearance_mm
+                && px <= e.xj.max(e.xi) + clearance_mm
+                && py >= e.yj.min(e.yi) - clearance_mm
+                && py <= e.yj.max(e.yi) + clearance_mm
+                && b.contains(p, clearance_mm)
+            {
                 // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
                 // (polygon_clipper.rs:1029-1042) with p1 = (xj, yj), p2 = (xi, yi).
                 let dx = e.xi - e.xj;
@@ -722,6 +728,13 @@ impl ParityIndex {
                 if !vs.contains(&(e.ci as usize)) {
                     continue;
                 }
+            }
+            if px < e.xj.min(e.xi) - eps
+                || px > e.xj.max(e.xi) + eps
+                || py < e.yj.min(e.yi) - eps
+                || py > e.yj.max(e.yi) + eps
+            {
+                continue;
             }
             let b = &self.bounds[e.ci as usize];
             if !b.contains(p, eps) {
@@ -1033,12 +1046,15 @@ impl<'a> SolidRegion<'a> {
         if clearance_mm > self.parity.pad {
             return bead_inside_solid_with_bounds(bead, self.contours, &self.bounds, clearance_mm);
         }
-        for w in bead.vertices.windows(2) {
+        let mut last_checked: Option<usize> = None;
+        for (i, w) in bead.vertices.windows(2).enumerate() {
             let (a, b) = (w[0], w[1]);
             if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
                 continue;
             }
-            if self.parity.clearly_outside_solid([a.x, a.y], clearance_mm)
+            let a_bad = last_checked != Some(i)
+                && self.parity.clearly_outside_solid([a.x, a.y], clearance_mm);
+            if a_bad
                 || self.parity.clearly_outside_solid([b.x, b.y], clearance_mm)
                 || self
                     .parity
@@ -1046,6 +1062,7 @@ impl<'a> SolidRegion<'a> {
             {
                 return false;
             }
+            last_checked = Some(i + 1);
         }
         true
     }
@@ -1341,9 +1358,34 @@ fn clip_segment_to_solid_sampled(
     clip_segment_to_solid_sampled(mid, b, solid_m, solid_b, region, honour_band, depth + 1, out);
 }
 
+struct ClipBeadScratch {
+    pieces: Vec<(BeadVertex, BeadVertex)>,
+    ts_buf: Vec<f64>,
+    current: Vec<BeadVertex>,
+}
+
+impl ClipBeadScratch {
+    fn new() -> Self {
+        Self {
+            pieces: Vec::new(),
+            ts_buf: Vec::new(),
+            current: Vec::new(),
+        }
+    }
+}
+
 fn clip_bead_with_region(
     bead: &ExtrusionBeadComponent,
     region: &SolidRegion<'_>,
+) -> Vec<ExtrusionBeadComponent> {
+    let mut scratch = ClipBeadScratch::new();
+    clip_bead_with_region_with_scratch(bead, region, &mut scratch)
+}
+
+fn clip_bead_with_region_with_scratch(
+    bead: &ExtrusionBeadComponent,
+    region: &SolidRegion<'_>,
+    scratch: &mut ClipBeadScratch,
 ) -> Vec<ExtrusionBeadComponent> {
     let n = bead.vertices.len();
     if n < 2 {
@@ -1356,9 +1398,7 @@ fn clip_bead_with_region(
     let honour_band = bead.role_tag.starts_with("Perimeter::Hole");
     let mut changed = false;
     let mut polylines: Vec<Vec<BeadVertex>> = Vec::new();
-    let mut current: Vec<BeadVertex> = Vec::new();
-    let mut pieces: Vec<(BeadVertex, BeadVertex)> = Vec::new();
-    let mut ts_buf: Vec<f64> = Vec::new();
+    scratch.current.clear();
 
     for i in 0..seg_count {
         let a = bead.vertices[i];
@@ -1367,29 +1407,37 @@ fn clip_bead_with_region(
             continue;
         }
 
-        pieces.clear();
-        clip_segment_to_solid(a, b, region, honour_band, 0, &mut ts_buf, &mut pieces);
-        if pieces.len() != 1 || pieces[0].0 != a || pieces[0].1 != b {
+        scratch.pieces.clear();
+        clip_segment_to_solid(
+            a,
+            b,
+            region,
+            honour_band,
+            0,
+            &mut scratch.ts_buf,
+            &mut scratch.pieces,
+        );
+        if scratch.pieces.len() != 1 || scratch.pieces[0].0 != a || scratch.pieces[0].1 != b {
             changed = true;
         }
 
-        for &(p, q) in &pieces {
-            if let Some(last) = current.last() {
+        for &(p, q) in &scratch.pieces {
+            if let Some(last) = scratch.current.last() {
                 let gap_sq = (last.x - p.x) * (last.x - p.x) + (last.y - p.y) * (last.y - p.y);
                 if gap_sq > 1e-8 {
-                    if current.len() >= 2 {
-                        polylines.push(core::mem::take(&mut current));
+                    if scratch.current.len() >= 2 {
+                        polylines.push(core::mem::take(&mut scratch.current));
                     } else {
-                        current.clear();
+                        scratch.current.clear();
                     }
                 }
             }
-            if current.is_empty() {
-                current.push(p);
+            if scratch.current.is_empty() {
+                scratch.current.push(p);
             }
-            let last = *current.last().unwrap();
+            let last = *scratch.current.last().unwrap();
             if (last.x - q.x).abs() > 1e-9 || (last.y - q.y).abs() > 1e-9 {
-                current.push(q);
+                scratch.current.push(q);
             }
         }
     }
@@ -1400,8 +1448,8 @@ fn clip_bead_with_region(
         return alloc::vec![bead.clone()];
     }
 
-    if current.len() >= 2 {
-        polylines.push(current);
+    if scratch.current.len() >= 2 {
+        polylines.push(core::mem::take(&mut scratch.current));
     }
 
     polylines
@@ -3342,10 +3390,26 @@ impl TesseraStreamingPipeline {
                                         .as_ref()
                                         .or(fallback_classifier.as_ref())
                                         .unwrap();
+                                    let shared_parity = expanded_holes.is_empty().then(|| {
+                                        crate::infill_patterns::ScanParityIndex::build(
+                                            core::slice::from_ref(&&infill_poly),
+                                        )
+                                    });
                                     let classified = crate::lean_profile::stage(
                                         crate::lean_profile::Stage::SolidClassifiedGen,
-                                        || {
-                                            solid_pass
+                                        || match shared_parity.as_ref() {
+                                            Some(parity) => solid_pass
+                                                .generate_classified_infill_multilayer_with_holes_and_parity(
+                                                    classifier,
+                                                    &infill_poly,
+                                                    &expanded_holes,
+                                                    z_mm,
+                                                    layer_index,
+                                                    h_mm,
+                                                    self.effective_width_for_role("Skin::SolidTop"),
+                                                    parity,
+                                                ),
+                                            None => solid_pass
                                                 .generate_classified_infill_multilayer_with_holes(
                                                     classifier,
                                                     &infill_poly,
@@ -3354,37 +3418,44 @@ impl TesseraStreamingPipeline {
                                                     layer_index,
                                                     h_mm,
                                                     self.effective_width_for_role("Skin::SolidTop"),
+                                                ),
+                                        },
+                                    );
+                                    // Bottom-zone layers classify every point solid, so sparse
+                                    // infill is always 100% masked away by `combine_skin_and_sparse_infill`.
+                                    if classifier.is_bottom_zone() {
+                                        classified
+                                    } else {
+                                        // The pattern generator owns the sparse core; clip it to the
+                                        // classifier even if the skin scanline pass happened to miss a
+                                        // narrow solid patch and emitted no beads.
+                                        let pattern_beads = crate::lean_profile::stage(
+                                            crate::lean_profile::Stage::Infill,
+                                            || {
+                                                MultiPatternInfillGenerator::generate_sparse_infill_with_mode_and_parity(
+                                                    infill_pattern,
+                                                    &infill_poly,
+                                                    z_mm,
+                                                    layer_index,
+                                                    h_mm,
+                                                    self.effective_width_for_role("Infill::Sparse"),
+                                                    infill_density,
+                                                    self.profile.gyroid_saddle_mode,
+                                                    shared_parity.as_ref(),
                                                 )
-                                        },
-                                    );
-                                    // The pattern generator owns the sparse core; clip it to the
-                                    // classifier even if the skin scanline pass happened to miss a
-                                    // narrow solid patch and emitted no beads.
-                                    let pattern_beads = crate::lean_profile::stage(
-                                        crate::lean_profile::Stage::Infill,
-                                        || {
-                                            MultiPatternInfillGenerator::generate_sparse_infill_with_mode(
-                                                infill_pattern,
-                                                &infill_poly,
-                                                z_mm,
-                                                layer_index,
-                                                h_mm,
-                                                self.effective_width_for_role("Infill::Sparse"),
-                                                infill_density,
-                                                self.profile.gyroid_saddle_mode,
-                                            )
-                                        },
-                                    );
-                                    crate::lean_profile::stage(
-                                        crate::lean_profile::Stage::SkinMerge,
-                                        || {
-                                            combine_skin_and_sparse_infill(
-                                                classified,
-                                                pattern_beads,
-                                                classifier,
-                                            )
-                                        },
-                                    )
+                                            },
+                                        );
+                                        crate::lean_profile::stage(
+                                            crate::lean_profile::Stage::SkinMerge,
+                                            || {
+                                                combine_skin_and_sparse_infill(
+                                                    classified,
+                                                    pattern_beads,
+                                                    classifier,
+                                                )
+                                            },
+                                        )
+                                    }
                                 } else {
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::Infill,
@@ -3605,16 +3676,21 @@ impl TesseraStreamingPipeline {
                         );
 
                         let mut next_b_idx = 0u32;
+                        let mut clip_scratch = ClipBeadScratch::new();
                         for bead in infill_beads {
-                            if !wall_clip_region
-                                .bead_inside_solid(&bead, GENERATING_PASS_CLEARANCE_MM)
-                                && bead.role_tag.starts_with("Infill::")
+                            if bead.role_tag.starts_with("Infill::")
+                                && !wall_clip_region
+                                    .bead_inside_solid(&bead, GENERATING_PASS_CLEARANCE_MM)
                             {
                                 // Sparse infill generators do not receive island holes, so a
                                 // gyroid/grid polyline crossing a hole or concave corner would
                                 // otherwise be dropped whole by the BROKEN-005 veto, leaving
                                 // unsupported voids on the layer above. Clip to solid instead.
-                                for frag in clip_bead_with_region(&bead, &wall_clip_region) {
+                                for frag in clip_bead_with_region_with_scratch(
+                                    &bead,
+                                    &wall_clip_region,
+                                    &mut clip_scratch,
+                                ) {
                                     let meta = PerimeterLoopComponent {
                                         island_id: 50_000
                                             + (island_idx as u32 * 1_000)
@@ -4107,6 +4183,7 @@ impl TesseraStreamingPipeline {
             .as_ref()
             .map(|_| crate::stray_veto::PrebuiltLayerCoverage::from_contours(contours));
         let mut emitted = 0usize;
+        let mut spline_scratch = crate::mesh_slicer::SplineEncodeScratch::default();
         for (island, phase) in schedule {
             let Some(ids) = island_phase_groups.get(&island).map(|g| &g[phase]) else {
                 continue;
@@ -4139,17 +4216,17 @@ impl TesseraStreamingPipeline {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
                     let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
-                    let mut seg_pkts =
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                            encode_bead_to_vectra_ir_splines(
-                                &bead,
-                                bead_speed,
-                                layer_temp_c,
-                                layer_fan_pwm,
-                                &mut self.cumulative_extruder_mm,
-                            )
-                        });
-                    packets.append(&mut seg_pkts);
+                    crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                        crate::mesh_slicer::encode_bead_to_vectra_ir_splines_into(
+                            &bead,
+                            bead_speed,
+                            layer_temp_c,
+                            layer_fan_pwm,
+                            &mut self.cumulative_extruder_mm,
+                            &mut spline_scratch,
+                            &mut packets,
+                        );
+                    });
                     self.last_ordered_layer_beads.push(bead);
                     emitted += 1;
                 }
@@ -4161,17 +4238,17 @@ impl TesseraStreamingPipeline {
                             self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                         }
                         let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                        let mut seg_pkts =
-                            crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                                encode_bead_to_vectra_ir_splines(
-                                    bead,
-                                    bead_speed,
-                                    layer_temp_c,
-                                    layer_fan_pwm,
-                                    &mut self.cumulative_extruder_mm,
-                                )
-                            });
-                        packets.append(&mut seg_pkts);
+                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                            crate::mesh_slicer::encode_bead_to_vectra_ir_splines_into(
+                                bead,
+                                bead_speed,
+                                layer_temp_c,
+                                layer_fan_pwm,
+                                &mut self.cumulative_extruder_mm,
+                                &mut spline_scratch,
+                                &mut packets,
+                            );
+                        });
                         emitted += 1;
                     }
                 }

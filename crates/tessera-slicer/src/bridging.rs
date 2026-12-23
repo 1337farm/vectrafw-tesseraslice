@@ -765,30 +765,60 @@ impl BridgingPass {
 
         // LEAN: the caller owns the parity index; it is built once per angle
         // sweep (see `select_optimal_with_spans`) instead of per probe.
-        // LEAN: c-band edge index over the current contour — each scanline only
-        // tests edges whose [c0,c1] span covers c, instead of all n_verts edges.
-        // Band width = spacing_mm; an edge is registered in every band it overlaps.
+        // LEAN: flat CSR c-band edge index over the current contour (2 allocations
+        // instead of `n_bands` separate heap Vecs; identical hit set and order).
+        let build_c_band_csr = |cv: &[f64], min_c: f64, band_w: f64, n_bands: usize| -> (Vec<u32>, Vec<u32>) {
+            let n = cv.len();
+            let mut off = alloc::vec![0u32; n_bands + 1];
+            if n < 3 {
+                return (off, Vec::new());
+            }
+            for i in 0..n {
+                let j = if i + 1 == n { 0 } else { i + 1 };
+                let c0 = cv[i];
+                let c1 = cv[j];
+                if abs_f64(c1 - c0) <= 1e-9 {
+                    continue;
+                }
+                let lo = c0.min(c1);
+                let hi = c0.max(c1);
+                let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+                let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                for b in b0..=b1 {
+                    off[b + 1] += 1;
+                }
+            }
+            for b in 0..n_bands {
+                off[b + 1] += off[b];
+            }
+            let total = off[n_bands] as usize;
+            let mut edges = alloc::vec![0u32; total];
+            let mut cursor = off[..n_bands].to_vec();
+            for i in 0..n {
+                let j = if i + 1 == n { 0 } else { i + 1 };
+                let c0 = cv[i];
+                let c1 = cv[j];
+                if abs_f64(c1 - c0) <= 1e-9 {
+                    continue;
+                }
+                let lo = c0.min(c1);
+                let hi = c0.max(c1);
+                let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+                let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                for b in b0..=b1 {
+                    let dst = cursor[b] as usize;
+                    edges[dst] = i as u32;
+                    cursor[b] += 1;
+                }
+            }
+            (off, edges)
+        };
+
         let band_w = spacing_mm.max(1e-6);
         let n_bands = (((max_c - min_c) / band_w) as usize) + 1;
-        let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); n_bands];
-        for i in 0..n_verts {
-            let j = if i + 1 == n_verts { 0 } else { i + 1 };
-            // CLAIM-337: hoisted per-vertex projection.
-            let c0 = cvals[i];
-            let c1 = cvals[j];
-            if abs_f64(c1 - c0) <= 1e-9 {
-                continue; // parallel to scanline: never crosses (same guard as before)
-            }
-            let lo = c0.min(c1);
-            let hi = c0.max(c1);
-            let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
-            let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
-            for b in b0..=b1 {
-                bands[b].push(i as u32);
-            }
-        }
+        let (band_off, band_edges) = build_c_band_csr(&cvals, min_c, band_w, n_bands);
 
-        // LEAN: per-hole c-band edge indices, built once (outside the scanline loop).
+        // LEAN: per-hole flat CSR c-band edge indices, built once (outside the scanline loop).
         // CLAIM-337: per-hole per-vertex c-projection hoisted alongside, reused
         // by the band build and the per-scanline hole edge test (bit-identical).
         let hole_cvals: Vec<Vec<f64>> = holes
@@ -800,31 +830,9 @@ impl BridgingPass {
                     .collect()
             })
             .collect();
-        let hole_bands: Vec<Vec<Vec<u32>>> = holes
+        let hole_bands: Vec<(Vec<u32>, Vec<u32>)> = hole_cvals
             .iter()
-            .zip(&hole_cvals)
-            .map(|(hole, hcv)| {
-                let h_verts = hole.vertices.len();
-                let mut hb: Vec<Vec<u32>> = alloc::vec![Vec::new(); n_bands];
-                if h_verts >= 3 {
-                    for i in 0..h_verts {
-                        let j = if i + 1 == h_verts { 0 } else { i + 1 };
-                        let hc0 = hcv[i];
-                        let hc1 = hcv[j];
-                        if abs_f64(hc1 - hc0) <= 1e-9 {
-                            continue;
-                        }
-                        let lo = hc0.min(hc1);
-                        let hi = hc0.max(hc1);
-                        let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
-                        let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
-                        for b in b0..=b1 {
-                            hb[b].push(i as u32);
-                        }
-                    }
-                }
-                hb
-            })
+            .map(|hcv| build_c_band_csr(hcv, min_c, band_w, n_bands))
             .collect();
 
         // CLAIM-311: general-angle sorted-crossing fast path. For non-zero
@@ -873,7 +881,7 @@ impl BridgingPass {
             crossings.clear();
 
             let band = (((c - min_c) / band_w) as usize).min(n_bands - 1);
-            for &ei in &bands[band] {
+            for &ei in &band_edges[band_off[band] as usize..band_off[band + 1] as usize] {
                 let i = ei as usize;
                 let j = if i + 1 == n_verts { 0 } else { i + 1 };
                 let p0 = current_contour.vertices[i];
@@ -935,7 +943,7 @@ impl BridgingPass {
                     }
                     hole_s_hits.clear();
                     let hband = (((c - min_c) / band_w) as usize).min(n_bands - 1);
-                    for &ei in &h_bands[hband] {
+                    for &ei in &h_bands.1[h_bands.0[hband] as usize..h_bands.0[hband + 1] as usize] {
                         let i = ei as usize;
                         let j = if i + 1 == h_verts { 0 } else { i + 1 };
                         let hp0 = hole.vertices[i];

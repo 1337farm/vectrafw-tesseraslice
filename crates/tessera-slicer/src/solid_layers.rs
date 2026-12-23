@@ -496,19 +496,19 @@ impl<'a> LayerCoverage<'a> {
                 for &id in &self.poly_band_ids[start..end] {
                     let i = id as usize;
                     let bounds = &self.bounds[i];
-                    if band > first_band {
-                        let p_first = floor_to_i64((bounds.min_y - self.poly_origin_y) * POLY_BAND_INV)
-                            .max(0) as usize;
-                        if p_first != band {
-                            continue;
-                        }
-                    }
                     if bounds.max_x < min_x
                         || bounds.min_x > max_x
                         || bounds.max_y < min_y
                         || bounds.min_y > max_y
                     {
                         continue;
+                    }
+                    if band > first_band {
+                        let p_first = floor_to_i64((bounds.min_y - self.poly_origin_y) * POLY_BAND_INV)
+                            .max(0) as usize;
+                        if p_first != band {
+                            continue;
+                        }
                     }
                     self.edges[i].add_segment_intersections(a, b, &self.polys[i], out, candidates);
                 }
@@ -622,6 +622,11 @@ impl<'a> SolidRegionClassifier<'a> {
         InfillRegionKind::SparseInternal
     }
 
+    /// `true` when every point in this layer classifies solid due to bottom-layer count.
+    pub fn is_bottom_zone(&self) -> bool {
+        self.is_bottom_zone
+    }
+
     /// `true` where the point belongs to a roof, floor or top surface rather than the sparse core.
     pub fn is_solid(&self, pt: [f64; 2]) -> bool {
         if self.is_bottom_zone {
@@ -708,8 +713,20 @@ impl<'a> SolidRegionClassifier<'a> {
         }
         breakpoints.push(0.0);
         breakpoints.push(1.0);
-        for layer in self.above.iter().chain(self.below.iter()) {
+        for layer in self
+            .above
+            .iter()
+            .take(self.solid_layers_top)
+            .chain(self.below.iter().take(self.solid_layers_bottom))
+        {
             layer.add_segment_intersections(a, b, breakpoints, candidates);
+        }
+        if breakpoints.len() == 2 {
+            let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
+            if self.is_solid(midpoint) == want_solid {
+                intervals.push((0.0, 1.0));
+            }
+            return;
         }
         breakpoints.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
         breakpoints.dedup_by(|x, y| (*x - *y).abs() <= 1e-10);
@@ -1130,6 +1147,36 @@ impl SolidLayersPass {
         layer_height_mm: f64,
         width_mm: f64,
     ) -> Vec<ExtrusionBeadComponent> {
+        let mut all_contours: Vec<&PolygonContour2D> = Vec::with_capacity(1 + holes.len());
+        all_contours.push(contour_current);
+        all_contours.extend(holes.iter());
+        let parity = ScanParityIndex::build(&all_contours);
+        self.generate_classified_infill_multilayer_with_holes_and_parity(
+            classifier,
+            contour_current,
+            holes,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            &parity,
+        )
+    }
+
+    /// Variant of [`Self::generate_classified_infill_multilayer_with_holes`] that
+    /// reuses a caller-supplied [`ScanParityIndex`] built over `[contour_current, holes...]`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_classified_infill_multilayer_with_holes_and_parity(
+        &self,
+        classifier: &SolidRegionClassifier<'_>,
+        contour_current: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        parity: &ScanParityIndex,
+    ) -> Vec<ExtrusionBeadComponent> {
         let n_verts = contour_current.vertices.len();
         if n_verts < 3 || width_mm <= 0.05 {
             return Vec::new();
@@ -1196,10 +1243,7 @@ impl SolidLayersPass {
             .iter()
             .map(|h| h.vertices.iter().map(|v| v[0] * nx + v[1] * ny).collect())
             .collect();
-        let mut all_contours: Vec<&PolygonContour2D> = Vec::with_capacity(1 + holes.len());
-        all_contours.push(contour_current);
-        all_contours.extend(holes.iter());
-        let parity = ScanParityIndex::build(&all_contours);
+
         // This call site has NO bbox precheck: `holes.iter().any(|h|
         // point_in_polygon(pt, h))` — hence the unboxed `contains_any_from`.
         let inside_any_hole = |pt: [f64; 2]| parity.contains_any_from(1, pt[0], pt[1]);
@@ -1265,14 +1309,22 @@ impl SolidLayersPass {
                         let ix = p0[0] + t * (p1[0] - p0[0]);
                         let iy = p0[1] + t * (p1[1] - p0[1]);
                         let s = ix * ux + iy * uy;
-                        if !s_hits.iter().any(|&prev: &f64| abs_f64(prev - s) < 1e-4) {
-                            s_hits.push(s);
-                        }
+                        s_hits.push(s);
                     }
                 }
             }
 
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            {
+                let mut w = 0usize;
+                for r in 0..s_hits.len() {
+                    if w == 0 || abs_f64(s_hits[r] - s_hits[w - 1]) >= 1e-4 {
+                        s_hits[w] = s_hits[r];
+                        w += 1;
+                    }
+                }
+                s_hits.truncate(w);
+            }
 
             for pair in s_hits.as_chunks::<2>().0 {
                 let s0 = pair[0];
@@ -1316,17 +1368,22 @@ impl SolidLayersPass {
                                 let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
                                 let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
                                 let hs = hix * ux + hiy * uy;
-                                if !hole_s_hits
-                                    .iter()
-                                    .any(|&prev: &f64| abs_f64(prev - hs) < 1e-4)
-                                {
-                                    hole_s_hits.push(hs);
-                                }
+                                hole_s_hits.push(hs);
                             }
                         }
                     }
                     hole_s_hits
                         .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    {
+                        let mut w = 0usize;
+                        for r in 0..hole_s_hits.len() {
+                            if w == 0 || abs_f64(hole_s_hits[r] - hole_s_hits[w - 1]) >= 1e-4 {
+                                hole_s_hits[w] = hole_s_hits[r];
+                                w += 1;
+                            }
+                        }
+                        hole_s_hits.truncate(w);
+                    }
 
                     next_intervals.clear();
                     for &(int_s0, int_s1) in &base_intervals {
@@ -1351,7 +1408,7 @@ impl SolidLayersPass {
                                     }
                                 }
                             }
-                            current_sub = core::mem::take(&mut split);
+                            core::mem::swap(&mut current_sub, &mut split);
                         }
                         next_intervals.append(&mut current_sub);
                     }
@@ -1364,6 +1421,10 @@ impl SolidLayersPass {
             for &(s0, s1) in &base_intervals {
                 let mut chord = s1 - s0;
                 if chord > 0.05 {
+                    if holes.is_empty() {
+                        surviving_chords.push((s0, s1));
+                        continue;
+                    }
                     let mid_s = 0.5 * (s0 + s1);
                     let mid_pt = pt_at(mid_s);
 
@@ -1397,33 +1458,26 @@ impl SolidLayersPass {
                             hi = outside_s;
                         }
 
-                        if !holes.is_empty() {
-                            let hole_margin_mm = width_mm * 0.75;
-                            let end_abuts_hole = |s: f64| inside_any_hole(pt_at(s));
-                            if end_abuts_hole(lo - 0.01) {
-                                let cand = lo + hole_margin_mm;
-                                if classifier.is_supported(pt_at(cand))
-                                    || !classifier.is_supported(pt_at(lo))
-                                {
-                                    lo = cand;
-                                }
+                        let hole_margin_mm = width_mm * 0.75;
+                        let end_abuts_hole = |s: f64| inside_any_hole(pt_at(s));
+                        if end_abuts_hole(lo - 0.01) {
+                            let cand = lo + hole_margin_mm;
+                            if classifier.is_supported(pt_at(cand))
+                                || !classifier.is_supported(pt_at(lo))
+                            {
+                                lo = cand;
                             }
-                            if end_abuts_hole(hi + 0.01) {
-                                let cand = hi - hole_margin_mm;
-                                if classifier.is_supported(pt_at(cand))
-                                    || !classifier.is_supported(pt_at(hi))
-                                {
-                                    hi = cand;
-                                }
+                        }
+                        if end_abuts_hole(hi + 0.01) {
+                            let cand = hi - hole_margin_mm;
+                            if classifier.is_supported(pt_at(cand))
+                                || !classifier.is_supported(pt_at(hi))
+                            {
+                                hi = cand;
                             }
                         }
                         chord = hi - lo;
-                        let min_chord_mm = if holes.is_empty() {
-                            0.05
-                        } else {
-                            width_mm * 1.5
-                        };
-                        if chord > min_chord_mm {
+                        if chord > width_mm * 1.5 {
                             surviving_chords.push((lo, hi));
                         }
                     }

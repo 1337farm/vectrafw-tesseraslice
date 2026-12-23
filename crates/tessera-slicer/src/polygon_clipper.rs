@@ -598,11 +598,57 @@ impl PolygonEdgeBands {
         }
         (crossings & 1) != 0
     }
+
+    /// Returns `true` if `(px, py)` is within squared distance `eps_sq` of any
+    /// edge in `self` (where `eps = sqrt(eps_sq)`). Only inspects bands whose
+    /// Y range overlaps `[py - eps, py + eps]`, avoiding an O(N) full scan.
+    #[inline]
+    fn is_within_eps(&self, px: f64, py: f64, eps: f64, eps_sq: f64) -> bool {
+        if self.band_count == 0 {
+            return false;
+        }
+        let lo = (((py - eps - self.band_min_y) * self.inv_band_h) as isize).max(0) as usize;
+        if lo >= self.band_count {
+            return false;
+        }
+        let hi_raw = ((py + eps - self.band_min_y) * self.inv_band_h) as isize;
+        if hi_raw < 0 {
+            return false;
+        }
+        let hi = (hi_raw as usize).min(self.band_count - 1);
+        for b_idx in lo..=hi {
+            let start = self.band_off[b_idx] as usize;
+            let end = self.band_off[b_idx + 1] as usize;
+            for &idx in &self.band_edges[start..end] {
+                let (a, b) = self.edges[idx as usize];
+                let min_x = a[0].min(b[0]) - eps;
+                let max_x = a[0].max(b[0]) + eps;
+                if px < min_x || px > max_x {
+                    continue;
+                }
+                let dx = a[0] - b[0];
+                let dy = a[1] - b[1];
+                let len2 = dx * dx + dy * dy;
+                let d2 = if len2 < 1e-12 {
+                    (px - b[0]) * (px - b[0]) + (py - b[1]) * (py - b[1])
+                } else {
+                    let t = (((px - b[0]) * dx + (py - b[1]) * dy) / len2).clamp(0.0, 1.0);
+                    let qx = b[0] + t * dx;
+                    let qy = b[1] + t * dy;
+                    (px - qx) * (px - qx) + (py - qy) * (py - qy)
+                };
+                if d2 <= eps_sq {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 fn contain_ring_vertices_indexed(
     poly: &PolygonContour2D,
-    base: &PolygonContour2D,
+    _base: &PolygonContour2D,
     base_bands: &PolygonEdgeBands,
     bb: Option<[f64; 4]>,
     want_inside: bool,
@@ -630,7 +676,7 @@ fn contain_ring_vertices_indexed(
             kept.push(*v);
             continue;
         }
-        if min_dist_sq_to_polygon_boundary(v[0], v[1], &base.vertices) <= EPS_SQ {
+        if base_bands.is_within_eps(v[0], v[1], EPS, EPS_SQ) {
             kept.push(*v); // boundary fuzz: tolerated downstream
         }
         // else: offset spike outside its territory — drop it; the chord across
