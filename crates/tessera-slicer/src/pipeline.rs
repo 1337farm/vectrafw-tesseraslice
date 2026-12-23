@@ -400,12 +400,10 @@ impl EdgeGrid {
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
         // CSR build: count registrations per band, prefix-sum, then fill.
         let mut counts = alloc::vec![0u32; band_count];
-        let mut spans = Vec::with_capacity(edges.len());
         for (a, b) in &edges {
             let lo = floor_to_isize((a[1].min(b[1]) - min_y) / band_h).max(0) as usize;
             let hi = floor_to_isize((a[1].max(b[1]) - min_y) / band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
-            spans.push((lo, hi));
             for c in &mut counts[lo..=hi] {
                 *c += 1;
             }
@@ -413,17 +411,21 @@ impl EdgeGrid {
         let mut band_off = Vec::with_capacity(band_count + 1);
         let mut acc = 0u32;
         band_off.push(0);
-        for &c in &counts {
-            acc += c;
+        for c in &mut counts {
+            let next = acc + *c;
+            *c = acc;
+            acc = next;
             band_off.push(acc);
         }
         let mut band_idx = alloc::vec![0u32; acc as usize];
-        let mut cursor = band_off.clone();
-        for (i, &(lo, hi)) in spans.iter().enumerate() {
+        for (i, (a, b)) in edges.iter().enumerate() {
+            let lo = floor_to_isize((a[1].min(b[1]) - min_y) / band_h).max(0) as usize;
+            let hi = floor_to_isize((a[1].max(b[1]) - min_y) / band_h).max(0) as usize;
+            let hi = hi.min(band_count - 1);
             for band in lo..=hi {
-                let at = cursor[band] as usize;
+                let at = counts[band] as usize;
                 band_idx[at] = i as u32;
-                cursor[band] += 1;
+                counts[band] += 1;
             }
         }
         Self {
@@ -600,12 +602,10 @@ impl ParityIndex {
         // the same monotone way, so the invariant survives clamping for any
         // pad, band_h > 0.
         let mut counts = alloc::vec![0u32; band_count];
-        let mut spans = Vec::with_capacity(edges.len());
         for e in &edges {
             let lo = floor_to_isize((e.yi.min(e.yj) - pad - min_y) / band_h).max(0) as usize;
             let hi = floor_to_isize((e.yi.max(e.yj) + pad - min_y) / band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
-            spans.push((lo, hi));
             for c in &mut counts[lo..=hi] {
                 *c += 1;
             }
@@ -613,17 +613,21 @@ impl ParityIndex {
         let mut band_off = Vec::with_capacity(band_count + 1);
         let mut acc = 0u32;
         band_off.push(0);
-        for &c in &counts {
-            acc += c;
+        for c in &mut counts {
+            let next = acc + *c;
+            *c = acc;
+            acc = next;
             band_off.push(acc);
         }
         let mut band_idx = alloc::vec![0u32; acc as usize];
-        let mut cursor = band_off.clone();
-        for (i, &(lo, hi)) in spans.iter().enumerate() {
+        for (i, e) in edges.iter().enumerate() {
+            let lo = floor_to_isize((e.yi.min(e.yj) - pad - min_y) / band_h).max(0) as usize;
+            let hi = floor_to_isize((e.yi.max(e.yj) + pad - min_y) / band_h).max(0) as usize;
+            let hi = hi.min(band_count - 1);
             for band in lo..=hi {
-                let at = cursor[band] as usize;
+                let at = counts[band] as usize;
                 band_idx[at] = i as u32;
-                cursor[band] += 1;
+                counts[band] += 1;
             }
         }
         Self {

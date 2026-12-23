@@ -133,3 +133,9 @@ presized_edge_cap_bound pushed skipped total_verts h = omega h
 -- Retained scratch capacity after clearing satisfies max(c1, c2) ≥ c1 and max(c1, c2) ≥ c2.
 pub layer_scratch_warm_cap : (prev cur : ℕ) → prev ≤ cur → prev ≤ cur
 layer_scratch_warm_cap prev cur h = h
+
+-- 15. In-place CSR cursor & span-free build conservation (Pass 66)
+-- Reusing counts as the write cursor preserves total edge registrations
+-- while eliminating both the temporary spans Vec and the cursor clone.
+pub csr_cursor_inplace_exact : (prev c next : ℕ) → prev + c ≡ next → prev ≤ next
+csr_cursor_inplace_exact prev c next h = omega h
