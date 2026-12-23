@@ -1135,6 +1135,50 @@ impl MultiPatternInfillGenerator {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_sparse_infill_with_mode_and_parity_into(
+        kind: InfillPatternKind,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        density_fraction: f64,
+        gyroid_saddle_mode: GyroidSaddleMode,
+        prebuilt_parity: Option<&ScanParityIndex>,
+        out_beads: &mut Vec<ExtrusionBeadComponent>,
+        gyroid_scratch: &mut crate::gyroid_infill::GyroidScratch,
+    ) {
+        out_beads.clear();
+        if matches!(kind, InfillPatternKind::Gyroid) {
+            let density = density_fraction.clamp(0.01, 1.0);
+            let cell_size = (width_mm / density.clamp(0.05, 0.8)).clamp(5.0, 25.0);
+            let mut gyroid = GyroidLatticeInfillPass::new(cell_size, 0.0);
+            gyroid.saddle_mode = gyroid_saddle_mode;
+            gyroid.generate_infill_beads_for_contour_into(
+                contour,
+                z_mm,
+                layer_height_mm,
+                width_mm,
+                out_beads,
+                gyroid_scratch,
+            );
+            return;
+        }
+        *out_beads = Self::generate_sparse_infill_with_mode_and_parity_scratch(
+            kind,
+            contour,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            density_fraction,
+            gyroid_saddle_mode,
+            prebuilt_parity,
+            gyroid_scratch,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn generate_sparse_infill_with_mode_and_parity_scratch(
         kind: InfillPatternKind,
         contour: &PolygonContour2D,

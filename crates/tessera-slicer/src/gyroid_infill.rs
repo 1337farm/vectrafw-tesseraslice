@@ -530,8 +530,30 @@ impl GyroidLatticeInfillPass {
         width_mm: f64,
         scratch: &mut GyroidScratch,
     ) -> Vec<ExtrusionBeadComponent> {
+        let mut out_beads = Vec::new();
+        self.generate_infill_beads_for_contour_into(
+            contour,
+            z_mm,
+            layer_height_mm,
+            width_mm,
+            &mut out_beads,
+            scratch,
+        );
+        out_beads
+    }
+
+    pub(crate) fn generate_infill_beads_for_contour_into(
+        &self,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+        out_beads: &mut Vec<ExtrusionBeadComponent>,
+        scratch: &mut GyroidScratch,
+    ) {
+        out_beads.clear();
         if contour.vertices.len() < 3 || self.cell_size_mm <= 1e-6 {
-            return Vec::new();
+            return;
         }
 
         let mut min_x = f64::MAX;
@@ -554,7 +576,7 @@ impl GyroidLatticeInfillPass {
         }
 
         if max_x <= min_x || max_y <= min_y {
-            return Vec::new();
+            return;
         }
 
         let lambda = self.cell_size_mm;
@@ -621,7 +643,6 @@ impl GyroidLatticeInfillPass {
         let active_buf = &mut scratch.active_buf;
         let cands_buf = &mut scratch.cands_buf;
         let wave_buf = &mut scratch.wave_buf;
-        let mut out_beads: Vec<ExtrusionBeadComponent> = Vec::new();
 
         if swap_at_saddle || cz.abs() >= sz.abs() {
             // Case 1: X-running continuous waves y(x) (or straight-through saddle weave).
@@ -697,7 +718,7 @@ impl GyroidLatticeInfillPass {
                                     splits_buf,
                                     active_buf,
                                     cands_buf,
-                                    &mut out_beads,
+                                    out_beads,
                                 );
                             }
                         }
@@ -803,7 +824,7 @@ impl GyroidLatticeInfillPass {
                                     splits_buf,
                                     active_buf,
                                     cands_buf,
-                                    &mut out_beads,
+                                    out_beads,
                                 );
                             }
                         }
@@ -827,8 +848,6 @@ impl GyroidLatticeInfillPass {
                 }
             }
         }
-
-        out_beads
     }
 
     /// Alias for `generate_infill_beads_for_contour`.

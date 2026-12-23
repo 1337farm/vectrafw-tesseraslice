@@ -51,7 +51,6 @@ use crate::solid_layers::{SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
 use crate::zwave_safety::{SafetyViolationType, ZWaveOverhangValidator};
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 /// Down-facing normal threshold (`cos 45°`) that classifies overhang triangles for
@@ -2726,7 +2725,9 @@ impl TesseraStreamingPipeline {
         // fallback (below) only emits rings the main pass never generated
         // instead of duplicating rings 0..1 at a half-pitch offset
         // (wall_solid_bond Fix A).
-        let mut main_wall_rings: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut main_wall_rings: Vec<usize> = alloc::vec![0; contours.len()];
+        let mut classified_beads_buf: Vec<ExtrusionBeadComponent> = Vec::new();
+        let mut sparse_beads_buf: Vec<ExtrusionBeadComponent> = Vec::new();
         let mut already_clipped_ids: alloc::collections::BTreeSet<EntityId> =
             alloc::collections::BTreeSet::new();
         let mut wall_clip_scratch = ClipBeadScratch::new();
@@ -3054,7 +3055,7 @@ impl TesseraStreamingPipeline {
             // Rings the main pass attempted on this island (Fix A): the
             // skin-wall fallback below skips these even when Fix B clipped
             // them to fragments, so no duplicate family appears.
-            main_wall_rings.insert(island_idx as u32, rings.len());
+            main_wall_rings[island_idx] = rings.len();
 
             crate::lean_profile::stage(crate::lean_profile::Stage::WallRings, || {
                 // CLAIM-339: hoist the per-ring-0 index builds out of the ring
@@ -3552,11 +3553,11 @@ impl TesseraStreamingPipeline {
                                         .unwrap();
                                     shared_parity.rebuild_with_holes(&infill_poly, &expanded_holes);
                                     let sparse_parity = expanded_holes.is_empty().then_some(&shared_parity);
-                                    let classified = crate::lean_profile::stage(
+                                    crate::lean_profile::stage(
                                         crate::lean_profile::Stage::SolidClassifiedGen,
                                         || {
                                             solid_pass
-                                                .generate_classified_infill_multilayer_with_holes_and_parity_scratch(
+                                                .generate_classified_infill_multilayer_with_holes_and_parity_into(
                                                     classifier,
                                                     &infill_poly,
                                                     &expanded_holes,
@@ -3565,22 +3566,25 @@ impl TesseraStreamingPipeline {
                                                     h_mm,
                                                     self.effective_width_for_role("Skin::SolidTop"),
                                                     &shared_parity,
+                                                    &mut classified_beads_buf,
                                                     &mut classified_scratch,
-                                                )
+                                                );
                                         },
                                     );
                                     // Bottom-zone layers classify every point solid, so sparse
                                     // infill is always 100% masked away by `combine_skin_and_sparse_infill`.
                                     if classifier.is_bottom_zone() {
-                                        classified
+                                        let mut out = Vec::with_capacity(classified_beads_buf.len());
+                                        out.append(&mut classified_beads_buf);
+                                        out
                                     } else {
                                         // The pattern generator owns the sparse core; clip it to the
                                         // classifier even if the skin scanline pass happened to miss a
                                         // narrow solid patch and emitted no beads.
-                                        let pattern_beads = crate::lean_profile::stage(
+                                        crate::lean_profile::stage(
                                             crate::lean_profile::Stage::Infill,
                                             || {
-                                                MultiPatternInfillGenerator::generate_sparse_infill_with_mode_and_parity_scratch(
+                                                MultiPatternInfillGenerator::generate_sparse_infill_with_mode_and_parity_into(
                                                     infill_pattern,
                                                     &infill_poly,
                                                     z_mm,
@@ -3590,21 +3594,25 @@ impl TesseraStreamingPipeline {
                                                     infill_density,
                                                     self.profile.gyroid_saddle_mode,
                                                     sparse_parity,
+                                                    &mut sparse_beads_buf,
                                                     &mut gyroid_scratch,
-                                                )
+                                                );
                                             },
                                         );
                                         crate::lean_profile::stage(
                                             crate::lean_profile::Stage::SkinMerge,
                                             || {
-                                                crate::solid_layers::combine_skin_and_sparse_infill_scratch(
-                                                    classified,
-                                                    pattern_beads,
+                                                crate::solid_layers::mask_solid_regions_iter_into(
+                                                    sparse_beads_buf.drain(..),
                                                     classifier,
+                                                    &mut classified_beads_buf,
                                                     &mut mask_scratch,
-                                                )
+                                                );
                                             },
-                                        )
+                                        );
+                                        let mut out = Vec::with_capacity(classified_beads_buf.len());
+                                        out.append(&mut classified_beads_buf);
+                                        out
                                     }
                                 } else {
                                     crate::lean_profile::stage(
@@ -3637,10 +3645,7 @@ impl TesseraStreamingPipeline {
                         if is_top_layer || is_bottom_layer {
                             // Generate outer perimeter walls around the full island contour
                             let island_id = 50_000 + (island_idx as u32 * 1_000);
-                            let main_count = main_wall_rings
-                                .get(&(island_idx as u32))
-                                .copied()
-                                .unwrap_or(0);
+                            let main_count = main_wall_rings.get(island_idx).copied().unwrap_or(0);
                             let skin_wall_count = self.profile.perimeter_count.min(2) as usize;
                             if main_count < skin_wall_count {
                                 let (skin_perimeters, _) = generate_multiwall_perimeters(

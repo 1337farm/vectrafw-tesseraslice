@@ -989,7 +989,16 @@ pub(crate) fn mask_solid_regions_into(
     kept: &mut Vec<ExtrusionBeadComponent>,
     scratch: &mut MaskSolidScratch,
 ) {
-    if beads.is_empty() {
+    mask_solid_regions_iter_into(beads.into_iter(), classifier, kept, scratch);
+}
+
+pub(crate) fn mask_solid_regions_iter_into(
+    beads: impl ExactSizeIterator<Item = ExtrusionBeadComponent>,
+    classifier: &SolidRegionClassifier<'_>,
+    kept: &mut Vec<ExtrusionBeadComponent>,
+    scratch: &mut MaskSolidScratch,
+) {
+    if beads.len() == 0 {
         return;
     }
     kept.reserve(beads.len());
@@ -1145,15 +1154,7 @@ pub fn combine_skin_and_sparse_infill(
     skin_beads
 }
 
-pub(crate) fn combine_skin_and_sparse_infill_scratch(
-    mut skin_beads: Vec<ExtrusionBeadComponent>,
-    sparse_beads: Vec<ExtrusionBeadComponent>,
-    classifier: &SolidRegionClassifier<'_>,
-    scratch: &mut MaskSolidScratch,
-) -> Vec<ExtrusionBeadComponent> {
-    mask_solid_regions_into(sparse_beads, classifier, &mut skin_beads, scratch);
-    skin_beads
-}
+
 
 use crate::polygon_clipper::interpolate_bead_vertex as interpolate_vertex;
 
@@ -1364,9 +1365,40 @@ impl SolidLayersPass {
         parity: &ScanParityIndex,
         scratch: &mut ClassifiedInfillScratch,
     ) -> Vec<ExtrusionBeadComponent> {
+        let mut beads = Vec::new();
+        self.generate_classified_infill_multilayer_with_holes_and_parity_into(
+            classifier,
+            contour_current,
+            holes,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            parity,
+            &mut beads,
+            scratch,
+        );
+        beads
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_classified_infill_multilayer_with_holes_and_parity_into(
+        &self,
+        classifier: &SolidRegionClassifier<'_>,
+        contour_current: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        parity: &ScanParityIndex,
+        beads: &mut Vec<ExtrusionBeadComponent>,
+        scratch: &mut ClassifiedInfillScratch,
+    ) {        beads.clear();
+
         let n_verts = contour_current.vertices.len();
         if n_verts < 3 || width_mm <= 0.05 {
-            return Vec::new();
+            return;
         }
 
         // Alternate raster angle between +45 deg and -45 deg per layer
@@ -1405,7 +1437,7 @@ impl SolidLayersPass {
         }
 
         if max_c <= min_c {
-            return Vec::new();
+            return;
         }
 
         // Collect all solid segments per scanline, then chain into polylines
@@ -1736,7 +1768,6 @@ impl SolidLayersPass {
         // Strategy: within each scanline, merge adjacent segments of same kind.
         // Then connect scanlines in serpentine order: end of scanline i connects to
         // start of scanline i+1 if their s-ranges overlap and kind matches.
-        let mut beads = Vec::new();
         let current_polyline = &mut scratch.current_polyline;
         current_polyline.clear();
         let mut current_kind: Option<InfillRegionKind> = None;
@@ -1914,7 +1945,7 @@ impl SolidLayersPass {
                         z_mm,
                         width_mm,
                         layer_height_mm,
-                        &mut beads,
+                        beads,
                     );
                 }
 
@@ -1935,11 +1966,10 @@ impl SolidLayersPass {
                 z_mm,
                 width_mm,
                 layer_height_mm,
-                &mut beads,
+                beads,
             );
         }
 
-        beads
     }
 
     /// Backward-compatible single-slice entry point delegating to `generate_classified_infill_multilayer`.
