@@ -234,9 +234,39 @@ impl LayerCoverage {
 /// it applies to (`bead_lo..bead_hi` is the `ordered_beads` slice the installer
 /// was handed; a bead pointer inside that range belongs to this layer).
 struct ActiveVeto {
-    coverage: LayerCoverage,
+    coverage: alloc::sync::Arc<LayerCoverage>,
     bead_lo: usize,
     bead_hi: usize,
+}
+
+/// Shareable prebuilt layer coverage so per-island travel planning avoids
+/// rebuilding `LayerCoverage::from_contours` for every group on the same layer.
+pub struct PrebuiltLayerCoverage(Option<alloc::sync::Arc<LayerCoverage>>);
+
+impl PrebuiltLayerCoverage {
+    pub fn from_contours(contours: &[PolygonContour2D]) -> Self {
+        if contours.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(alloc::sync::Arc::new(LayerCoverage::from_contours(
+                contours,
+            ))))
+        }
+    }
+
+    pub fn install_for_beads(&self, beads: &[ExtrusionBeadComponent]) {
+        let lo = beads.as_ptr() as usize;
+        let hi = lo.checked_add(core::mem::size_of_val(beads));
+        let active = match (hi, &self.0) {
+            (Some(bead_hi), Some(coverage)) => Some(ActiveVeto {
+                coverage: alloc::sync::Arc::clone(coverage),
+                bead_lo: lo,
+                bead_hi,
+            }),
+            _ => None,
+        };
+        install_active(active);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -306,7 +336,7 @@ pub fn install_layer_coverage_for_beads(
     let hi = lo.checked_add(core::mem::size_of_val(beads));
     let active = match hi {
         Some(bead_hi) if !contours.is_empty() => Some(ActiveVeto {
-            coverage: LayerCoverage::from_contours(contours),
+            coverage: alloc::sync::Arc::new(LayerCoverage::from_contours(contours)),
             bead_lo: lo,
             bead_hi,
         }),

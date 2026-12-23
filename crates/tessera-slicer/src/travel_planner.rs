@@ -532,6 +532,25 @@ impl TravelPlanner {
         boxes: &[QuantizedAabb],
         start: Option<[f64; 2]>,
     ) -> TravelPlanReport {
+        self.plan_layer_travel_owned_from_with_context(
+            beads,
+            island_perimeters,
+            boxes,
+            None,
+            start,
+        )
+    }
+
+    /// [`Self::plan_layer_travel_owned_from_with_boxes`] additionally reusing a
+    /// prebuilt per-layer `stray_veto::PrebuiltLayerCoverage` across all island groups.
+    pub fn plan_layer_travel_owned_from_with_context(
+        &self,
+        beads: Vec<ExtrusionBeadComponent>,
+        island_perimeters: &[PolygonContour2D],
+        boxes: &[QuantizedAabb],
+        prebuilt_coverage: Option<&crate::stray_veto::PrebuiltLayerCoverage>,
+        start: Option<[f64; 2]>,
+    ) -> TravelPlanReport {
         let initial_travel = Self::eval_total_travel(&beads);
 
         let units = Self::build_units(beads);
@@ -544,7 +563,11 @@ impl TravelPlanner {
         // `ordered_beads` buffer (recorded before the move below), so each
         // bead only ever sees its own layer's coverage — parallel slicers
         // never veto each other's beads. An empty contour list clears it.
-        crate::stray_veto::install_layer_coverage_for_beads(island_perimeters, &optimized);
+        if let Some(cov) = prebuilt_coverage {
+            cov.install_for_beads(&optimized);
+        } else {
+            crate::stray_veto::install_layer_coverage_for_beads(island_perimeters, &optimized);
+        }
 
         let optimized_travel = Self::eval_total_travel(&optimized);
         let reduction = if initial_travel > 1e-4 {

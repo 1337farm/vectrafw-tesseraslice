@@ -1841,6 +1841,16 @@ impl TesseraStreamingPipeline {
         bead: ExtrusionBeadComponent,
         region: &SolidRegion<'_>,
     ) -> bool {
+        Self::spawn_wall_bead_clipped_to_solid_tracking(world, meta, bead, region, None)
+    }
+
+    fn spawn_wall_bead_clipped_to_solid_tracking(
+        world: &mut SliceWorld,
+        meta: PerimeterLoopComponent,
+        bead: ExtrusionBeadComponent,
+        region: &SolidRegion<'_>,
+        clipped_ids: Option<&mut alloc::collections::BTreeSet<EntityId>>,
+    ) -> bool {
         crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
             if generating_pass_role_exempt(bead.role_tag) {
                 world.spawn_perimeter(meta, bead);
@@ -1850,8 +1860,15 @@ impl TesseraStreamingPipeline {
             if pieces.is_empty() {
                 return false;
             }
-            for piece in pieces {
-                world.spawn_perimeter(meta.clone(), piece);
+            if let Some(ids) = clipped_ids {
+                for piece in pieces {
+                    let id = world.spawn_perimeter(meta.clone(), piece);
+                    ids.insert(id);
+                }
+            } else {
+                for piece in pieces {
+                    world.spawn_perimeter(meta.clone(), piece);
+                }
             }
             true
         })
@@ -2103,11 +2120,23 @@ impl TesseraStreamingPipeline {
     /// Clips generated extrusion toolpaths to the solid cross-section after every pass.
     /// This is the geometric safety net for narrow engravings and wall offsets that
     /// fold into a void or cross an enclosing boundary: only solid material is printed.
+    #[cfg(test)]
+    #[allow(dead_code)]
     fn clip_layer_beads_to_solid(
         &mut self,
         layer_index: u32,
         contours: &[PolygonContour2D],
         region: &SolidRegion<'_>,
+    ) {
+        self.clip_layer_beads_to_solid_with_skip(layer_index, contours, region, None);
+    }
+
+    fn clip_layer_beads_to_solid_with_skip(
+        &mut self,
+        layer_index: u32,
+        contours: &[PolygonContour2D],
+        region: &SolidRegion<'_>,
+        already_clipped: Option<&alloc::collections::BTreeSet<EntityId>>,
     ) {
         if contours.is_empty() {
             return;
@@ -2168,8 +2197,12 @@ impl TesseraStreamingPipeline {
                 continue;
             }
 
-            if !solid_clip {
-                // Non-solid, non-exempt bead: the old code cloned it into
+            let skip_reclip = already_clipped.is_some_and(|set| set.contains(&id));
+            if !solid_clip || skip_reclip {
+                // Non-solid, non-exempt bead (or a wall bead already clipped
+                // against this exact `SolidRegion` in the generating pass):
+                // scan the borrow and only materialize a clamped bead when a
+                // vertex actually exceeds the bbox ± tolerance.
                 // `pieces`, ran the clamp loop, and cloned `first` back into
                 // the map even when nothing changed. Now: scan the borrow and
                 // only materialize a clamped bead when a vertex actually
@@ -2521,6 +2554,8 @@ impl TesseraStreamingPipeline {
         // instead of duplicating rings 0..1 at a half-pitch offset
         // (wall_solid_bond Fix A).
         let mut main_wall_rings: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut already_clipped_ids: alloc::collections::BTreeSet<EntityId> =
+            alloc::collections::BTreeSet::new();
 
         // First-layer bed adhesion (Skirt / Brim / Raft) with Auto-Brim fallback (air.md Section 2.3)
         if layer_index == 0 && self.profile.adhesion_kind != AdhesionKind::None {
@@ -3156,7 +3191,7 @@ impl TesseraStreamingPipeline {
                     // arcs (Fix B), so the wall next to the solid always exists.
                     // Inner walls (ring > 0) clip against inner_wall_clip_region to avoid
                     // colliding into hole perimeter walls.
-                    Self::spawn_wall_bead_clipped_to_solid(
+                    Self::spawn_wall_bead_clipped_to_solid_tracking(
                         &mut self.world,
                         PerimeterLoopComponent {
                             island_id: island_idx as u32,
@@ -3167,6 +3202,7 @@ impl TesseraStreamingPipeline {
                         },
                         bead,
                         &wall_clip_region,
+                        Some(&mut already_clipped_ids),
                     );
                 }
             });
@@ -3662,11 +3698,12 @@ impl TesseraStreamingPipeline {
                 // skipped above; this nets mis-classified contours).
                 // Wall-preserving spawn (Fix B): medial walls crossing voids
                 // clip to solid arcs instead of dropping whole.
-                Self::spawn_wall_bead_clipped_to_solid(
+                Self::spawn_wall_bead_clipped_to_solid_tracking(
                     &mut self.world,
                     meta,
                     medial_bead,
                     &wall_clip_region,
+                    Some(&mut already_clipped_ids),
                 );
             }
         }
@@ -3937,7 +3974,12 @@ impl TesseraStreamingPipeline {
         // Clamp every extrusion path to the actual solid cross-section before DAG
         // ordering and spline encoding.
         crate::lean_profile::stage(crate::lean_profile::Stage::Clip, || {
-            self.clip_layer_beads_to_solid(layer_index, contours, &wall_clip_region);
+            self.clip_layer_beads_to_solid_with_skip(
+                layer_index,
+                contours,
+                &wall_clip_region,
+                Some(&already_clipped_ids),
+            );
         });
 
         // Mesh cross-section bbox (from layer contours) for a final safety clamp
@@ -4061,6 +4103,9 @@ impl TesseraStreamingPipeline {
         } else {
             Vec::new()
         };
+        let prebuilt_veto = planner
+            .as_ref()
+            .map(|_| crate::stray_veto::PrebuiltLayerCoverage::from_contours(contours));
         let mut emitted = 0usize;
         for (island, phase) in schedule {
             let Some(ids) = island_phase_groups.get(&island).map(|g| &g[phase]) else {
@@ -4079,10 +4124,11 @@ impl TesseraStreamingPipeline {
                 let report = crate::lean_profile::stage(
                     crate::lean_profile::Stage::Travel,
                     || {
-                        planner.plan_layer_travel_owned_from_with_boxes(
+                        planner.plan_layer_travel_owned_from_with_context(
                             group,
                             contours,
                             &contour_boxes,
+                            prebuilt_veto.as_ref(),
                             self.last_layer_exit_xy,
                         )
                     },
