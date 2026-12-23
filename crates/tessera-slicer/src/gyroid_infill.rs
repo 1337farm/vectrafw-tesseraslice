@@ -197,21 +197,38 @@ impl ContourEdgeIndex {
     }
 }
 
-fn clip_polyline_to_contour(
+#[derive(Clone, Copy)]
+struct GyroidBeadCfg {
+    z_mm: f64,
+    layer_height_mm: f64,
+    width_mm: f64,
+    lambda: f64,
+    saddle_n: i64,
+    bulge_z_weight: f64,
+    bulge_gain: f64,
+    bulge_radius: f64,
+    arch_radius: f64,
+    zweave_branch1_arch: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clip_polyline_to_beads(
     pts: &[[f64; 2]],
     index: &ContourEdgeIndex,
+    branch: u8,
+    cfg: &GyroidBeadCfg,
     splits: &mut Vec<f64>,
     active: &mut Vec<[f64; 2]>,
     cands: &mut Vec<u32>,
-) -> Vec<Vec<[f64; 2]>> {
+    out_beads: &mut Vec<ExtrusionBeadComponent>,
+) {
     if pts.len() < 2 || index.band_count == 0 {
-        return Vec::new();
+        return;
     }
-    let mut out: Vec<Vec<[f64; 2]>> = Vec::new();
     active.clear();
     let last_band = (index.band_count - 1) as isize;
 
-    let flush = |active: &mut Vec<[f64; 2]>, out: &mut Vec<Vec<[f64; 2]>>| {
+    let flush = |active: &mut Vec<[f64; 2]>, out_beads: &mut Vec<ExtrusionBeadComponent>| {
         if active.len() >= 2 {
             // Compute total polyline length to discard degenerate micro-stubs at corner grazes
             let mut len = 0.0f64;
@@ -221,8 +238,49 @@ fn clip_polyline_to_contour(
                 len += sqrt_f64(dx * dx + dy * dy);
             }
             if len > 0.05 {
-                out.push(core::mem::take(active));
-                return;
+                let mut vertices = Vec::with_capacity(active.len());
+                for &p in active.iter() {
+                    let mut v_width = cfg.width_mm;
+                    let mut v_z = cfg.z_mm;
+                    if cfg.bulge_z_weight > 0.01 {
+                        let d = GyroidLatticeInfillPass::dist_to_nearest_saddle_xy(
+                            p[0],
+                            p[1],
+                            cfg.lambda,
+                            cfg.saddle_n,
+                        );
+                        if d < cfg.bulge_radius {
+                            let w_xy = 1.0 - d / cfg.bulge_radius;
+                            let boost = cfg.bulge_gain * cfg.bulge_z_weight * w_xy * w_xy;
+                            v_width = cfg.width_mm * (1.0 + boost);
+                        }
+                    }
+                    if cfg.zweave_branch1_arch && branch == 1 {
+                        let d = GyroidLatticeInfillPass::dist_to_nearest_saddle_xy(
+                            p[0],
+                            p[1],
+                            cfg.lambda,
+                            cfg.saddle_n,
+                        );
+                        if d < cfg.arch_radius {
+                            let phase = (core::f64::consts::PI * d / cfg.arch_radius) as f32;
+                            let arch = 0.5 * (1.0 + cos_f32(phase) as f64);
+                            v_z = cfg.z_mm + cfg.layer_height_mm * arch;
+                        }
+                    }
+                    vertices.push(BeadVertex {
+                        x: p[0],
+                        y: p[1],
+                        z: v_z,
+                        width_mm: v_width,
+                        height_mm: cfg.layer_height_mm,
+                    });
+                }
+                out_beads.push(ExtrusionBeadComponent {
+                    vertices,
+                    is_closed_loop: false,
+                    role_tag: "Infill::Gyroid",
+                });
             }
         }
         active.clear();
@@ -311,7 +369,7 @@ fn clip_polyline_to_contour(
                     let dx = last[0] - pa[0];
                     let dy = last[1] - pa[1];
                     if dx * dx + dy * dy > 1e-8 {
-                        flush(active, &mut out);
+                        flush(active, out_beads);
                         active.push(pa);
                     }
                 } else {
@@ -319,13 +377,12 @@ fn clip_polyline_to_contour(
                 }
                 active.push(pb);
             } else if !active.is_empty() {
-                flush(active, &mut out);
+                flush(active, out_beads);
             }
         }
     }
 
-    flush(active, &mut out);
-    out
+    flush(active, out_beads);
 }
 
 /// Saddle-transition strategy for Gyroid infill (2x2 matrix of Z-aspect x Pinch Flow Bulge).
@@ -516,12 +573,25 @@ impl GyroidLatticeInfillPass {
         let cz = cos_f32(kz) as f64;
         let sz = sin_f32(kz) as f64;
 
-        // Track `(branch_id, clipped_polyline)` so Branch 1 can apply non-planar Z-weave arch.
+        // Emit clipped wave polylines directly into ExtrusionBeadComponent to avoid
+        // intermediate Vec<Vec<[f64; 2]>> churn per wave.
         let edge_index = ContourEdgeIndex::build(contour);
+        let bead_cfg = GyroidBeadCfg {
+            z_mm,
+            layer_height_mm,
+            width_mm,
+            lambda,
+            saddle_n,
+            bulge_z_weight,
+            bulge_gain,
+            bulge_radius: 0.22 * lambda,
+            arch_radius: 0.30 * lambda,
+            zweave_branch1_arch,
+        };
         let mut splits_buf: Vec<f64> = Vec::with_capacity(8);
         let mut active_buf: Vec<[f64; 2]> = Vec::new();
         let mut cands_buf: Vec<u32> = Vec::new();
-        let mut polylines: Vec<(u8, Vec<[f64; 2]>)> = Vec::new();
+        let mut out_beads: Vec<ExtrusionBeadComponent> = Vec::new();
         let mut wave_buf: Vec<[f64; 2]> = Vec::new();
 
         if swap_at_saddle || cz.abs() >= sz.abs() {
@@ -541,6 +611,7 @@ impl GyroidLatticeInfillPass {
             let x_origin = (ix_start as f64) * step;
 
             // Precompute (x, alpha(x), phi(x), valid) once across all Y periods.
+            wave_buf.reserve(n_samples);
             let mut x_vals: Vec<f64> = Vec::with_capacity(n_samples);
             let mut alpha_vals: Vec<Option<(f64, f64)>> = Vec::with_capacity(n_samples);
             for i in 0..n_samples {
@@ -585,9 +656,16 @@ impl GyroidLatticeInfillPass {
                                 }
                             }
                             if wmax_y >= min_y - 1e-6 && wmin_y <= max_y + 1e-6 {
-                                for clipped in clip_polyline_to_contour(buf, &edge_index, &mut splits_buf, &mut active_buf, &mut cands_buf) {
-                                    polylines.push((branch, clipped));
-                                }
+                                clip_polyline_to_beads(
+                                    buf,
+                                    &edge_index,
+                                    branch,
+                                    &bead_cfg,
+                                    &mut splits_buf,
+                                    &mut active_buf,
+                                    &mut cands_buf,
+                                    &mut out_beads,
+                                );
                             }
                         }
                         buf.clear();
@@ -640,6 +718,7 @@ impl GyroidLatticeInfillPass {
             };
             let y_origin = (iy_start as f64) * step;
 
+            wave_buf.reserve(n_samples);
             let mut y_vals: Vec<f64> = Vec::with_capacity(n_samples);
             let mut beta_vals: Vec<Option<(f64, f64)>> = Vec::with_capacity(n_samples);
             for j in 0..n_samples {
@@ -679,9 +758,16 @@ impl GyroidLatticeInfillPass {
                                 }
                             }
                             if wmax_x >= min_x - 1e-6 && wmin_x <= max_x + 1e-6 {
-                                for clipped in clip_polyline_to_contour(buf, &edge_index, &mut splits_buf, &mut active_buf, &mut cands_buf) {
-                                    polylines.push((branch, clipped));
-                                }
+                                clip_polyline_to_beads(
+                                    buf,
+                                    &edge_index,
+                                    branch,
+                                    &bead_cfg,
+                                    &mut splits_buf,
+                                    &mut active_buf,
+                                    &mut cands_buf,
+                                    &mut out_beads,
+                                );
                             }
                         }
                         buf.clear();
@@ -705,52 +791,7 @@ impl GyroidLatticeInfillPass {
             }
         }
 
-        // Convert clipped continuous wave polylines into ExtrusionBeadComponent
-        let bulge_radius = 0.22 * lambda;
-        let arch_radius = 0.30 * lambda;
-        polylines
-            .into_iter()
-            .map(|(branch, pts)| {
-                let vertices = pts
-                    .into_iter()
-                    .map(|p| {
-                        let mut v_width = width_mm;
-                        let mut v_z = z_mm;
-                        if bulge_z_weight > 0.01 {
-                            let d = Self::dist_to_nearest_saddle_xy(p[0], p[1], lambda, saddle_n);
-                            if d < bulge_radius {
-                                let w_xy = 1.0 - d / bulge_radius;
-                                let boost = bulge_gain * bulge_z_weight * w_xy * w_xy;
-                                v_width = width_mm * (1.0 + boost);
-                            }
-                        }
-                        if zweave_branch1_arch && branch == 1 {
-                            let d = Self::dist_to_nearest_saddle_xy(p[0], p[1], lambda, saddle_n);
-                            if d < arch_radius {
-                                // Smooth raised-cosine overpass arch: full +1.0*layer_height_mm
-                                // clearance across the crossing crown so Branch 1's bottom sits
-                                // cleanly atop Branch 0's top surface (gentle ~9 deg ramp).
-                                let phase = (core::f64::consts::PI * d / arch_radius) as f32;
-                                let arch = 0.5 * (1.0 + cos_f32(phase) as f64);
-                                v_z = z_mm + layer_height_mm * arch;
-                            }
-                        }
-                        BeadVertex {
-                            x: p[0],
-                            y: p[1],
-                            z: v_z,
-                            width_mm: v_width,
-                            height_mm: layer_height_mm,
-                        }
-                    })
-                    .collect();
-                ExtrusionBeadComponent {
-                    vertices,
-                    is_closed_loop: false,
-                    role_tag: "Infill::Gyroid",
-                }
-            })
-            .collect()
+        out_beads
     }
 
     /// Alias for `generate_infill_beads_for_contour`.
