@@ -252,15 +252,23 @@ pub struct StageRow {
     pub ns: u64,
     pub calls: u64,
     pub max_ns: u64,
+    /// Inclusive heap allocation count across this stage (includes nested stages).
     pub alloc_ops: u64,
+    /// Inclusive gross requested heap bytes across this stage (includes nested stages).
     pub alloc_bytes: u64,
+    /// Exclusive heap allocation count (subtracts nested `stage()` calls on this thread).
+    pub alloc_excl_ops: u64,
+    /// Exclusive gross requested heap bytes (subtracts nested `stage()` calls on this thread).
+    pub alloc_excl_bytes: u64,
 }
 
-/// One layer's per-stage time deltas.
+/// One layer's per-stage time deltas and gross heap allocation deltas.
 #[derive(Clone, Copy, Debug)]
 pub struct LayerRow {
     pub layer: u32,
     pub ns: [u64; Stage::COUNT],
+    pub alloc_ops: u64,
+    pub alloc_bytes: u64,
 }
 
 #[cfg(feature = "lean-profile")]
@@ -276,6 +284,14 @@ impl LayerRow {
 // SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
 /// Clock-free, deterministic work ledger shared across native, no_std, and WASM
 /// (`rattle_wasm_opt`). 96 bytes total, `#[repr(C)]`, zero allocations, zero strings.
+/// `alloc_ops` / `alloc_bytes` measure **gross successful** allocation calls and
+/// requested bytes (including `realloc`'s `new_size`; `dealloc` is uncounted).
+/// On native `tessera-slicer`, `branches`, `mem_ops`, `int_divs`, `fp_ops`, and
+/// `calls` are currently uninstrumented (always `0`), and `fp_trans` counts only
+/// the ray-cast division in `ParityIndex::any_contains` (`pipeline.rs:794`).
+/// Domain slots: `[ParityEdgeTests, DistEdgeTests, SegIntersectTests, ClipBeadUnchanged]`.
+/// `domain[2]` (`SegIntersectTests`) is `0` on `Dragon_High_Poly.stl` when proper-
+/// intersection collision repair does not trigger.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct WorkOp {
@@ -294,7 +310,39 @@ pub struct WorkOp {
 
 impl WorkOp {
     pub const SLOT_COUNT: usize = 12;
+    pub const BYTE_SIZE: usize = 96;
+    pub const NATIVE_INSTRUMENTED: &'static [&'static str] = &[
+        "fp_trans",
+        "alloc_ops",
+        "alloc_bytes",
+        "domain0",
+        "domain1",
+        "domain2",
+        "domain3",
+    ];
+
+    /// Componentwise cost-dominance check: true when every bucket of `self` is `<= other`.
+    #[inline]
+    pub const fn dominates(&self, other: &Self) -> bool {
+        self.branches <= other.branches
+            && self.mem_ops <= other.mem_ops
+            && self.int_divs <= other.int_divs
+            && self.fp_ops <= other.fp_ops
+            && self.fp_trans <= other.fp_trans
+            && self.calls <= other.calls
+            && self.alloc_ops <= other.alloc_ops
+            && self.alloc_bytes <= other.alloc_bytes
+            && self.domain[0] <= other.domain[0]
+            && self.domain[1] <= other.domain[1]
+            && self.domain[2] <= other.domain[2]
+            && self.domain[3] <= other.domain[3]
+    }
 }
+
+const _: () = {
+    assert!(core::mem::size_of::<WorkOp>() == WorkOp::BYTE_SIZE);
+    assert!(core::mem::align_of::<WorkOp>() == core::mem::align_of::<u64>());
+};
 
 /// Slot index into the 12-word [`WorkOp`] atomic table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,10 +388,14 @@ pub struct RunArtifact {
 #[cfg(feature = "lean-profile")]
 mod ledger {
     extern crate std;
-    use core::sync::atomic::{AtomicU64, Ordering};
+    use core::cell::Cell;
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::sync::Mutex;
 
     pub use std::time::Instant;
+
+    #[repr(align(64))]
+    pub struct WorkTable(pub [AtomicU64; super::WorkOp::SLOT_COUNT]);
 
     pub static NS: [AtomicU64; super::Stage::COUNT] =
         [const { AtomicU64::new(0) }; super::Stage::COUNT];
@@ -355,30 +407,69 @@ mod ledger {
         [const { AtomicU64::new(0) }; super::Stage::COUNT];
     pub static STAGE_ALLOC_BYTES: [AtomicU64; super::Stage::COUNT] =
         [const { AtomicU64::new(0) }; super::Stage::COUNT];
-    pub static WORK: [AtomicU64; super::WorkOp::SLOT_COUNT] =
-        [const { AtomicU64::new(0) }; super::WorkOp::SLOT_COUNT];
+    pub static STAGE_ALLOC_EXCL_OPS: [AtomicU64; super::Stage::COUNT] =
+        [const { AtomicU64::new(0) }; super::Stage::COUNT];
+    pub static STAGE_ALLOC_EXCL_BYTES: [AtomicU64; super::Stage::COUNT] =
+        [const { AtomicU64::new(0) }; super::Stage::COUNT];
+    pub static WORK: WorkTable = WorkTable([const { AtomicU64::new(0) }; super::WorkOp::SLOT_COUNT]);
+    /// Re-entrancy guard: nonzero while profiler housekeeping allocates so
+    /// `GlobalAlloc` does not bill profiler overhead into `WorkOp`.
+    pub static PROFILER_DEPTH: AtomicU32 = AtomicU32::new(0);
+
+    std::thread_local! {
+        static CHILD_ALLOC_OPS: Cell<u64> = const { Cell::new(0) };
+        static CHILD_ALLOC_BYTES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub struct PauseGuard;
+
+    impl PauseGuard {
+        #[inline(always)]
+        pub fn enter() -> Self {
+            PROFILER_DEPTH.fetch_add(1, Ordering::Relaxed);
+            Self
+        }
+    }
+
+    impl Drop for PauseGuard {
+        #[inline(always)]
+        fn drop(&mut self) {
+            PROFILER_DEPTH.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub fn child_alloc_take() -> (u64, u64) {
+        CHILD_ALLOC_OPS.with(|o| CHILD_ALLOC_BYTES.with(|b| (o.replace(0), b.replace(0))))
+    }
+
+    #[inline]
+    pub fn child_alloc_restore_and_add(prev: (u64, u64), self_ops: u64, self_bytes: u64) {
+        CHILD_ALLOC_OPS.with(|o| o.set(prev.0.saturating_add(self_ops)));
+        CHILD_ALLOC_BYTES.with(|b| b.set(prev.1.saturating_add(self_bytes)));
+    }
 
     #[inline]
     pub fn add_work(slot: usize, delta: u64) {
-        WORK[slot].fetch_add(delta, Ordering::Relaxed);
+        WORK.0[slot].fetch_add(delta, Ordering::Relaxed);
     }
 
     #[inline]
     pub fn work_snapshot() -> super::WorkOp {
         super::WorkOp {
-            branches: WORK[0].load(Ordering::Relaxed),
-            mem_ops: WORK[1].load(Ordering::Relaxed),
-            int_divs: WORK[2].load(Ordering::Relaxed),
-            fp_ops: WORK[3].load(Ordering::Relaxed),
-            fp_trans: WORK[4].load(Ordering::Relaxed),
-            calls: WORK[5].load(Ordering::Relaxed),
-            alloc_ops: WORK[6].load(Ordering::Relaxed),
-            alloc_bytes: WORK[7].load(Ordering::Relaxed),
+            branches: WORK.0[0].load(Ordering::Relaxed),
+            mem_ops: WORK.0[1].load(Ordering::Relaxed),
+            int_divs: WORK.0[2].load(Ordering::Relaxed),
+            fp_ops: WORK.0[3].load(Ordering::Relaxed),
+            fp_trans: WORK.0[4].load(Ordering::Relaxed),
+            calls: WORK.0[5].load(Ordering::Relaxed),
+            alloc_ops: WORK.0[6].load(Ordering::Relaxed),
+            alloc_bytes: WORK.0[7].load(Ordering::Relaxed),
             domain: [
-                WORK[8].load(Ordering::Relaxed),
-                WORK[9].load(Ordering::Relaxed),
-                WORK[10].load(Ordering::Relaxed),
-                WORK[11].load(Ordering::Relaxed),
+                WORK.0[8].load(Ordering::Relaxed),
+                WORK.0[9].load(Ordering::Relaxed),
+                WORK.0[10].load(Ordering::Relaxed),
+                WORK.0[11].load(Ordering::Relaxed),
             ],
         }
     }
@@ -421,24 +512,36 @@ mod ledger {
     #[inline]
     pub fn alloc_now() -> (u64, u64) {
         (
-            WORK[super::WorkSlot::AllocOps as usize].load(Ordering::Relaxed),
-            WORK[super::WorkSlot::AllocBytes as usize].load(Ordering::Relaxed),
+            WORK.0[super::WorkSlot::AllocOps as usize].load(Ordering::Relaxed),
+            WORK.0[super::WorkSlot::AllocBytes as usize].load(Ordering::Relaxed),
         )
     }
 
     #[inline]
-    pub fn record_alloc_delta(index: usize, d_ops: u64, d_bytes: u64) {
+    pub fn record_alloc_delta(
+        index: usize,
+        d_ops: u64,
+        d_bytes: u64,
+        excl_ops: u64,
+        excl_bytes: u64,
+    ) {
         if d_ops != 0 {
             STAGE_ALLOC_OPS[index].fetch_add(d_ops, Ordering::Relaxed);
             STAGE_ALLOC_BYTES[index].fetch_add(d_bytes, Ordering::Relaxed);
         }
+        if excl_ops != 0 {
+            STAGE_ALLOC_EXCL_OPS[index].fetch_add(excl_ops, Ordering::Relaxed);
+            STAGE_ALLOC_EXCL_BYTES[index].fetch_add(excl_bytes, Ordering::Relaxed);
+        }
     }
 
     #[inline]
-    pub fn read_allocs(index: usize) -> (u64, u64) {
+    pub fn read_allocs(index: usize) -> (u64, u64, u64, u64) {
         (
             STAGE_ALLOC_OPS[index].load(Ordering::Relaxed),
             STAGE_ALLOC_BYTES[index].load(Ordering::Relaxed),
+            STAGE_ALLOC_EXCL_OPS[index].load(Ordering::Relaxed),
+            STAGE_ALLOC_EXCL_BYTES[index].load(Ordering::Relaxed),
         )
     }
 
@@ -454,9 +557,11 @@ mod ledger {
             MAX_NS[i].store(0, Ordering::Relaxed);
             STAGE_ALLOC_OPS[i].store(0, Ordering::Relaxed);
             STAGE_ALLOC_BYTES[i].store(0, Ordering::Relaxed);
+            STAGE_ALLOC_EXCL_OPS[i].store(0, Ordering::Relaxed);
+            STAGE_ALLOC_EXCL_BYTES[i].store(0, Ordering::Relaxed);
         }
         for i in 0..super::WorkOp::SLOT_COUNT {
-            WORK[i].store(0, Ordering::Relaxed);
+            WORK.0[i].store(0, Ordering::Relaxed);
         }
         LAYERS.lock().expect("layer rows mutex").clear();
     }
@@ -466,13 +571,20 @@ mod ledger {
 #[cfg(feature = "lean-profile")]
 #[inline]
 pub fn stage<T>(st: Stage, f: impl FnOnce() -> T) -> T {
+    let prev_children = ledger::child_alloc_take();
     let (a0, b0) = ledger::alloc_now();
     let start = ledger::Instant::now();
     let out = f();
     let ns = start.elapsed().as_nanos() as u64;
     let (a1, b1) = ledger::alloc_now();
+    let (child_ops, child_bytes) = ledger::child_alloc_take();
+    let d_ops = a1.saturating_sub(a0);
+    let d_bytes = b1.saturating_sub(b0);
+    let excl_ops = d_ops.saturating_sub(child_ops);
+    let excl_bytes = d_bytes.saturating_sub(child_bytes);
+    ledger::child_alloc_restore_and_add(prev_children, d_ops, d_bytes);
     ledger::record(st.index(), ns);
-    ledger::record_alloc_delta(st.index(), a1.saturating_sub(a0), b1.saturating_sub(b0));
+    ledger::record_alloc_delta(st.index(), d_ops, d_bytes, excl_ops, excl_bytes);
     out
 }
 
@@ -505,6 +617,19 @@ pub fn record_alloc(bytes: u64) {
 #[cfg(not(feature = "lean-profile"))]
 #[inline(always)]
 pub fn record_alloc(_bytes: u64) {}
+
+/// True while profiler housekeeping is running so `GlobalAlloc` skips self-allocations.
+#[cfg(feature = "lean-profile")]
+#[inline(always)]
+pub fn is_profiler_active() -> bool {
+    ledger::PROFILER_DEPTH.load(core::sync::atomic::Ordering::Relaxed) != 0
+}
+
+#[cfg(not(feature = "lean-profile"))]
+#[inline(always)]
+pub fn is_profiler_active() -> bool {
+    false
+}
 
 /// Returns the current deterministic [`WorkOp`] snapshot (`WorkOp::default()` when off).
 pub fn work_snapshot() -> WorkOp {
@@ -558,7 +683,8 @@ pub fn stage_rows() -> Vec<StageRow> {
             .iter()
             .map(|s| {
                 let (ns, calls) = ledger::read(s.index());
-                let (alloc_ops, alloc_bytes) = ledger::read_allocs(s.index());
+                let (alloc_ops, alloc_bytes, alloc_excl_ops, alloc_excl_bytes) =
+                    ledger::read_allocs(s.index());
                 StageRow {
                     stage: *s,
                     ns,
@@ -566,6 +692,8 @@ pub fn stage_rows() -> Vec<StageRow> {
                     max_ns: ledger::read_max(s.index()),
                     alloc_ops,
                     alloc_bytes,
+                    alloc_excl_ops,
+                    alloc_excl_bytes,
                 }
             })
             .collect()
@@ -581,6 +709,7 @@ pub fn begin_run(label: &str) {
     reset();
     #[cfg(feature = "lean-profile")]
     {
+        let _pause = ledger::PauseGuard::enter();
         // Sanitized at the boundary so `RunArtifact::label` is exactly what the
         // JSON says: one value, no second escaping step that could disagree.
         let clean: String = label
@@ -606,6 +735,7 @@ pub fn begin_run(label: &str) {
 pub struct LayerCursor {
     layer: u32,
     base: [u64; Stage::COUNT],
+    base_alloc: (u64, u64),
 }
 
 /// Start-of-layer marker. Zero-sized when the feature is off.
@@ -621,6 +751,7 @@ pub fn begin_layer(layer_index: u32) -> LayerCursor {
     LayerCursor {
         layer: layer_index,
         base: ledger::base_snapshot(),
+        base_alloc: ledger::alloc_now(),
     }
 }
 
@@ -634,6 +765,8 @@ pub fn begin_layer(_layer_index: u32) -> LayerCursor {
 /// Records one layer row from the delta since its [`begin_layer`].
 #[cfg(feature = "lean-profile")]
 pub fn end_layer(cursor: LayerCursor) {
+    let _pause = ledger::PauseGuard::enter();
+    let (a1, b1) = ledger::alloc_now();
     let mut rows = ledger::LAYERS.lock().expect("layer rows mutex");
     if rows.len() >= MAX_LAYER_ROWS {
         return;
@@ -647,6 +780,8 @@ pub fn end_layer(cursor: LayerCursor) {
     rows.push(LayerRow {
         layer: cursor.layer,
         ns,
+        alloc_ops: a1.saturating_sub(cursor.base_alloc.0),
+        alloc_bytes: b1.saturating_sub(cursor.base_alloc.1),
     });
 }
 
@@ -682,6 +817,9 @@ fn price_one_span() -> f64 {
 pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
     #[cfg(feature = "lean-profile")]
     {
+        let _pause = ledger::PauseGuard::enter();
+        // Snapshot WorkOp FIRST so profiler housekeeping allocations never leak in.
+        let work_op = ledger::work_snapshot();
         let stages = stage_rows();
         let span_count: u64 = stages.iter().map(|r| r.calls).sum();
         let ns_per_span = price_one_span();
@@ -697,7 +835,6 @@ pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
             .clone()
             .unwrap_or_default();
         let rows = ledger::LAYERS.lock().expect("layer rows mutex").clone();
-        let work_op = ledger::work_snapshot();
         let (text, layer_stride, truncated) = render_capped(
             &label,
             layers,
@@ -806,7 +943,7 @@ fn render(
     };
     let _ = write!(
         out,
-        "{{\"schema\":1,\"label\":\"{}\",\"layers\":{},\"wall_ms\":{:.1},\"spans\":{},\"ns_per_span\":{:.1},\"overhead_ms\":{:.3},\"overhead_pct\":{:.3},\"overhead_floor_ms\":{},\"cap_bytes\":{},\"layer_stride\":{},\"layer_rows\":{},\"work_op\":{{\"branches\":{},\"mem_ops\":{},\"int_divs\":{},\"fp_ops\":{},\"fp_trans\":{},\"calls\":{},\"alloc_ops\":{},\"alloc_bytes\":{},\"domain\":[{},{},{},{}]}},\"stages\":[",
+        "{{\"schema\":1,\"label\":\"{}\",\"layers\":{},\"wall_ms\":{:.1},\"spans\":{},\"ns_per_span\":{:.1},\"overhead_ms\":{:.3},\"overhead_pct\":{:.3},\"overhead_floor_ms\":{},\"cap_bytes\":{},\"layer_stride\":{},\"layer_rows\":{},\"work_op\":{{\"branches\":{},\"mem_ops\":{},\"int_divs\":{},\"fp_ops\":{},\"fp_trans\":{},\"calls\":{},\"alloc_ops\":{},\"alloc_bytes\":{},\"domain\":[{},{},{},{}]}},\"work_op_instrumented\":[\"fp_trans\",\"alloc_ops\",\"alloc_bytes\",\"domain0\",\"domain1\",\"domain2\",\"domain3\"],\"alloc_scope\":\"inclusive\",\"stages\":[",
         safe_label,
         layers,
         wall_s * 1e3,
@@ -839,13 +976,15 @@ fn render(
         first = false;
         let _ = write!(
             out,
-            "{{\"stage\":\"{}\",\"ns\":{},\"calls\":{},\"max_ns\":{},\"alloc_ops\":{},\"alloc_bytes\":{}}}",
+            "{{\"stage\":\"{}\",\"ns\":{},\"calls\":{},\"max_ns\":{},\"alloc_ops\":{},\"alloc_bytes\":{},\"alloc_excl_ops\":{},\"alloc_excl_bytes\":{}}}",
             row.stage.name(),
             row.ns,
             row.calls,
             row.max_ns,
             row.alloc_ops,
-            row.alloc_bytes
+            row.alloc_bytes,
+            row.alloc_excl_ops,
+            row.alloc_excl_bytes
         );
     }
     out.push_str("],\"layer_data\":[");
@@ -993,7 +1132,7 @@ mod tests {
                 for (i, slot) in ns.iter_mut().enumerate() {
                     *slot = 1_000 + i as u64;
                 }
-                LayerRow { layer, ns }
+                LayerRow { layer, ns, alloc_ops: 0, alloc_bytes: 0 }
             })
             .collect();
         let stages = stage_rows();
@@ -1085,5 +1224,54 @@ mod tests {
         } else {
             assert!(snap.is_empty());
         }
+    }
+
+    #[test]
+    fn work_op_layout_and_dominates() {
+        assert_eq!(core::mem::size_of::<WorkOp>(), 96);
+        assert_eq!(core::mem::align_of::<WorkOp>(), 8);
+        assert_eq!(WorkOp::BYTE_SIZE, 96);
+        let a = WorkOp {
+            alloc_ops: 10,
+            alloc_bytes: 100,
+            fp_trans: 5,
+            domain: [1, 2, 0, 4],
+            ..WorkOp::default()
+        };
+        let b = WorkOp {
+            alloc_ops: 10,
+            alloc_bytes: 120,
+            fp_trans: 5,
+            domain: [1, 2, 0, 5],
+            ..WorkOp::default()
+        };
+        assert!(a.dominates(&b));
+        assert!(!b.dominates(&a));
+    }
+
+    #[cfg(feature = "lean-profile")]
+    #[test]
+    fn nested_stage_tracks_exclusive_allocs_without_double_count() {
+        begin_run("excl");
+        let _ = stage(Stage::LayerPass, || {
+            record_alloc(10);
+            let _ = stage(Stage::Clip, || {
+                record_alloc(20);
+                record_alloc(30);
+            });
+            record_alloc(40);
+        });
+        let rows = stage_rows();
+        let parent = rows.iter().find(|r| r.stage == Stage::LayerPass).unwrap();
+        let child = rows.iter().find(|r| r.stage == Stage::Clip).unwrap();
+        assert_eq!(parent.alloc_ops, 4);
+        assert_eq!(parent.alloc_bytes, 100);
+        assert_eq!(parent.alloc_excl_ops, 2);
+        assert_eq!(parent.alloc_excl_bytes, 50);
+        assert_eq!(child.alloc_ops, 2);
+        assert_eq!(child.alloc_bytes, 50);
+        assert_eq!(child.alloc_excl_ops, 2);
+        assert_eq!(child.alloc_excl_bytes, 50);
+        assert!(!is_profiler_active());
     }
 }

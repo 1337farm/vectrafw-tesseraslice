@@ -4,8 +4,19 @@ struct CountingAlloc;
 #[cfg(feature = "lean-profile")]
 unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        tessera_slicer::lean_profile::record_alloc(layout.size() as u64);
-        std::alloc::System.alloc(layout)
+        let ptr = std::alloc::System.alloc(layout);
+        if !ptr.is_null() && !tessera_slicer::lean_profile::is_profiler_active() {
+            tessera_slicer::lean_profile::record_alloc(layout.size() as u64);
+        }
+        ptr
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let ptr = std::alloc::System.alloc_zeroed(layout);
+        if !ptr.is_null() && !tessera_slicer::lean_profile::is_profiler_active() {
+            tessera_slicer::lean_profile::record_alloc(layout.size() as u64);
+        }
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
@@ -13,8 +24,11 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
-        tessera_slicer::lean_profile::record_alloc(new_size as u64);
-        std::alloc::System.realloc(ptr, layout, new_size)
+        let new_ptr = std::alloc::System.realloc(ptr, layout, new_size);
+        if !new_ptr.is_null() && !tessera_slicer::lean_profile::is_profiler_active() {
+            tessera_slicer::lean_profile::record_alloc(new_size as u64);
+        }
+        new_ptr
     }
 }
 
