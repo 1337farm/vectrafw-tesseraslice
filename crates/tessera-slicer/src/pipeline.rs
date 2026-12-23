@@ -338,7 +338,8 @@ struct EdgeGrid {
 
 impl EdgeGrid {
     fn collect_edges(contours: &[PolygonContour2D]) -> (Vec<([f64; 2], [f64; 2])>, f64, f64) {
-        let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::new();
+        let total_verts: usize = contours.iter().filter(|c| c.vertices.len() >= 3).map(|c| c.vertices.len()).sum();
+        let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(total_verts);
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
         for c in contours {
             if c.vertices.len() < 3 {
@@ -520,7 +521,8 @@ struct ParityIndex {
 impl ParityIndex {
     fn collect(contours: &[PolygonContour2D]) -> (Vec<ParityEdge>, Vec<ContourBounds>, f64, f64) {
         let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
-        let mut edges: Vec<ParityEdge> = Vec::new();
+        let total_verts: usize = contours.iter().filter(|c| c.vertices.len() >= 2).map(|c| c.vertices.len()).sum();
+        let mut edges: Vec<ParityEdge> = Vec::with_capacity(total_verts);
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
         for (ci, c) in contours.iter().enumerate() {
             let n = c.vertices.len();

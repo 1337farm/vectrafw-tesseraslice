@@ -54,7 +54,8 @@ pub struct ContourParityIndex<'a> {
 
 impl<'a> ContourParityIndex<'a> {
     pub fn new(contours: &'a [PolygonContour2D]) -> Self {
-        let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::new();
+        let total_verts: usize = contours.iter().filter(|c| c.vertices.len() >= 3).map(|c| c.vertices.len()).sum();
+        let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(total_verts);
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
         for c in contours {
             let n = c.vertices.len();
