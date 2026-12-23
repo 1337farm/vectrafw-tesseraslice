@@ -3152,15 +3152,14 @@ impl TesseraStreamingPipeline {
                 self.last_zwave_safety_violations.push(violation);
             }
 
-            let rings: Vec<(usize, PolygonContour2D)> = if is_hole {
-                perimeters.into_iter().enumerate().collect()
-            } else {
-                perimeters.into_iter().enumerate().rev().collect()
-            };
+            let ring_count = perimeters.len();
+            if !is_hole {
+                perimeters.reverse();
+            }
             // Rings the main pass attempted on this island (Fix A): the
             // skin-wall fallback below skips these even when Fix B clipped
             // them to fragments, so no duplicate family appears.
-            main_wall_rings[island_idx] = rings.len();
+            main_wall_rings[island_idx] = ring_count;
 
             crate::lean_profile::stage(crate::lean_profile::Stage::WallRings, || {
                 // CLAIM-339: hoist the per-ring-0 index builds out of the ring
@@ -3172,7 +3171,8 @@ impl TesseraStreamingPipeline {
                 // would have produced.
                 let prev_index = hoisted_prev_index.as_ref();
                 let centroid_grid = hoisted_centroid_grid.as_ref();
-                for (ring, poly) in rings {
+                for (i, poly) in perimeters.into_iter().enumerate() {
+                    let ring = if is_hole { i } else { ring_count - 1 - i };
                     // The brick pass (step 4) is the single Z authority: it
                     // staggers plain slab beads from (z_mm, h_mm) into chained
                     // half-bond courses. The weaver contributes only its
@@ -3555,6 +3555,7 @@ impl TesseraStreamingPipeline {
                             },
                         );
 
+                        let mut reused_classified_buf = false;
                         let mut infill_beads = crate::lean_profile::stage(
                             crate::lean_profile::Stage::SkinGen,
                             || {
@@ -3679,9 +3680,8 @@ impl TesseraStreamingPipeline {
                                     // Bottom-zone layers classify every point solid, so sparse
                                     // infill is always 100% masked away by `combine_skin_and_sparse_infill`.
                                     if classifier.is_bottom_zone() {
-                                        let mut out = Vec::with_capacity(classified_beads_buf.len());
-                                        out.append(classified_beads_buf);
-                                        out
+                                        reused_classified_buf = true;
+                                        core::mem::take(classified_beads_buf)
                                     } else {
                                         // The pattern generator owns the sparse core; clip it to the
                                         // classifier even if the skin scanline pass happened to miss a
@@ -3715,9 +3715,8 @@ impl TesseraStreamingPipeline {
                                                 );
                                             },
                                         );
-                                        let mut out = Vec::with_capacity(classified_beads_buf.len());
-                                        out.append(classified_beads_buf);
-                                        out
+                                        reused_classified_buf = true;
+                                        core::mem::take(classified_beads_buf)
                                     }
                                 } else {
                                     crate::lean_profile::stage(
@@ -3937,8 +3936,7 @@ impl TesseraStreamingPipeline {
                         );
 
                         let mut next_b_idx = 0u32;
-                        let mut clip_scratch = ClipBeadScratch::new();
-                        for bead in infill_beads {
+                        for bead in infill_beads.drain(..) {
                             if bead.role_tag.starts_with("Infill::")
                                 && !wall_clip_region
                                     .bead_inside_solid(&bead, contours, GENERATING_PASS_CLEARANCE_MM)
@@ -3950,7 +3948,7 @@ impl TesseraStreamingPipeline {
                                 for frag in clip_bead_with_region_with_scratch(
                                     &bead,
                                     &wall_clip_region,
-                                    &mut clip_scratch,
+                                    wall_clip_scratch,
                                 ) {
                                     let meta = PerimeterLoopComponent {
                                         island_id: 50_000
@@ -3990,6 +3988,9 @@ impl TesseraStreamingPipeline {
                                 );
                                 next_b_idx = next_b_idx.saturating_add(1);
                             }
+                        }
+                        if reused_classified_buf {
+                            *classified_beads_buf = infill_beads;
                         }
                     }
                 }
