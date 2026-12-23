@@ -182,7 +182,7 @@ impl TravelPlanner {
     /// Groups beads into traversal units (single free beads or locked monotonic chains).
     /// Consumes `beads`; vertex buffers are moved into units, never copied.
     fn build_units(beads: Vec<ExtrusionBeadComponent>) -> Vec<Unit> {
-        let mut units: Vec<Unit> = Vec::new();
+        let mut units: Vec<Unit> = Vec::with_capacity(beads.len());
         let mut it = beads.into_iter().peekable();
         while let Some(first) = it.next() {
             let locked = Self::is_order_locked(first.role_tag);
