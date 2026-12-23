@@ -527,34 +527,38 @@ impl PolygonEdgeBands {
                 let inv_band_h = 1.0 / band_h;
                 let band_count = (((max_y - min_y) * inv_band_h) as usize).saturating_add(2);
                 let last_band = band_count - 1;
-                let mut counts = vec![0u32; band_count];
+                let mut band_off = vec![0u32; band_count + 1];
                 for &(a, b) in &edges {
                     let lo = (((a[1].min(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize;
                     let hi = ((((a[1].max(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize)
                         .min(last_band);
-                    for c in &mut counts[lo..=hi] {
+                    for c in &mut band_off[lo + 1..=hi + 1] {
                         *c += 1;
                     }
                 }
-                let mut band_off = Vec::with_capacity(band_count + 1);
                 let mut total = 0u32;
-                band_off.push(0);
-                for &c in &counts {
+                for b in 0..band_count {
+                    let c = band_off[b + 1];
+                    band_off[b] = total;
                     total += c;
-                    band_off.push(total);
                 }
-                let mut cursor = band_off[..band_count].to_vec();
+                band_off[band_count] = total;
                 let mut band_edges = vec![0u32; total as usize];
                 for (i, &(a, b)) in edges.iter().enumerate() {
                     let lo = (((a[1].min(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize;
                     let hi = ((((a[1].max(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize)
                         .min(last_band);
                     let edge_id = i as u32;
-                    for c in &mut cursor[lo..=hi] {
-                        band_edges[*c as usize] = edge_id;
-                        *c += 1;
+                    for slot in &mut band_off[lo..=hi] {
+                        let dst = *slot as usize;
+                        band_edges[dst] = edge_id;
+                        *slot = (dst + 1) as u32;
                     }
                 }
+                for b in (1..=band_count).rev() {
+                    band_off[b] = band_off[b - 1];
+                }
+                band_off[0] = 0;
                 return Self {
                     edges,
                     band_min_y: min_y,

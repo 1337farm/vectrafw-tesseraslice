@@ -41,7 +41,6 @@ use crate::mesh_slicer::PolygonContour2D;
 use crate::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 use alloc::vec::Vec;
 #[cfg(not(test))]
-use core::sync::atomic::AtomicPtr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Default outer wall width (mm) — matches the `SynthesizedSliceProfile`
@@ -294,7 +293,11 @@ impl PrebuiltLayerCoverage {
 
 static VETO_LOCK: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
-static VETO_PTR: AtomicPtr<ActiveVeto> = AtomicPtr::new(core::ptr::null_mut());
+struct SyncVetoSlot(core::cell::UnsafeCell<Option<ActiveVeto>>);
+#[cfg(not(test))]
+unsafe impl Sync for SyncVetoSlot {}
+#[cfg(not(test))]
+static VETO_SLOT: SyncVetoSlot = SyncVetoSlot(core::cell::UnsafeCell::new(None));
 
 struct VetoLockGuard;
 
@@ -352,20 +355,11 @@ pub fn clear_layer_coverage() {
 
 #[cfg(not(test))]
 fn install_active(active: Option<ActiveVeto>) {
-    let new_ptr = match active {
-        None => core::ptr::null_mut(),
-        Some(a) => alloc::boxed::Box::into_raw(alloc::boxed::Box::new(a)),
-    };
-    let old = {
+    let _old = {
         let _guard = VetoLockGuard::acquire();
-        VETO_PTR.swap(new_ptr, Ordering::Relaxed)
+        // Safe: VetoLockGuard provides mutual exclusion across all readers and writers.
+        unsafe { core::mem::replace(&mut *VETO_SLOT.0.get(), active) }
     };
-    if !old.is_null() {
-        // Safe: the swap happened under the lock, and every reader holds the
-        // lock while dereferencing, so no reader can still be looking at the
-        // old box once we can acquire the lock here.
-        unsafe { drop(alloc::boxed::Box::from_raw(old)) };
-    }
 }
 
 #[cfg(test)]
@@ -402,18 +396,10 @@ pub fn bead_segment_is_stray(
 #[cfg(not(test))]
 fn read_active<R>(addr: usize, f: impl Fn(&LayerCoverage) -> R) -> R {
     let _guard = VetoLockGuard::acquire();
-    let p = VETO_PTR.load(Ordering::Relaxed);
-    if p.is_null() {
-        f(&EMPTY_COVERAGE)
-    } else {
-        // Safe: the pointer is only swapped under the lock, and we hold the
-        // lock, so the box cannot be dropped while we read it.
-        let active = unsafe { &*p };
-        if addr >= active.bead_lo && addr < active.bead_hi {
-            f(&active.coverage)
-        } else {
-            f(&EMPTY_COVERAGE)
-        }
+    // Safe: VetoLockGuard provides mutual exclusion across all readers and writers.
+    match unsafe { &*VETO_SLOT.0.get() } {
+        Some(active) if addr >= active.bead_lo && addr < active.bead_hi => f(&active.coverage),
+        _ => f(&EMPTY_COVERAGE),
     }
 }
 

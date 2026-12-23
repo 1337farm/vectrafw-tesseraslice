@@ -286,7 +286,19 @@ impl TravelPlanner {
     /// start position is supplied, preserving caller-chosen entry points.
     fn nearest_neighbour_units(mut units: Vec<Unit>, start: Option<[f64; 2]>) -> Vec<Unit> {
         let n = units.len();
-        if n == 0 || (n == 1 && start.is_none()) {
+        if n == 0 {
+            return units;
+        }
+        if n == 1 {
+            if let Some(p) = start {
+                if units[0].reversible {
+                    let d_fwd = Self::dist_2d(p, units[0].entry_if(false));
+                    let d_rev = Self::dist_2d(p, units[0].entry_if(true));
+                    if !d_rev.is_nan() && (d_fwd.is_nan() || d_rev < d_fwd) {
+                        units[0].flip();
+                    }
+                }
+            }
             return units;
         }
         let mut out: Vec<Unit> = Vec::with_capacity(n);
@@ -300,6 +312,49 @@ impl TravelPlanner {
                 e
             }
         };
+
+        // Small-group fast path (n <= 16): exact same (d, idx, flip) tie-breaking
+        // without allocating a SpatialCellGrid hash table.
+        if n <= 16 {
+            while out.len() < n {
+                let mut best: Option<(f64, usize, bool)> = None;
+                let mut first_remaining: Option<usize> = None;
+                for (idx, u) in units.iter().enumerate() {
+                    if u.beads.is_empty() {
+                        continue;
+                    }
+                    if first_remaining.is_none() {
+                        first_remaining = Some(idx);
+                    }
+                    let d_fwd = Self::dist_2d(cursor, u.entry_if(false));
+                    if !d_fwd.is_nan()
+                        && best.is_none_or(|(bd, bi, bf)| {
+                            d_fwd < bd || (d_fwd == bd && (idx < bi || (idx == bi && bf)))
+                        })
+                    {
+                        best = Some((d_fwd, idx, false));
+                    }
+                    if u.reversible {
+                        let d_rev = Self::dist_2d(cursor, u.entry_if(true));
+                        if !d_rev.is_nan()
+                            && best.is_none_or(|(bd, bi, _)| {
+                                d_rev < bd || (d_rev == bd && idx < bi)
+                            })
+                        {
+                            best = Some((d_rev, idx, true));
+                        }
+                    }
+                }
+                let (_, idx, flip) = best.unwrap_or_else(|| (0.0, first_remaining.unwrap(), false));
+                let mut u = units[idx].take_unit();
+                if flip {
+                    u.flip();
+                }
+                cursor = u.exit();
+                out.push(u);
+            }
+            return out;
+        }
 
         // LEAN (SLC-10): the old scan was O(n) per step -> O(n^2) per group. Bucket
         // unit entry endpoints into a uniform grid (cell 4 mm) and expand rings
@@ -633,9 +688,28 @@ impl TravelPlanner {
     ) -> TravelPlanReport {
         let initial_travel = Self::eval_total_travel(&beads);
 
-        let units = Self::build_units(beads);
-        let greedy = Self::nearest_neighbour_units(units, start);
-        let optimized = Self::flatten_units(self.two_opt_units(greedy));
+        let optimized = if beads.len() <= 1 {
+            let mut single = beads;
+            if let (Some(b), Some(p)) = (single.first_mut(), start) {
+                let reversible = !b.role_tag.starts_with("Perimeter::")
+                    && !b.role_tag.starts_with("Bridge::")
+                    && Self::bead_reversible(b);
+                if reversible {
+                    let first = b.vertices.first().map_or([0.0, 0.0], |v| [v.x, v.y]);
+                    let last = b.vertices.last().map_or([0.0, 0.0], |v| [v.x, v.y]);
+                    let d_fwd = Self::dist_2d(p, first);
+                    let d_rev = Self::dist_2d(p, last);
+                    if !d_rev.is_nan() && (d_fwd.is_nan() || d_rev < d_fwd) {
+                        b.vertices.reverse();
+                    }
+                }
+            }
+            single
+        } else {
+            let units = Self::build_units(beads);
+            let greedy = Self::nearest_neighbour_units(units, start);
+            Self::flatten_units(self.two_opt_units(greedy))
+        };
 
         // BROKEN-005 (plan T7): publish the current layer's contours as the
         // stray-veto coverage consulted by the bead→packet compile sites in
