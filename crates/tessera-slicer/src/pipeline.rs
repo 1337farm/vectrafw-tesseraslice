@@ -1385,6 +1385,7 @@ impl ClipBeadScratch {
     }
 }
 
+#[cfg(test)]
 fn clip_bead_with_region(
     bead: &ExtrusionBeadComponent,
     region: &SolidRegion<'_>,
@@ -2261,6 +2262,8 @@ impl TesseraStreamingPipeline {
             .map(|(id, _)| *id)
             .collect();
 
+        let mut clip_scratch = ClipBeadScratch::new();
+
         for id in ids {
             // CLAIM-332: borrow the bead instead of cloning it up front. The
             // old code did `beads.get(&id).cloned()` here, cloned it again
@@ -2347,25 +2350,39 @@ impl TesseraStreamingPipeline {
                 continue;
             }
 
-            let pieces: Vec<ExtrusionBeadComponent> = {
-                let p = clip_bead_with_region(bead, region);
-                if p.is_empty() {
-                    let footprint = core::mem::size_of::<PerimeterLoopComponent>()
-                        + core::mem::size_of::<ExtrusionBeadComponent>()
-                        + bead_vlen * core::mem::size_of::<BeadVertex>();
-                    self.world.arena_tracker.record_reclaim(footprint);
-                    self.world.perimeters.remove(&id);
-                    self.world.beads.remove(&id);
-                    continue;
-                }
-                p
-            };
+            let pieces: Vec<ExtrusionBeadComponent> =
+                match clip_bead_if_changed_with_scratch(bead, region, &mut clip_scratch) {
+                    None => {
+                        let needs_clamp = bead.vertices.iter().any(|v| {
+                            v.x < cmin_x - CLAMP_TOL_MM
+                                || v.x > cmax_x + CLAMP_TOL_MM
+                                || v.y < cmin_y - CLAMP_TOL_MM
+                                || v.y > cmax_y + CLAMP_TOL_MM
+                        });
+                        if !needs_clamp {
+                            continue;
+                        }
+                        alloc::vec![bead.clone()]
+                    }
+                    Some(p) => {
+                        if p.is_empty() {
+                            let footprint = core::mem::size_of::<PerimeterLoopComponent>()
+                                + core::mem::size_of::<ExtrusionBeadComponent>()
+                                + bead_vlen * core::mem::size_of::<BeadVertex>();
+                            self.world.arena_tracker.record_reclaim(footprint);
+                            self.world.perimeters.remove(&id);
+                            self.world.beads.remove(&id);
+                            continue;
+                        }
+                        p
+                    }
+                };
 
             // Apply safety clamp to solid part pieces: ensure bead vertices stay within
             // mesh cross-section bbox ± centre-line tolerance (0.41 mm XY).
             // This catches any wall offset drift or spline overshoot that slips
             // through the SolidRegion clip (BROKEN-004 defence-in-depth).
-            let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
+            let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::with_capacity(pieces.len());
             for piece in pieces {
                 // CLAIM-332: scan first and allocate the clamped vertex Vec
                 // only when a vertex actually needs clamping; the old code
@@ -2412,7 +2429,7 @@ impl TesseraStreamingPipeline {
                         role_tag: piece.role_tag,
                     };
                     // For solid-clipped beads, re-clip to ensure still inside solid
-                    let re_pieces = clip_bead_with_region(&clamped, region);
+                    let re_pieces = clip_bead_with_region_with_scratch(&clamped, region, &mut clip_scratch);
                     if !re_pieces.is_empty() {
                         final_pieces.extend(re_pieces);
                     }

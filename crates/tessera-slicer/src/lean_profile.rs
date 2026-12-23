@@ -252,6 +252,8 @@ pub struct StageRow {
     pub ns: u64,
     pub calls: u64,
     pub max_ns: u64,
+    pub alloc_ops: u64,
+    pub alloc_bytes: u64,
 }
 
 /// One layer's per-stage time deltas.
@@ -349,6 +351,10 @@ mod ledger {
         [const { AtomicU64::new(0) }; super::Stage::COUNT];
     pub static MAX_NS: [AtomicU64; super::Stage::COUNT] =
         [const { AtomicU64::new(0) }; super::Stage::COUNT];
+    pub static STAGE_ALLOC_OPS: [AtomicU64; super::Stage::COUNT] =
+        [const { AtomicU64::new(0) }; super::Stage::COUNT];
+    pub static STAGE_ALLOC_BYTES: [AtomicU64; super::Stage::COUNT] =
+        [const { AtomicU64::new(0) }; super::Stage::COUNT];
     pub static WORK: [AtomicU64; super::WorkOp::SLOT_COUNT] =
         [const { AtomicU64::new(0) }; super::WorkOp::SLOT_COUNT];
 
@@ -413,6 +419,30 @@ mod ledger {
     }
 
     #[inline]
+    pub fn alloc_now() -> (u64, u64) {
+        (
+            WORK[super::WorkSlot::AllocOps as usize].load(Ordering::Relaxed),
+            WORK[super::WorkSlot::AllocBytes as usize].load(Ordering::Relaxed),
+        )
+    }
+
+    #[inline]
+    pub fn record_alloc_delta(index: usize, d_ops: u64, d_bytes: u64) {
+        if d_ops != 0 {
+            STAGE_ALLOC_OPS[index].fetch_add(d_ops, Ordering::Relaxed);
+            STAGE_ALLOC_BYTES[index].fetch_add(d_bytes, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub fn read_allocs(index: usize) -> (u64, u64) {
+        (
+            STAGE_ALLOC_OPS[index].load(Ordering::Relaxed),
+            STAGE_ALLOC_BYTES[index].load(Ordering::Relaxed),
+        )
+    }
+
+    #[inline]
     pub fn base_snapshot() -> [u64; super::Stage::COUNT] {
         core::array::from_fn(|i| NS[i].load(Ordering::Relaxed))
     }
@@ -422,6 +452,8 @@ mod ledger {
             NS[i].store(0, Ordering::Relaxed);
             CALLS[i].store(0, Ordering::Relaxed);
             MAX_NS[i].store(0, Ordering::Relaxed);
+            STAGE_ALLOC_OPS[i].store(0, Ordering::Relaxed);
+            STAGE_ALLOC_BYTES[i].store(0, Ordering::Relaxed);
         }
         for i in 0..super::WorkOp::SLOT_COUNT {
             WORK[i].store(0, Ordering::Relaxed);
@@ -434,9 +466,13 @@ mod ledger {
 #[cfg(feature = "lean-profile")]
 #[inline]
 pub fn stage<T>(st: Stage, f: impl FnOnce() -> T) -> T {
+    let (a0, b0) = ledger::alloc_now();
     let start = ledger::Instant::now();
     let out = f();
-    ledger::record(st.index(), start.elapsed().as_nanos() as u64);
+    let ns = start.elapsed().as_nanos() as u64;
+    let (a1, b1) = ledger::alloc_now();
+    ledger::record(st.index(), ns);
+    ledger::record_alloc_delta(st.index(), a1.saturating_sub(a0), b1.saturating_sub(b0));
     out
 }
 
@@ -522,11 +558,14 @@ pub fn stage_rows() -> Vec<StageRow> {
             .iter()
             .map(|s| {
                 let (ns, calls) = ledger::read(s.index());
+                let (alloc_ops, alloc_bytes) = ledger::read_allocs(s.index());
                 StageRow {
                     stage: *s,
                     ns,
                     calls,
                     max_ns: ledger::read_max(s.index()),
+                    alloc_ops,
+                    alloc_bytes,
                 }
             })
             .collect()
@@ -800,11 +839,13 @@ fn render(
         first = false;
         let _ = write!(
             out,
-            "{{\"stage\":\"{}\",\"ns\":{},\"calls\":{},\"max_ns\":{}}}",
+            "{{\"stage\":\"{}\",\"ns\":{},\"calls\":{},\"max_ns\":{},\"alloc_ops\":{},\"alloc_bytes\":{}}}",
             row.stage.name(),
             row.ns,
             row.calls,
-            row.max_ns
+            row.max_ns,
+            row.alloc_ops,
+            row.alloc_bytes
         );
     }
     out.push_str("],\"layer_data\":[");
