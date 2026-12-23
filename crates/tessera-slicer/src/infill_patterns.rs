@@ -93,6 +93,10 @@ impl ScanParityIndex {
         self.rebuild_iter(contours.iter().copied());
     }
 
+    pub(crate) fn rebuild_slice(&mut self, contours: &[PolygonContour2D]) {
+        self.rebuild_iter(contours.iter());
+    }
+
     pub(crate) fn rebuild_with_holes(
         &mut self,
         outer: &PolygonContour2D,

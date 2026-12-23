@@ -1637,6 +1637,11 @@ struct LayerScratch {
     spline_scratch: crate::mesh_slicer::SplineEncodeScratch,
     travel_group: Vec<ExtrusionBeadComponent>,
     travel_scratch: crate::travel_planner::TravelScratch,
+    already_clipped_ids: alloc::collections::BTreeSet<EntityId>,
+    raw_layer_entities: Vec<EntityId>,
+    order_entries: Vec<(u32, u8, u32, EntityId)>,
+    grouped_ids: Vec<EntityId>,
+    flat_groups: Vec<(u32, [core::ops::Range<usize>; PRINT_ORDER_PHASES])>,
 }
 
 pub struct TesseraStreamingPipeline {
@@ -2759,8 +2764,8 @@ impl TesseraStreamingPipeline {
         let main_wall_rings = &mut ls.main_wall_rings;
         let classified_beads_buf = &mut ls.classified_beads_buf;
         let sparse_beads_buf = &mut ls.sparse_beads_buf;
-        let mut already_clipped_ids: alloc::collections::BTreeSet<EntityId> =
-            alloc::collections::BTreeSet::new();
+        ls.already_clipped_ids.clear();
+        let already_clipped_ids = &mut ls.already_clipped_ids;
         let wall_clip_scratch = &mut ls.wall_clip_scratch;
 
         // First-layer bed adhesion (Skirt / Brim / Raft) with Auto-Brim fallback (air.md Section 2.3)
@@ -3441,7 +3446,7 @@ impl TesseraStreamingPipeline {
                         },
                         bead,
                         &wall_clip_region,
-                        Some(&mut already_clipped_ids),
+                        Some(already_clipped_ids),
                         wall_clip_scratch,
                     );
                 }
@@ -3971,7 +3976,7 @@ impl TesseraStreamingPipeline {
                     meta,
                     medial_bead,
                     &wall_clip_region,
-                    Some(&mut already_clipped_ids),
+                    Some(already_clipped_ids),
                     wall_clip_scratch,
                 );
             }
@@ -4249,7 +4254,7 @@ impl TesseraStreamingPipeline {
                 layer_index,
                 contours,
                 &wall_clip_region,
-                Some(&already_clipped_ids),
+                Some(&*already_clipped_ids),
             );
         });
 
@@ -4274,14 +4279,15 @@ impl TesseraStreamingPipeline {
         // 10. DAG Topological Sort & Spline Encoding
         let layer_entities =
             crate::lean_profile::stage(crate::lean_profile::Stage::PrintOrder, || {
-                let raw_layer_entities: Vec<EntityId> = self
-                    .world
-                    .perimeters
-                    .iter()
-                    .filter(|(_, m)| m.layer_index == layer_index)
-                    .map(|(id, _)| *id)
-                    .collect();
-                self.world.topological_sort_entities(&raw_layer_entities)
+                ls.raw_layer_entities.clear();
+                ls.raw_layer_entities.extend(
+                    self.world
+                        .perimeters
+                        .iter()
+                        .filter(|(_, m)| m.layer_index == layer_index)
+                        .map(|(id, _)| *id),
+                );
+                self.world.topological_sort_entities(&ls.raw_layer_entities)
             });
 
         self.last_ordered_layer_beads.clear();
@@ -4292,16 +4298,17 @@ impl TesseraStreamingPipeline {
         // `layer0_global_prewall_drain`, `island_major_changes_le_islands`).
         // Flat CSR grouping by `(key, phase, seq)` eliminates per-island BTreeMap nodes
         // and per-phase Vec allocations while preserving exact per-group entity order.
-        let (grouped_ids, flat_groups, grouped, total_verts, schedule) = crate::lean_profile::stage(
+        let (grouped, total_verts, schedule) = crate::lean_profile::stage(
             crate::lean_profile::Stage::OrderGroups,
             || {
-                let mut entries: Vec<(u32, u8, u32, EntityId)> =
-                    Vec::with_capacity(layer_entities.len());
+                let entries = &mut ls.order_entries;
+                entries.clear();
+                entries.reserve(layer_entities.len());
                 let mut total_verts = 0usize;
                 {
                     let locator = IslandLocator::new(contours);
-                    let contour_refs: Vec<&PolygonContour2D> = contours.iter().collect();
-                    let parity = crate::infill_patterns::ScanParityIndex::build(&contour_refs);
+                    shared_parity.rebuild_slice(contours);
+                    let parity = &*shared_parity;
                     for (seq, id) in layer_entities.iter().enumerate() {
                         if let (Some(bead), Some(meta)) =
                             (self.world.beads.get(id), self.world.perimeters.get(id))
@@ -4313,7 +4320,7 @@ impl TesseraStreamingPipeline {
                                 first,
                                 canonical_island_id(meta.island_id),
                                 &locator,
-                                &parity,
+                                parity,
                             );
                             entries.push((key, phase, seq as u32, *id));
                             total_verts += bead.vertices.len();
@@ -4322,9 +4329,11 @@ impl TesseraStreamingPipeline {
                 }
                 entries.sort_unstable_by_key(|&(k, p, seq, _)| (k, p, seq));
                 let grouped = entries.len();
-                let mut grouped_ids: Vec<EntityId> = Vec::with_capacity(grouped);
-                let mut flat_groups: Vec<(u32, [core::ops::Range<usize>; PRINT_ORDER_PHASES])> =
-                    Vec::new();
+                let grouped_ids = &mut ls.grouped_ids;
+                grouped_ids.clear();
+                grouped_ids.reserve(grouped);
+                let flat_groups = &mut ls.flat_groups;
+                flat_groups.clear();
                 let mut i = 0usize;
                 while i < entries.len() {
                     let key = entries[i].0;
@@ -4348,7 +4357,7 @@ impl TesseraStreamingPipeline {
                 // Centroids computed once per key: the nearest-neighbour tour is O(K²), not O(K²·N).
                 let tour = {
                     let mut items = Vec::with_capacity(flat_groups.len());
-                    for (key, ranges) in &flat_groups {
+                    for (key, ranges) in flat_groups.iter() {
                         if is_pre_key(*key) {
                             continue;
                         }
@@ -4380,10 +4389,12 @@ impl TesseraStreamingPipeline {
                 // walls) before any bottom solid fill — see island_schedule doc.
                 let is_bottom = layer_index < self.profile.solid_layers_bottom as u32;
                 let schedule = build_island_schedule_from_flat(&flat_groups, &tour, is_bottom);
-                (grouped_ids, flat_groups, grouped, total_verts, schedule)
+                (grouped, total_verts, schedule)
             },
         );
 
+        let grouped_ids = &ls.grouped_ids;
+        let flat_groups = &ls.flat_groups;
         let mut packets = Vec::with_capacity(total_verts);
         let planner = self
             .profile
