@@ -128,33 +128,37 @@ impl ScanParityIndex {
         let band_h = (span / 1024.0).max(reg_cap).max(1e-9);
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
         // CSR build: count registrations per band, prefix-sum, then fill.
-        let mut counts = alloc::vec![0u32; band_count];
-        let mut spans = Vec::with_capacity(edges.len());
+        let mut band_off = alloc::vec![0u32; band_count + 1];
         for e in &edges {
             let lo = floor_to_isize((e.1.min(e.3) - min_y) / band_h).max(0) as usize;
-            let hi = floor_to_isize((e.1.max(e.3) - min_y) / band_h).max(0) as usize;
-            let hi = hi.min(band_count - 1);
-            spans.push((lo, hi));
-            for c in &mut counts[lo..=hi] {
+            let hi = (floor_to_isize((e.1.max(e.3) - min_y) / band_h).max(0) as usize)
+                .min(band_count - 1);
+            for c in &mut band_off[lo + 1..=hi + 1] {
                 *c += 1;
             }
         }
-        let mut band_off = Vec::with_capacity(band_count + 1);
         let mut acc = 0u32;
-        band_off.push(0);
-        for &c in &counts {
+        for b in 0..band_count {
+            let c = band_off[b + 1];
+            band_off[b] = acc;
             acc += c;
-            band_off.push(acc);
         }
+        band_off[band_count] = acc;
         let mut band_idx = alloc::vec![0u32; acc as usize];
-        let mut cursor = band_off.clone();
-        for (i, &(lo, hi)) in spans.iter().enumerate() {
+        for (i, e) in edges.iter().enumerate() {
+            let lo = floor_to_isize((e.1.min(e.3) - min_y) / band_h).max(0) as usize;
+            let hi = (floor_to_isize((e.1.max(e.3) - min_y) / band_h).max(0) as usize)
+                .min(band_count - 1);
             for band in lo..=hi {
-                let at = cursor[band] as usize;
+                let at = band_off[band] as usize;
                 band_idx[at] = i as u32;
-                cursor[band] += 1;
+                band_off[band] = (at + 1) as u32;
             }
         }
+        for b in (1..=band_count).rev() {
+            band_off[b] = band_off[b - 1];
+        }
+        band_off[0] = 0;
         #[cfg(debug_assertions)]
         for b in 0..band_count {
             let slice = &band_idx[band_off[b] as usize..band_off[b + 1] as usize];
@@ -325,35 +329,41 @@ pub(crate) fn build_scanline_bands(
     if n < 3 {
         return (alloc::vec![0u32; n_scan + 1], Vec::new());
     }
-    let mut counts = alloc::vec![0u32; n_scan];
-    let mut spans = Vec::with_capacity(n);
+    let mut off = alloc::vec![0u32; n_scan + 1];
     for i in 0..n {
         let p0 = vertices[i];
         let p1 = vertices[if i + 1 == n { 0 } else { i + 1 }];
         let c0 = p0[0] * nx + p0[1] * ny;
         let c1 = p1[0] * nx + p1[1] * ny;
         let (k_lo, k_hi) = scanline_k_range(c0.min(c1), c0.max(c1), start_c, spacing, n_scan);
-        spans.push((k_lo, k_hi));
-        for c in &mut counts[k_lo..=k_hi] {
+        for c in &mut off[k_lo + 1..=k_hi + 1] {
             *c += 1;
         }
     }
-    let mut off = Vec::with_capacity(n_scan + 1);
     let mut acc = 0u32;
-    off.push(0);
-    for &c in &counts {
+    for k in 0..n_scan {
+        let c = off[k + 1];
+        off[k] = acc;
         acc += c;
-        off.push(acc);
     }
+    off[n_scan] = acc;
     let mut idx = alloc::vec![0u32; acc as usize];
-    let mut cursor = off.clone();
-    for (i, &(lo, hi)) in spans.iter().enumerate() {
-        for k in lo..=hi {
-            let at = cursor[k] as usize;
+    for i in 0..n {
+        let p0 = vertices[i];
+        let p1 = vertices[if i + 1 == n { 0 } else { i + 1 }];
+        let c0 = p0[0] * nx + p0[1] * ny;
+        let c1 = p1[0] * nx + p1[1] * ny;
+        let (k_lo, k_hi) = scanline_k_range(c0.min(c1), c0.max(c1), start_c, spacing, n_scan);
+        for k in k_lo..=k_hi {
+            let at = off[k] as usize;
             idx[at] = i as u32;
-            cursor[k] += 1;
+            off[k] = (at + 1) as u32;
         }
     }
+    for k in (1..=n_scan).rev() {
+        off[k] = off[k - 1];
+    }
+    off[0] = 0;
     (off, idx)
 }
 

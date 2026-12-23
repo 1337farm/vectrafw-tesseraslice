@@ -441,6 +441,9 @@ struct BridgeScanScratch {
     current_sub: Vec<(f64, f64)>,
     split: Vec<(f64, f64)>,
     crossings: Vec<f64>,
+    cvals: Vec<f64>,
+    band_off: Vec<u32>,
+    band_edges: Vec<u32>,
 }
 
 impl BridgingPass {
@@ -787,14 +790,12 @@ impl BridgingPass {
         // CLAIM-337: per-vertex c-projection `v[0]*nx + v[1]*ny` computed
         // ONCE, reused by the min/max pass, band registration, and every
         // scanline edge test below (identical expression -> bit-identical).
-        let cvals: Vec<f64> = current_contour
-            .vertices
-            .iter()
-            .map(|v| v[0] * nx + v[1] * ny)
-            .collect();
+        let cvals = &mut scratch.cvals;
+        cvals.clear();
+        cvals.extend(current_contour.vertices.iter().map(|v| v[0] * nx + v[1] * ny));
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for &c in &cvals {
+        for &c in cvals.iter() {
             if c < min_c {
                 min_c = c;
             }
@@ -866,7 +867,60 @@ impl BridgingPass {
 
         let band_w = spacing_mm.max(1e-6);
         let n_bands = (((max_c - min_c) / band_w) as usize) + 1;
-        let (band_off, band_edges) = build_c_band_csr(&cvals, min_c, band_w, n_bands);
+        let band_off = &mut scratch.band_off;
+        let band_edges = &mut scratch.band_edges;
+        {
+            band_off.clear();
+            band_off.resize(n_bands + 1, 0u32);
+            band_edges.clear();
+            let n = cvals.len();
+            if n >= 3 {
+                for i in 0..n {
+                    let j = if i + 1 == n { 0 } else { i + 1 };
+                    let c0 = cvals[i];
+                    let c1 = cvals[j];
+                    if abs_f64(c1 - c0) <= 1e-9 {
+                        continue;
+                    }
+                    let lo = c0.min(c1);
+                    let hi = c0.max(c1);
+                    let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+                    let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                    for b in b0..=b1 {
+                        band_off[b + 1] += 1;
+                    }
+                }
+                let mut total = 0u32;
+                for b in 0..n_bands {
+                    let c = band_off[b + 1];
+                    band_off[b] = total;
+                    total += c;
+                }
+                band_off[n_bands] = total;
+                band_edges.resize(total as usize, 0u32);
+                for i in 0..n {
+                    let j = if i + 1 == n { 0 } else { i + 1 };
+                    let c0 = cvals[i];
+                    let c1 = cvals[j];
+                    if abs_f64(c1 - c0) <= 1e-9 {
+                        continue;
+                    }
+                    let lo = c0.min(c1);
+                    let hi = c0.max(c1);
+                    let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+                    let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                    for b in b0..=b1 {
+                        let dst = band_off[b] as usize;
+                        band_edges[dst] = i as u32;
+                        band_off[b] = (dst + 1) as u32;
+                    }
+                }
+                for b in (1..=n_bands).rev() {
+                    band_off[b] = band_off[b - 1];
+                }
+                band_off[0] = 0;
+            }
+        }
 
         // LEAN: per-hole flat CSR c-band edge indices, built once (outside the scanline loop).
         // CLAIM-337: per-hole per-vertex c-projection hoisted alongside, reused
