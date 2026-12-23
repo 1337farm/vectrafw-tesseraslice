@@ -503,6 +503,22 @@ pub(crate) struct WallOffsetScratch {
     hairpin_cur: Vec<[f64; 2]>,
     hairpin_out: Vec<[f64; 2]>,
     offset_pts: Vec<[f64; 2]>,
+    vertex_pool: Vec<Vec<[f64; 2]>>,
+}
+
+impl WallOffsetScratch {
+    #[inline]
+    pub(crate) fn take_pts(&mut self) -> Vec<[f64; 2]> {
+        self.vertex_pool.pop().unwrap_or_default()
+    }
+
+    #[inline]
+    pub(crate) fn recycle_pts(&mut self, mut v: Vec<[f64; 2]>) {
+        if self.vertex_pool.len() < 8 {
+            v.clear();
+            self.vertex_pool.push(v);
+        }
+    }
 }
 
 impl PolygonEdgeBands {
@@ -846,37 +862,47 @@ pub(crate) fn generate_multiwall_perimeters_scratch(
     // Rebuild reusable Y-band edge index and bbox ONCE per base contour.
     let base_bb = contour_bbox_mm(base_contour);
     scratch.bands.rebuild(&base_contour.vertices);
-    let base_bands = &scratch.bands;
 
-    let try_valid = |offset: f64, buf: &mut Vec<[f64; 2]>| -> Option<PolygonContour2D> {
-        let area = offset_polygon_contour_into(base_contour, offset, 2.5, buf)?;
+    let try_valid = |offset: f64, pool: &mut Vec<Vec<[f64; 2]>>| -> Option<PolygonContour2D> {
+        let mut buf = pool.pop().unwrap_or_default();
+        let Some(area) = offset_polygon_contour_into(base_contour, offset, 2.5, &mut buf) else {
+            if pool.len() < 8 {
+                buf.clear();
+                pool.push(buf);
+            }
+            return None;
+        };
         let cand = PolygonContour2D {
-            vertices: core::mem::take(buf),
+            vertices: buf,
             signed_area_mm2: area,
         };
         if is_valid_offset_contour(&cand, orig_area, true) {
             Some(cand)
         } else {
-            *buf = cand.vertices;
+            if pool.len() < 8 {
+                let mut v = cand.vertices;
+                v.clear();
+                pool.push(v);
+            }
             None
         }
     };
 
     for k in 0..wall_count {
         let offset = -(k as f64 + 0.5) * wall_width_mm;
-        let mut attempt = try_valid(offset, &mut scratch.offset_pts);
+        let mut attempt = try_valid(offset, &mut scratch.vertex_pool);
         if attempt.is_none() && k == 0 {
             let mut inset = 0.5 * wall_width_mm;
             while inset > 0.005 {
                 inset *= 0.5;
-                if let Some(p) = try_valid(-inset, &mut scratch.offset_pts) {
+                if let Some(p) = try_valid(-inset, &mut scratch.vertex_pool) {
                     attempt = Some(p);
                     break;
                 }
             }
         }
         if let Some(poly) = attempt {
-            match contain_ring_vertices_indexed(poly, base_bands, base_bb, true) {
+            match contain_ring_vertices_indexed(poly, &scratch.bands, base_bb, true) {
                 Some(clean) => perimeters.push(clean),
                 None => break,
             }
@@ -886,8 +912,8 @@ pub(crate) fn generate_multiwall_perimeters_scratch(
     }
 
     let infill_offset = -(wall_count as f64) * wall_width_mm;
-    let infill_boundary = try_valid(infill_offset, &mut scratch.offset_pts)
-        .and_then(|b| contain_ring_vertices_indexed(b, base_bands, base_bb, true));
+    let infill_boundary = try_valid(infill_offset, &mut scratch.vertex_pool)
+        .and_then(|b| contain_ring_vertices_indexed(b, &scratch.bands, base_bb, true));
 
     if let Some(owned) = cleaned_owned {
         scratch.hairpin_cur = owned.vertices;
@@ -973,22 +999,20 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_scratch(
 
     let base_bb = contour_bbox_mm(base_contour);
     scratch.bands.rebuild(&base_contour.vertices);
-    let base_bands = &scratch.bands;
 
     for k in 0..wall_count {
         let offset = (k as f64 + 0.5) * wall_width_mm + outset;
-        if let Some(area) =
-            offset_polygon_contour_into(base_contour, offset, 2.5, &mut scratch.offset_pts)
-        {
+        let mut buf = scratch.take_pts();
+        if let Some(area) = offset_polygon_contour_into(base_contour, offset, 2.5, &mut buf) {
             let poly = PolygonContour2D {
-                vertices: core::mem::take(&mut scratch.offset_pts),
+                vertices: buf,
                 signed_area_mm2: area,
             };
             if !is_valid_offset_contour(&poly, orig_area, false) {
-                scratch.offset_pts = poly.vertices;
+                scratch.recycle_pts(poly.vertices);
                 break;
             }
-            let poly = match contain_ring_vertices_indexed(poly, base_bands, base_bb, false) {
+            let poly = match contain_ring_vertices_indexed(poly, &scratch.bands, base_bb, false) {
                 Some(clean) => clean,
                 None => break,
             };
@@ -1007,29 +1031,36 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_scratch(
             }
             perimeters.push(poly);
         } else {
+            scratch.recycle_pts(buf);
             break;
         }
     }
 
     let outermost_offset = (wall_count as f64) * wall_width_mm + outset;
-    let outermost_boundary = offset_polygon_contour_into(
+    let mut obuf = scratch.take_pts();
+    let outermost_boundary = match offset_polygon_contour_into(
         base_contour,
         outermost_offset,
         2.5,
-        &mut scratch.offset_pts,
-    )
-    .and_then(|area| {
-        let b = PolygonContour2D {
-            vertices: core::mem::take(&mut scratch.offset_pts),
-            signed_area_mm2: area,
-        };
-        if is_valid_offset_contour(&b, orig_area, false) {
-            Some(b)
-        } else {
-            scratch.offset_pts = b.vertices;
+        &mut obuf,
+    ) {
+        Some(area) => {
+            let b = PolygonContour2D {
+                vertices: obuf,
+                signed_area_mm2: area,
+            };
+            if is_valid_offset_contour(&b, orig_area, false) {
+                Some(b)
+            } else {
+                scratch.recycle_pts(b.vertices);
+                None
+            }
+        }
+        None => {
+            scratch.recycle_pts(obuf);
             None
         }
-    });
+    };
 
     (perimeters, outermost_boundary)
 }

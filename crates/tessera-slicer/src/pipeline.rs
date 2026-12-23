@@ -3064,15 +3064,15 @@ impl TesseraStreamingPipeline {
             // contour) and require a real intrusion depth: sub-50-micron miter folds at a
             // sharp letter corner are harmless and must not cost the void its only wall.
             if is_hole {
-                let mut kept = Vec::with_capacity(perimeters.len());
-                for poly in perimeters.drain(..) {
-                    if polyline_intrudes_into(&poly, eff_contour, 0.05) {
+                let mut keep_len = 0usize;
+                for poly in perimeters.iter() {
+                    if polyline_intrudes_into(poly, eff_contour, 0.05) {
                         break;
                     }
                     if let Some(parent_idx) = parents[island_idx] {
                         // A void wall hugging the island boundary would otherwise graze
                         // outside the part, so require a small clearance from it.
-                        if polyline_leaves_contour(&poly, &contours[parent_idx], 0.05) {
+                        if polyline_leaves_contour(poly, &contours[parent_idx], 0.05) {
                             break;
                         }
                     }
@@ -3080,14 +3080,16 @@ impl TesseraStreamingPipeline {
                         contours.iter().enumerate().any(|(other_idx, other)| {
                             other_idx != island_idx
                                 && depths[other_idx] % 2 == 1
-                                && polyline_intrudes_into(&poly, other, 0.02)
+                                && polyline_intrudes_into(poly, other, 0.02)
                         });
                     if reaches_other_void {
                         break;
                     }
-                    kept.push(poly);
+                    keep_len += 1;
                 }
-                perimeters = kept;
+                for dropped in perimeters.drain(keep_len..) {
+                    wall_offset_scratch.recycle_pts(dropped.vertices);
+                }
                 if perimeters.is_empty() {
                     // Keep one wall on the void's own boundary so the engraving is bounded
                     // by a perimeter instead of being cut through by solid skin.
@@ -3495,6 +3497,7 @@ impl TesseraStreamingPipeline {
                             }
                         }
                         if collides_with_prior_hole {
+                            wall_offset_scratch.recycle_pts(poly.vertices);
                             continue;
                         }
                     }
@@ -3518,6 +3521,7 @@ impl TesseraStreamingPipeline {
                         Some(already_clipped_ids),
                         wall_clip_scratch,
                     );
+                    wall_offset_scratch.recycle_pts(poly.vertices);
                 }
             });
             crate::lean_profile::stage(crate::lean_profile::Stage::SkinWalls, || {
@@ -3992,6 +3996,7 @@ impl TesseraStreamingPipeline {
                         if reused_classified_buf {
                             *classified_beads_buf = infill_beads;
                         }
+                        wall_offset_scratch.recycle_pts(infill_poly.vertices);
                     }
                 }
             });
