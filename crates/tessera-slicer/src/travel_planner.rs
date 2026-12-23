@@ -194,13 +194,41 @@ impl Unit {
 /// Eliminates per-group `Vec<Unit>`, `SpatialCellGrid`, `meta`, `edge_dist`, and
 /// `Vec<TravelMove>` heap allocations across the thousands of `(island, phase)` groups
 /// in a layer while producing bit-identical bead ordering and travel time.
+#[derive(Clone, Copy)]
+struct UnitRange {
+    start: u32,
+    end: u32,
+    entry: [f64; 2],
+    exit: [f64; 2],
+    reversible: bool,
+    flipped: bool,
+    taken: bool,
+}
+
+impl UnitRange {
+    #[inline]
+    fn entry_if(&self, flip: bool) -> [f64; 2] {
+        if flip { self.exit } else { self.entry }
+    }
+    #[inline]
+    fn cur_entry(&self) -> [f64; 2] {
+        if self.flipped { self.exit } else { self.entry }
+    }
+    #[inline]
+    fn cur_exit(&self) -> [f64; 2] {
+        if self.flipped { self.entry } else { self.exit }
+    }
+}
+
 #[derive(Default)]
 pub struct TravelScratch {
-    units: Vec<Unit>,
-    out_units: Vec<Unit>,
+    ranges: Vec<UnitRange>,
+    out_ranges: Vec<UnitRange>,
     grid: crate::polygon_clipper::SpatialCellGrid,
     meta: Vec<([f64; 2], [f64; 2], bool)>,
     edge_dist: Vec<f64>,
+    opt_beads: Vec<Option<ExtrusionBeadComponent>>,
+    reordered_beads: Vec<ExtrusionBeadComponent>,
 }
 
 pub struct TravelPlanner {
@@ -840,47 +868,49 @@ impl TravelPlanner {
         }
     }
 
-    fn build_units_into(beads: &mut Vec<ExtrusionBeadComponent>, units: &mut Vec<Unit>) {
-        units.clear();
-        if units.capacity() < beads.len() {
-            units.reserve(beads.len() - units.len());
-        }
-        let mut it = beads.drain(..).peekable();
-        while let Some(first) = it.next() {
-            let locked = Self::is_order_locked(first.role_tag);
-            let lead_role = first.role_tag;
-            let unit_beads = if locked
-                && it
-                    .peek()
-                    .is_some_and(|b| Self::shares_order_lock(lead_role, b.role_tag))
-            {
-                let mut chunk = alloc::vec![first];
-                while let Some(next) =
-                    it.next_if(|b| Self::shares_order_lock(lead_role, b.role_tag))
-                {
-                    chunk.push(next);
+    fn build_unit_ranges_into(beads: &[ExtrusionBeadComponent], ranges: &mut Vec<UnitRange>) {
+        ranges.clear();
+        let n = beads.len();
+        let mut i = 0usize;
+        while i < n {
+            let start = i;
+            let lead_role = beads[i].role_tag;
+            let locked = Self::is_order_locked(lead_role);
+            i += 1;
+            if locked {
+                while i < n && Self::shares_order_lock(lead_role, beads[i].role_tag) {
+                    i += 1;
                 }
-                UnitBeads::Chain(chunk)
-            } else {
-                UnitBeads::Single(first)
-            };
-            let slice = unit_beads.as_slice();
+            }
+            let slice = &beads[start..i];
             let is_perim_chain = slice.iter().any(|b| b.role_tag.starts_with("Perimeter::"));
             let is_bridge_chain = slice.iter().any(|b| b.role_tag.starts_with("Bridge::"));
             let reversible =
                 !is_perim_chain && !is_bridge_chain && slice.iter().all(Self::bead_reversible);
-            units.push(Unit {
-                beads: unit_beads,
+            let entry = slice
+                .first()
+                .and_then(|b| b.vertices.first())
+                .map_or([0.0, 0.0], |v| [v.x, v.y]);
+            let exit = slice
+                .last()
+                .and_then(|b| b.vertices.last())
+                .map_or([0.0, 0.0], |v| [v.x, v.y]);
+            ranges.push(UnitRange {
+                start: start as u32,
+                end: i as u32,
+                entry,
+                exit,
                 reversible,
                 flipped: false,
+                taken: false,
             });
         }
     }
 
-    fn nearest_neighbour_units_into(
-        units: &mut Vec<Unit>,
+    fn nearest_neighbour_ranges_into(
+        units: &mut [UnitRange],
         start: Option<[f64; 2]>,
-        out: &mut Vec<Unit>,
+        out: &mut Vec<UnitRange>,
         buckets: &mut crate::polygon_clipper::SpatialCellGrid,
     ) {
         out.clear();
@@ -889,17 +919,17 @@ impl TravelPlanner {
             return;
         }
         if n == 1 {
+            let mut u = units[0];
             if let Some(p) = start {
-                if units[0].reversible {
-                    let d_fwd = Self::dist_2d(p, units[0].entry_if(false));
-                    let d_rev = Self::dist_2d(p, units[0].entry_if(true));
+                if u.reversible {
+                    let d_fwd = Self::dist_2d(p, u.entry_if(false));
+                    let d_rev = Self::dist_2d(p, u.entry_if(true));
                     if !d_rev.is_nan() && (d_fwd.is_nan() || d_rev < d_fwd) {
-                        units[0].flip();
+                        u.flipped = !u.flipped;
                     }
                 }
             }
-            out.push(units[0].take_unit());
-            units.clear();
+            out.push(u);
             return;
         }
         if out.capacity() < n {
@@ -909,10 +939,10 @@ impl TravelPlanner {
         let mut cursor = match start {
             Some(p) => p,
             None => {
-                let u = units[0].take_unit();
-                let e = u.exit();
+                units[0].taken = true;
+                let u = units[0];
                 out.push(u);
-                e
+                u.cur_exit()
             }
         };
 
@@ -921,7 +951,7 @@ impl TravelPlanner {
                 let mut best: Option<(f64, usize, bool)> = None;
                 let mut first_remaining: Option<usize> = None;
                 for (idx, u) in units.iter().enumerate() {
-                    if u.beads.is_empty() {
+                    if u.taken {
                         continue;
                     }
                     if first_remaining.is_none() {
@@ -947,14 +977,14 @@ impl TravelPlanner {
                     }
                 }
                 let (_, idx, flip) = best.unwrap_or_else(|| (0.0, first_remaining.unwrap(), false));
-                let mut u = units[idx].take_unit();
+                units[idx].taken = true;
+                let mut u = units[idx];
                 if flip {
-                    u.flip();
+                    u.flipped = !u.flipped;
                 }
-                cursor = u.exit();
+                cursor = u.cur_exit();
                 out.push(u);
             }
-            units.clear();
             return;
         }
 
@@ -969,7 +999,7 @@ impl TravelPlanner {
         };
         buckets.reset_with_entry_capacity(2 * n);
         for (idx, u) in units.iter().enumerate() {
-            if !u.beads.is_empty() {
+            if !u.taken {
                 let e0 = u.entry_if(false);
                 buckets.push((fl(e0[0] / CELL), fl(e0[1] / CELL)), idx, false);
                 if u.reversible {
@@ -1008,7 +1038,7 @@ impl TravelPlanner {
                                 let flip = entry.flag;
                                 cur = entry.next;
                                 let u = &units[idx];
-                                if u.beads.is_empty() {
+                                if u.taken {
                                     continue;
                                 }
                                 let e = u.entry_if(flip);
@@ -1039,7 +1069,7 @@ impl TravelPlanner {
             if best.is_none() {
                 let mut first_remaining: Option<usize> = None;
                 for (idx, u) in units.iter().enumerate() {
-                    if u.beads.is_empty() {
+                    if u.taken {
                         continue;
                     }
                     if first_remaining.is_none() {
@@ -1073,19 +1103,19 @@ impl TravelPlanner {
                 }
             }
             let (_, idx, flip) = best.unwrap();
-            let mut u = units[idx].take_unit();
+            units[idx].taken = true;
+            let mut u = units[idx];
             if flip {
-                u.flip();
+                u.flipped = !u.flipped;
             }
-            cursor = u.exit();
+            cursor = u.cur_exit();
             out.push(u);
         }
-        units.clear();
     }
 
-    fn two_opt_units_in_place(
+    fn two_opt_ranges_in_place(
         &self,
-        units: &mut [Unit],
+        units: &mut [UnitRange],
         meta: &mut Vec<([f64; 2], [f64; 2], bool)>,
         edge_dist: &mut Vec<f64>,
     ) {
@@ -1101,7 +1131,7 @@ impl TravelPlanner {
         }
 
         meta.clear();
-        meta.extend(units.iter().map(|u| (u.entry(), u.exit(), u.reversible)));
+        meta.extend(units.iter().map(|u| (u.cur_entry(), u.cur_exit(), u.reversible)));
         edge_dist.clear();
         edge_dist.extend((0..(n - 1)).map(|k| Self::dist_2d(meta[k].1, meta[k + 1].0)));
 
@@ -1138,7 +1168,7 @@ impl TravelPlanner {
                     if swp1 + swp2 < budget {
                         units[i + 1..=j].reverse();
                         for u in &mut units[i + 1..=j] {
-                            u.flip();
+                            u.flipped = !u.flipped;
                         }
                         meta[i + 1..=j].reverse();
                         for m in &mut meta[i + 1..=j] {
@@ -1158,21 +1188,10 @@ impl TravelPlanner {
         }
     }
 
-    fn flatten_units_into(units: &mut Vec<Unit>, out: &mut Vec<ExtrusionBeadComponent>) {
-        out.clear();
-        for u in units.drain(..) {
-            match u.beads {
-                UnitBeads::Empty => {}
-                UnitBeads::Single(b) => out.push(b),
-                UnitBeads::Chain(v) => out.extend(v),
-            }
-        }
-    }
-
-    /// Scratch-reusing, `TravelMove`-free twin of
+    /// Scratch-reusing, `TravelMove`-free, chain-Vec-free twin of
     /// [`Self::plan_layer_travel_owned_from_with_context`] for the streaming pipeline.
     /// Reorders `beads` in place, installs stray-veto coverage, and returns `travel_time_s`
-    /// with bit-identical results and zero per-group scratch allocations once warm.
+    /// with bit-identical results and zero per-group allocations once warm.
     pub fn plan_layer_travel_into(
         &self,
         beads: &mut Vec<ExtrusionBeadComponent>,
@@ -1198,19 +1217,46 @@ impl TravelPlanner {
                 }
             }
         } else {
-            Self::build_units_into(beads, &mut scratch.units);
-            Self::nearest_neighbour_units_into(
-                &mut scratch.units,
+            Self::build_unit_ranges_into(beads, &mut scratch.ranges);
+            Self::nearest_neighbour_ranges_into(
+                &mut scratch.ranges,
                 start,
-                &mut scratch.out_units,
+                &mut scratch.out_ranges,
                 &mut scratch.grid,
             );
-            self.two_opt_units_in_place(
-                &mut scratch.out_units,
+            self.two_opt_ranges_in_place(
+                &mut scratch.out_ranges,
                 &mut scratch.meta,
                 &mut scratch.edge_dist,
             );
-            Self::flatten_units_into(&mut scratch.out_units, beads);
+            scratch.opt_beads.clear();
+            scratch.opt_beads.extend(beads.drain(..).map(Some));
+            scratch.reordered_beads.clear();
+            if scratch.reordered_beads.capacity() < scratch.opt_beads.len() {
+                scratch
+                    .reordered_beads
+                    .reserve(scratch.opt_beads.len() - scratch.reordered_beads.len());
+            }
+            for u in &scratch.out_ranges {
+                let s = u.start as usize;
+                let e = u.end as usize;
+                if u.flipped {
+                    for idx in (s..e).rev() {
+                        if let Some(mut b) = scratch.opt_beads[idx].take() {
+                            b.vertices.reverse();
+                            scratch.reordered_beads.push(b);
+                        }
+                    }
+                } else {
+                    for idx in s..e {
+                        if let Some(b) = scratch.opt_beads[idx].take() {
+                            scratch.reordered_beads.push(b);
+                        }
+                    }
+                }
+            }
+            scratch.opt_beads.clear();
+            core::mem::swap(beads, &mut scratch.reordered_beads);
         }
 
         if let Some(cov) = prebuilt_coverage {
