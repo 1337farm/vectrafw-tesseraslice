@@ -47,7 +47,7 @@ use crate::polygon_clipper::{
 use crate::purge_ooze::PurgeAndAntiOozePass;
 use crate::scarf_seam::ScarfJointSeamPass;
 use crate::seam_placement::{select_seam_index, SeamPolicy};
-use crate::solid_layers::{combine_skin_and_sparse_infill, SolidLayersConfig, SolidLayersPass};
+use crate::solid_layers::{SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
 use crate::zwave_safety::{SafetyViolationType, ZWaveOverhangValidator};
@@ -2808,6 +2808,9 @@ impl TesseraStreamingPipeline {
         // 1. Generate multi-wall concentric perimeter loops and innermost infill boundary
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
+        let mut classified_scratch = crate::solid_layers::ClassifiedInfillScratch::default();
+        let mut mask_scratch = crate::solid_layers::MaskSolidScratch::default();
+        let mut gyroid_scratch = crate::gyroid_infill::GyroidScratch::default();
 
         for (island_idx, contour) in contours.iter().enumerate() {
             // Void contours only receive boundary walls, never skin or infill.
@@ -3468,7 +3471,7 @@ impl TesseraStreamingPipeline {
                                         crate::lean_profile::Stage::SolidClassifiedGen,
                                         || match shared_parity.as_ref() {
                                             Some(parity) => solid_pass
-                                                .generate_classified_infill_multilayer_with_holes_and_parity(
+                                                .generate_classified_infill_multilayer_with_holes_and_parity_scratch(
                                                     classifier,
                                                     &infill_poly,
                                                     &expanded_holes,
@@ -3477,17 +3480,30 @@ impl TesseraStreamingPipeline {
                                                     h_mm,
                                                     self.effective_width_for_role("Skin::SolidTop"),
                                                     parity,
+                                                    &mut classified_scratch,
                                                 ),
-                                            None => solid_pass
-                                                .generate_classified_infill_multilayer_with_holes(
-                                                    classifier,
-                                                    &infill_poly,
-                                                    &expanded_holes,
-                                                    z_mm,
-                                                    layer_index,
-                                                    h_mm,
-                                                    self.effective_width_for_role("Skin::SolidTop"),
-                                                ),
+                                            None => {
+                                                let mut all_contours: Vec<&PolygonContour2D> =
+                                                    Vec::with_capacity(1 + expanded_holes.len());
+                                                all_contours.push(&infill_poly);
+                                                all_contours.extend(expanded_holes.iter());
+                                                let parity =
+                                                    crate::infill_patterns::ScanParityIndex::build(
+                                                        &all_contours,
+                                                    );
+                                                solid_pass
+                                                    .generate_classified_infill_multilayer_with_holes_and_parity_scratch(
+                                                        classifier,
+                                                        &infill_poly,
+                                                        &expanded_holes,
+                                                        z_mm,
+                                                        layer_index,
+                                                        h_mm,
+                                                        self.effective_width_for_role("Skin::SolidTop"),
+                                                        &parity,
+                                                        &mut classified_scratch,
+                                                    )
+                                            }
                                         },
                                     );
                                     // Bottom-zone layers classify every point solid, so sparse
@@ -3501,7 +3517,7 @@ impl TesseraStreamingPipeline {
                                         let pattern_beads = crate::lean_profile::stage(
                                             crate::lean_profile::Stage::Infill,
                                             || {
-                                                MultiPatternInfillGenerator::generate_sparse_infill_with_mode_and_parity(
+                                                MultiPatternInfillGenerator::generate_sparse_infill_with_mode_and_parity_scratch(
                                                     infill_pattern,
                                                     &infill_poly,
                                                     z_mm,
@@ -3511,16 +3527,18 @@ impl TesseraStreamingPipeline {
                                                     infill_density,
                                                     self.profile.gyroid_saddle_mode,
                                                     shared_parity.as_ref(),
+                                                    &mut gyroid_scratch,
                                                 )
                                             },
                                         );
                                         crate::lean_profile::stage(
                                             crate::lean_profile::Stage::SkinMerge,
                                             || {
-                                                combine_skin_and_sparse_infill(
+                                                crate::solid_layers::combine_skin_and_sparse_infill_scratch(
                                                     classified,
                                                     pattern_beads,
                                                     classifier,
+                                                    &mut mask_scratch,
                                                 )
                                             },
                                         )

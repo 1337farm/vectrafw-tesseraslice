@@ -40,7 +40,6 @@ use crate::ecs_world::ExtrusionBeadComponent;
 use crate::mesh_slicer::PolygonContour2D;
 use crate::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 use alloc::vec::Vec;
-#[cfg(not(test))]
 use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Default outer wall width (mm) — matches the `SynthesizedSliceProfile`

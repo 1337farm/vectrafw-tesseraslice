@@ -317,19 +317,23 @@ pub(crate) fn scanline_k_range(
 /// `idx[off[k]..off[k+1]]` = the edge start indices that can be hit by
 /// scanline `k` (see [`scanline_k_range`]). Contours with < 3 vertices get a
 /// single empty band range. Two allocations per build.
-pub(crate) fn build_scanline_bands(
+pub(crate) fn build_scanline_bands_into(
     vertices: &[[f64; 2]],
     nx: f64,
     ny: f64,
     start_c: f64,
     spacing: f64,
     n_scan: usize,
-) -> (Vec<u32>, Vec<u32>) {
+    off: &mut Vec<u32>,
+    idx: &mut Vec<u32>,
+) {
+    off.clear();
+    off.resize(n_scan + 1, 0u32);
+    idx.clear();
     let n = vertices.len();
     if n < 3 {
-        return (alloc::vec![0u32; n_scan + 1], Vec::new());
+        return;
     }
-    let mut off = alloc::vec![0u32; n_scan + 1];
     for i in 0..n {
         let p0 = vertices[i];
         let p1 = vertices[if i + 1 == n { 0 } else { i + 1 }];
@@ -347,7 +351,7 @@ pub(crate) fn build_scanline_bands(
         acc += c;
     }
     off[n_scan] = acc;
-    let mut idx = alloc::vec![0u32; acc as usize];
+    idx.resize(acc as usize, 0u32);
     for i in 0..n {
         let p0 = vertices[i];
         let p1 = vertices[if i + 1 == n { 0 } else { i + 1 }];
@@ -364,6 +368,19 @@ pub(crate) fn build_scanline_bands(
         off[k] = off[k - 1];
     }
     off[0] = 0;
+}
+
+pub(crate) fn build_scanline_bands(
+    vertices: &[[f64; 2]],
+    nx: f64,
+    ny: f64,
+    start_c: f64,
+    spacing: f64,
+    n_scan: usize,
+) -> (Vec<u32>, Vec<u32>) {
+    let mut off = Vec::new();
+    let mut idx = Vec::new();
+    build_scanline_bands_into(vertices, nx, ny, start_c, spacing, n_scan, &mut off, &mut idx);
     (off, idx)
 }
 
@@ -1098,6 +1115,34 @@ impl MultiPatternInfillGenerator {
         gyroid_saddle_mode: GyroidSaddleMode,
         prebuilt_parity: Option<&ScanParityIndex>,
     ) -> Vec<ExtrusionBeadComponent> {
+        let mut scratch = crate::gyroid_infill::GyroidScratch::default();
+        Self::generate_sparse_infill_with_mode_and_parity_scratch(
+            kind,
+            contour,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            density_fraction,
+            gyroid_saddle_mode,
+            prebuilt_parity,
+            &mut scratch,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_sparse_infill_with_mode_and_parity_scratch(
+        kind: InfillPatternKind,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        density_fraction: f64,
+        gyroid_saddle_mode: GyroidSaddleMode,
+        prebuilt_parity: Option<&ScanParityIndex>,
+        gyroid_scratch: &mut crate::gyroid_infill::GyroidScratch,
+    ) -> Vec<ExtrusionBeadComponent> {
         let density = density_fraction.clamp(0.01, 1.0);
         let spacing_mm = width_mm / density;
 
@@ -1106,11 +1151,12 @@ impl MultiPatternInfillGenerator {
                 let cell_size = (width_mm / density.clamp(0.05, 0.8)).clamp(5.0, 25.0);
                 let mut gyroid = GyroidLatticeInfillPass::new(cell_size, 0.0);
                 gyroid.saddle_mode = gyroid_saddle_mode;
-                gyroid.generate_infill_beads_for_contour(
+                gyroid.generate_infill_beads_for_contour_with_scratch(
                     contour,
                     z_mm,
                     layer_height_mm,
                     width_mm,
+                    gyroid_scratch,
                 )
             }
             InfillPatternKind::MonotonicSolid => Self::generate_monotonic_solid_skin(

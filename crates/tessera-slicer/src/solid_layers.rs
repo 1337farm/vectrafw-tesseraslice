@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use crate::gyroid_infill::point_in_polygon;
-use crate::infill_patterns::{build_scanline_bands, ScanParityIndex};
+use crate::infill_patterns::{build_scanline_bands, build_scanline_bands_into, ScanParityIndex};
 use crate::mesh_slicer::PolygonContour2D;
 use vectra_core::math::{abs_f64, ceil_f64, cos_f32, sin_f32, sqrt_f64};
 
@@ -878,18 +878,42 @@ pub fn unsupported_run_violations(
 ///
 /// This keeps the pattern generator authoritative for the sparse core: skin paths
 /// own solid regions, and sparse paths survive only in the classified core.
+/// Reusable per-layer scratch buffers for [`mask_solid_regions_into`] and
+/// [`combine_skin_and_sparse_infill_scratch`].
+#[derive(Default)]
+pub(crate) struct MaskSolidScratch {
+    runs: Vec<Vec<BeadVertex>>,
+    current: Vec<BeadVertex>,
+    breakpoints: Vec<f64>,
+    intervals: Vec<(f64, f64)>,
+    candidate_edges: Vec<u32>,
+}
+
 pub fn mask_solid_regions(
     beads: Vec<ExtrusionBeadComponent>,
     classifier: &SolidRegionClassifier<'_>,
 ) -> Vec<ExtrusionBeadComponent> {
     let mut kept = Vec::with_capacity(beads.len());
-    // Scratch buffers are reused across beads: a layer can hold thousands of
-    // sparse fragments, and they all walk the same classifier.
-    let mut runs: Vec<Vec<BeadVertex>> = Vec::new();
-    let mut current: Vec<BeadVertex> = Vec::new();
-    let mut breakpoints = Vec::new();
-    let mut intervals = Vec::new();
-    let mut candidate_edges = Vec::new();
+    let mut scratch = MaskSolidScratch::default();
+    mask_solid_regions_into(beads, classifier, &mut kept, &mut scratch);
+    kept
+}
+
+pub(crate) fn mask_solid_regions_into(
+    beads: Vec<ExtrusionBeadComponent>,
+    classifier: &SolidRegionClassifier<'_>,
+    kept: &mut Vec<ExtrusionBeadComponent>,
+    scratch: &mut MaskSolidScratch,
+) {
+    if beads.is_empty() {
+        return;
+    }
+    kept.reserve(beads.len());
+    let runs = &mut scratch.runs;
+    let current = &mut scratch.current;
+    let breakpoints = &mut scratch.breakpoints;
+    let intervals = &mut scratch.intervals;
+    let candidate_edges = &mut scratch.candidate_edges;
 
     for bead in beads {
         if bead.vertices.len() < 2 {
@@ -908,9 +932,9 @@ pub fn mask_solid_regions(
             classifier.sparse_intervals(
                 [a.x, a.y],
                 [b.x, b.y],
-                &mut breakpoints,
-                &mut intervals,
-                &mut candidate_edges,
+                breakpoints,
+                intervals,
+                candidate_edges,
             );
             // `intervals` may be split by an above/below contour boundary without
             // any of the pieces being solid. Only a missing portion means the bead
@@ -922,14 +946,14 @@ pub fn mask_solid_regions(
 
             if intervals.is_empty() {
                 if current.len() >= 2 {
-                    runs.push(core::mem::take(&mut current));
+                    runs.push(core::mem::take(current));
                 } else {
                     current.clear();
                 }
                 continue;
             }
 
-            for &(t0, t1) in &intervals {
+            for &(t0, t1) in intervals.iter() {
                 let start = interpolate_vertex(a, b, t0);
                 let end = interpolate_vertex(a, b, t1);
                 let joins = current.last().is_some_and(|last| {
@@ -939,7 +963,7 @@ pub fn mask_solid_regions(
                 });
                 if !current.is_empty() && !joins {
                     if current.len() >= 2 {
-                        runs.push(core::mem::take(&mut current));
+                        runs.push(core::mem::take(current));
                     } else {
                         current.clear();
                     }
@@ -961,7 +985,7 @@ pub fn mask_solid_regions(
             continue;
         }
         if current.len() >= 2 {
-            runs.push(core::mem::take(&mut current));
+            runs.push(core::mem::take(current));
         }
 
         // A closed loop can still reach the rebuild path with a single full-loop
@@ -1021,7 +1045,6 @@ pub fn mask_solid_regions(
         );
     }
 
-    kept
 }
 
 /// Combines generated skin beads with sparse pattern beads clipped to the region
@@ -1033,11 +1056,59 @@ pub fn combine_skin_and_sparse_infill(
     sparse_beads: Vec<ExtrusionBeadComponent>,
     classifier: &SolidRegionClassifier<'_>,
 ) -> Vec<ExtrusionBeadComponent> {
-    skin_beads.extend(mask_solid_regions(sparse_beads, classifier));
+    let mut scratch = MaskSolidScratch::default();
+    mask_solid_regions_into(sparse_beads, classifier, &mut skin_beads, &mut scratch);
+    skin_beads
+}
+
+pub(crate) fn combine_skin_and_sparse_infill_scratch(
+    mut skin_beads: Vec<ExtrusionBeadComponent>,
+    sparse_beads: Vec<ExtrusionBeadComponent>,
+    classifier: &SolidRegionClassifier<'_>,
+    scratch: &mut MaskSolidScratch,
+) -> Vec<ExtrusionBeadComponent> {
+    mask_solid_regions_into(sparse_beads, classifier, &mut skin_beads, scratch);
     skin_beads
 }
 
 use crate::polygon_clipper::interpolate_bead_vertex as interpolate_vertex;
+
+#[derive(Clone, Copy, Debug)]
+struct SolidSegment {
+    c: f64,
+    s_start: f64,
+    s_end: f64,
+    kind: InfillRegionKind,
+    tag: &'static str,
+    is_unidirectional: bool,
+    chord_lo: f64,
+    chord_hi: f64,
+}
+
+/// Reusable per-layer scratch buffers for
+/// [`SolidLayersPass::generate_classified_infill_multilayer_with_holes_and_parity_scratch`].
+#[derive(Default)]
+pub(crate) struct ClassifiedInfillScratch {
+    cvals: Vec<f64>,
+    outer_band_off: Vec<u32>,
+    outer_band_edges: Vec<u32>,
+    breakpoints: Vec<f64>,
+    intervals: Vec<(f64, f64)>,
+    candidate_edges: Vec<u32>,
+    scanline_segs: Vec<SolidSegment>,
+    scanline_offs: Vec<usize>,
+    s_hits: Vec<f64>,
+    base_intervals: Vec<(f64, f64)>,
+    hole_s_hits: Vec<f64>,
+    next_intervals: Vec<(f64, f64)>,
+    current_sub: Vec<(f64, f64)>,
+    split: Vec<(f64, f64)>,
+    surviving_chords: Vec<(f64, f64)>,
+    line_segments: Vec<SolidSegment>,
+    current_polyline: Vec<[f64; 2]>,
+    merged: Vec<SolidSegment>,
+    anchored_segments: Vec<SolidSegment>,
+}
 
 /// Cross-layer solid skin detection pass.
 pub struct SolidLayersPass {
@@ -1182,6 +1253,33 @@ impl SolidLayersPass {
         width_mm: f64,
         parity: &ScanParityIndex,
     ) -> Vec<ExtrusionBeadComponent> {
+        let mut scratch = ClassifiedInfillScratch::default();
+        self.generate_classified_infill_multilayer_with_holes_and_parity_scratch(
+            classifier,
+            contour_current,
+            holes,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            parity,
+            &mut scratch,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_classified_infill_multilayer_with_holes_and_parity_scratch(
+        &self,
+        classifier: &SolidRegionClassifier<'_>,
+        contour_current: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        parity: &ScanParityIndex,
+        scratch: &mut ClassifiedInfillScratch,
+    ) -> Vec<ExtrusionBeadComponent> {
         let n_verts = contour_current.vertices.len();
         if n_verts < 3 || width_mm <= 0.05 {
             return Vec::new();
@@ -1203,14 +1301,17 @@ impl SolidLayersPass {
         // CLAIM-340: per-vertex c-projection `v[0]*nx + v[1]*ny` computed ONCE,
         // reused by the min/max pass, the edge_bands build, and every per-scanline
         // band edge test below (identical expression -> bit-identical f64).
-        let cvals: Vec<f64> = contour_current
-            .vertices
-            .iter()
-            .map(|v| v[0] * nx + v[1] * ny)
-            .collect();
+        scratch.cvals.clear();
+        scratch.cvals.extend(
+            contour_current
+                .vertices
+                .iter()
+                .map(|v| v[0] * nx + v[1] * ny),
+        );
+        let cvals = &scratch.cvals;
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for &c in &cvals {
+        for &c in cvals {
             if c < min_c {
                 min_c = c;
             }
@@ -1233,8 +1334,18 @@ impl SolidLayersPass {
         // greedy dedup below, which depends on insertion order) is identical.
         let start_c = min_c + 0.5 * spacing;
         let n_scan = ceil_f64((max_c - start_c) / spacing).max(0.0) as usize + 1;
-        let (outer_band_off, outer_band_edges) =
-            build_scanline_bands(&contour_current.vertices, nx, ny, start_c, spacing, n_scan);
+        build_scanline_bands_into(
+            &contour_current.vertices,
+            nx,
+            ny,
+            start_c,
+            spacing,
+            n_scan,
+            &mut scratch.outer_band_off,
+            &mut scratch.outer_band_edges,
+        );
+        let outer_band_off = &scratch.outer_band_off;
+        let outer_band_edges = &scratch.outer_band_edges;
         // CLAIM-329: per-hole CSR scanline bands + one pad-0 banded parity
         // index over contour (ci 0) + holes (ci 1..), replacing the full
         // O(V) edge scans per scanline and the full `point_in_polygon` probes.
@@ -1252,41 +1363,26 @@ impl SolidLayersPass {
         // This call site has NO bbox precheck: `holes.iter().any(|h|
         // point_in_polygon(pt, h))` — hence the unboxed `contains_any_from`.
         let inside_any_hole = |pt: [f64; 2]| parity.contains_any_from(1, pt[0], pt[1]);
-        // Scratch buffers reused across all chords: exact breakpoint splitting
-        // (same machinery as the sparse mask) — no sample quantization.
-        let mut breakpoints: Vec<f64> = Vec::new();
-        let mut intervals: Vec<(f64, f64)> = Vec::new();
-        let mut candidate_edges: Vec<u32> = Vec::new();
-
-        // Each solid segment: (c_coord, s_start, s_end, kind, tag, is_unidirectional, chord_lo, chord_hi)
-        #[derive(Clone, Copy, Debug)]
-        struct SolidSegment {
-            c: f64,
-            s_start: f64,
-            s_end: f64,
-            kind: InfillRegionKind,
-            tag: &'static str,
-            is_unidirectional: bool,
-            chord_lo: f64,
-            chord_hi: f64,
-        }
-
-        let mut scanline_segs: Vec<SolidSegment> = Vec::new();
-        let mut scanline_offs: Vec<usize> = alloc::vec![0usize];
+        // Scratch buffers reused across all islands in the layer.
+        let breakpoints = &mut scratch.breakpoints;
+        let intervals = &mut scratch.intervals;
+        let candidate_edges = &mut scratch.candidate_edges;
+        let scanline_segs = &mut scratch.scanline_segs;
+        let scanline_offs = &mut scratch.scanline_offs;
+        scanline_segs.clear();
+        scanline_offs.clear();
+        scanline_offs.push(0usize);
         let mut c = start_c;
         let mut line_idx = 0usize;
 
-        // CLAIM-342: per-scanline scratch buffers hoisted out of the loop and
-        // clear()ed per iteration — same push order, so bit-identical contents,
-        // but no per-scanline allocation churn.
-        let mut s_hits: Vec<f64> = Vec::new();
-        let mut base_intervals: Vec<(f64, f64)> = Vec::new();
-        let mut hole_s_hits: Vec<f64> = Vec::new();
-        let mut next_intervals: Vec<(f64, f64)> = Vec::new();
-        let mut current_sub: Vec<(f64, f64)> = Vec::new();
-        let mut split: Vec<(f64, f64)> = Vec::new();
-        let mut surviving_chords: Vec<(f64, f64)> = Vec::new();
-        let mut line_segments: Vec<SolidSegment> = Vec::new();
+        let s_hits = &mut scratch.s_hits;
+        let base_intervals = &mut scratch.base_intervals;
+        let hole_s_hits = &mut scratch.hole_s_hits;
+        let next_intervals = &mut scratch.next_intervals;
+        let current_sub = &mut scratch.current_sub;
+        let split = &mut scratch.split;
+        let surviving_chords = &mut scratch.surviving_chords;
+        let line_segments = &mut scratch.line_segments;
 
         while c < max_c {
             s_hits.clear();
@@ -1392,7 +1488,7 @@ impl SolidLayersPass {
                     }
 
                     next_intervals.clear();
-                    for &(int_s0, int_s1) in &base_intervals {
+                    for &(int_s0, int_s1) in base_intervals.iter() {
                         // Subtract hole chords from [int_s0, int_s1]
                         current_sub.clear();
                         current_sub.push((int_s0, int_s1));
@@ -1400,7 +1496,7 @@ impl SolidLayersPass {
                             let hs0 = h_pair[0];
                             let hs1 = h_pair[1];
                             split.clear();
-                            for &(cs0, cs1) in &current_sub {
+                            for &(cs0, cs1) in current_sub.iter() {
                                 if hs1 <= cs0 || hs0 >= cs1 {
                                     // Disjoint
                                     split.push((cs0, cs1));
@@ -1414,17 +1510,17 @@ impl SolidLayersPass {
                                     }
                                 }
                             }
-                            core::mem::swap(&mut current_sub, &mut split);
+                            core::mem::swap(current_sub, split);
                         }
-                        next_intervals.append(&mut current_sub);
+                        next_intervals.append(current_sub);
                     }
-                    core::mem::swap(&mut base_intervals, &mut next_intervals);
+                    core::mem::swap(base_intervals, next_intervals);
                     next_intervals.clear();
                 }
             }
 
             let pt_at = |s: f64| [c * nx + s * ux, c * ny + s * uy];
-            for &(s0, s1) in &base_intervals {
+            for &(s0, s1) in base_intervals.iter() {
                 let mut chord = s1 - s0;
                 if chord > 0.05 {
                     if holes.is_empty() {
@@ -1490,7 +1586,7 @@ impl SolidLayersPass {
                 }
             }
 
-            for &(lo, hi) in &surviving_chords {
+            for &(lo, hi) in surviving_chords.iter() {
                 // Exact solid intervals along the chord: split at every above/below
                 // contour edge (classifier.solid_intervals, the dual of the sparse
                 // mask's sparse_intervals) and classify each sub-interval midpoint.
@@ -1502,12 +1598,12 @@ impl SolidLayersPass {
                 classifier.solid_intervals(
                     a_pt,
                     b_pt,
-                    &mut breakpoints,
-                    &mut intervals,
-                    &mut candidate_edges,
+                    breakpoints,
+                    intervals,
+                    candidate_edges,
                 );
 
-                for &(t0, t1) in &intervals {
+                for &(t0, t1) in intervals.iter() {
                     let seg_start_s = lo + (hi - lo) * t0;
                     let seg_end_s = lo + (hi - lo) * t1;
                     if seg_end_s - seg_start_s <= 1e-6 {
@@ -1557,7 +1653,8 @@ impl SolidLayersPass {
         // Then connect scanlines in serpentine order: end of scanline i connects to
         // start of scanline i+1 if their s-ranges overlap and kind matches.
         let mut beads = Vec::new();
-        let mut current_polyline: Vec<[f64; 2]> = Vec::new();
+        let current_polyline = &mut scratch.current_polyline;
+        current_polyline.clear();
         let mut current_kind: Option<InfillRegionKind> = None;
         let mut current_tag: Option<&'static str> = None;
         let mut _current_is_unidirectional = false;
@@ -1592,8 +1689,8 @@ impl SolidLayersPass {
             });
         }
 
-        let mut merged: Vec<SolidSegment> = Vec::new();
-        let mut anchored_segments: Vec<SolidSegment> = Vec::new();
+        let merged = &mut scratch.merged;
+        let anchored_segments = &mut scratch.anchored_segments;
         for (line_idx, seg_win) in scanline_offs.windows(2).enumerate() {
             let segments = &scanline_segs[seg_win[0]..seg_win[1]];
             // Merge adjacent solid segments on this scanline across kind boundaries into continuous runs
@@ -1728,7 +1825,7 @@ impl SolidLayersPass {
                 // Cannot extend: emit current polyline and start new
                 if !current_polyline.is_empty() {
                     emit_polyline(
-                        &mut current_polyline,
+                        current_polyline,
                         current_tag.unwrap(),
                         z_mm,
                         width_mm,
@@ -1749,7 +1846,7 @@ impl SolidLayersPass {
         // Emit final polyline
         if !current_polyline.is_empty() {
             emit_polyline(
-                &mut current_polyline,
+                current_polyline,
                 current_tag.unwrap(),
                 z_mm,
                 width_mm,

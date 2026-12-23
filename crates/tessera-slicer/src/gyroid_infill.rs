@@ -197,6 +197,17 @@ impl ContourEdgeIndex {
     }
 }
 
+/// Reusable per-layer scratch buffers for [`GyroidLatticeInfillPass`].
+#[derive(Default)]
+pub(crate) struct GyroidScratch {
+    splits_buf: Vec<f64>,
+    active_buf: Vec<[f64; 2]>,
+    cands_buf: Vec<u32>,
+    wave_buf: Vec<[f64; 2]>,
+    axis_vals: Vec<f64>,
+    angle_vals: Vec<Option<(f64, f64)>>,
+}
+
 #[derive(Clone, Copy)]
 struct GyroidBeadCfg {
     z_mm: f64,
@@ -502,6 +513,24 @@ impl GyroidLatticeInfillPass {
         layer_height_mm: f64,
         width_mm: f64,
     ) -> Vec<ExtrusionBeadComponent> {
+        let mut scratch = GyroidScratch::default();
+        self.generate_infill_beads_for_contour_with_scratch(
+            contour,
+            z_mm,
+            layer_height_mm,
+            width_mm,
+            &mut scratch,
+        )
+    }
+
+    pub(crate) fn generate_infill_beads_for_contour_with_scratch(
+        &self,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+        scratch: &mut GyroidScratch,
+    ) -> Vec<ExtrusionBeadComponent> {
         if contour.vertices.len() < 3 || self.cell_size_mm <= 1e-6 {
             return Vec::new();
         }
@@ -588,11 +617,11 @@ impl GyroidLatticeInfillPass {
             arch_radius: 0.30 * lambda,
             zweave_branch1_arch,
         };
-        let mut splits_buf: Vec<f64> = Vec::with_capacity(8);
-        let mut active_buf: Vec<[f64; 2]> = Vec::new();
-        let mut cands_buf: Vec<u32> = Vec::new();
+        let splits_buf = &mut scratch.splits_buf;
+        let active_buf = &mut scratch.active_buf;
+        let cands_buf = &mut scratch.cands_buf;
+        let wave_buf = &mut scratch.wave_buf;
         let mut out_beads: Vec<ExtrusionBeadComponent> = Vec::new();
-        let mut wave_buf: Vec<[f64; 2]> = Vec::new();
 
         if swap_at_saddle || cz.abs() >= sz.abs() {
             // Case 1: X-running continuous waves y(x) (or straight-through saddle weave).
@@ -612,8 +641,12 @@ impl GyroidLatticeInfillPass {
 
             // Precompute (x, alpha(x), phi(x), valid) once across all Y periods.
             wave_buf.reserve(n_samples);
-            let mut x_vals: Vec<f64> = Vec::with_capacity(n_samples);
-            let mut alpha_vals: Vec<Option<(f64, f64)>> = Vec::with_capacity(n_samples);
+            let x_vals = &mut scratch.axis_vals;
+            x_vals.clear();
+            x_vals.reserve(n_samples);
+            let alpha_vals = &mut scratch.angle_vals;
+            alpha_vals.clear();
+            alpha_vals.reserve(n_samples);
             for i in 0..n_samples {
                 let x = x_origin + (i as f64) * actual_step;
                 let kx = (k * x) as f32;
@@ -661,9 +694,9 @@ impl GyroidLatticeInfillPass {
                                     &edge_index,
                                     branch,
                                     &bead_cfg,
-                                    &mut splits_buf,
-                                    &mut active_buf,
-                                    &mut cands_buf,
+                                    splits_buf,
+                                    active_buf,
+                                    cands_buf,
                                     &mut out_beads,
                                 );
                             }
@@ -697,10 +730,10 @@ impl GyroidLatticeInfillPass {
                             }
                             wave_buf.push([x_vals[i], y]);
                         } else if !wave_buf.is_empty() {
-                            flush_wave(&mut wave_buf);
+                            flush_wave(wave_buf);
                         }
                     }
-                    flush_wave(&mut wave_buf);
+                    flush_wave(wave_buf);
                 }
             }
         } else {
@@ -719,8 +752,12 @@ impl GyroidLatticeInfillPass {
             let y_origin = (iy_start as f64) * step;
 
             wave_buf.reserve(n_samples);
-            let mut y_vals: Vec<f64> = Vec::with_capacity(n_samples);
-            let mut beta_vals: Vec<Option<(f64, f64)>> = Vec::with_capacity(n_samples);
+            let y_vals = &mut scratch.axis_vals;
+            y_vals.clear();
+            y_vals.reserve(n_samples);
+            let beta_vals = &mut scratch.angle_vals;
+            beta_vals.clear();
+            beta_vals.reserve(n_samples);
             for j in 0..n_samples {
                 let y = y_origin + (j as f64) * actual_step;
                 let ky = (k * y) as f32;
@@ -763,9 +800,9 @@ impl GyroidLatticeInfillPass {
                                     &edge_index,
                                     branch,
                                     &bead_cfg,
-                                    &mut splits_buf,
-                                    &mut active_buf,
-                                    &mut cands_buf,
+                                    splits_buf,
+                                    active_buf,
+                                    cands_buf,
                                     &mut out_beads,
                                 );
                             }
@@ -783,10 +820,10 @@ impl GyroidLatticeInfillPass {
                             let x = kx * inv_k + x_period_offset;
                             wave_buf.push([x, y_vals[j]]);
                         } else if !wave_buf.is_empty() {
-                            flush_wave(&mut wave_buf);
+                            flush_wave(wave_buf);
                         }
                     }
-                    flush_wave(&mut wave_buf);
+                    flush_wave(wave_buf);
                 }
             }
         }
