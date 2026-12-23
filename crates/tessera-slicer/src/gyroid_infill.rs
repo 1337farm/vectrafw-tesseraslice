@@ -71,17 +71,138 @@ fn segment_intersection_t(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]
 
 /// Clips an open polyline against a closed `contour` by splitting each segment at exact
 /// polygon-edge intersections and retaining sub-runs whose midpoints lie inside `contour`.
+struct ContourEdgeIndex {
+    edges: Vec<([f64; 2], [f64; 2])>,
+    band_off: Vec<u32>,
+    band_idx: Vec<u32>,
+    min_y: f64,
+    max_y: f64,
+    inv_band_h: f64,
+    band_count: usize,
+}
+
+impl ContourEdgeIndex {
+    fn build(contour: &PolygonContour2D) -> Self {
+        let n = contour.vertices.len();
+        if n < 3 {
+            return Self {
+                edges: Vec::new(),
+                band_off: Vec::new(),
+                band_idx: Vec::new(),
+                min_y: 0.0,
+                max_y: 0.0,
+                inv_band_h: 0.0,
+                band_count: 0,
+            };
+        }
+        let mut edges = Vec::with_capacity(n);
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for i in 0..n {
+            let a = contour.vertices[i];
+            let b = contour.vertices[if i + 1 == n { 0 } else { i + 1 }];
+            if a[1] < min_y {
+                min_y = a[1];
+            }
+            if a[1] > max_y {
+                max_y = a[1];
+            }
+            edges.push((a, b));
+        }
+        let span = (max_y - min_y).max(1e-6);
+        let band_count = (n / 4).clamp(1, 256);
+        let inv_band_h = band_count as f64 / span;
+        let last = (band_count - 1) as isize;
+        let band_of = |y: f64| -> usize {
+            let v = (y - min_y) * inv_band_h;
+            let f = floor_f32(v as f32) as isize;
+            // Guard float-narrowing edge case so range is always a superset.
+            let mut b = f;
+            while (b as f64) > v {
+                b -= 1;
+            }
+            b.clamp(0, last) as usize
+        };
+        let mut counts = alloc::vec![0u32; band_count];
+        for &(a, b) in &edges {
+            let lo = band_of(a[1].min(b[1]));
+            let hi = band_of(a[1].max(b[1]));
+            for c in &mut counts[lo..=hi] {
+                *c += 1;
+            }
+        }
+        let mut band_off = alloc::vec![0u32; band_count + 1];
+        for i in 0..band_count {
+            band_off[i + 1] = band_off[i] + counts[i];
+        }
+        let mut band_idx = alloc::vec![0u32; band_off[band_count] as usize];
+        let mut cursor = band_off[..band_count].to_vec();
+        for (ei, &(a, b)) in edges.iter().enumerate() {
+            let lo = band_of(a[1].min(b[1]));
+            let hi = band_of(a[1].max(b[1]));
+            for band in lo..=hi {
+                band_idx[cursor[band] as usize] = ei as u32;
+                cursor[band] += 1;
+            }
+        }
+        Self {
+            edges,
+            band_off,
+            band_idx,
+            min_y,
+            max_y,
+            inv_band_h,
+            band_count,
+        }
+    }
+
+    #[inline]
+    fn band_for(&self, y: f64) -> isize {
+        let v = (y - self.min_y) * self.inv_band_h;
+        let mut f = v as isize;
+        if (f as f64) > v {
+            f -= 1;
+        }
+        f
+    }
+
+    #[inline]
+    fn contains(&self, pt: [f64; 2]) -> bool {
+        if self.band_count == 0 || pt[1] < self.min_y || pt[1] > self.max_y {
+            return false;
+        }
+        let last = (self.band_count - 1) as isize;
+        let band = self.band_for(pt[1]).clamp(0, last) as usize;
+        let start = self.band_off[band] as usize;
+        let end = self.band_off[band + 1] as usize;
+        let (px, py) = (pt[0], pt[1]);
+        let mut inside = false;
+        for &ei in &self.band_idx[start..end] {
+            let (b0, b1) = self.edges[ei as usize];
+            // Exact `point_in_polygon_vertices` predicate with (xj,yj)=b0, (xi,yi)=b1.
+            let intersect = ((b1[1] > py) != (b0[1] > py))
+                && (px < (b0[0] - b1[0]) * (py - b1[1]) / (b0[1] - b1[1] + 1e-12) + b1[0]);
+            if intersect {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+}
+
 fn clip_polyline_to_contour(
     pts: &[[f64; 2]],
-    contour: &PolygonContour2D,
+    index: &ContourEdgeIndex,
+    splits: &mut Vec<f64>,
+    active: &mut Vec<[f64; 2]>,
+    cands: &mut Vec<u32>,
 ) -> Vec<Vec<[f64; 2]>> {
-    if pts.len() < 2 || contour.vertices.len() < 3 {
+    if pts.len() < 2 || index.band_count == 0 {
         return Vec::new();
     }
-    let n_edges = contour.vertices.len();
     let mut out: Vec<Vec<[f64; 2]>> = Vec::new();
-    let mut active: Vec<[f64; 2]> = Vec::new();
-    let mut splits: Vec<f64> = Vec::with_capacity(8);
+    active.clear();
+    let last_band = (index.band_count - 1) as isize;
 
     let flush = |active: &mut Vec<[f64; 2]>, out: &mut Vec<Vec<[f64; 2]>>| {
         if active.len() >= 2 {
@@ -113,22 +234,60 @@ fn clip_polyline_to_contour(
         let smin_y = a0[1].min(a1[1]) - 1e-6;
         let smax_y = a0[1].max(a1[1]) + 1e-6;
 
-        for ei in 0..n_edges {
-            let b0 = contour.vertices[ei];
-            let b1 = contour.vertices[if ei + 1 == n_edges { 0 } else { ei + 1 }];
-            if b0[0].max(b1[0]) < smin_x
-                || b0[0].min(b1[0]) > smax_x
-                || b0[1].max(b1[1]) < smin_y
-                || b0[1].min(b1[1]) > smax_y
-            {
-                continue;
-            }
-            if let Some(t) = segment_intersection_t(a0, a1, b0, b1) {
-                splits.push(t);
+        let lo_raw = index.band_for(smin_y);
+        let hi_raw = index.band_for(smax_y);
+        if hi_raw >= 0 && lo_raw <= last_band {
+            let lo = lo_raw.clamp(0, last_band) as usize;
+            let hi = hi_raw.clamp(0, last_band) as usize;
+            if lo == hi {
+                let start = index.band_off[lo] as usize;
+                let end = index.band_off[lo + 1] as usize;
+                for &ei in &index.band_idx[start..end] {
+                    let (b0, b1) = index.edges[ei as usize];
+                    if b0[0].max(b1[0]) < smin_x
+                        || b0[0].min(b1[0]) > smax_x
+                        || b0[1].max(b1[1]) < smin_y
+                        || b0[1].min(b1[1]) > smax_y
+                    {
+                        continue;
+                    }
+                    if let Some(t) = segment_intersection_t(a0, a1, b0, b1) {
+                        splits.push(t);
+                    }
+                }
+            } else {
+                cands.clear();
+                for band in lo..=hi {
+                    let start = index.band_off[band] as usize;
+                    let end = index.band_off[band + 1] as usize;
+                    for &ei in &index.band_idx[start..end] {
+                        let (b0, b1) = index.edges[ei as usize];
+                        if b0[0].max(b1[0]) < smin_x
+                            || b0[0].min(b1[0]) > smax_x
+                            || b0[1].max(b1[1]) < smin_y
+                            || b0[1].min(b1[1]) > smax_y
+                        {
+                            continue;
+                        }
+                        cands.push(ei);
+                    }
+                }
+                if cands.len() > 1 {
+                    cands.sort_unstable();
+                    cands.dedup();
+                }
+                for &ei in cands.iter() {
+                    let (b0, b1) = index.edges[ei as usize];
+                    if let Some(t) = segment_intersection_t(a0, a1, b0, b1) {
+                        splits.push(t);
+                    }
+                }
             }
         }
 
-        splits.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+        if splits.len() > 2 {
+            splits.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+        }
 
         for w in splits.windows(2) {
             let ta = w[0];
@@ -138,14 +297,14 @@ fn clip_polyline_to_contour(
             }
             let tm = 0.5 * (ta + tb);
             let mid = [a0[0] + tm * (a1[0] - a0[0]), a0[1] + tm * (a1[1] - a0[1])];
-            if point_in_polygon(mid, contour) {
+            if index.contains(mid) {
                 let pa = [a0[0] + ta * (a1[0] - a0[0]), a0[1] + ta * (a1[1] - a0[1])];
                 let pb = [a0[0] + tb * (a1[0] - a0[0]), a0[1] + tb * (a1[1] - a0[1])];
                 if let Some(&last) = active.last() {
                     let dx = last[0] - pa[0];
                     let dy = last[1] - pa[1];
                     if dx * dx + dy * dy > 1e-8 {
-                        flush(&mut active, &mut out);
+                        flush(active, &mut out);
                         active.push(pa);
                     }
                 } else {
@@ -153,12 +312,12 @@ fn clip_polyline_to_contour(
                 }
                 active.push(pb);
             } else if !active.is_empty() {
-                flush(&mut active, &mut out);
+                flush(active, &mut out);
             }
         }
     }
 
-    flush(&mut active, &mut out);
+    flush(active, &mut out);
     out
 }
 
@@ -351,6 +510,10 @@ impl GyroidLatticeInfillPass {
         let sz = sin_f32(kz) as f64;
 
         // Track `(branch_id, clipped_polyline)` so Branch 1 can apply non-planar Z-weave arch.
+        let edge_index = ContourEdgeIndex::build(contour);
+        let mut splits_buf: Vec<f64> = Vec::with_capacity(8);
+        let mut active_buf: Vec<[f64; 2]> = Vec::new();
+        let mut cands_buf: Vec<u32> = Vec::new();
         let mut polylines: Vec<(u8, Vec<[f64; 2]>)> = Vec::new();
         let mut wave_buf: Vec<[f64; 2]> = Vec::new();
 
@@ -415,7 +578,7 @@ impl GyroidLatticeInfillPass {
                                 }
                             }
                             if wmax_y >= min_y - 1e-6 && wmin_y <= max_y + 1e-6 {
-                                for clipped in clip_polyline_to_contour(buf, contour) {
+                                for clipped in clip_polyline_to_contour(buf, &edge_index, &mut splits_buf, &mut active_buf, &mut cands_buf) {
                                     polylines.push((branch, clipped));
                                 }
                             }
@@ -509,7 +672,7 @@ impl GyroidLatticeInfillPass {
                                 }
                             }
                             if wmax_x >= min_x - 1e-6 && wmin_x <= max_x + 1e-6 {
-                                for clipped in clip_polyline_to_contour(buf, contour) {
+                                for clipped in clip_polyline_to_contour(buf, &edge_index, &mut splits_buf, &mut active_buf, &mut cands_buf) {
                                     polylines.push((branch, clipped));
                                 }
                             }
