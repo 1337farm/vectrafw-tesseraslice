@@ -38,8 +38,8 @@ pub fn point_in_solid_parity(pt: [f64; 2], contours: &[PolygonContour2D]) -> boo
 /// contours. Contours with fewer than three vertices contain no point (their
 /// early return), and zero-length edges never toggle, so both are skipped.
 /// `band_index_matches_brute_force_parity` pins the equivalence.
-pub struct ContourParityIndex<'a> {
-    contours: &'a [PolygonContour2D],
+#[derive(Default)]
+pub struct ContourParityIndex {
     /// Edges as `(pts[i], pts[i - 1])`, matching the brute-force ray cast.
     edges: Vec<([f64; 2], [f64; 2])>,
     band_min_y: f64,
@@ -52,10 +52,23 @@ pub struct ContourParityIndex<'a> {
     band_edges: Vec<u32>,
 }
 
-impl<'a> ContourParityIndex<'a> {
-    pub fn new(contours: &'a [PolygonContour2D]) -> Self {
-        let total_verts: usize = contours.iter().filter(|c| c.vertices.len() >= 3).map(|c| c.vertices.len()).sum();
-        let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(total_verts);
+impl ContourParityIndex {
+    pub fn new(contours: &[PolygonContour2D]) -> Self {
+        let mut idx = Self::default();
+        idx.rebuild(contours);
+        idx
+    }
+
+    pub fn rebuild(&mut self, contours: &[PolygonContour2D]) {
+        let total_verts: usize = contours
+            .iter()
+            .filter(|c| c.vertices.len() >= 3)
+            .map(|c| c.vertices.len())
+            .sum();
+        self.edges.clear();
+        if self.edges.capacity() < total_verts {
+            self.edges.reserve(total_verts - self.edges.capacity());
+        }
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
         for c in contours {
             let n = c.vertices.len();
@@ -70,66 +83,52 @@ impl<'a> ContourParityIndex<'a> {
                 }
                 min_y = min_y.min(a[1]).min(b[1]);
                 max_y = max_y.max(a[1]).max(b[1]);
-                edges.push((a, b));
+                self.edges.push((a, b));
             }
         }
-        if edges.is_empty() {
-            return Self {
-                contours,
-                edges,
-                band_min_y: 0.0,
-                band_h: 1.0,
-                band_slices: Vec::new(),
-                band_edges: Vec::new(),
-            };
+        if self.edges.is_empty() {
+            self.band_min_y = 0.0;
+            self.band_h = 1.0;
+            self.band_slices.clear();
+            self.band_edges.clear();
+            return;
         }
         // Y-band granularity: span/512 keeps the registration cost low while
         // the CSR query visits only the band's edges (measured sweep
         // CLAIM-304: 512 dominates 1024/2048/4096 once the build is CSR).
         let band_h = (1.0_f64).max((max_y - min_y) / 4096.0);
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
-        // Two-pass CSR build: count registrations per band, prefix-sum, place.
-        // Same registered edge sets as the per-band `Vec` version — identical
-        // query results, contiguous memory, two allocations total.
-        let mut band_slices: Vec<(u32, u32)> = alloc::vec![(0, 0); band_count];
-        for (a, b) in edges.iter() {
+        // Two-pass CSR build reusing warm buffers across layers.
+        self.band_slices.clear();
+        self.band_slices.resize(band_count, (0, 0));
+        for (a, b) in self.edges.iter() {
             let lo = (((a[1].min(b[1]) - min_y) / band_h) as isize).max(0) as usize;
             let hi = ((((a[1].max(b[1]) - min_y) / band_h) as isize).max(0) as usize)
                 .min(band_count - 1);
-            for slot in band_slices[lo..=hi].iter_mut() {
+            for slot in self.band_slices[lo..=hi].iter_mut() {
                 slot.1 += 1;
             }
         }
         let mut total = 0u32;
-        for slot in band_slices.iter_mut() {
+        for slot in self.band_slices.iter_mut() {
             slot.0 = total;
             total += slot.1;
             slot.1 = 0;
         }
-        let mut band_edges: Vec<u32> = alloc::vec![0u32; total as usize];
-        for (i, (a, b)) in edges.iter().enumerate() {
+        self.band_edges.clear();
+        self.band_edges.resize(total as usize, 0u32);
+        for (i, (a, b)) in self.edges.iter().enumerate() {
             let lo = (((a[1].min(b[1]) - min_y) / band_h) as isize).max(0) as usize;
             let hi = ((((a[1].max(b[1]) - min_y) / band_h) as isize).max(0) as usize)
                 .min(band_count - 1);
-            for slot in band_slices[lo..=hi].iter_mut() {
+            for slot in self.band_slices[lo..=hi].iter_mut() {
                 let dst = (slot.0 + slot.1) as usize;
-                band_edges[dst] = i as u32;
+                self.band_edges[dst] = i as u32;
                 slot.1 += 1;
             }
         }
-        Self {
-            contours,
-            edges,
-            band_min_y: min_y,
-            band_h,
-            band_slices,
-            band_edges,
-        }
-    }
-
-    /// Contours this index was built over.
-    pub fn contours(&self) -> &'a [PolygonContour2D] {
-        self.contours
+        self.band_min_y = min_y;
+        self.band_h = band_h;
     }
 
     #[inline]
@@ -213,6 +212,7 @@ impl<'a> ContourParityIndex<'a> {
 /// set a superset of the crossing set (Lean `toggle_band_covered` — band
 /// membership is monotone in the coordinate, so a scanline that toggles an
 /// edge always lands inside the edge's registration range).
+#[derive(Default)]
 struct ScanlineCrossingIndex {
     band_min_c: f64,
     band_h: f64,
@@ -234,30 +234,37 @@ impl ScanlineCrossingIndex {
     /// the scanline (`|c1 - c0| <= 1e-9`) are skipped — the same guard the
     /// current-contour scan uses, and the same reason: they never cross a
     /// scanline at a unique point.
-    fn build(prev_parity: &ContourParityIndex<'_>, nx: f64, ny: f64) -> Self {
+    fn build(prev_parity: &ContourParityIndex, nx: f64, ny: f64) -> Self {
+        let mut idx = Self::default();
+        idx.rebuild(prev_parity, nx, ny);
+        idx
+    }
+
+    fn rebuild(&mut self, prev_parity: &ContourParityIndex, nx: f64, ny: f64) {
         // CLAIM-337: project each edge endpoint onto the scanline normal ONCE;
         // the min/max pass, the CSR registration pass, and every per-scanline
         // query (via `edge_c`) read this array instead of recomputing the
         // identical `p[0]*nx + p[1]*ny` — bit-identical f64, pure memoization.
-        let edge_c: Vec<(f64, f64)> = prev_parity
-            .edges
-            .iter()
-            .map(|(a, b)| (a[0] * nx + a[1] * ny, b[0] * nx + b[1] * ny))
-            .collect();
+        let need = prev_parity.edges.len();
+        self.edge_c.clear();
+        if self.edge_c.capacity() < need {
+            self.edge_c.reserve(need - self.edge_c.capacity());
+        }
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for &(c0, c1) in &edge_c {
+        for &(a, b) in &prev_parity.edges {
+            let c0 = a[0] * nx + a[1] * ny;
+            let c1 = b[0] * nx + b[1] * ny;
             min_c = min_c.min(c0).min(c1);
             max_c = max_c.max(c0).max(c1);
+            self.edge_c.push((c0, c1));
         }
-        if edge_c.is_empty() || max_c <= min_c {
-            return Self {
-                band_min_c: 0.0,
-                band_h: 1.0,
-                band_slices: Vec::new(),
-                band_edges: Vec::new(),
-                edge_c: Vec::new(),
-            };
+        if self.edge_c.is_empty() || max_c <= min_c {
+            self.band_min_c = 0.0;
+            self.band_h = 1.0;
+            self.band_slices.clear();
+            self.band_edges.clear();
+            return;
         }
         // Band height: span/4096 with a 0.10 mm floor. The floor keeps the
         // registration cost bounded for dense geometry while the CSR query
@@ -266,46 +273,43 @@ impl ScanlineCrossingIndex {
         // so a narrow floor is cheap here).
         let band_h = (0.10_f64).max((max_c - min_c) / 4096.0);
         let band_count = (((max_c - min_c) / band_h) as usize).saturating_add(2);
-        // Two-pass CSR build (counting sort), same as the y-band build.
-        let mut band_slices: Vec<(u32, u32)> = alloc::vec![(0, 0); band_count];
-        for &(c0, c1) in edge_c.iter() {
+        // Two-pass CSR build (counting sort) reusing warm buffers.
+        self.band_slices.clear();
+        self.band_slices.resize(band_count, (0, 0));
+        for &(c0, c1) in self.edge_c.iter() {
             if abs_f64(c1 - c0) <= 1e-9 {
                 continue;
             }
             let lo = (((c0.min(c1) - min_c) / band_h) as isize).max(0) as usize;
             let hi =
                 ((((c0.max(c1) - min_c) / band_h) as isize).max(0) as usize).min(band_count - 1);
-            for slot in band_slices[lo..=hi].iter_mut() {
+            for slot in self.band_slices[lo..=hi].iter_mut() {
                 slot.1 += 1;
             }
         }
         let mut total = 0u32;
-        for slot in band_slices.iter_mut() {
+        for slot in self.band_slices.iter_mut() {
             slot.0 = total;
             total += slot.1;
             slot.1 = 0;
         }
-        let mut band_edges: Vec<u32> = alloc::vec![0u32; total as usize];
-        for (i, &(c0, c1)) in edge_c.iter().enumerate() {
+        self.band_edges.clear();
+        self.band_edges.resize(total as usize, 0u32);
+        for (i, &(c0, c1)) in self.edge_c.iter().enumerate() {
             if abs_f64(c1 - c0) <= 1e-9 {
                 continue;
             }
             let lo = (((c0.min(c1) - min_c) / band_h) as isize).max(0) as usize;
             let hi =
                 ((((c0.max(c1) - min_c) / band_h) as isize).max(0) as usize).min(band_count - 1);
-            for slot in band_slices[lo..=hi].iter_mut() {
+            for slot in self.band_slices[lo..=hi].iter_mut() {
                 let dst = (slot.0 + slot.1) as usize;
-                band_edges[dst] = i as u32;
+                self.band_edges[dst] = i as u32;
                 slot.1 += 1;
             }
         }
-        Self {
-            band_min_c: min_c,
-            band_h,
-            band_slices,
-            band_edges,
-            edge_c,
-        }
+        self.band_min_c = min_c;
+        self.band_h = band_h;
     }
 
     /// Pushes the (unsorted) crossing s-values of scanline `c` with the
@@ -315,7 +319,7 @@ impl ScanlineCrossingIndex {
     /// chord parameters of the exact line–edge intersections.
     fn push_crossings_on_scanline(
         &self,
-        prev_parity: &ContourParityIndex<'_>,
+        prev_parity: &ContourParityIndex,
         _nx: f64,
         _ny: f64,
         c: f64,
@@ -404,28 +408,34 @@ pub struct BridgingPass {
 /// sweep `[0, π/4, π/2, 3π/4]`. Hoisted once per layer so every island reuses
 /// the exact same indices instead of rebuilding them per island (14,367 -> 372
 /// builds on the 738k-tri dragon; bit-identical output).
-pub struct LayerBridgeIndex<'a> {
-    pub prev_parity: ContourParityIndex<'a>,
-    scan_xings: [Option<ScanlineCrossingIndex>; 4],
+#[derive(Default)]
+pub struct LayerBridgeIndex {
+    pub prev_parity: ContourParityIndex,
+    scan_xings: [ScanlineCrossingIndex; 4],
+    scan_xings_active: [bool; 4],
 }
 
-impl<'a> LayerBridgeIndex<'a> {
-    pub fn new(previous_contours: &'a [PolygonContour2D]) -> Self {
-        let prev_parity = ContourParityIndex::new(previous_contours);
+impl LayerBridgeIndex {
+    pub fn new(previous_contours: &[PolygonContour2D]) -> Self {
+        let mut idx = Self::default();
+        idx.rebuild(previous_contours);
+        idx
+    }
+
+    pub fn rebuild(&mut self, previous_contours: &[PolygonContour2D]) {
+        self.prev_parity.rebuild(previous_contours);
         let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
-        let mut scan_xings: [Option<ScanlineCrossingIndex>; 4] = [None, None, None, None];
         for (idx, &angle_rad) in candidate_angles.iter().enumerate() {
             let ux = cos_f32(angle_rad as f32) as f64;
             let uy = sin_f32(angle_rad as f32) as f64;
             let nx = -uy;
             let ny = ux;
             if uy != 0.0 {
-                scan_xings[idx] = Some(ScanlineCrossingIndex::build(&prev_parity, nx, ny));
+                self.scan_xings[idx].rebuild(&self.prev_parity, nx, ny);
+                self.scan_xings_active[idx] = true;
+            } else {
+                self.scan_xings_active[idx] = false;
             }
-        }
-        Self {
-            prev_parity,
-            scan_xings,
         }
     }
 }
@@ -569,7 +579,7 @@ impl BridgingPass {
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        layer_idx: &LayerBridgeIndex<'_>,
+        layer_idx: &LayerBridgeIndex,
         width_mm: f64,
     ) -> Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> {
         let mut scratch = BridgeScanScratch::default();
@@ -586,7 +596,7 @@ impl BridgingPass {
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        layer_idx: &LayerBridgeIndex<'_>,
+        layer_idx: &LayerBridgeIndex,
         width_mm: f64,
         scratch: &mut BridgeScanScratch,
     ) -> Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> {
@@ -601,7 +611,7 @@ impl BridgingPass {
                 angle,
                 width_mm,
                 true,
-                layer_idx.scan_xings[ai].as_ref(),
+                layer_idx.scan_xings_active[ai].then_some(&layer_idx.scan_xings[ai]),
                 scratch,
             );
             if spans.is_empty() {
@@ -638,7 +648,7 @@ impl BridgingPass {
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        prev_parity: &ContourParityIndex<'_>,
+        prev_parity: &ContourParityIndex,
         width_mm: f64,
     ) -> Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> {
         let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
@@ -720,7 +730,7 @@ impl BridgingPass {
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        prev_parity: &ContourParityIndex<'_>,
+        prev_parity: &ContourParityIndex,
         angle_rad: f64,
         spacing_mm: f64,
     ) -> Vec<BridgeSpanSegment> {
@@ -746,7 +756,7 @@ impl BridgingPass {
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        prev_parity: &ContourParityIndex<'_>,
+        prev_parity: &ContourParityIndex,
         angle_rad: f64,
         spacing_mm: f64,
         fast: bool,
@@ -767,7 +777,7 @@ impl BridgingPass {
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        prev_parity: &ContourParityIndex<'_>,
+        prev_parity: &ContourParityIndex,
         angle_rad: f64,
         spacing_mm: f64,
         fast: bool,
@@ -791,7 +801,7 @@ impl BridgingPass {
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        prev_parity: &ContourParityIndex<'_>,
+        prev_parity: &ContourParityIndex,
         angle_rad: f64,
         spacing_mm: f64,
         fast: bool,
@@ -1308,7 +1318,7 @@ impl BridgingPass {
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        layer_idx: &LayerBridgeIndex<'_>,
+        layer_idx: &LayerBridgeIndex,
         z_mm: f64,
         layer_height_mm: f64,
         width_mm: f64,
@@ -1330,7 +1340,7 @@ impl BridgingPass {
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        layer_idx: &LayerBridgeIndex<'_>,
+        layer_idx: &LayerBridgeIndex,
         z_mm: f64,
         layer_height_mm: f64,
         width_mm: f64,
@@ -1373,7 +1383,7 @@ impl BridgingPass {
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        prev_parity: &ContourParityIndex<'_>,
+        prev_parity: &ContourParityIndex,
         z_mm: f64,
         layer_height_mm: f64,
         width_mm: f64,
@@ -1915,7 +1925,7 @@ mod claim337_ref {
         /// the scanline (`|c1 - c0| <= 1e-9`) are skipped — the same guard the
         /// current-contour scan uses, and the same reason: they never cross a
         /// scanline at a unique point.
-        fn build(prev_parity: &ContourParityIndex<'_>, nx: f64, ny: f64) -> Self {
+        fn build(prev_parity: &ContourParityIndex, nx: f64, ny: f64) -> Self {
             let mut min_c = f64::MAX;
             let mut max_c = f64::MIN;
             for (a, b) in prev_parity.edges.iter() {
@@ -1989,7 +1999,7 @@ mod claim337_ref {
         /// chord parameters of the exact line–edge intersections.
         fn push_crossings_on_scanline(
             &self,
-            prev_parity: &ContourParityIndex<'_>,
+            prev_parity: &ContourParityIndex,
             nx: f64,
             ny: f64,
             c: f64,
@@ -2026,7 +2036,7 @@ mod claim337_ref {
         min_span_length_mm: f64,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        prev_parity: &ContourParityIndex<'_>,
+        prev_parity: &ContourParityIndex,
         angle_rad: f64,
         spacing_mm: f64,
         fast: bool,

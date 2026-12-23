@@ -1646,6 +1646,8 @@ struct LayerScratch {
     order_entries: Vec<(u32, u8, u32, EntityId)>,
     grouped_ids: Vec<EntityId>,
     flat_groups: Vec<(u32, [core::ops::Range<usize>; PRINT_ORDER_PHASES])>,
+    layer_bridge_idx: crate::bridging::LayerBridgeIndex,
+    bridge_scratch: crate::bridging::BridgeScanScratch,
 }
 
 pub struct TesseraStreamingPipeline {
@@ -4076,11 +4078,9 @@ impl TesseraStreamingPipeline {
                 .and_then(|s| s.first().copied())
                 .or(self.previous_contours.as_deref())
                 .unwrap_or(&[]);
-            let layer_bridge_idx =
-                crate::lean_profile::stage(crate::lean_profile::Stage::BridgeIndex, || {
-                    crate::bridging::LayerBridgeIndex::new(prev_slice)
-                });
-            let mut bridge_scratch = crate::bridging::BridgeScanScratch::default();
+            crate::lean_profile::stage(crate::lean_profile::Stage::BridgeIndex, || {
+                ls.layer_bridge_idx.rebuild(prev_slice);
+            });
             for (island_idx, contour) in contours.iter().enumerate() {
                 // Skip hole contours (interior = void)
                 if depths[island_idx] % 2 == 1 {
@@ -4095,11 +4095,11 @@ impl TesseraStreamingPipeline {
                         bridge_pass.generate_bridge_lines_with_holes_layer_indexed_with_scratch(
                             contour,
                             island_holes,
-                            &layer_bridge_idx,
+                            &ls.layer_bridge_idx,
                             z_mm,
                             h_mm,
                             bridge_width,
-                            &mut bridge_scratch,
+                            &mut ls.bridge_scratch,
                         )
                     });
                 let mut prev_bridge_id: Option<crate::ecs_world::EntityId> = None;
