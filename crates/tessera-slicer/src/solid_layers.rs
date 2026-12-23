@@ -817,7 +817,7 @@ impl<'a> SolidRegionClassifier<'a> {
             }
             return;
         }
-        breakpoints.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+        breakpoints.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
         breakpoints.dedup_by(|x, y| (*x - *y).abs() <= 1e-10);
 
         for pair in breakpoints.windows(2) {
@@ -1532,7 +1532,7 @@ impl SolidLayersPass {
                 }
             }
 
-            s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            s_hits.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
             {
                 let mut w = 0usize;
                 for r in 0..s_hits.len() {
@@ -2868,7 +2868,7 @@ mod tests {
                 }
             }
 
-            s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            s_hits.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
             let mut base_intervals: Vec<(f64, f64)> = Vec::new();
             for pair in s_hits.as_chunks::<2>().0 {

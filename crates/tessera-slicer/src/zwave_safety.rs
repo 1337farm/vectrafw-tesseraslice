@@ -235,6 +235,7 @@ const HORIZON_SAMPLE_STEP_MM: f32 = 0.5;
 /// without mutating otherwise-valid packet output.
 pub struct ZWaveOverhangValidator {
     printed_z_horizon_mm: Box<[[f32; HORIZON_CELLS]; HORIZON_CELLS]>,
+    working_horizon: Box<[[f32; HORIZON_CELLS]; HORIZON_CELLS]>,
     previous_position_mm: Option<[f32; 3]>,
     previous_extruder_mm: f32,
 }
@@ -243,6 +244,7 @@ impl ZWaveOverhangValidator {
     pub fn new() -> Self {
         Self {
             printed_z_horizon_mm: Box::new([[0.0; HORIZON_CELLS]; HORIZON_CELLS]),
+            working_horizon: Box::new([[0.0; HORIZON_CELLS]; HORIZON_CELLS]),
             previous_position_mm: None,
             previous_extruder_mm: 0.0,
         }
@@ -259,7 +261,9 @@ impl ZWaveOverhangValidator {
     }
 
     pub fn reset_horizon(&mut self) {
-        self.printed_z_horizon_mm = Box::new([[0.0; HORIZON_CELLS]; HORIZON_CELLS]);
+        for row in self.printed_z_horizon_mm.iter_mut() {
+            row.fill(0.0);
+        }
         self.previous_position_mm = None;
         self.previous_extruder_mm = 0.0;
     }
@@ -367,7 +371,7 @@ impl ZWaveOverhangValidator {
         &mut self,
         packets: &[VectraIrQuinticSplinePacket],
     ) -> Result<(), SafetyViolationType> {
-        let mut working_horizon = self.printed_z_horizon_mm.clone();
+        self.working_horizon.copy_from_slice(&*self.printed_z_horizon_mm);
         let mut previous_position = self.previous_position_mm;
         let mut previous_extruder = self.previous_extruder_mm;
         for packet in packets {
@@ -380,21 +384,21 @@ impl ZWaveOverhangValidator {
             }
             if let Some(previous) = previous_position {
                 if previous != p0 {
-                    Self::validate_segment(previous, p0, &working_horizon)?;
+                    Self::validate_segment(previous, p0, &self.working_horizon)?;
                 }
             }
-            Self::validate_segment(p0, p1, &working_horizon)?;
+            Self::validate_segment(p0, p1, &self.working_horizon)?;
             // Production derives gatekeeper flow as eval_area(0.5) * feedrate
             // (vectra-host/src/executive.rs). Sanitization may zero area while
             // retaining cumulative E, so both predicates are required to avoid
             // rasterizing a packet that the gatekeeper treats as zero-flow.
             if packet.target_extruder_mm > previous_extruder && packet.eval_area(0.5) > 0.0 {
-                Self::rasterize_extrusion(&mut working_horizon, p0, p1);
+                Self::rasterize_extrusion(&mut self.working_horizon, p0, p1);
             }
             previous_position = Some(p1);
             previous_extruder = packet.target_extruder_mm;
         }
-        self.printed_z_horizon_mm = working_horizon;
+        core::mem::swap(&mut self.printed_z_horizon_mm, &mut self.working_horizon);
         self.previous_position_mm = previous_position;
         self.previous_extruder_mm = previous_extruder;
         Ok(())

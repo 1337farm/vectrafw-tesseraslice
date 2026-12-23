@@ -139,3 +139,23 @@ layer_scratch_warm_cap prev cur h = h
 -- while eliminating both the temporary spans Vec and the cursor clone.
 pub csr_cursor_inplace_exact : (prev c next : ℕ) → prev + c ≡ next → prev ≤ next
 csr_cursor_inplace_exact prev c next h = omega h
+
+-- 16. ContourParityIndex CSR rebuild band-span count conservation (Pass 67+)
+pub csr_rebuild_band_span_pos : (lo hi : ℕ) → lo ≤ hi → 1 ≤ suc (hi - lo)
+csr_rebuild_band_span_pos lo hi h = omega h
+
+-- 17. ContourParityIndex CSR scatter reset-and-refill disjointness (Pass 67+)
+pub csr_rebuild_scatter_in_band : (off written count next_off : ℕ) → written < count → off + count ≤ next_off → suc (off + written) ≤ next_off
+csr_rebuild_scatter_in_band off written count next_off hw hn = omega (hw, hn)
+
+-- 18. layer_packets warm-buffer reuse capacity & clear bound (Pass 67+)
+pub layer_packets_reuse_bound : (len cap_prev cap_cur : ℕ) → len ≤ cap_cur → cap_prev ≤ cap_cur → len ≤ cap_cur
+layer_packets_reuse_bound len cap_prev cap_cur hl hp = hl
+
+-- 19. Flat vertex-arena Range<u32> bounds safety (Pass 67+)
+pub arena_range_in_bounds : (start end_off arena_len : ℕ) → start ≤ end_off → end_off ≤ arena_len → start ≤ arena_len
+arena_range_in_bounds start end_off arena_len h1 h2 = omega (h1, h2)
+
+-- 20. Flat vertex-arena Range<u32> adjacent non-overlap invariant (Pass 67+)
+pub arena_ranges_nonoverlap_sum : (s1 e1 s2 e2 : ℕ) → s1 ≤ e1 → e1 ≤ s2 → s2 ≤ e2 → (e1 - s1) + (e2 - s2) ≤ e2 - s1
+arena_ranges_nonoverlap_sum s1 e1 s2 e2 h1 h2 h3 = omega (h1, h2, h3)

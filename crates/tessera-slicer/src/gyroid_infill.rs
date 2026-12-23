@@ -243,6 +243,9 @@ fn clip_polyline_to_beads(
                 let dx = w[1][0] - w[0][0];
                 let dy = w[1][1] - w[0][1];
                 len += sqrt_f64(dx * dx + dy * dy);
+                if len > 0.05 {
+                    break;
+                }
             }
             if len > 0.05 {
                 let mut vertices = Vec::with_capacity(active.len());
@@ -361,7 +364,7 @@ fn clip_polyline_to_beads(
         }
 
         if splits.len() > 2 {
-            splits.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+            splits.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
         }
 
         for w in splits.windows(2) {
