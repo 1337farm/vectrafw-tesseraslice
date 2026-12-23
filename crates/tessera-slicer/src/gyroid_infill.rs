@@ -260,14 +260,25 @@ fn clip_polyline_to_beads(
                 }
             }
             if len > 0.05 {
-                let mut vertices = if let Some(mut v) = vertex_pool.pop() {
+                let need = active.len();
+                let mut vertices = if !vertex_pool.is_empty() {
+                    let scan_start = vertex_pool.len().saturating_sub(16);
+                    let fit = vertex_pool[scan_start..]
+                        .iter()
+                        .position(|b| b.capacity() >= need)
+                        .map(|i| scan_start + i);
+                    let mut v = match fit {
+                        Some(idx) => vertex_pool.swap_remove(idx),
+                        None => vertex_pool.pop().unwrap(),
+                    };
                     v.clear();
-                    if v.capacity() < active.len() {
-                        v.reserve(active.len() - v.capacity());
+                    if v.capacity() < need {
+                        let target = need.max(16).next_power_of_two();
+                        v.reserve(target - v.capacity());
                     }
                     v
                 } else {
-                    Vec::with_capacity(active.len())
+                    Vec::with_capacity(need.max(16).next_power_of_two())
                 };
                 for &p in active.iter() {
                     let mut v_width = cfg.width_mm;

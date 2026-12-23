@@ -3228,15 +3228,25 @@ impl TesseraStreamingPipeline {
                         self.last_seam_xy = Some(poly.vertices[seam_idx]);
                     }
 
-                    let mut vertices: Vec<BeadVertex> = if let Some(mut v) = wall_vertex_pool.pop() {
+                    let need = poly.vertices.len() + 1;
+                    let mut vertices: Vec<BeadVertex> = if !wall_vertex_pool.is_empty() {
+                        let scan_start = wall_vertex_pool.len().saturating_sub(16);
+                        let fit = wall_vertex_pool[scan_start..]
+                            .iter()
+                            .position(|b| b.capacity() >= need)
+                            .map(|i| scan_start + i);
+                        let mut v = match fit {
+                            Some(idx) => wall_vertex_pool.swap_remove(idx),
+                            None => wall_vertex_pool.pop().unwrap(),
+                        };
                         v.clear();
-                        let need = poly.vertices.len() + 1;
                         if v.capacity() < need {
-                            v.reserve(need - v.capacity());
+                            let target = need.max(32).next_power_of_two();
+                            v.reserve(target - v.capacity());
                         }
                         v
                     } else {
-                        Vec::with_capacity(poly.vertices.len() + 1)
+                        Vec::with_capacity(need.max(32).next_power_of_two())
                     };
                     for p in poly.vertices[seam_idx..]
                         .iter()
