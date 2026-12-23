@@ -1440,15 +1440,13 @@ struct ClipBeadScratch {
     pieces: Vec<(BeadVertex, BeadVertex)>,
     ts_buf: Vec<f64>,
     current: Vec<BeadVertex>,
+    polylines: Vec<Vec<BeadVertex>>,
+    vertex_pool: Vec<Vec<BeadVertex>>,
 }
 
 impl ClipBeadScratch {
     fn new() -> Self {
-        Self {
-            pieces: Vec::new(),
-            ts_buf: Vec::new(),
-            current: Vec::new(),
-        }
+        Self::default()
     }
 }
 
@@ -1489,7 +1487,7 @@ fn clip_bead_if_changed_with_scratch(
     // ambiguous. Skin, infill and the offset wall rings are clearly inside material.
     let honour_band = bead.role_tag.starts_with("Perimeter::Hole");
     let mut changed = false;
-    let mut polylines: Vec<Vec<BeadVertex>> = Vec::new();
+    scratch.polylines.clear();
     scratch.current.clear();
 
     for i in 0..seg_count {
@@ -1518,7 +1516,8 @@ fn clip_bead_if_changed_with_scratch(
                 let gap_sq = (last.x - p.x) * (last.x - p.x) + (last.y - p.y) * (last.y - p.y);
                 if gap_sq > 1e-8 {
                     if scratch.current.len() >= 2 {
-                        polylines.push(core::mem::take(&mut scratch.current));
+                        let next = scratch.vertex_pool.pop().unwrap_or_default();
+                        scratch.polylines.push(core::mem::replace(&mut scratch.current, next));
                     } else {
                         scratch.current.clear();
                     }
@@ -1535,26 +1534,36 @@ fn clip_bead_if_changed_with_scratch(
     }
 
     if !changed {
+        for mut recycled in scratch.polylines.drain(..) {
+            if recycled.capacity() > 0 && scratch.vertex_pool.len() < 1024 {
+                recycled.clear();
+                scratch.vertex_pool.push(recycled);
+            }
+        }
         // Nothing crossed a boundary: caller moves the original bead untouched so
         // a closed wall loop stays closed and keeps its exact vertex count.
         return None;
     }
 
     if scratch.current.len() >= 2 {
-        polylines.push(core::mem::take(&mut scratch.current));
+        let next = scratch.vertex_pool.pop().unwrap_or_default();
+        scratch.polylines.push(core::mem::replace(&mut scratch.current, next));
     }
 
-    Some(
-        polylines
-            .into_iter()
-            .filter(|v| v.len() >= 2)
-            .map(|vertices| ExtrusionBeadComponent {
+    let mut out = Vec::with_capacity(scratch.polylines.len());
+    for mut vertices in scratch.polylines.drain(..) {
+        if vertices.len() >= 2 {
+            out.push(ExtrusionBeadComponent {
                 vertices,
                 is_closed_loop: false,
                 role_tag: bead.role_tag,
-            })
-            .collect(),
-    )
+            });
+        } else if vertices.capacity() > 0 && scratch.vertex_pool.len() < 1024 {
+            vertices.clear();
+            scratch.vertex_pool.push(vertices);
+        }
+    }
+    Some(out)
 }
 
 /// Clips a bead's polyline to the solid cross-section, returning one or more open
