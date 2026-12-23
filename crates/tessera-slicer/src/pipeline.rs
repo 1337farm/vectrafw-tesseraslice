@@ -1442,11 +1442,20 @@ struct ClipBeadScratch {
     current: Vec<BeadVertex>,
     polylines: Vec<Vec<BeadVertex>>,
     vertex_pool: Vec<Vec<BeadVertex>>,
+    out_beads: Vec<ExtrusionBeadComponent>,
 }
 
 impl ClipBeadScratch {
     fn new() -> Self {
         Self::default()
+    }
+
+    #[inline]
+    fn recycle_vertex_buf(&mut self, mut v: Vec<BeadVertex>) {
+        if v.capacity() > 0 && self.vertex_pool.len() < 1024 {
+            v.clear();
+            self.vertex_pool.push(v);
+        }
     }
 }
 
@@ -1470,16 +1479,18 @@ fn clip_bead_with_region_with_scratch(
     }
 }
 
-/// Returns `None` when nothing crossed a boundary (caller can move `bead`
-/// directly without cloning), or `Some(pieces)` when clipped/dropped.
-fn clip_bead_if_changed_with_scratch(
+/// Returns `false` when nothing crossed a boundary (caller can move `bead`
+/// directly without cloning), or `true` when clipped/dropped with results in
+/// `scratch.out_beads`.
+fn clip_bead_if_changed_into(
     bead: &ExtrusionBeadComponent,
     region: &SolidRegion,
     scratch: &mut ClipBeadScratch,
-) -> Option<Vec<ExtrusionBeadComponent>> {
+) -> bool {
+    scratch.out_beads.clear();
     let n = bead.vertices.len();
     if n < 2 {
-        return Some(Vec::new());
+        return true;
     }
     let seg_count = if bead.is_closed_loop { n } else { n - 1 };
     // Only void-boundary wall loops need the boundary band: they can sit exactly on
@@ -1516,8 +1527,13 @@ fn clip_bead_if_changed_with_scratch(
                 let gap_sq = (last.x - p.x) * (last.x - p.x) + (last.y - p.y) * (last.y - p.y);
                 if gap_sq > 1e-8 {
                     if scratch.current.len() >= 2 {
-                        let next = scratch.vertex_pool.pop().unwrap_or_default();
-                        scratch.polylines.push(core::mem::replace(&mut scratch.current, next));
+                        let next = scratch
+                            .vertex_pool
+                            .pop()
+                            .unwrap_or_else(|| Vec::with_capacity(16));
+                        scratch
+                            .polylines
+                            .push(core::mem::replace(&mut scratch.current, next));
                     } else {
                         scratch.current.clear();
                     }
@@ -1542,28 +1558,47 @@ fn clip_bead_if_changed_with_scratch(
         }
         // Nothing crossed a boundary: caller moves the original bead untouched so
         // a closed wall loop stays closed and keeps its exact vertex count.
-        return None;
+        return false;
     }
 
     if scratch.current.len() >= 2 {
-        let next = scratch.vertex_pool.pop().unwrap_or_default();
-        scratch.polylines.push(core::mem::replace(&mut scratch.current, next));
+        let next = scratch
+            .vertex_pool
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(16));
+        scratch
+            .polylines
+            .push(core::mem::replace(&mut scratch.current, next));
     }
 
-    let mut out = Vec::with_capacity(scratch.polylines.len());
-    for mut vertices in scratch.polylines.drain(..) {
+    for vertices in scratch.polylines.drain(..) {
         if vertices.len() >= 2 {
-            out.push(ExtrusionBeadComponent {
+            scratch.out_beads.push(ExtrusionBeadComponent {
                 vertices,
                 is_closed_loop: false,
                 role_tag: bead.role_tag,
             });
         } else if vertices.capacity() > 0 && scratch.vertex_pool.len() < 1024 {
-            vertices.clear();
-            scratch.vertex_pool.push(vertices);
+            let mut v = vertices;
+            v.clear();
+            scratch.vertex_pool.push(v);
         }
     }
-    Some(out)
+    true
+}
+
+/// Returns `None` when nothing crossed a boundary (caller can move `bead`
+/// directly without cloning), or `Some(pieces)` when clipped/dropped.
+fn clip_bead_if_changed_with_scratch(
+    bead: &ExtrusionBeadComponent,
+    region: &SolidRegion,
+    scratch: &mut ClipBeadScratch,
+) -> Option<Vec<ExtrusionBeadComponent>> {
+    if !clip_bead_if_changed_into(bead, region, scratch) {
+        None
+    } else {
+        Some(core::mem::take(&mut scratch.out_beads))
+    }
 }
 
 /// Clips a bead's polyline to the solid cross-section, returning one or more open
@@ -2059,31 +2094,29 @@ impl TesseraStreamingPipeline {
                 world.spawn_perimeter(meta, bead);
                 return true;
             }
-            match clip_bead_if_changed_with_scratch(&bead, region, scratch) {
-                None => {
-                    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain3, 1);
-                    let id = world.spawn_perimeter(meta, bead);
-                    if let Some(ids) = clipped_ids {
+            if !clip_bead_if_changed_into(&bead, region, scratch) {
+                crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain3, 1);
+                let id = world.spawn_perimeter(meta, bead);
+                if let Some(ids) = clipped_ids {
+                    ids.insert(id);
+                }
+                true
+            } else {
+                scratch.recycle_vertex_buf(bead.vertices);
+                if scratch.out_beads.is_empty() {
+                    return false;
+                }
+                if let Some(ids) = clipped_ids {
+                    for piece in scratch.out_beads.drain(..) {
+                        let id = world.spawn_perimeter(meta.clone(), piece);
                         ids.insert(id);
                     }
-                    true
-                }
-                Some(pieces) => {
-                    if pieces.is_empty() {
-                        return false;
+                } else {
+                    for piece in scratch.out_beads.drain(..) {
+                        world.spawn_perimeter(meta.clone(), piece);
                     }
-                    if let Some(ids) = clipped_ids {
-                        for piece in pieces {
-                            let id = world.spawn_perimeter(meta.clone(), piece);
-                            ids.insert(id);
-                        }
-                    } else {
-                        for piece in pieces {
-                            world.spawn_perimeter(meta.clone(), piece);
-                        }
-                    }
-                    true
                 }
+                true
             }
         })
     }
