@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use crate::gyroid_infill::point_in_polygon;
-use crate::infill_patterns::{build_scanline_bands, build_scanline_bands_into, ScanParityIndex};
+use crate::infill_patterns::{build_scanline_bands_into, ScanParityIndex};
 use crate::mesh_slicer::PolygonContour2D;
 use vectra_core::math::{abs_f64, ceil_f64, cos_f32, sin_f32, sqrt_f64};
 
@@ -780,6 +780,61 @@ impl<'a> SolidRegionClassifier<'a> {
         self.classified_intervals(a, b, true, breakpoints, intervals, candidates);
     }
 
+    /// Dual of [`Self::solid_intervals`] that also yields each sub-interval's
+    /// [`InfillRegionKind`] from the single midpoint classification pass so
+    /// callers do not invoke `kind_at` a second time.
+    pub fn solid_intervals_with_kind(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        breakpoints: &mut Vec<f64>,
+        intervals: &mut Vec<(f64, f64, InfillRegionKind)>,
+        candidates: &mut Vec<u32>,
+    ) {
+        breakpoints.clear();
+        intervals.clear();
+        if self.is_bottom_zone {
+            if ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])) > 0.0 {
+                let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
+                intervals.push((0.0, 1.0, self.kind_at(midpoint)));
+            }
+            return;
+        }
+        breakpoints.push(0.0);
+        breakpoints.push(1.0);
+        for layer in self
+            .above
+            .iter()
+            .take(self.solid_layers_top)
+            .chain(self.below.iter().take(self.solid_layers_bottom))
+        {
+            layer.add_segment_intersections(a, b, breakpoints, candidates);
+        }
+        if breakpoints.len() == 2 {
+            let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
+            let k = self.kind_at(midpoint);
+            if k != InfillRegionKind::SparseInternal {
+                intervals.push((0.0, 1.0, k));
+            }
+            return;
+        }
+        breakpoints.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+        breakpoints.dedup_by(|x, y| (*x - *y).abs() <= 1e-10);
+
+        for pair in breakpoints.windows(2) {
+            let (t0, t1) = (pair[0], pair[1]);
+            if t1 - t0 <= 1e-12 {
+                continue;
+            }
+            let t_mid = 0.5 * (t0 + t1);
+            let midpoint = [a[0] + (b[0] - a[0]) * t_mid, a[1] + (b[1] - a[1]) * t_mid];
+            let k = self.kind_at(midpoint);
+            if k != InfillRegionKind::SparseInternal {
+                intervals.push((t0, t1, k));
+            }
+        }
+    }
+
     /// Shared breakpoint machinery: split `a->b` at every above/below contour
     /// edge intersection, then keep sub-intervals whose midpoint classifies
     /// solid (`want_solid == true`) or sparse (`false`).
@@ -1178,8 +1233,10 @@ pub(crate) struct ClassifiedInfillScratch {
     outer_band_off: Vec<u32>,
     outer_band_edges: Vec<u32>,
     breakpoints: Vec<f64>,
-    intervals: Vec<(f64, f64)>,
+    intervals_kind: Vec<(f64, f64, InfillRegionKind)>,
     candidate_edges: Vec<u32>,
+    hole_bands: Vec<(Vec<u32>, Vec<u32>)>,
+    hole_cvals: Vec<Vec<f64>>,
     scanline_segs: Vec<SolidSegment>,
     scanline_offs: Vec<usize>,
     s_hits: Vec<f64>,
@@ -1465,23 +1522,30 @@ impl SolidLayersPass {
         // CLAIM-329: per-hole CSR scanline bands + one pad-0 banded parity
         // index over contour (ci 0) + holes (ci 1..), replacing the full
         // O(V) edge scans per scanline and the full `point_in_polygon` probes.
-        let hole_bands: Vec<(Vec<u32>, Vec<u32>)> = holes
-            .iter()
-            .map(|h| build_scanline_bands(&h.vertices, nx, ny, start_c, spacing, n_scan))
-            .collect();
-        // CLAIM-340: per-hole per-vertex c-projection hoisted once, reused by the
-        // per-scanline hole edge test (bit-identical).
-        let hole_cvals: Vec<Vec<f64>> = holes
-            .iter()
-            .map(|h| h.vertices.iter().map(|v| v[0] * nx + v[1] * ny).collect())
-            .collect();
+        if scratch.hole_bands.len() < holes.len() {
+            scratch.hole_bands.resize_with(holes.len(), Default::default);
+        }
+        if scratch.hole_cvals.len() < holes.len() {
+            scratch.hole_cvals.resize_with(holes.len(), Vec::new);
+        }
+        for (hi, h) in holes.iter().enumerate() {
+            let (ref mut off, ref mut idx) = scratch.hole_bands[hi];
+            build_scanline_bands_into(&h.vertices, nx, ny, start_c, spacing, n_scan, off, idx);
+            // CLAIM-340: per-hole per-vertex c-projection hoisted once, reused by the
+            // per-scanline hole edge test (bit-identical).
+            let cv = &mut scratch.hole_cvals[hi];
+            cv.clear();
+            cv.extend(h.vertices.iter().map(|v| v[0] * nx + v[1] * ny));
+        }
+        let hole_bands = &scratch.hole_bands;
+        let hole_cvals = &scratch.hole_cvals;
 
         // This call site has NO bbox precheck: `holes.iter().any(|h|
         // point_in_polygon(pt, h))` — hence the unboxed `contains_any_from`.
         let inside_any_hole = |pt: [f64; 2]| parity.contains_any_from(1, pt[0], pt[1]);
         // Scratch buffers reused across all islands in the layer.
         let breakpoints = &mut scratch.breakpoints;
-        let intervals = &mut scratch.intervals;
+        let intervals = &mut scratch.intervals_kind;
         let candidate_edges = &mut scratch.candidate_edges;
         let scanline_segs = &mut scratch.scanline_segs;
         let scanline_offs = &mut scratch.scanline_offs;
@@ -1591,7 +1655,7 @@ impl SolidLayersPass {
                         }
                     }
                     hole_s_hits
-                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                        .sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
                     {
                         let mut w = 0usize;
                         for r in 0..hole_s_hits.len() {
@@ -1711,7 +1775,7 @@ impl SolidLayersPass {
                 // sample step into sparse bands at narrow hull edges (BROKEN-004 E1).
                 let a_pt = pt_at(lo);
                 let b_pt = pt_at(hi);
-                classifier.solid_intervals(
+                classifier.solid_intervals_with_kind(
                     a_pt,
                     b_pt,
                     breakpoints,
@@ -1719,15 +1783,12 @@ impl SolidLayersPass {
                     candidate_edges,
                 );
 
-                for &(t0, t1) in intervals.iter() {
+                for &(t0, t1, k) in intervals.iter() {
                     let seg_start_s = lo + (hi - lo) * t0;
                     let seg_end_s = lo + (hi - lo) * t1;
                     if seg_end_s - seg_start_s <= 1e-6 {
                         continue;
                     }
-                    let mid_s = 0.5 * (seg_start_s + seg_end_s);
-                    let mid_pt2 = [c * nx + mid_s * ux, c * ny + mid_s * uy];
-                    let k = classifier.kind_at(mid_pt2);
                     let skin = match k {
                         InfillRegionKind::TopSurface => {
                             Some((InfillRegionKind::TopSurface, "Skin::TopSurface", true))
