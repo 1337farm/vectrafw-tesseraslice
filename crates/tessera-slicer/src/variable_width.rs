@@ -16,7 +16,6 @@
 extern crate alloc;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, SliceWorld};
 use crate::mesh_slicer::PolygonContour2D;
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use vectra_core::math::sqrt_f64;
 
@@ -201,39 +200,86 @@ impl VariableWidthWallPass {
         let mut current_vertices: Vec<BeadVertex> = Vec::new();
 
         let cell_size = (2.0 * self.max_width_mm).max(1.0);
-        let grid: Option<BTreeMap<(i32, i32), Vec<usize>>> = if n > 48 {
-            let mut map: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-            for j in 0..n {
-                let a = contour.vertices[j];
-                let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
-                let min_gx = floor_f64_to_i32(a[0].min(b[0]) / cell_size);
-                let max_gx = floor_f64_to_i32(a[0].max(b[0]) / cell_size);
-                let min_gy = floor_f64_to_i32(a[1].min(b[1]) / cell_size);
-                let max_gy = floor_f64_to_i32(a[1].max(b[1]) / cell_size);
-                for gx in min_gx..=max_gx {
-                    for gy in min_gy..=max_gy {
-                        map.entry((gx, gy)).or_default().push(j);
+        let inv_cell = 1.0 / cell_size;
+        struct EdgeCsrGrid {
+            min_gx: i32,
+            min_gy: i32,
+            nx: usize,
+            ny: usize,
+            off: Vec<u32>,
+            idx: Vec<u32>,
+        }
+        let grid: Option<EdgeCsrGrid> = if n > 48 {
+            let mut min_gx = i32::MAX;
+            let mut max_gx = i32::MIN;
+            let mut min_gy = i32::MAX;
+            let mut max_gy = i32::MIN;
+            for v in &contour.vertices {
+                let gx = floor_f64_to_i32(v[0] * inv_cell);
+                let gy = floor_f64_to_i32(v[1] * inv_cell);
+                if gx < min_gx { min_gx = gx; }
+                if gx > max_gx { max_gx = gx; }
+                if gy < min_gy { min_gy = gy; }
+                if gy > max_gy { max_gy = gy; }
+            }
+            let nx = (max_gx - min_gx + 1).max(1) as usize;
+            let ny = (max_gy - min_gy + 1).max(1) as usize;
+            if nx.saturating_mul(ny) <= 65_536 {
+                let n_cells = nx * ny;
+                let mut counts = alloc::vec![0u32; n_cells];
+                for j in 0..n {
+                    let a = contour.vertices[j];
+                    let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
+                    let x0 = floor_f64_to_i32(a[0].min(b[0]) * inv_cell).max(min_gx);
+                    let x1 = floor_f64_to_i32(a[0].max(b[0]) * inv_cell).min(max_gx);
+                    let y0 = floor_f64_to_i32(a[1].min(b[1]) * inv_cell).max(min_gy);
+                    let y1 = floor_f64_to_i32(a[1].max(b[1]) * inv_cell).min(max_gy);
+                    for gy in y0..=y1 {
+                        let row = (gy - min_gy) as usize * nx;
+                        for gx in x0..=x1 {
+                            counts[row + (gx - min_gx) as usize] += 1;
+                        }
                     }
                 }
+                let mut off = alloc::vec![0u32; n_cells + 1];
+                for ci in 0..n_cells {
+                    off[ci + 1] = off[ci] + counts[ci];
+                }
+                let mut idx = alloc::vec![0u32; off[n_cells] as usize];
+                let mut cursor = off[..n_cells].to_vec();
+                for j in 0..n {
+                    let a = contour.vertices[j];
+                    let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
+                    let x0 = floor_f64_to_i32(a[0].min(b[0]) * inv_cell).max(min_gx);
+                    let x1 = floor_f64_to_i32(a[0].max(b[0]) * inv_cell).min(max_gx);
+                    let y0 = floor_f64_to_i32(a[1].min(b[1]) * inv_cell).max(min_gy);
+                    let y1 = floor_f64_to_i32(a[1].max(b[1]) * inv_cell).min(max_gy);
+                    for gy in y0..=y1 {
+                        let row = (gy - min_gy) as usize * nx;
+                        for gx in x0..=x1 {
+                            let ci = row + (gx - min_gx) as usize;
+                            idx[cursor[ci] as usize] = j as u32;
+                            cursor[ci] += 1;
+                        }
+                    }
+                }
+                Some(EdgeCsrGrid { min_gx, min_gy, nx, ny, off, idx })
+            } else {
+                None
             }
-            Some(map)
         } else {
             None
         };
 
         for i in 0..n {
             let curr = contour.vertices[i];
-            let mut best_dist = f64::MAX;
+            let mut best_dist_sq = f64::MAX;
             let mut best_mid = curr;
 
             let prev_j = if i == 0 { n - 1 } else { i - 1 };
             let next_j = if i + 1 == n { 0 } else { i + 1 };
 
-            // Only an edge the vertex faces counts as the opposite wall: its perpendicular
-            // foot must fall inside the segment. Collinear neighbours along the same surface
-            // project onto an endpoint, and measuring to them reports the edge spacing
-            // rather than the feature thickness.
-            let check_edge = |j: usize, b_dist: &mut f64, b_mid: &mut [f64; 2]| {
+            let check_edge = |j: usize, b_dist_sq: &mut f64, b_mid: &mut [f64; 2]| {
                 if j == i || j == prev_j || j == next_j {
                     return;
                 }
@@ -250,34 +296,50 @@ impl VariableWidthWallPass {
                 if !(0.0..=1.0).contains(&t) {
                     return;
                 }
-                let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
-                let dx = curr[0] - proj[0];
-                let dy = curr[1] - proj[1];
-                let d = sqrt_f64(dx * dx + dy * dy);
+                let px = a[0] + t * ab[0];
+                let py = a[1] + t * ab[1];
+                let dx = curr[0] - px;
+                let dy = curr[1] - py;
+                let d_sq = dx * dx + dy * dy;
 
-                if d < *b_dist {
-                    *b_dist = d;
-                    *b_mid = [0.5 * (curr[0] + proj[0]), 0.5 * (curr[1] + proj[1])];
+                if d_sq < *b_dist_sq {
+                    *b_dist_sq = d_sq;
+                    *b_mid = [0.5 * (curr[0] + px), 0.5 * (curr[1] + py)];
                 }
             };
 
-            if let Some(ref map) = grid {
-                let cx = floor_f64_to_i32(curr[0] / cell_size);
-                let cy = floor_f64_to_i32(curr[1] / cell_size);
-                for gx in (cx - 1)..=(cx + 1) {
-                    for gy in (cy - 1)..=(cy + 1) {
-                        if let Some(edges) = map.get(&(gx, gy)) {
-                            for &j in edges {
-                                check_edge(j, &mut best_dist, &mut best_mid);
+            if let Some(ref g) = grid {
+                let cx = floor_f64_to_i32(curr[0] * inv_cell);
+                let cy = floor_f64_to_i32(curr[1] * inv_cell);
+                let x0 = (cx - 1 - g.min_gx).max(0) as usize;
+                let x1 = (cx + 1 - g.min_gx).min(g.nx as i32 - 1);
+                let y0 = (cy - 1 - g.min_gy).max(0) as usize;
+                let y1 = (cy + 1 - g.min_gy).min(g.ny as i32 - 1);
+                if x1 >= 0 && y1 >= 0 {
+                    let x1 = x1 as usize;
+                    let y1 = y1 as usize;
+                    for gy in y0..=y1 {
+                        let row = gy * g.nx;
+                        for gx in x0..=x1 {
+                            let ci = row + gx;
+                            let start = g.off[ci] as usize;
+                            let end = g.off[ci + 1] as usize;
+                            for &j in &g.idx[start..end] {
+                                check_edge(j as usize, &mut best_dist_sq, &mut best_mid);
                             }
                         }
                     }
                 }
             } else {
                 for j in 0..n {
-                    check_edge(j, &mut best_dist, &mut best_mid);
+                    check_edge(j, &mut best_dist_sq, &mut best_mid);
                 }
             }
+            let best_dist = if best_dist_sq < f64::MAX {
+                sqrt_f64(best_dist_sq)
+            } else {
+                f64::MAX
+            };
 
             if let Some(gap_width) = self.residual_gap_width(best_dist) {
                 let new_v = BeadVertex {
@@ -345,39 +407,86 @@ impl VariableWidthWallPass {
         let mut medial_vertices = Vec::new();
 
         let cell_size = (2.0 * self.max_width_mm).max(1.0);
-        let grid: Option<BTreeMap<(i32, i32), Vec<usize>>> = if n > 48 {
-            let mut map: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-            for j in 0..n {
-                let a = contour.vertices[j];
-                let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
-                let min_gx = floor_f64_to_i32(a[0].min(b[0]) / cell_size);
-                let max_gx = floor_f64_to_i32(a[0].max(b[0]) / cell_size);
-                let min_gy = floor_f64_to_i32(a[1].min(b[1]) / cell_size);
-                let max_gy = floor_f64_to_i32(a[1].max(b[1]) / cell_size);
-                for gx in min_gx..=max_gx {
-                    for gy in min_gy..=max_gy {
-                        map.entry((gx, gy)).or_default().push(j);
+        let inv_cell = 1.0 / cell_size;
+        struct EdgeCsrGrid {
+            min_gx: i32,
+            min_gy: i32,
+            nx: usize,
+            ny: usize,
+            off: Vec<u32>,
+            idx: Vec<u32>,
+        }
+        let grid: Option<EdgeCsrGrid> = if n > 48 {
+            let mut min_gx = i32::MAX;
+            let mut max_gx = i32::MIN;
+            let mut min_gy = i32::MAX;
+            let mut max_gy = i32::MIN;
+            for v in &contour.vertices {
+                let gx = floor_f64_to_i32(v[0] * inv_cell);
+                let gy = floor_f64_to_i32(v[1] * inv_cell);
+                if gx < min_gx { min_gx = gx; }
+                if gx > max_gx { max_gx = gx; }
+                if gy < min_gy { min_gy = gy; }
+                if gy > max_gy { max_gy = gy; }
+            }
+            let nx = (max_gx - min_gx + 1).max(1) as usize;
+            let ny = (max_gy - min_gy + 1).max(1) as usize;
+            if nx.saturating_mul(ny) <= 65_536 {
+                let n_cells = nx * ny;
+                let mut counts = alloc::vec![0u32; n_cells];
+                for j in 0..n {
+                    let a = contour.vertices[j];
+                    let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
+                    let x0 = floor_f64_to_i32(a[0].min(b[0]) * inv_cell).max(min_gx);
+                    let x1 = floor_f64_to_i32(a[0].max(b[0]) * inv_cell).min(max_gx);
+                    let y0 = floor_f64_to_i32(a[1].min(b[1]) * inv_cell).max(min_gy);
+                    let y1 = floor_f64_to_i32(a[1].max(b[1]) * inv_cell).min(max_gy);
+                    for gy in y0..=y1 {
+                        let row = (gy - min_gy) as usize * nx;
+                        for gx in x0..=x1 {
+                            counts[row + (gx - min_gx) as usize] += 1;
+                        }
                     }
                 }
+                let mut off = alloc::vec![0u32; n_cells + 1];
+                for ci in 0..n_cells {
+                    off[ci + 1] = off[ci] + counts[ci];
+                }
+                let mut idx = alloc::vec![0u32; off[n_cells] as usize];
+                let mut cursor = off[..n_cells].to_vec();
+                for j in 0..n {
+                    let a = contour.vertices[j];
+                    let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
+                    let x0 = floor_f64_to_i32(a[0].min(b[0]) * inv_cell).max(min_gx);
+                    let x1 = floor_f64_to_i32(a[0].max(b[0]) * inv_cell).min(max_gx);
+                    let y0 = floor_f64_to_i32(a[1].min(b[1]) * inv_cell).max(min_gy);
+                    let y1 = floor_f64_to_i32(a[1].max(b[1]) * inv_cell).min(max_gy);
+                    for gy in y0..=y1 {
+                        let row = (gy - min_gy) as usize * nx;
+                        for gx in x0..=x1 {
+                            let ci = row + (gx - min_gx) as usize;
+                            idx[cursor[ci] as usize] = j as u32;
+                            cursor[ci] += 1;
+                        }
+                    }
+                }
+                Some(EdgeCsrGrid { min_gx, min_gy, nx, ny, off, idx })
+            } else {
+                None
             }
-            Some(map)
         } else {
             None
         };
 
         for i in 0..n {
             let curr = contour.vertices[i];
-            let mut best_dist = f64::MAX;
+            let mut best_dist_sq = f64::MAX;
             let mut best_mid = curr;
 
             let prev_j = if i == 0 { n - 1 } else { i - 1 };
             let next_j = if i + 1 == n { 0 } else { i + 1 };
 
-            // Only an edge the vertex faces counts as the opposite wall: its perpendicular
-            // foot must fall inside the segment. Collinear neighbours along the same surface
-            // project onto an endpoint, and measuring to them reports the edge spacing
-            // rather than the feature thickness.
-            let check_edge = |j: usize, b_dist: &mut f64, b_mid: &mut [f64; 2]| {
+            let check_edge = |j: usize, b_dist_sq: &mut f64, b_mid: &mut [f64; 2]| {
                 if j == i || j == prev_j || j == next_j {
                     return;
                 }
@@ -394,34 +503,50 @@ impl VariableWidthWallPass {
                 if !(0.0..=1.0).contains(&t) {
                     return;
                 }
-                let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
-                let dx = curr[0] - proj[0];
-                let dy = curr[1] - proj[1];
-                let d = sqrt_f64(dx * dx + dy * dy);
+                let px = a[0] + t * ab[0];
+                let py = a[1] + t * ab[1];
+                let dx = curr[0] - px;
+                let dy = curr[1] - py;
+                let d_sq = dx * dx + dy * dy;
 
-                if d < *b_dist {
-                    *b_dist = d;
-                    *b_mid = [0.5 * (curr[0] + proj[0]), 0.5 * (curr[1] + proj[1])];
+                if d_sq < *b_dist_sq {
+                    *b_dist_sq = d_sq;
+                    *b_mid = [0.5 * (curr[0] + px), 0.5 * (curr[1] + py)];
                 }
             };
 
-            if let Some(ref map) = grid {
-                let cx = floor_f64_to_i32(curr[0] / cell_size);
-                let cy = floor_f64_to_i32(curr[1] / cell_size);
-                for gx in (cx - 1)..=(cx + 1) {
-                    for gy in (cy - 1)..=(cy + 1) {
-                        if let Some(edges) = map.get(&(gx, gy)) {
-                            for &j in edges {
-                                check_edge(j, &mut best_dist, &mut best_mid);
+            if let Some(ref g) = grid {
+                let cx = floor_f64_to_i32(curr[0] * inv_cell);
+                let cy = floor_f64_to_i32(curr[1] * inv_cell);
+                let x0 = (cx - 1 - g.min_gx).max(0) as usize;
+                let x1 = (cx + 1 - g.min_gx).min(g.nx as i32 - 1);
+                let y0 = (cy - 1 - g.min_gy).max(0) as usize;
+                let y1 = (cy + 1 - g.min_gy).min(g.ny as i32 - 1);
+                if x1 >= 0 && y1 >= 0 {
+                    let x1 = x1 as usize;
+                    let y1 = y1 as usize;
+                    for gy in y0..=y1 {
+                        let row = gy * g.nx;
+                        for gx in x0..=x1 {
+                            let ci = row + gx;
+                            let start = g.off[ci] as usize;
+                            let end = g.off[ci + 1] as usize;
+                            for &j in &g.idx[start..end] {
+                                check_edge(j as usize, &mut best_dist_sq, &mut best_mid);
                             }
                         }
                     }
                 }
             } else {
                 for j in 0..n {
-                    check_edge(j, &mut best_dist, &mut best_mid);
+                    check_edge(j, &mut best_dist_sq, &mut best_mid);
                 }
             }
+            let best_dist = if best_dist_sq < f64::MAX {
+                sqrt_f64(best_dist_sq)
+            } else {
+                f64::MAX
+            };
 
             if let Some(gap_width) = self.residual_gap_width(best_dist) {
                 medial_vertices.push(BeadVertex {
