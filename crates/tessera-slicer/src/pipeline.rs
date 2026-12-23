@@ -3893,6 +3893,7 @@ impl TesseraStreamingPipeline {
         crate::lean_profile::stage(crate::lean_profile::Stage::Walls, || {
             vw_pass.run_pass(&mut self.world)
         });
+        let mut medial_scratch = crate::variable_width::MedialAxisScratch::default();
         for (island_idx, contour) in contours.iter().enumerate() {
             // Medial-axis fill is for thin *solid* regions. Running it on a void
             // contour (engraved text, holes) extrudes material inside the void and
@@ -3902,7 +3903,12 @@ impl TesseraStreamingPipeline {
             }
             let medial_beads =
                 crate::lean_profile::stage(crate::lean_profile::Stage::MedialFill, || {
-                    vw_pass.generate_medial_axis_variable_beads(contour, z_mm, h_mm)
+                    vw_pass.generate_medial_axis_variable_beads_with_scratch(
+                        contour,
+                        z_mm,
+                        h_mm,
+                        &mut medial_scratch,
+                    )
                 });
             for (m_idx, medial_bead) in medial_beads.into_iter().enumerate() {
                 let meta = PerimeterLoopComponent {

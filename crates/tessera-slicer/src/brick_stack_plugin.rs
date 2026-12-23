@@ -199,7 +199,7 @@ impl BrickStackPerimeterPass {
         }
         // Stable: equal keys keep perimeters-iteration (EntityId-ascending)
         // order, matching the old per-key value-Vec push order exactly.
-        ring_entries.sort_by(|a, b| a.0.cmp(&b.0));
+        ring_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
         // NO `constraint_set`: every historical `insert` returned true.
         // `EntityId`s are monotonic and never reused (`next_id` only

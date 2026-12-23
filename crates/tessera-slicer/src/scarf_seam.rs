@@ -102,7 +102,17 @@ impl ScarfJointSeamPass {
                 );
                 let ramp_start_len = overlap_len.min(seg01_len);
 
-                let mut start_ramp_verts = Vec::new();
+                // 2. Capture end-ramp endpoints before resizing in-place.
+                // Layout: [start_ramp (steps + 1)] [middle body v[1..n-1] (n - 2)] [end_ramp (steps)]
+                // Total length = n + 2 * steps - 1 (at most 1 realloc, zero intermediate Vecs).
+                let v_prev = bead.vertices[n - 2];
+                let v_end = bead.vertices[n - 1];
+                let new_len = n + 2 * steps - 1;
+                bead.vertices.resize(new_len, v0);
+                if n > 2 {
+                    bead.vertices.copy_within(1..(n - 1), steps + 1);
+                }
+
                 for s in 0..=steps {
                     let u = (s as f64) / (steps as f64);
                     let frac = if seg01_len > 1e-6 {
@@ -111,41 +121,27 @@ impl ScarfJointSeamPass {
                         u
                     };
                     let height = min_h + (nom_h - min_h) * u;
-                    start_ramp_verts.push(BeadVertex {
+                    bead.vertices[s] = BeadVertex {
                         x: v0.x + frac * (v1.x - v0.x),
                         y: v0.y + frac * (v1.y - v0.y),
                         z: v0.z,
                         width_mm: v0.width_mm,
                         height_mm: height,
-                    });
+                    };
                 }
 
-                // 2. Complementary End Down-Ramp (1.0 -> 0 over overlap_len along loop closure)
-                let v_prev = bead.vertices[n - 2];
-                let v_end = bead.vertices[n - 1];
-                bead.vertices.pop(); // Remove closure duplicate
-
-                // Assemble new vertex sequence: start ramp + middle body + end down-ramp
-                let mut new_vertices = start_ramp_verts;
-                if bead.vertices.len() > 1 {
-                    for v in &bead.vertices[1..] {
-                        new_vertices.push(*v);
-                    }
-                }
-
+                let end_base = steps + n - 1;
                 for s in 1..=steps {
                     let u = (s as f64) / (steps as f64);
                     let height = nom_h - (nom_h - min_h) * u;
-                    new_vertices.push(BeadVertex {
+                    bead.vertices[end_base + s - 1] = BeadVertex {
                         x: v_prev.x + u * (v_end.x - v_prev.x),
                         y: v_prev.y + u * (v_end.y - v_prev.y),
                         z: v_prev.z.max(v_end.z),
                         width_mm: v_end.width_mm,
                         height_mm: height.max(min_h),
-                    });
+                    };
                 }
-
-                bead.vertices = new_vertices;
                 modified += 1;
             }
         }

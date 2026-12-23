@@ -67,47 +67,57 @@ pub fn offset_polygon_contour(
     offset_mm: f64,
     miter_limit_ratio: f64,
 ) -> Option<PolygonContour2D> {
-    // CLAIM-344: the sanitize step cloned the vertex list on every call only
-    // to drop a closing vertex that duplicates the first. In the common
-    // (non-degenerate) case the sanitized contour IS the input — same
-    // vertices, same cached area — so borrow it directly and skip the O(n)
-    // clone; the clone now happens only when a pop actually occurs.
-    // Bit-identical either way.
-    let sanitized_owned;
-    let contour = if contour.vertices.len() >= 2 {
+    let mut out_pts = Vec::with_capacity(contour.vertices.len());
+    let new_area = offset_polygon_contour_into(contour, offset_mm, miter_limit_ratio, &mut out_pts)?;
+    Some(PolygonContour2D {
+        vertices: out_pts,
+        signed_area_mm2: new_area,
+    })
+}
+
+/// Scratch-reusing twin of [`offset_polygon_contour`]. Writes valid offset vertices into
+/// `out_pts` and returns `Some(signed_area_mm2)` (so rejected attempts cost zero allocations).
+pub(crate) fn offset_polygon_contour_into(
+    contour: &PolygonContour2D,
+    offset_mm: f64,
+    miter_limit_ratio: f64,
+    out_pts: &mut Vec<[f64; 2]>,
+) -> Option<f64> {
+    out_pts.clear();
+    // Zero-alloc closing-duplicate trim (CLAIM-344): slice off the duplicate closing vertex
+    // without cloning the input vertex buffer.
+    let verts: &[[f64; 2]] = if contour.vertices.len() >= 2 {
         let first = contour.vertices[0];
         let last = contour.vertices[contour.vertices.len() - 1];
         let dx = last[0] - first[0];
         let dy = last[1] - first[1];
         if dx * dx + dy * dy < 1e-8 {
-            let mut clean_verts = contour.vertices.clone();
-            clean_verts.pop();
-            sanitized_owned = PolygonContour2D {
-                vertices: clean_verts,
-                signed_area_mm2: contour.signed_area_mm2,
-            };
-            &sanitized_owned
+            &contour.vertices[..contour.vertices.len() - 1]
         } else {
-            contour
+            &contour.vertices
         }
     } else {
-        contour
+        &contour.vertices
     };
 
-    let n = contour.vertices.len();
+    let n = verts.len();
     if n < 3 {
         return None;
     }
     if offset_mm.abs() < 1e-9 {
-        return Some(contour.clone());
+        out_pts.extend_from_slice(verts);
+        return Some(contour.signed_area_mm2);
     }
 
-    // Always compute signed area from actual vertices rather than trusting the
-    // cached signed_area_mm2 field, which may be stale after vertex mutations.
-    // Using a stale/wrong sign would offset outward instead of inward, placing
-    // wall beads outside the model cross-section (BROKEN-004 centre-line drift).
-    let orig_area = polygon_signed_area_mm2(contour);
-
+    let orig_area = {
+        let mut sum = 0.0f64;
+        for i in 0..n {
+            let p1 = verts[i];
+            let p2 = verts[(i + 1) % n];
+            sum += p1[0] * p2[1] - p2[0] * p1[1];
+        }
+        0.5 * sum
+    };
     if orig_area.abs() < 0.01 {
         return None;
     }
@@ -116,10 +126,12 @@ pub fn offset_polygon_contour(
     let abs_offset = offset_mm.abs();
     let max_miter = (miter_limit_ratio.abs() * abs_offset).max(abs_offset);
 
-    let mut out_pts = Vec::with_capacity(n);
+    if out_pts.capacity() < n {
+        out_pts.reserve(n - out_pts.len());
+    }
 
-    let prev = contour.vertices[n - 1];
-    let mut curr = contour.vertices[0];
+    let prev = verts[n - 1];
+    let mut curr = verts[0];
 
     let e1 = [curr[0] - prev[0], curr[1] - prev[1]];
     let mut l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]);
@@ -131,9 +143,9 @@ pub fn offset_polygon_contour(
 
     for i in 0..n {
         let next = if i + 1 < n {
-            contour.vertices[i + 1]
+            verts[i + 1]
         } else {
-            contour.vertices[0]
+            verts[0]
         };
 
         let e2 = [next[0] - curr[0], next[1] - curr[1]];
@@ -146,14 +158,12 @@ pub fn offset_polygon_contour(
         };
 
         if l1 < 1e-9 || l2 < 1e-9 {
-            // Carry over state for next iteration
             curr = next;
             l1 = l2;
             n1 = n2;
             continue;
         }
 
-        // Vertex bisector
         let bx = n1[0] + n2[0];
         let by = n1[1] + n2[1];
         let b_len = sqrt_f64(bx * bx + by * by);
@@ -166,31 +176,23 @@ pub fn offset_polygon_contour(
             let miter = if cos_half > 0.15 {
                 let unclipped = offset_mm / cos_half;
                 if unclipped.abs() > max_miter {
-                    if unclipped >= 0.0 {
-                        max_miter
-                    } else {
-                        -max_miter
-                    }
+                    if unclipped >= 0.0 { max_miter } else { -max_miter }
                 } else {
                     unclipped
                 }
+            } else if offset_mm >= 0.0 {
+                max_miter
             } else {
-                if offset_mm >= 0.0 {
-                    max_miter
-                } else {
-                    -max_miter
-                }
+                -max_miter
             };
 
             (u_bx * miter, u_by * miter)
         } else {
-            // Degenerate 180-degree hairpin turn: displace along normal 1
             (n1[0] * offset_mm, n1[1] * offset_mm)
         };
 
         out_pts.push([curr[0] + ox, curr[1] + oy]);
 
-        // Carry over state for next iteration
         curr = next;
         l1 = l2;
         n1 = n2;
@@ -200,65 +202,54 @@ pub fn offset_polygon_contour(
         return None;
     }
 
-    // Bounding box degeneration check
     let mut min_x = out_pts[0][0];
     let mut max_x = out_pts[0][0];
     let mut min_y = out_pts[0][1];
     let mut max_y = out_pts[0][1];
     for p in &out_pts[1..] {
-        if p[0] < min_x {
-            min_x = p[0];
-        }
-        if p[0] > max_x {
-            max_x = p[0];
-        }
-        if p[1] < min_y {
-            min_y = p[1];
-        }
-        if p[1] > max_y {
-            max_y = p[1];
-        }
+        if p[0] < min_x { min_x = p[0]; }
+        if p[0] > max_x { max_x = p[0]; }
+        if p[1] < min_y { min_y = p[1]; }
+        if p[1] > max_y { max_y = p[1]; }
     }
 
     if (max_x - min_x) < 0.01 || (max_y - min_y) < 0.01 {
         return None;
     }
 
-    let candidate = PolygonContour2D {
-        vertices: out_pts,
-        signed_area_mm2: 0.0,
+    let new_area = {
+        let m = out_pts.len();
+        let mut sum = 0.0f64;
+        for i in 0..m {
+            let p1 = out_pts[i];
+            let p2 = out_pts[(i + 1) % m];
+            sum += p1[0] * p2[1] - p2[0] * p1[1];
+        }
+        0.5 * sum
     };
-    let new_area = polygon_signed_area_mm2(&candidate);
 
-    // Prune vanished loops
     if new_area.abs() < 0.01 {
         return None;
     }
 
-    // Prune self-inverted loops (e.g. inward offset collapsing across itself)
     if (new_area >= 0.0) != (orig_area >= 0.0) {
         return None;
     }
 
-    // Check for global collapse: if a majority of non-tiny edges reverse direction
-    // (e.g., when a small square or rectangle offsets inward past its center, both X and Y
-    // invert simultaneously so signed area stays positive, but all edges reverse).
-    // Note: individual short edges on complex curved meshes may legitimately collapse when
-    // adjacent vertices merge at their bisector focal point; those must not reject the whole polygon.
-    if offset_mm < 0.0 && candidate.vertices.len() == n {
+    if offset_mm < 0.0 && out_pts.len() == n {
         let mut reversed_count = 0usize;
         let mut significant_count = 0usize;
         for i in 0..n {
             let next_i = if i + 1 == n { 0 } else { i + 1 };
-            let orig_dx = contour.vertices[next_i][0] - contour.vertices[i][0];
-            let orig_dy = contour.vertices[next_i][1] - contour.vertices[i][1];
+            let orig_dx = verts[next_i][0] - verts[i][0];
+            let orig_dy = verts[next_i][1] - verts[i][1];
             let orig_len_sq = orig_dx * orig_dx + orig_dy * orig_dy;
             if orig_len_sq < 0.25 {
                 continue;
             }
             significant_count += 1;
-            let new_dx = candidate.vertices[next_i][0] - candidate.vertices[i][0];
-            let new_dy = candidate.vertices[next_i][1] - candidate.vertices[i][1];
+            let new_dx = out_pts[next_i][0] - out_pts[i][0];
+            let new_dy = out_pts[next_i][1] - out_pts[i][1];
             if orig_dx * new_dx + orig_dy * new_dy <= 0.0 {
                 reversed_count += 1;
             }
@@ -268,11 +259,8 @@ pub fn offset_polygon_contour(
         }
     }
 
-    // Filter out local edge inversions (bowties where adjacent vertices crossed due to sharp curvature)
-    // Compact in-place inside `candidate.vertices` (w <= i always holds; save v0 for wraparound).
-    let mut cleaned_pts = candidate.vertices;
-    if offset_mm < 0.0 && cleaned_pts.len() == n {
-        let v0 = cleaned_pts[0];
+    if offset_mm < 0.0 && out_pts.len() == n {
+        let v0 = out_pts[0];
         let mut w = 0usize;
         let mut skip_next = false;
         for i in 0..n {
@@ -281,40 +269,35 @@ pub fn offset_polygon_contour(
                 continue;
             }
             let next_i = if i + 1 == n { 0 } else { i + 1 };
-            let orig_dx = contour.vertices[next_i][0] - contour.vertices[i][0];
-            let orig_dy = contour.vertices[next_i][1] - contour.vertices[i][1];
-            let vi = cleaned_pts[i];
-            let v_next = if next_i == 0 { v0 } else { cleaned_pts[next_i] };
+            let orig_dx = verts[next_i][0] - verts[i][0];
+            let orig_dy = verts[next_i][1] - verts[i][1];
+            let vi = out_pts[i];
+            let v_next = if next_i == 0 { v0 } else { out_pts[next_i] };
             let new_dx = v_next[0] - vi[0];
             let new_dy = v_next[1] - vi[1];
             if orig_dx * new_dx + orig_dy * new_dy <= 0.0 {
-                // Merge the inverted short edge into its midpoint
                 let mx = 0.5 * (vi[0] + v_next[0]);
                 let my = 0.5 * (vi[1] + v_next[1]);
-                cleaned_pts[w] = [mx, my];
+                out_pts[w] = [mx, my];
                 w += 1;
                 skip_next = true;
             } else {
-                cleaned_pts[w] = vi;
+                out_pts[w] = vi;
                 w += 1;
             }
         }
-        cleaned_pts.truncate(w);
+        out_pts.truncate(w);
     }
 
-    if cleaned_pts.len() < 3 {
+    if out_pts.len() < 3 {
         return None;
     }
 
-    // Inward offset of CCW contour must reduce magnitude of area
     if offset_mm < 0.0 && new_area.abs() > orig_area.abs() * 1.05 {
         return None;
     }
 
-    Some(PolygonContour2D {
-        vertices: cleaned_pts,
-        signed_area_mm2: new_area,
-    })
+    Some(new_area)
 }
 
 /// Checks if two 2D segments intersect strictly (excluding shared/touching endpoints).
@@ -519,6 +502,7 @@ pub(crate) struct WallOffsetScratch {
     bands: PolygonEdgeBands,
     hairpin_cur: Vec<[f64; 2]>,
     hairpin_out: Vec<[f64; 2]>,
+    offset_pts: Vec<[f64; 2]>,
 }
 
 impl PolygonEdgeBands {
@@ -864,19 +848,30 @@ pub(crate) fn generate_multiwall_perimeters_scratch(
     scratch.bands.rebuild(&base_contour.vertices);
     let base_bands = &scratch.bands;
 
+    let try_valid = |offset: f64, buf: &mut Vec<[f64; 2]>| -> Option<PolygonContour2D> {
+        let area = offset_polygon_contour_into(base_contour, offset, 2.5, buf)?;
+        let cand = PolygonContour2D {
+            vertices: core::mem::take(buf),
+            signed_area_mm2: area,
+        };
+        if is_valid_offset_contour(&cand, orig_area, true) {
+            Some(cand)
+        } else {
+            *buf = cand.vertices;
+            None
+        }
+    };
+
     for k in 0..wall_count {
         let offset = -(k as f64 + 0.5) * wall_width_mm;
-        let mut attempt = offset_polygon_contour(base_contour, offset, 2.5)
-            .filter(|p| is_valid_offset_contour(p, orig_area, true));
+        let mut attempt = try_valid(offset, &mut scratch.offset_pts);
         if attempt.is_none() && k == 0 {
             let mut inset = 0.5 * wall_width_mm;
             while inset > 0.005 {
                 inset *= 0.5;
-                if let Some(p) = offset_polygon_contour(base_contour, -inset, 2.5) {
-                    if is_valid_offset_contour(&p, orig_area, true) {
-                        attempt = Some(p);
-                        break;
-                    }
+                if let Some(p) = try_valid(-inset, &mut scratch.offset_pts) {
+                    attempt = Some(p);
+                    break;
                 }
             }
         }
@@ -891,8 +886,7 @@ pub(crate) fn generate_multiwall_perimeters_scratch(
     }
 
     let infill_offset = -(wall_count as f64) * wall_width_mm;
-    let infill_boundary = offset_polygon_contour(base_contour, infill_offset, 2.5)
-        .filter(|b| is_valid_offset_contour(b, orig_area, true))
+    let infill_boundary = try_valid(infill_offset, &mut scratch.offset_pts)
         .and_then(|b| contain_ring_vertices_indexed(b, base_bands, base_bb, true));
 
     if let Some(owned) = cleaned_owned {
@@ -983,8 +977,15 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_scratch(
 
     for k in 0..wall_count {
         let offset = (k as f64 + 0.5) * wall_width_mm + outset;
-        if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
+        if let Some(area) =
+            offset_polygon_contour_into(base_contour, offset, 2.5, &mut scratch.offset_pts)
+        {
+            let poly = PolygonContour2D {
+                vertices: core::mem::take(&mut scratch.offset_pts),
+                signed_area_mm2: area,
+            };
             if !is_valid_offset_contour(&poly, orig_area, false) {
+                scratch.offset_pts = poly.vertices;
                 break;
             }
             let poly = match contain_ring_vertices_indexed(poly, base_bands, base_bb, false) {
@@ -993,11 +994,13 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_scratch(
             };
             // Heuristic: if next boundary would exceed 5x original area (void growing too large), stop
             let next_outermost_offset = ((k + 1) as f64) * wall_width_mm + outset;
-            if let Some(next_boundary) =
-                offset_polygon_contour(base_contour, next_outermost_offset, 2.5)
-            {
-                let next_area = polygon_signed_area_mm2(&next_boundary).abs();
-                if next_area > orig_area * HOLE_MAX_AREA_RATIO {
+            if let Some(next_area_signed) = offset_polygon_contour_into(
+                base_contour,
+                next_outermost_offset,
+                2.5,
+                &mut scratch.offset_pts,
+            ) {
+                if next_area_signed.abs() > orig_area * HOLE_MAX_AREA_RATIO {
                     perimeters.push(poly);
                     break;
                 }
@@ -1009,8 +1012,24 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_scratch(
     }
 
     let outermost_offset = (wall_count as f64) * wall_width_mm + outset;
-    let outermost_boundary = offset_polygon_contour(base_contour, outermost_offset, 2.5)
-        .filter(|b| is_valid_offset_contour(b, orig_area, false));
+    let outermost_boundary = offset_polygon_contour_into(
+        base_contour,
+        outermost_offset,
+        2.5,
+        &mut scratch.offset_pts,
+    )
+    .and_then(|area| {
+        let b = PolygonContour2D {
+            vertices: core::mem::take(&mut scratch.offset_pts),
+            signed_area_mm2: area,
+        };
+        if is_valid_offset_contour(&b, orig_area, false) {
+            Some(b)
+        } else {
+            scratch.offset_pts = b.vertices;
+            None
+        }
+    });
 
     (perimeters, outermost_boundary)
 }

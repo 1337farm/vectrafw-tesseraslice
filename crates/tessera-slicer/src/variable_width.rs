@@ -39,6 +39,13 @@ pub const DEFAULT_W_MAX_MM: f64 = 0.65;
 pub const DEFAULT_W_NOM_MM: f64 = 0.45;
 
 /// Arachne-style Variable-Width Wall Slicing Pass.
+/// Reusable per-layer CSR grid scratch for [`VariableWidthWallPass::generate_medial_axis_variable_beads_with_scratch`].
+#[derive(Default)]
+pub struct MedialAxisScratch {
+    off: Vec<u32>,
+    idx: Vec<u32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VariableWidthWallPass {
     pub min_width_mm: f64,
@@ -191,6 +198,22 @@ impl VariableWidthWallPass {
         z_mm: f64,
         layer_height_mm: f64,
     ) -> Vec<ExtrusionBeadComponent> {
+        let mut scratch = MedialAxisScratch::default();
+        self.generate_medial_axis_variable_beads_with_scratch(
+            contour,
+            z_mm,
+            layer_height_mm,
+            &mut scratch,
+        )
+    }
+
+    pub fn generate_medial_axis_variable_beads_with_scratch(
+        &self,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+        scratch: &mut MedialAxisScratch,
+    ) -> Vec<ExtrusionBeadComponent> {
         let n = contour.vertices.len();
         if n < 4 {
             return Vec::new();
@@ -201,15 +224,15 @@ impl VariableWidthWallPass {
 
         let cell_size = (2.0 * self.max_width_mm).max(1.0);
         let inv_cell = 1.0 / cell_size;
-        struct EdgeCsrGrid {
+        struct EdgeCsrGrid<'a> {
             min_gx: i32,
             min_gy: i32,
             nx: usize,
             ny: usize,
-            off: Vec<u32>,
-            idx: Vec<u32>,
+            off: &'a [u32],
+            idx: &'a [u32],
         }
-        let grid: Option<EdgeCsrGrid> = if n > 48 {
+        let grid: Option<EdgeCsrGrid<'_>> = if n > 48 {
             let mut min_gx = i32::MAX;
             let mut max_gx = i32::MIN;
             let mut min_gy = i32::MAX;
@@ -227,8 +250,8 @@ impl VariableWidthWallPass {
             let max_cells = n.saturating_mul(8).clamp(512, 16_384);
             if nx.saturating_mul(ny) <= max_cells {
                 let n_cells = nx * ny;
-                // Single allocation for counts -> prefix sums -> scatter cursors -> shifted offsets.
-                let mut off = alloc::vec![0u32; n_cells + 1];
+                scratch.off.clear();
+                scratch.off.resize(n_cells + 1, 0u32);
                 for j in 0..n {
                     let a = contour.vertices[j];
                     let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
@@ -239,18 +262,19 @@ impl VariableWidthWallPass {
                     for gy in y0..=y1 {
                         let row = (gy - min_gy) as usize * nx;
                         for gx in x0..=x1 {
-                            off[row + (gx - min_gx) as usize + 1] += 1;
+                            scratch.off[row + (gx - min_gx) as usize + 1] += 1;
                         }
                     }
                 }
                 let mut total = 0u32;
                 for ci in 0..n_cells {
-                    let c = off[ci + 1];
-                    off[ci] = total;
+                    let c = scratch.off[ci + 1];
+                    scratch.off[ci] = total;
                     total += c;
                 }
-                off[n_cells] = total;
-                let mut idx = alloc::vec![0u32; total as usize];
+                scratch.off[n_cells] = total;
+                scratch.idx.clear();
+                scratch.idx.resize(total as usize, 0u32);
                 for j in 0..n {
                     let a = contour.vertices[j];
                     let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
@@ -262,16 +286,23 @@ impl VariableWidthWallPass {
                         let row = (gy - min_gy) as usize * nx;
                         for gx in x0..=x1 {
                             let ci = row + (gx - min_gx) as usize;
-                            idx[off[ci] as usize] = j as u32;
-                            off[ci] += 1;
+                            scratch.idx[scratch.off[ci] as usize] = j as u32;
+                            scratch.off[ci] += 1;
                         }
                     }
                 }
                 for ci in (1..=n_cells).rev() {
-                    off[ci] = off[ci - 1];
+                    scratch.off[ci] = scratch.off[ci - 1];
                 }
-                off[0] = 0;
-                Some(EdgeCsrGrid { min_gx, min_gy, nx, ny, off, idx })
+                scratch.off[0] = 0;
+                Some(EdgeCsrGrid {
+                    min_gx,
+                    min_gy,
+                    nx,
+                    ny,
+                    off: &scratch.off,
+                    idx: &scratch.idx,
+                })
             } else {
                 None
             }
@@ -596,18 +627,16 @@ impl VariableWidthWallPass {
     pub fn run_pass(&self, world: &mut SliceWorld) -> usize {
         let mut modulated_count = 0usize;
 
-        let perimeter_ids: Vec<crate::ecs_world::EntityId> =
-            world.perimeters.keys().copied().collect();
-
-        for id in perimeter_ids {
+        for (id, meta) in &world.perimeters {
             if let Some(cur) = self.current_layer {
-                if let Some(meta) = world.perimeters.get(&id) {
-                    if meta.layer_index != cur {
-                        continue;
-                    }
+                if meta.layer_index > cur {
+                    break;
+                }
+                if meta.layer_index != cur {
+                    continue;
                 }
             }
-            if let Some(bead) = world.beads.get_mut(&id) {
+            if let Some(bead) = world.beads.get_mut(id) {
                 if bead.role_tag.starts_with("Perimeter::") && bead.vertices.len() >= 2 {
                     let mut modified = false;
                     for v in &mut bead.vertices {
