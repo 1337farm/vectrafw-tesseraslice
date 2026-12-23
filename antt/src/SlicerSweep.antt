@@ -1,0 +1,15 @@
+-- Migrated from lean/SlicerSweep.lean
+-- Extrusion tube sweep ring-base indexing and quad-count conservation.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub ring_base (ring_idx sides : ℕ) : ℕ
+ring_base ring_idx sides = ring_idx * sides
+
+abbrev pub sweep_quads (rings sides : ℕ) : ℕ
+sweep_quads rings sides = rings * sides
+
+pub shared_ring_edge_count : (k sides : ℕ) → ring_base (k + 1) sides ≡ ring_base k sides + sides
+unfolding ring_base
+shared_ring_edge_count k sides = omega

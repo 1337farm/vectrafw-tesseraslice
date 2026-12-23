@@ -1,0 +1,44 @@
+-- Migrated from lean/SlicerExport.lean
+-- Vectra IR (.vir) indexed & streaming container byte-layout constants and offset invariants.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub vir_packet_payload_size : ℕ
+vir_packet_payload_size = 88
+
+abbrev pub vir_packet_block_header_size : ℕ
+vir_packet_block_header_size = 8
+
+abbrev pub vir_indexed_header_size : ℕ
+vir_indexed_header_size = 64
+
+abbrev pub vir_indexed_layer_entry_size : ℕ
+vir_indexed_layer_entry_size = 32
+
+abbrev pub vir_footer_size : ℕ
+vir_footer_size = 32
+
+abbrev pub vir_stream_header_size : ℕ
+vir_stream_header_size = 64
+
+abbrev pub vir_stream_packet_size : ℕ
+vir_stream_packet_size = 88
+
+abbrev pub vir_stream_layer_entry_size : ℕ
+vir_stream_layer_entry_size = 24
+
+abbrev pub layer_table_offset_indexed : ℕ
+layer_table_offset_indexed = vir_indexed_header_size
+
+abbrev pub packet_area_offset_indexed (num_layers : ℕ) : ℕ
+packet_area_offset_indexed num_layers =
+  layer_table_offset_indexed + num_layers * vir_indexed_layer_entry_size
+
+pub packet_area_ge_header : (n : ℕ) → vir_indexed_header_size ≤ packet_area_offset_indexed n
+unfolding packet_area_offset_indexed layer_table_offset_indexed vir_indexed_header_size vir_indexed_layer_entry_size
+packet_area_ge_header n = omega
+
+pub indexed_layer_entries_disjoint : (n1 n2 : ℕ) → n1 < n2 → packet_area_offset_indexed n1 + vir_indexed_layer_entry_size ≤ packet_area_offset_indexed n2
+unfolding packet_area_offset_indexed layer_table_offset_indexed vir_indexed_layer_entry_size
+indexed_layer_entries_disjoint n1 n2 hlt = omega hlt

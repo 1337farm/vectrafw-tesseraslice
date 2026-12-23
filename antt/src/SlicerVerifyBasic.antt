@@ -1,0 +1,52 @@
+-- Migrated from slicer_verify/SlicerVerify/Basic.lean
+-- Fixed-point micron (1 mm = 1000 µm) geometry primitives & AD5M precision constants.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from native.Bool use leb
+from std.Path use refl, ◌≡◌
+
+-- Coordinates in nanometres (1 mm = 1_000_000 nm, 1 µm = 1_000 nm)
+pub record Pt2 : Type 0 where
+  pub x : ℕ
+  pub y : ℕ
+
+pub record BBox : Type 0 where
+  pub min_x : ℕ
+  pub max_x : ℕ
+  pub min_y : ℕ
+  pub max_y : ℕ
+
+pub record SamplePt : Type 0 where
+  pub pos : Pt2
+  pub radius_nm : ℕ
+
+-- Unconditional 0.004 mm (4 µm = 4000 nm) chord tolerance (< 1/3 of 12.5 µm AD5M microstep)
+abbrev pub centre_line_tol_nm : ℕ
+centre_line_tol_nm = 4000
+
+abbrev pub ad5m_microstep_nm : ℕ
+ad5m_microstep_nm = 12500
+
+abbrev pub outer_wall_width_nm : ℕ
+outer_wall_width_nm = 420000
+
+abbrev pub bead_half_width_nm : ℕ
+bead_half_width_nm = 210000
+
+abbrev pub numerical_tol_nm : ℕ
+numerical_tol_nm = 1000
+
+pub tol_strictly_below_third_microstep : 3 * centre_line_tol_nm < ad5m_microstep_nm
+unfolding centre_line_tol_nm ad5m_microstep_nm
+tol_strictly_below_third_microstep = omega
+
+pub half_width_exact : 2 * bead_half_width_nm ≡ outer_wall_width_nm
+unfolding bead_half_width_nm outer_wall_width_nm
+half_width_exact = refl
+
+abbrev pub pt_in_bbox_xy (p : Pt2) (b : BBox) : Type 0
+pt_in_bbox_xy p b = (b.min_x ≤ p.x) × (p.x ≤ b.max_x) × (b.min_y ≤ p.y) × (p.y ≤ b.max_y)
+
+abbrev pub sample_centre_line_in_bbox (s : SamplePt) (b : BBox) : Type 0
+sample_centre_line_in_bbox s b = pt_in_bbox_xy s.pos b

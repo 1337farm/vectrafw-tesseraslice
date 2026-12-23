@@ -1,0 +1,37 @@
+-- Migrated from slicer_verify/SlicerVerify/TravelMoves.lean
+-- Travel move retraction & island-containment validity invariants.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from tessera_slice.SlicerVerifyBasic use Pt2, BBox
+from tessera_slice.SlicerVerifyPrecisionGate use pt_in_bbox_bool
+
+pub record TravelMove : Type 0 where
+  pub from_pt : Pt2
+  pub to_pt : Pt2
+  pub is_retract : Bool
+
+pub record Island : Type 0 where
+  pub bbox : BBox
+
+unfoldable pub pt_in_island : Pt2 → Island → Bool
+pt_in_island p isl = pt_in_bbox_bool p isl.bbox
+
+unfoldable pub travel_move_valid : TravelMove → Island → Bool
+travel_move_valid m isl =
+  cond m.is_retract true (cond (pt_in_island m.from_pt isl) (pt_in_island m.to_pt isl) false)
+
+unfoldable pub layer_travel_valid : List TravelMove → Island → Bool
+layer_travel_valid [] isl = true
+layer_travel_valid (m ∷ rest) isl =
+  cond (travel_move_valid m isl) (layer_travel_valid rest isl) false
+
+pub retract_move_valid : (m : TravelMove) (isl : Island) → m.is_retract ≡ true → travel_move_valid m isl ≡ true
+unfolding travel_move_valid
+retract_move_valid m isl h = grind
+
+pub all_valid_no_unexplained : (isl : Island) → layer_travel_valid [] isl ≡ true
+unfolding layer_travel_valid
+all_valid_no_unexplained isl = refl

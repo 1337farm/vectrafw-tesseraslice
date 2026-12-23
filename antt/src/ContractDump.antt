@@ -1,0 +1,40 @@
+-- Migrated from lean/ContractDump.lean
+-- Compile-time contract pins shared between Rust (`vectra-cli`) and AnTT specs.
+
+from Prim.Native.Nat use ℕ
+from std.Path use refl, ◌≡◌
+from tessera_slice.SlicerExport use vir_packet_payload_size, vir_indexed_header_size, vir_indexed_layer_entry_size, vir_footer_size
+from tessera_slice.SlicerVerifyBasic use centre_line_tol_nm, ad5m_microstep_nm, outer_wall_width_nm
+from tessera_slice.SlicerOptimizations use workop_size_bytes
+
+pub pin_vir_payload : vir_packet_payload_size ≡ 88
+unfolding vir_packet_payload_size
+pin_vir_payload = refl
+
+pub pin_vir_header : vir_indexed_header_size ≡ 64
+unfolding vir_indexed_header_size
+pin_vir_header = refl
+
+pub pin_vir_layer_entry : vir_indexed_layer_entry_size ≡ 32
+unfolding vir_indexed_layer_entry_size
+pin_vir_layer_entry = refl
+
+pub pin_vir_footer : vir_footer_size ≡ 32
+unfolding vir_footer_size
+pin_vir_footer = refl
+
+pub pin_centre_line_tol_nm : centre_line_tol_nm ≡ 4000
+unfolding centre_line_tol_nm
+pin_centre_line_tol_nm = refl
+
+pub pin_ad5m_microstep_nm : ad5m_microstep_nm ≡ 12500
+unfolding ad5m_microstep_nm
+pin_ad5m_microstep_nm = refl
+
+pub pin_outer_wall_width_nm : outer_wall_width_nm ≡ 420000
+unfolding outer_wall_width_nm
+pin_outer_wall_width_nm = refl
+
+pub pin_workop_size_bytes : workop_size_bytes ≡ 96
+unfolding workop_size_bytes
+pin_workop_size_bytes = refl

@@ -1,0 +1,20 @@
+-- Migrated from lean/SlicerRowPadding.lean
+-- WebGPU 256-byte row alignment padding (COPY_BYTES_PER_ROW_ALIGNMENT = 256).
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+unfoldable pub aligned_pad : ℕ → ℕ → ℕ
+aligned_pad bytes align = ((bytes + align - 1) / align) * align
+
+pub aligned_pad_5120 : aligned_pad 5120 256 ≡ 5120
+unfolding aligned_pad
+aligned_pad_5120 = refl
+
+pub aligned_pad_zero : (a : ℕ) → 0 < a → aligned_pad 0 a ≡ 0
+unfolding aligned_pad
+aligned_pad_zero a ha = grind
+
+pub wgpu_row_alignment_valid : aligned_pad 1920 256 ≡ 2048
+unfolding aligned_pad
+wgpu_row_alignment_valid = refl

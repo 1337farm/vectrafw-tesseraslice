@@ -1,0 +1,15 @@
+-- Migrated from lean/SlicerGcode.lean
+-- G-code layer Z strict monotonicity and extruder E non-decreasing invariants.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+pub record GLine : Type 0 where
+  pub z_um : ℕ
+  pub e_um : ℕ
+
+pub z_strictly_increasing_trans : (a b c : GLine) → a.z_um < b.z_um → b.z_um < c.z_um → a.z_um < c.z_um
+z_strictly_increasing_trans a b c h1 h2 = omega (h1, h2)
+
+pub e_non_decreasing_trans : (a b c : GLine) → a.e_um ≤ b.e_um → b.e_um ≤ c.e_um → a.e_um ≤ c.e_um
+e_non_decreasing_trans a b c h1 h2 = omega (h1, h2)

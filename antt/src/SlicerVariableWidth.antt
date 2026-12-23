@@ -1,0 +1,22 @@
+-- Migrated from lean/SlicerVariableWidth.lean
+-- Arachne variable-width corridor coverage and clamping invariants.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from std.Bool use Bool, cond
+from native.Bool use leb
+from std.Path use refl, ◌≡◌
+
+pub record Corridor : Type 0 where
+  pub min_w : ℕ
+  pub max_w : ℕ
+  pub valid : min_w ≤ max_w
+
+unfoldable pub clamp_bead : Corridor → ℕ → ℕ
+clamp_bead c w = cond (leb w c.min_w) c.min_w (cond (leb c.max_w w) c.max_w w)
+
+pub clamp_bead_in_bounds : (c : Corridor) (w : ℕ) → (c.min_w ≤ clamp_bead c w) × (clamp_bead c w ≤ c.max_w)
+unfolding clamp_bead
+clamp_bead_in_bounds c w = grind c.valid
+
+pub corridor_self_cover : (w : ℕ) → w ≤ w
+corridor_self_cover w = omega

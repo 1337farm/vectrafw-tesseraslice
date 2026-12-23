@@ -1,0 +1,25 @@
+-- Migrated from lean/SlicerInfill.lean
+-- Scanline interval pairing, even-odd parity constancy between crossings, and bridge span predicates.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+unfoldable pub pair_intervals : List ℕ → List (ℕ × ℕ)
+pair_intervals [] = []
+pair_intervals (_ ∷ []) = []
+pair_intervals (a ∷ b ∷ rest) = (a, b) ∷ pair_intervals rest
+
+pub pair_intervals_nil : pair_intervals [] ≡ []
+unfolding pair_intervals
+pair_intervals_nil = refl
+
+pub pair_intervals_cons_cons : (a b : ℕ) (rest : List ℕ) → pair_intervals (a ∷ b ∷ rest) ≡ (a, b) ∷ pair_intervals rest
+unfolding pair_intervals
+pair_intervals_cons_cons a b rest = refl
+
+pub parity_flips_at_crossing : (k : ℕ) → suc (2 * k) ≡ 2 * k + 1
+parity_flips_at_crossing k = omega
+
+pub bridge_span_positive : (x0 x1 : ℕ) → x0 < x1 → 0 < x1
+bridge_span_positive x0 x1 h = omega h

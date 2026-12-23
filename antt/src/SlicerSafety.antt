@@ -1,0 +1,27 @@
+-- Migrated from lean/SlicerSafety.lean
+-- Flashforge AD5M build-volume safety envelope (220 x 220 x 220 mm in micrometres).
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from native.Bool use leb
+from std.Path use refl, ◌≡◌
+
+pub record Envelope : Type 0 where
+  pub max_x_um : ℕ
+  pub max_y_um : ℕ
+  pub max_z_um : ℕ
+
+abbrev pub ad5m_envelope : Envelope
+ad5m_envelope = record { max_x_um = 220000; max_y_um = 220000; max_z_um = 220000 }
+
+unfoldable pub in_envelope : ℕ → ℕ → ℕ → Envelope → Bool
+in_envelope x y z env =
+  cond (leb x env.max_x_um) (cond (leb y env.max_y_um) (leb z env.max_z_um) false) false
+
+pub origin_in_ad5m : in_envelope 0 0 0 ad5m_envelope ≡ true
+unfolding in_envelope ad5m_envelope
+origin_in_ad5m = refl
+
+pub out_of_bounds_rejected : in_envelope 220001 0 0 ad5m_envelope ≡ false
+unfolding in_envelope ad5m_envelope
+out_of_bounds_rejected = refl

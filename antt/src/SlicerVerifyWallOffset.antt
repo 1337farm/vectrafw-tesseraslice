@@ -1,0 +1,21 @@
+-- Migrated from slicer_verify/SlicerVerify/WallOffset.lean
+-- Multi-wall concentric ring inset formula (in nanometres: half_w = bead_half_width_nm).
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+from tessera_slice.SlicerVerifyBasic use bead_half_width_nm, outer_wall_width_nm
+
+abbrev pub ring_inset_nm (k half_w : ℕ) : ℕ
+ring_inset_nm k half_w = (2 * k + 1) * half_w
+
+pub ring_0_inset_is_half_bead : (half_w : ℕ) → ring_inset_nm 0 half_w ≡ half_w
+unfolding ring_inset_nm
+ring_0_inset_is_half_bead half_w = omega
+
+pub ring_k_inset_formula : (k half_w : ℕ) → ring_inset_nm k half_w ≡ k * (2 * half_w) + half_w
+unfolding ring_inset_nm
+ring_k_inset_formula k half_w = omega
+
+pub ring_insets_strictly_increasing : (k1 k2 half_w : ℕ) → 0 < half_w → k1 < k2 → ring_inset_nm k1 half_w < ring_inset_nm k2 half_w
+unfolding ring_inset_nm
+ring_insets_strictly_increasing k1 k2 half_w hw hlt = omega (hw, hlt)

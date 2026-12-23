@@ -1,0 +1,19 @@
+-- Migrated from lean/SlicerFuzzySkin.lean
+-- Fuzzy skin subdivision count bounds and endpoint interpolation monotonicity.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond
+from native.Bool use leb
+from std.Path use refl, ◌≡◌
+
+unfoldable pub sub_div_count : ℕ → ℕ → ℕ
+sub_div_count raw max_cap =
+  let lo : ℕ = cond (leb 1 raw) raw 1 in
+  cond (leb max_cap lo) max_cap lo
+
+pub sub_div_count_bounds : (raw cap : ℕ) → 1 ≤ cap → (1 ≤ sub_div_count raw cap) × (sub_div_count raw cap ≤ cap)
+unfolding sub_div_count
+sub_div_count_bounds raw cap hcap = grind
+
+pub sub_point_mono : (x0 k1 k2 step : ℕ) → k1 ≤ k2 → x0 + k1 * step ≤ x0 + k2 * step
+sub_point_mono x0 k1 k2 step hle = omega hle

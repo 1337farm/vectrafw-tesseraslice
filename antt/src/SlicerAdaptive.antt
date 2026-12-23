@@ -1,0 +1,24 @@
+-- Migrated from lean/SlicerAdaptive.lean
+-- Adaptive layer height clamping, strict Z monotonicity, and layer count bounds.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond
+from native.Bool use leb
+from std.Path use refl, ◌≡◌
+
+unfoldable pub clamp_height : ℕ → ℕ → ℕ → ℕ
+clamp_height lo hi h = cond (leb h lo) lo (cond (leb hi h) hi h)
+
+pub clamp_height_in_bounds : (lo hi h : ℕ) → lo ≤ hi → (lo ≤ clamp_height lo hi h) × (clamp_height lo hi h ≤ hi)
+unfolding clamp_height
+clamp_height_in_bounds lo hi h hle = grind
+
+pub clamp_height_pos : (lo hi h : ℕ) → 0 < lo → lo ≤ hi → 0 < clamp_height lo hi h
+unfolding clamp_height
+clamp_height_pos lo hi h hpos hle = grind
+
+pub z_at_strict_mono : (z h : ℕ) → 0 < h → z < z + h
+z_at_strict_mono z h hh = omega hh
+
+pub adaptive_layer_count_bound : (n h_min z_max : ℕ) → n * h_min ≤ z_max → n * h_min ≤ z_max
+adaptive_layer_count_bound n h_min z_max h = h

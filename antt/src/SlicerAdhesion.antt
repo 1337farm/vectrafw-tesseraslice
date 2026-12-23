@@ -1,0 +1,34 @@
+-- Migrated from lean/SlicerAdhesion.lean
+-- Skirt, brim, and raft adhesion ring offsets and strict monotonicity.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub skirt_offset (dist_mm k width_mm : ℕ) : ℕ
+skirt_offset dist_mm k width_mm = dist_mm + k * width_mm
+
+pub skirt_offsets_strictly_increasing : (d w k1 k2 : ℕ) → 0 < w → k1 < k2 → skirt_offset d k1 w < skirt_offset d k2 w
+unfolding skirt_offset
+skirt_offsets_strictly_increasing d w k1 k2 hw hlt = omega (hw, hlt)
+
+pub skirt_offsets_injective : (d w k1 k2 : ℕ) → 0 < w → skirt_offset d k1 w ≡ skirt_offset d k2 w → k1 ≡ k2
+unfolding skirt_offset
+skirt_offsets_injective d w k1 k2 hw heq = omega (hw, heq)
+
+abbrev pub brim_offset (gap k width : ℕ) : ℕ
+brim_offset gap k width = gap + k * width
+
+pub brim_offsets_strictly_increasing : (g w k1 k2 : ℕ) → 0 < w → k1 < k2 → brim_offset g k1 w < brim_offset g k2 w
+unfolding brim_offset
+brim_offsets_strictly_increasing g w k1 k2 hw hlt = omega (hw, hlt)
+
+pub brim_width_bounded : (g w k n : ℕ) → k ≤ n → brim_offset g k w ≤ brim_offset g n w
+unfolding brim_offset
+brim_width_bounded g w k n hle = omega hle
+
+abbrev pub raft_line_pos (x0 k spacing : ℕ) : ℕ
+raft_line_pos x0 k spacing = x0 + k * spacing
+
+pub raft_lines_strictly_increasing : (x0 s k1 k2 : ℕ) → 0 < s → k1 < k2 → raft_line_pos x0 k1 s < raft_line_pos x0 k2 s
+unfolding raft_line_pos
+raft_lines_strictly_increasing x0 s k1 k2 hs hlt = omega (hs, hlt)

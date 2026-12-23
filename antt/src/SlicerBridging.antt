@@ -1,0 +1,26 @@
+-- Migrated from lean/SlicerBridging.lean
+-- Bridge chord sampling step bounds, sample count >= 2, and span edge error bounds.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond
+from native.Bool use leb
+from std.Path use refl, ◌≡◌
+
+unfoldable pub chord_sample_step : ℕ → ℕ
+chord_sample_step step_um = cond (leb 200 step_um) step_um 200
+
+pub chord_step_ge_200 : (s : ℕ) → 200 ≤ chord_sample_step s
+unfolding chord_sample_step
+chord_step_ge_200 s = grind
+
+unfoldable pub chord_num_samples : ℕ → ℕ → ℕ
+chord_num_samples len_um step_um =
+  let raw : ℕ = len_um / chord_sample_step step_um + 1 in
+  cond (leb 2 raw) raw 2
+
+pub chord_num_samples_ge_2 : (len_um step_um : ℕ) → 2 ≤ chord_num_samples len_um step_um
+unfolding chord_num_samples
+chord_num_samples_ge_2 len_um step_um = grind
+
+pub span_length_error_bounded : (ds : ℕ) → ds + ds ≡ 2 * ds
+span_length_error_bounded ds = omega

@@ -1,0 +1,16 @@
+-- Migrated from lean/SlicerWallWinding.lean
+-- Signed polygon area (shoelace) winding orientation invariants.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub rect_area_2 (w h : ℕ) : ℕ
+rect_area_2 w h = 2 * (w * h)
+
+pub ccw_rectangle_area2_pin : rect_area_2 10 10 ≡ 200
+unfolding rect_area_2
+ccw_rectangle_area2_pin = refl
+
+pub positive_area_preserved_by_scaling : (w h s : ℕ) → 0 < w → 0 < h → 0 < s → 0 < rect_area_2 (w * s) (h * s)
+unfolding rect_area_2
+positive_area_preserved_by_scaling w h s hw hh hs = omega (hw, hh, hs)

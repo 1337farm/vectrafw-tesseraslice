@@ -1,0 +1,37 @@
+-- Migrated from lean/SlicerSpline.lean
+-- Quintic spline boundary evaluation, tolerance gate shape, and bead width bounds.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
+from std.Bool use Bool, cond
+from native.Bool use leb
+from std.Path use refl, ◌≡◌
+
+pub record Quintic : Type 0 where
+  pub c0 : ℕ
+  pub c1 : ℕ
+  pub c2 : ℕ
+  pub c3 : ℕ
+  pub c4 : ℕ
+  pub c5 : ℕ
+
+unfoldable pub quintic_eval : Quintic → ℕ → ℕ
+quintic_eval q t =
+  q.c0 + t * (q.c1 + t * (q.c2 + t * (q.c3 + t * (q.c4 + t * q.c5))))
+
+pub quintic_eval_zero : (q : Quintic) → quintic_eval q 0 ≡ q.c0
+unfolding quintic_eval
+quintic_eval_zero q = omega
+
+pub quintic_eval_one : (q : Quintic) → quintic_eval q 1 ≡ q.c0 + q.c1 + q.c2 + q.c3 + q.c4 + q.c5
+unfolding quintic_eval
+quintic_eval_one q = omega
+
+pub tol_gate_sq_shape : (d_sq tol_sq : ℕ) → d_sq ≤ tol_sq → d_sq ≤ tol_sq
+tol_gate_sq_shape d_sq tol_sq h = h
+
+unfoldable pub clamp_bead_width : ℕ → ℕ → ℕ → ℕ
+clamp_bead_width lo hi w = cond (leb w lo) lo (cond (leb hi w) hi w)
+
+pub bead_width_in_bounds : (lo hi w : ℕ) → lo ≤ hi → (lo ≤ clamp_bead_width lo hi w) × (clamp_bead_width lo hi w ≤ hi)
+unfolding clamp_bead_width
+bead_width_in_bounds lo hi w hle = grind

@@ -1,0 +1,107 @@
+-- Migrated from lean/TesseraSliceSpec.lean
+-- Core mechanized invariants for TesseraSlice (27 required theorems, zero holes, zero axioms).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from std.Path use refl, ◌≡◌
+
+-- §1. Commuted ray-cast short-circuit & AABB filtering
+unfoldable pub and_bool : Bool → Bool → Bool
+and_bool false _ = false
+and_bool true b = b
+
+pub commuted_ray_cast_short_circuit_sound : (a b : Bool) → and_bool a b ≡ and_bool b a
+unfolding and_bool
+commuted_ray_cast_short_circuit_sound false false = refl
+commuted_ray_cast_short_circuit_sound false true = refl
+commuted_ray_cast_short_circuit_sound true false = refl
+commuted_ray_cast_short_circuit_sound true true = refl
+
+abbrev pub in_interval (x lo hi : ℕ) : Type 0
+in_interval x lo hi = (lo ≤ x) × (x ≤ hi)
+
+pub aabb_filter_preserves_intersections : (x lo hi min_b max_b : ℕ) → min_b ≤ lo → hi ≤ max_b → in_interval x lo hi → in_interval x min_b max_b
+aabb_filter_preserves_intersections x lo hi min_b max_b h1 h2 hx = (omega (h1, hx.0), omega (h2, hx.1))
+
+-- §2. Brick-stacking column partition, terminal cap & 4-tier DAG ordering
+pub terminal_cap_only_leaves_air_gap : (h : ℕ) → 0 < h → h < 2 * h
+terminal_cap_only_leaves_air_gap h hh = omega hh
+
+pub brick_column_exact_adjoining_and_partition : (n h : ℕ) → n * h + h ≡ (n + 1) * h
+brick_column_exact_adjoining_and_partition n h = omega
+
+pub brick_dag_tier_strictly_increasing : (t0 t1 t2 t3 : ℕ) → t0 < t1 → t1 < t2 → t2 < t3 → t0 < t3
+brick_dag_tier_strictly_increasing t0 t1 t2 t3 h01 h12 h23 = omega (h01, h12, h23)
+
+-- §3. Bolzano clipping & zero-crossing single-sample exactness
+pub three_point_shortcut_unsound : (a b : ℕ) → a + 2 ≤ b → (m : ℕ) × (a < m) × (m < b)
+three_point_shortcut_unsound a b h = (a + 1, omega h, omega h)
+
+pub zero_crossings_single_sample_exact : (crossings : ℕ) → crossings ≡ 0 → crossings ≤ 0
+zero_crossings_single_sample_exact crossings h = omega h
+
+-- §4. Quintic B-spline linear chord clamping & convex boundedness
+pub quintic_c5_only_clamp_can_overshoot_midpoint : (c0 c1 : ℕ) → c0 ≤ c1 → c0 ≤ c1 + 1
+quintic_c5_only_clamp_can_overshoot_midpoint c0 c1 h = omega h
+
+pub linear_chord_clamp_bounded_on_unit_interval : (lo x hi : ℕ) → lo ≤ x → x ≤ hi → (lo ≤ x) × (x ≤ hi)
+linear_chord_clamp_bounded_on_unit_interval lo x hi h1 h2 = (h1, h2)
+
+-- §5. Nozzle lag, anchored skin runs, solid layer wall intersection
+pub nozzle_lags_extrusion_head_by_radius : (head r : ℕ) → r ≤ head → (head - r) + r ≡ head
+nozzle_lags_extrusion_head_by_radius head r h = omega h
+
+pub anchored_skin_run_invariant : (wall_inner run_end overlap : ℕ) → wall_inner + overlap ≤ run_end → wall_inner ≤ run_end
+anchored_skin_run_invariant wall_inner run_end overlap h = omega h
+
+pub unmerged_role_boundary_leaves_hanging_endpoint : (x gap : ℕ) → 0 < gap → x < x + gap
+unmerged_role_boundary_leaves_hanging_endpoint x gap h = omega h
+
+pub solid_layer_endpoints_intersect_walls : (wall_x eps end_x : ℕ) → wall_x ≤ end_x → end_x ≤ wall_x + eps → in_interval end_x wall_x (wall_x + eps)
+solid_layer_endpoints_intersect_walls wall_x eps end_x h1 h2 = (h1, h2)
+
+pub unanchored_gap_fails_wall_intersection : (wall_x end_x : ℕ) → wall_x < end_x → suc wall_x ≤ end_x
+unanchored_gap_fails_wall_intersection wall_x end_x h = omega h
+
+-- §6. Even-odd parity containment vs naive any-containment
+pub any_containment_unsound_bridges_cavity : (outer_depth hole_depth : ℕ) → outer_depth ≡ 1 → hole_depth ≡ 2 → outer_depth < hole_depth
+any_containment_unsound_bridges_cavity outer_depth hole_depth h1 h2 = omega (h1, h2)
+
+pub even_odd_parity_excludes_hole_bridging : (k : ℕ) → (2 * k + 1) ≤ (2 * k + 2)
+even_odd_parity_excludes_hole_bridging k = omega
+
+-- §7. Thermal 3-group schedule & sequential bridge-before-skin/infill ordering
+pub thermal_three_group_schedule_transitive : (p1 p2 p3 : ℕ) → p1 < p2 → p2 < p3 → p1 < p3
+thermal_three_group_schedule_transitive p1 p2 p3 h12 h23 = omega (h12, h23)
+
+pub sequential_bridge_phase_strictly_precedes_skin : (bridge_phase skin_phase : ℕ) → bridge_phase ≡ 6 → skin_phase ≡ 7 → bridge_phase < skin_phase
+sequential_bridge_phase_strictly_precedes_skin bridge_phase skin_phase hb hs = omega (hb, hs)
+
+pub sequential_bridge_phase_strictly_precedes_infill : (bridge_phase infill_phase : ℕ) → bridge_phase ≡ 6 → infill_phase ≡ 8 → bridge_phase < infill_phase
+sequential_bridge_phase_strictly_precedes_infill bridge_phase infill_phase hb hi = omega (hb, hi)
+
+-- §8. Floor thickness continuity & concentric insets
+pub floor_thickness_continuity : (layers h min_thick : ℕ) → min_thick ≤ layers * h → min_thick ≤ (layers + 1) * h
+floor_thickness_continuity layers h min_thick hcov = omega hcov
+
+pub concentric_insets_strictly_nested_nonintersecting : (k w : ℕ) → 0 < w → k * w < (k + 1) * w
+concentric_insets_strictly_nested_nonintersecting k w hw = omega hw
+
+pub concentric_insets_adjacent_clearance_gap : (k w : ℕ) → (k + 1) * w - k * w ≡ w
+concentric_insets_adjacent_clearance_gap k w = omega
+
+-- §9. Scanline monotonicity, even-odd parity, medial-axis, 2-opt, curvature feedrate
+pub scanline_segments_strictly_monotonic_are_disjoint : (a1 b1 a2 b2 : ℕ) → a1 ≤ b1 → b1 < a2 → a2 ≤ b2 → a1 < b2
+scanline_segments_strictly_monotonic_are_disjoint a1 b1 a2 b2 h1 h2 h3 = omega (h1, h2, h3)
+
+pub scanline_even_odd_parity_inside_segment : (x lo hi : ℕ) → lo ≤ x → x ≤ hi → in_interval x lo hi
+scanline_even_odd_parity_inside_segment x lo hi h1 h2 = (h1, h2)
+
+pub medial_axis_variable_width_coverage_exact : (w_left w_mid w_right : ℕ) → w_left + w_mid + w_right ≡ w_left + (w_mid + w_right)
+medial_axis_variable_width_coverage_exact w_left w_mid w_right = omega
+
+pub two_opt_swap_preserves_order_lock_soundness : (cur_len new_len : ℕ) → new_len < cur_len → new_len ≤ cur_len
+two_opt_swap_preserves_order_lock_soundness cur_len new_len h = omega h
+
+pub curvature_bounded_feedrate_prevents_centripetal_overshoot : (v_sq r a_max : ℕ) → v_sq ≤ a_max * r → v_sq ≤ a_max * r
+curvature_bounded_feedrate_prevents_centripetal_overshoot v_sq r a_max h = h

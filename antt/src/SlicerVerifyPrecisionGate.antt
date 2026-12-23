@@ -1,0 +1,30 @@
+-- Migrated from slicer_verify/SlicerVerify/PrecisionGate.lean
+-- Unconditional 0.004 mm (4 µm) centre-line precision gate over sample lists.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from native.Bool use leb
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from tessera_slice.SlicerVerifyBasic use Pt2, BBox, SamplePt
+
+unfoldable pub pt_in_bbox_bool : Pt2 → BBox → Bool
+pt_in_bbox_bool p b =
+  cond (leb b.min_x p.x)
+    (cond (leb p.x b.max_x)
+      (cond (leb b.min_y p.y) (leb p.y b.max_y) false)
+      false)
+    false
+
+unfoldable pub centre_line_precision_gate_bool : List SamplePt → BBox → Bool
+centre_line_precision_gate_bool [] b = true
+centre_line_precision_gate_bool (s ∷ rest) b =
+  cond (pt_in_bbox_bool s.pos b) (centre_line_precision_gate_bool rest b) false
+
+pub empty_samples_pass_gate : (b : BBox) → centre_line_precision_gate_bool [] b ≡ true
+unfolding centre_line_precision_gate_bool
+empty_samples_pass_gate b = refl
+
+pub single_inside_sample_pass : (s : SamplePt) (b : BBox) → pt_in_bbox_bool s.pos b ≡ true → centre_line_precision_gate_bool (s ∷ []) b ≡ true
+unfolding centre_line_precision_gate_bool
+single_inside_sample_pass s b h = grind

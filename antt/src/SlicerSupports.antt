@@ -1,0 +1,21 @@
+-- Migrated from lean/SlicerSupports.lean
+-- Support pillar vertical range, bed-contact grounding, and solid-exclusion invariants.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from native.Bool use ltb
+from std.Path use refl, ◌≡◌
+
+unfoldable pub pillar_on_layer : ℕ → ℕ → Bool
+pillar_on_layer l overhang_layer = ltb l overhang_layer
+
+pub no_pillar_on_overhang_layer : (ov : ℕ) → pillar_on_layer ov ov ≡ false
+unfolding pillar_on_layer
+no_pillar_on_overhang_layer ov = grind
+
+pub pillar_starts_at_bed : (ov : ℕ) → 0 < ov → pillar_on_layer 0 ov ≡ true
+unfolding pillar_on_layer
+pillar_starts_at_bed ov hov = grind
+
+pub pillar_monotone_downward : (l1 l2 ov : ℕ) → l1 ≤ l2 → l2 < ov → l1 < ov
+pillar_monotone_downward l1 l2 ov h1 h2 = omega (h1, h2)

@@ -1,0 +1,34 @@
+-- Migrated from lean/SlicerLowMem.lean
+-- Out-of-core / low-memory streaming heap budget constants and sizing invariants.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub lowmem_max_heap : ℕ
+lowmem_max_heap = 33554432
+
+abbrev pub lowmem_out_buf : ℕ
+lowmem_out_buf = 262144
+
+abbrev pub lowmem_ingest_chunk : ℕ
+lowmem_ingest_chunk = 65536
+
+abbrev pub mesh_stream_chunk : ℕ
+mesh_stream_chunk = 4096
+
+abbrev pub tri_bytes : ℕ
+tri_bytes = 50
+
+abbrev pub packet_bytes : ℕ
+packet_bytes = 88
+
+abbrev pub estimate_heap (tris pkts : ℕ) : ℕ
+estimate_heap tris pkts = tris * tri_bytes + pkts * packet_bytes + lowmem_out_buf
+
+pub cube_heap_fits : estimate_heap 12 200 ≤ lowmem_max_heap
+unfolding estimate_heap tri_bytes packet_bytes lowmem_out_buf lowmem_max_heap
+cube_heap_fits = omega
+
+pub tower2k_heap_fits : estimate_heap 2000 10000 ≤ lowmem_max_heap
+unfolding estimate_heap tri_bytes packet_bytes lowmem_out_buf lowmem_max_heap
+tower2k_heap_fits = omega
