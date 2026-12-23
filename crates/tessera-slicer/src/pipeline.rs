@@ -350,7 +350,7 @@ impl EdgeGrid {
         let mut g = Self::default();
         g.rebuild(contours);
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
-        for (a, b) in &g.edges {
+        for (a, _b) in &g.edges {
             min_y = min_y.min(a[1]);
             max_y = max_y.max(a[1]);
         }

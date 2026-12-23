@@ -7,7 +7,6 @@
 //! evicted and reclaimed for Layer $L + 16$.
 
 extern crate alloc;
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use vectra_core::hardware_map::t113_s3::{TESSERA_ECS_ARENA_BASE, TESSERA_ECS_ARENA_SIZE};
 
@@ -120,16 +119,194 @@ impl StaticSlabArenaTracker {
     }
 }
 
+/// Dense offset-indexed slot map keyed by monotonic [`EntityId`].
+///
+/// Replaces `BTreeMap<EntityId, T>` inside `SliceWorld` so per-entity spawns
+/// hit a contiguous `Vec<Option<(EntityId, T)>>` in O(1) with zero per-node heap
+/// allocations while preserving ascending `EntityId` iteration order and full
+/// drop-in `(&EntityId, &T)` compatibility with `BTreeMap`.
+#[derive(Clone, Debug)]
+pub struct EntityMap<T> {
+    base: u64,
+    slots: Vec<Option<(EntityId, T)>>,
+    len: usize,
+}
+
+impl<T> Default for EntityMap<T> {
+    fn default() -> Self {
+        Self {
+            base: 0,
+            slots: Vec::new(),
+            len: 0,
+        }
+    }
+}
+
+impl<T> EntityMap<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    pub fn get(&self, id: &EntityId) -> Option<&T> {
+        let idx = id.0.checked_sub(self.base)? as usize;
+        self.slots.get(idx)?.as_ref().map(|(_, v)| v)
+    }
+
+    #[inline]
+    pub fn get_mut(&mut self, id: &EntityId) -> Option<&mut T> {
+        let idx = id.0.checked_sub(self.base)? as usize;
+        self.slots.get_mut(idx)?.as_mut().map(|(_, v)| v)
+    }
+
+    #[inline]
+    pub fn contains_key(&self, id: &EntityId) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub fn insert(&mut self, id: EntityId, value: T) -> Option<T> {
+        if self.len == 0 {
+            self.base = id.0;
+            self.slots.clear();
+            self.slots.push(Some((id, value)));
+            self.len = 1;
+            return None;
+        }
+        if id.0 < self.base {
+            let shift = (self.base - id.0) as usize;
+            let old_len = self.slots.len();
+            self.slots.resize_with(old_len + shift, || None);
+            for i in (0..old_len).rev() {
+                self.slots.swap(i, i + shift);
+            }
+            self.base = id.0;
+            self.slots[0] = Some((id, value));
+            self.len += 1;
+            return None;
+        }
+        let idx = (id.0 - self.base) as usize;
+        if idx >= self.slots.len() {
+            self.slots.resize_with(idx + 1, || None);
+        }
+        let prev = self.slots[idx].replace((id, value)).map(|(_, v)| v);
+        if prev.is_none() {
+            self.len += 1;
+        }
+        prev
+    }
+
+    #[inline]
+    pub fn remove(&mut self, id: &EntityId) -> Option<T> {
+        let idx = id.0.checked_sub(self.base)? as usize;
+        let (_, prev) = self.slots.get_mut(idx)?.take()?;
+        self.len -= 1;
+        if self.len == 0 {
+            self.slots.clear();
+        }
+        Some(prev)
+    }
+
+    /// Drops leading empty slots and advances `base` without freeing backing capacity.
+    pub fn compact_front(&mut self) {
+        if self.len == 0 {
+            self.slots.clear();
+            return;
+        }
+        let leading = self
+            .slots
+            .iter()
+            .position(Option::is_some)
+            .unwrap_or(self.slots.len());
+        if leading > 0 {
+            self.slots.drain(..leading);
+            self.base += leading as u64;
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&EntityId, &T)> {
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|(k, v)| (k, v)))
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|(_, v)| v))
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.slots
+            .iter_mut()
+            .filter_map(|slot| slot.as_mut().map(|(_, v)| v))
+    }
+
+    pub fn range(
+        &self,
+        range: core::ops::RangeFrom<EntityId>,
+    ) -> impl Iterator<Item = (&EntityId, &T)> {
+        let start = range.start.0.saturating_sub(self.base) as usize;
+        let slice = if start < self.slots.len() {
+            &self.slots[start..]
+        } else {
+            &[]
+        };
+        slice
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|(k, v)| (k, v)))
+    }
+}
+
+impl<'a, T> IntoIterator for &'a EntityMap<T> {
+    type Item = (&'a EntityId, &'a T);
+    type IntoIter = core::iter::FilterMap<
+        core::slice::Iter<'a, Option<(EntityId, T)>>,
+        fn(&'a Option<(EntityId, T)>) -> Option<(&'a EntityId, &'a T)>,
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        fn map_slot<T>(slot: &Option<(EntityId, T)>) -> Option<(&EntityId, &T)> {
+            slot.as_ref().map(|(k, v)| (k, v))
+        }
+        self.slots.iter().filter_map(map_slot)
+    }
+}
+
+impl<T> core::ops::Index<&EntityId> for EntityMap<T> {
+    type Output = T;
+
+    #[inline]
+    fn index(&self, id: &EntityId) -> &Self::Output {
+        self.get(id).expect("no entry found for key")
+    }
+}
+
+impl<T: PartialEq> PartialEq for EntityMap<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.iter().eq(other.iter())
+    }
+}
+
 /// Spatial Entity-Component-System (`SliceWorld`) operating inside the 16 MB sliding window.
 #[derive(Default)]
 pub struct SliceWorld {
     next_id: u64,
     pub active_window_base_layer: u32,
     pub arena_tracker: StaticSlabArenaTracker,
-    pub surfaces: BTreeMap<EntityId, ManifoldSurfaceComponent>,
-    pub islands: BTreeMap<EntityId, PolygonIslandComponent>,
-    pub perimeters: BTreeMap<EntityId, PerimeterLoopComponent>,
-    pub beads: BTreeMap<EntityId, ExtrusionBeadComponent>,
+    pub surfaces: EntityMap<ManifoldSurfaceComponent>,
+    pub islands: EntityMap<PolygonIslandComponent>,
+    pub perimeters: EntityMap<PerimeterLoopComponent>,
+    pub beads: EntityMap<ExtrusionBeadComponent>,
     pub order_constraints: Vec<PrintOrderConstraint>,
 }
 
@@ -331,6 +508,10 @@ impl SliceWorld {
             self.surfaces.remove(id);
             self.islands.remove(id);
         }
+        self.perimeters.compact_front();
+        self.beads.compact_front();
+        self.surfaces.compact_front();
+        self.islands.compact_front();
         self.order_constraints.retain(|edge| {
             self.perimeters.contains_key(&edge.predecessor)
                 && self.perimeters.contains_key(&edge.successor)
