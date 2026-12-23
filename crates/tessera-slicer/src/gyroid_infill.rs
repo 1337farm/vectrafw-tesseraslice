@@ -202,6 +202,17 @@ pub(crate) struct GyroidScratch {
     wave_buf: Vec<[f64; 2]>,
     axis_vals: Vec<f64>,
     angle_vals: Vec<Option<(f64, f64)>>,
+    pub(crate) vertex_pool: Vec<Vec<BeadVertex>>,
+}
+
+impl GyroidScratch {
+    #[inline]
+    pub(crate) fn recycle_vertex_buf(&mut self, mut v: Vec<BeadVertex>) {
+        if v.capacity() > 0 && self.vertex_pool.len() < 4096 {
+            v.clear();
+            self.vertex_pool.push(v);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -227,6 +238,7 @@ fn clip_polyline_to_beads(
     splits: &mut Vec<f64>,
     active: &mut Vec<[f64; 2]>,
     cands: &mut Vec<u32>,
+    vertex_pool: &mut Vec<Vec<BeadVertex>>,
     out_beads: &mut Vec<ExtrusionBeadComponent>,
 ) {
     if pts.len() < 2 || index.band_count == 0 {
@@ -235,7 +247,7 @@ fn clip_polyline_to_beads(
     active.clear();
     let last_band = (index.band_count - 1) as isize;
 
-    let flush = |active: &mut Vec<[f64; 2]>, out_beads: &mut Vec<ExtrusionBeadComponent>| {
+    let mut flush = |active: &mut Vec<[f64; 2]>, out_beads: &mut Vec<ExtrusionBeadComponent>| {
         if active.len() >= 2 {
             // Compute total polyline length to discard degenerate micro-stubs at corner grazes
             let mut len = 0.0f64;
@@ -248,7 +260,15 @@ fn clip_polyline_to_beads(
                 }
             }
             if len > 0.05 {
-                let mut vertices = Vec::with_capacity(active.len());
+                let mut vertices = if let Some(mut v) = vertex_pool.pop() {
+                    v.clear();
+                    if v.capacity() < active.len() {
+                        v.reserve(active.len() - v.capacity());
+                    }
+                    v
+                } else {
+                    Vec::with_capacity(active.len())
+                };
                 for &p in active.iter() {
                     let mut v_width = cfg.width_mm;
                     let mut v_z = cfg.z_mm;
@@ -645,6 +665,7 @@ impl GyroidLatticeInfillPass {
         let splits_buf = &mut scratch.splits_buf;
         let active_buf = &mut scratch.active_buf;
         let cands_buf = &mut scratch.cands_buf;
+        let vertex_pool = &mut scratch.vertex_pool;
         let wave_buf = &mut scratch.wave_buf;
 
         if swap_at_saddle || cz.abs() >= sz.abs() {
@@ -721,6 +742,7 @@ impl GyroidLatticeInfillPass {
                                     splits_buf,
                                     active_buf,
                                     cands_buf,
+                                    vertex_pool,
                                     out_beads,
                                 );
                             }
@@ -827,6 +849,7 @@ impl GyroidLatticeInfillPass {
                                     splits_buf,
                                     active_buf,
                                     cands_buf,
+                                    vertex_pool,
                                     out_beads,
                                 );
                             }

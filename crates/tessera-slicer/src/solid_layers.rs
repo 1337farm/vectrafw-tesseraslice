@@ -1323,6 +1323,17 @@ pub(crate) struct ClassifiedInfillScratch {
     current_polyline: Vec<[f64; 2]>,
     merged: Vec<SolidSegment>,
     anchored_segments: Vec<SolidSegment>,
+    pub(crate) vertex_pool: Vec<Vec<BeadVertex>>,
+}
+
+impl ClassifiedInfillScratch {
+    #[inline]
+    pub(crate) fn recycle_vertex_buf(&mut self, mut v: Vec<BeadVertex>) {
+        if v.capacity() > 0 && self.vertex_pool.len() < 4096 {
+            v.clear();
+            self.vertex_pool.push(v);
+        }
+    }
 }
 
 /// Cross-layer solid skin detection pass.
@@ -1914,13 +1925,22 @@ impl SolidLayersPass {
             z_mm: f64,
             width_mm: f64,
             layer_height_mm: f64,
+            vertex_pool: &mut Vec<Vec<BeadVertex>>,
             beads: &mut Vec<ExtrusionBeadComponent>,
         ) {
             if polyline.len() < 2 {
                 polyline.clear();
                 return;
             }
-            let mut vertices = Vec::with_capacity(polyline.len());
+            let mut vertices = if let Some(mut v) = vertex_pool.pop() {
+                v.clear();
+                if v.capacity() < polyline.len() {
+                    v.reserve(polyline.len() - v.capacity());
+                }
+                v
+            } else {
+                Vec::with_capacity(polyline.len())
+            };
             for &pt in polyline.iter() {
                 vertices.push(BeadVertex {
                     x: pt[0],
@@ -1940,6 +1960,7 @@ impl SolidLayersPass {
 
         let merged = &mut scratch.merged;
         let anchored_segments = &mut scratch.anchored_segments;
+        let vertex_pool = &mut scratch.vertex_pool;
         for (line_idx, seg_win) in scanline_offs.windows(2).enumerate() {
             let segments = &scanline_segs[seg_win[0]..seg_win[1]];
             // Merge adjacent solid segments on this scanline across kind boundaries into continuous runs
@@ -2079,6 +2100,7 @@ impl SolidLayersPass {
                         z_mm,
                         width_mm,
                         layer_height_mm,
+                        vertex_pool,
                         beads,
                     );
                 }
@@ -2100,6 +2122,7 @@ impl SolidLayersPass {
                 z_mm,
                 width_mm,
                 layer_height_mm,
+                vertex_pool,
                 beads,
             );
         }

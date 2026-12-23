@@ -1697,6 +1697,7 @@ struct LayerScratch {
     wall_offset_scratch: crate::polygon_clipper::WallOffsetScratch,
     perimeters_buf: Vec<PolygonContour2D>,
     medial_beads_buf: Vec<ExtrusionBeadComponent>,
+    wall_vertex_pool: Vec<Vec<BeadVertex>>,
     classified_scratch: crate::solid_layers::ClassifiedInfillScratch,
     mask_scratch: crate::solid_layers::MaskSolidScratch,
     gyroid_scratch: crate::gyroid_infill::GyroidScratch,
@@ -3005,6 +3006,7 @@ impl TesseraStreamingPipeline {
         let classified_scratch = &mut ls.classified_scratch;
         let mask_scratch = &mut ls.mask_scratch;
         let gyroid_scratch = &mut ls.gyroid_scratch;
+        let wall_vertex_pool = &mut ls.wall_vertex_pool;
         let shared_parity = &mut ls.shared_parity;
 
         for (island_idx, contour) in contours.iter().enumerate() {
@@ -3217,8 +3219,16 @@ impl TesseraStreamingPipeline {
                         self.last_seam_xy = Some(poly.vertices[seam_idx]);
                     }
 
-                    let mut vertices: Vec<BeadVertex> =
-                        Vec::with_capacity(poly.vertices.len() + 1);
+                    let mut vertices: Vec<BeadVertex> = if let Some(mut v) = wall_vertex_pool.pop() {
+                        v.clear();
+                        let need = poly.vertices.len() + 1;
+                        if v.capacity() < need {
+                            v.reserve(need - v.capacity());
+                        }
+                        v
+                    } else {
+                        Vec::with_capacity(poly.vertices.len() + 1)
+                    };
                     for p in poly.vertices[seam_idx..]
                         .iter()
                         .chain(&poly.vertices[..seam_idx])
@@ -4540,6 +4550,17 @@ impl TesseraStreamingPipeline {
                     });
                     if self.retain_ordered_layer_beads {
                         self.last_ordered_layer_beads.push(bead);
+                    } else if bead.role_tag.starts_with("Infill::") {
+                        gyroid_scratch.recycle_vertex_buf(bead.vertices);
+                    } else if bead.role_tag.starts_with("Skin::") {
+                        classified_scratch.recycle_vertex_buf(bead.vertices);
+                    } else if bead.role_tag.starts_with("Perimeter::")
+                        && bead.vertices.capacity() > 0
+                        && wall_vertex_pool.len() < 4096
+                    {
+                        let mut v = bead.vertices;
+                        v.clear();
+                        wall_vertex_pool.push(v);
                     }
                     emitted += 1;
                 }
