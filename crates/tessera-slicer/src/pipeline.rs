@@ -1695,6 +1695,7 @@ struct LayerScratch {
     hole_gate_cache: Vec<(EntityId, u32, Option<[f64; 4]>)>,
     wall_clip_scratch: ClipBeadScratch,
     wall_offset_scratch: crate::polygon_clipper::WallOffsetScratch,
+    perimeters_buf: Vec<PolygonContour2D>,
     classified_scratch: crate::solid_layers::ClassifiedInfillScratch,
     mask_scratch: crate::solid_layers::MaskSolidScratch,
     gyroid_scratch: crate::gyroid_infill::GyroidScratch,
@@ -2999,6 +3000,7 @@ impl TesseraStreamingPipeline {
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
         let wall_offset_scratch = &mut ls.wall_offset_scratch;
+        let perimeters = &mut ls.perimeters_buf;
         let classified_scratch = &mut ls.classified_scratch;
         let mask_scratch = &mut ls.mask_scratch;
         let gyroid_scratch = &mut ls.gyroid_scratch;
@@ -3028,32 +3030,32 @@ impl TesseraStreamingPipeline {
             // deposit into surrounding solid, causing over-extrusion.
             let hole_wall_count = 1usize;
             let mut gen_walls =
-                |base: &PolygonContour2D| -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
+                |base: &PolygonContour2D, perims: &mut Vec<PolygonContour2D>| -> Option<PolygonContour2D> {
                     if is_hole {
-                        crate::polygon_clipper::generate_multiwall_perimeters_around_hole_with_outset_scratch(
+                        crate::polygon_clipper::generate_multiwall_perimeters_around_hole_with_outset_into(
                             base,
                             hole_wall_count,
                             self.profile.outer_wall_width_mm as f64,
                             hole_outset_mm,
                             wall_offset_scratch,
+                            perims,
                         )
                     } else {
-                        crate::polygon_clipper::generate_multiwall_perimeters_scratch(
+                        crate::polygon_clipper::generate_multiwall_perimeters_into(
                             base,
                             self.profile.perimeter_count as usize,
                             self.profile.outer_wall_width_mm as f64,
                             wall_offset_scratch,
+                            perims,
                         )
                     }
                 };
-            let (mut perimeters, mut infill_boundary) =
+            let mut infill_boundary =
                 crate::lean_profile::stage(crate::lean_profile::Stage::Walls, || {
-                    gen_walls(eff_contour)
+                    gen_walls(eff_contour, perimeters)
                 });
             if perimeters.is_empty() && efc_shrink_mm > 1e-4 && !is_hole {
-                let fallback = gen_walls(contour);
-                perimeters = fallback.0;
-                infill_boundary = fallback.1;
+                infill_boundary = gen_walls(contour, perimeters);
             }
 
             // Screen void boundary walls against the material they would be printed on:
@@ -3173,7 +3175,7 @@ impl TesseraStreamingPipeline {
                 // would have produced.
                 let prev_index = hoisted_prev_index.as_ref();
                 let centroid_grid = hoisted_centroid_grid.as_ref();
-                for (i, poly) in perimeters.into_iter().enumerate() {
+                for (i, poly) in perimeters.drain(..).enumerate() {
                     let ring = if is_hole { i } else { ring_count - 1 - i };
                     // The brick pass (step 4) is the single Z authority: it
                     // staggers plain slab beads from (z_mm, h_mm) into chained

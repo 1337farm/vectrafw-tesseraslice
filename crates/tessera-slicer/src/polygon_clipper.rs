@@ -823,9 +823,27 @@ pub(crate) fn generate_multiwall_perimeters_scratch(
     scratch: &mut WallOffsetScratch,
 ) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
     let mut perimeters = Vec::with_capacity(wall_count);
+    let infill = generate_multiwall_perimeters_into(
+        outer_contour,
+        wall_count,
+        wall_width_mm,
+        scratch,
+        &mut perimeters,
+    );
+    (perimeters, infill)
+}
+
+pub(crate) fn generate_multiwall_perimeters_into(
+    outer_contour: &PolygonContour2D,
+    wall_count: usize,
+    wall_width_mm: f64,
+    scratch: &mut WallOffsetScratch,
+    perimeters: &mut Vec<PolygonContour2D>,
+) -> Option<PolygonContour2D> {
+    perimeters.clear();
 
     if wall_count == 0 || wall_width_mm <= 0.0 {
-        return (perimeters, None);
+        return None;
     }
 
     // Ensure outer contour is counter-clockwise
@@ -919,7 +937,7 @@ pub(crate) fn generate_multiwall_perimeters_scratch(
         scratch.hairpin_cur = owned.vertices;
     }
 
-    (perimeters, infill_boundary)
+    infill_boundary
 }
 
 /// Generates `wall_count` concentric perimeter loops around an internal hole (void)
@@ -976,9 +994,29 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_scratch(
     scratch: &mut WallOffsetScratch,
 ) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
     let mut perimeters = Vec::with_capacity(wall_count);
+    let outer = generate_multiwall_perimeters_around_hole_with_outset_into(
+        hole_contour,
+        wall_count,
+        wall_width_mm,
+        outset_mm,
+        scratch,
+        &mut perimeters,
+    );
+    (perimeters, outer)
+}
+
+pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
+    hole_contour: &PolygonContour2D,
+    wall_count: usize,
+    wall_width_mm: f64,
+    outset_mm: f64,
+    scratch: &mut WallOffsetScratch,
+    perimeters: &mut Vec<PolygonContour2D>,
+) -> Option<PolygonContour2D> {
+    perimeters.clear();
 
     if wall_count == 0 || wall_width_mm <= 0.0 {
-        return (perimeters, None);
+        return None;
     }
 
     // Normalize the hole to CCW; its geometric interior is the void.
@@ -1062,7 +1100,7 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_scratch(
         }
     };
 
-    (perimeters, outermost_boundary)
+    outermost_boundary
 }
 
 /// Recursive Ramer-Douglas-Peucker simplification on an open polyline slice.
