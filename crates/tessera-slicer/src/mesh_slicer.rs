@@ -563,6 +563,7 @@ fn stitch_segments_inner(
     let g20 = &sc.g20;
     let g100 = &mut sc.g100;
     let mut polygons = Vec::new();
+    let mut decimated_buf: Vec<[f64; 2]> = Vec::new();
 
     const MAX_STITCH_GAP_MM: f64 = 0.25;
     const MAX_CLOSURE_GAP_MM: f64 = 0.50;
@@ -761,8 +762,8 @@ fn stitch_segments_inner(
                 }
                 // Fast micro-chord collinearity decimation for dense STL triangle intersections
                 let vertices = if chain.len() > 16 {
-                    let mut decimated = Vec::with_capacity(chain.len() / 4 + 4);
-                    decimated.push(chain[0]);
+                    decimated_buf.clear();
+                    decimated_buf.push(chain[0]);
                     let mut anchor = chain[0];
                     for idx in 1..(chain.len() - 1) {
                         let pt = chain[idx];
@@ -772,7 +773,7 @@ fn stitch_segments_inner(
                         let span_sq = dx * dx + dy * dy;
                         if span_sq > 2.25 {
                             // Span > 1.5 mm: commit vertex
-                            decimated.push(pt);
+                            decimated_buf.push(pt);
                             anchor = pt;
                         } else if span_sq > 1e-8 {
                             // Perpendicular distance of `pt` to chord `anchor -> next_pt`
@@ -783,15 +784,15 @@ fn stitch_segments_inner(
                             let dot = px * dx + py * dy;
                             // Keep vertex if deviation > 8 microns (6.4e-5 mm^2) or reversal
                             if perp_sq > 6.4e-5 || dot < 0.0 || dot > span_sq {
-                                decimated.push(pt);
+                                decimated_buf.push(pt);
                                 anchor = pt;
                             }
                         }
                     }
                     let last_pt = chain[chain.len() - 1];
-                    decimated.push(last_pt);
-                    if decimated.len() >= 3 {
-                        decimated
+                    decimated_buf.push(last_pt);
+                    if decimated_buf.len() >= 3 {
+                        decimated_buf.clone()
                     } else {
                         chain.clone()
                     }
