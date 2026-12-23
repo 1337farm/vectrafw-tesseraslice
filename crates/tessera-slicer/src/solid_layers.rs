@@ -13,7 +13,6 @@
 //! This avoids structural pillowing without requiring complex non-manifold CSG booleans.
 
 extern crate alloc;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
@@ -957,12 +956,12 @@ pub fn mask_solid_regions(
             }
         }
 
-        if current.len() >= 2 {
-            runs.push(core::mem::take(&mut current));
-        }
         if !changed {
             kept.push(bead);
             continue;
+        }
+        if current.len() >= 2 {
+            runs.push(core::mem::take(&mut current));
         }
 
         // A closed loop can still reach the rebuild path with a single full-loop
@@ -1558,13 +1557,13 @@ impl SolidLayersPass {
         // Then connect scanlines in serpentine order: end of scanline i connects to
         // start of scanline i+1 if their s-ranges overlap and kind matches.
         let mut beads = Vec::new();
-        let mut current_polyline: Option<Vec<[f64; 2]>> = None;
+        let mut current_polyline: Vec<[f64; 2]> = Vec::new();
         let mut current_kind: Option<InfillRegionKind> = None;
         let mut current_tag: Option<&'static str> = None;
         let mut _current_is_unidirectional = false;
 
         fn emit_polyline(
-            polyline: Vec<[f64; 2]>,
+            polyline: &mut Vec<[f64; 2]>,
             tag: &'static str,
             z_mm: f64,
             width_mm: f64,
@@ -1572,10 +1571,11 @@ impl SolidLayersPass {
             beads: &mut Vec<ExtrusionBeadComponent>,
         ) {
             if polyline.len() < 2 {
+                polyline.clear();
                 return;
             }
             let mut vertices = Vec::with_capacity(polyline.len());
-            for pt in polyline {
+            for &pt in polyline.iter() {
                 vertices.push(BeadVertex {
                     x: pt[0],
                     y: pt[1],
@@ -1584,6 +1584,7 @@ impl SolidLayersPass {
                     height_mm: layer_height_mm,
                 });
             }
+            polyline.clear();
             beads.push(ExtrusionBeadComponent {
                 vertices,
                 is_closed_loop: false,
@@ -1703,34 +1704,31 @@ impl SolidLayersPass {
                 };
 
                 // Check if we can extend the current polyline
-                let can_extend = current_polyline.is_some()
+                let can_extend = !current_polyline.is_empty()
                     && current_kind == Some(seg.kind)
                     && current_tag == Some(seg.tag);
 
                 if can_extend {
                     // Check if the new segment starts where the polyline ended
-                    let poly = current_polyline.as_ref().unwrap();
-                    let last_pt = poly.last().unwrap();
+                    let last_pt = current_polyline.last().unwrap();
                     let dx = last_pt[0] - from[0];
                     let dy = last_pt[1] - from[1];
                     let dist_sq = dx * dx + dy * dy;
 
                     if dist_sq <= 1e-8 {
                         // Connect: add the new segment's points (skip first if it duplicates)
-                        let mut poly = current_polyline.take().unwrap();
-                        poly.push(from);
+                        current_polyline.push(from);
                         if (to[0] - from[0]).abs() > 1e-9 || (to[1] - from[1]).abs() > 1e-9 {
-                            poly.push(to);
+                            current_polyline.push(to);
                         }
-                        current_polyline = Some(poly);
                         continue;
                     }
                 }
 
                 // Cannot extend: emit current polyline and start new
-                if let Some(poly) = current_polyline.take() {
+                if !current_polyline.is_empty() {
                     emit_polyline(
-                        poly,
+                        &mut current_polyline,
                         current_tag.unwrap(),
                         z_mm,
                         width_mm,
@@ -1740,7 +1738,8 @@ impl SolidLayersPass {
                 }
 
                 // Start new polyline
-                current_polyline = Some(vec![from, to]);
+                current_polyline.push(from);
+                current_polyline.push(to);
                 current_kind = Some(seg.kind);
                 current_tag = Some(seg.tag);
                 _current_is_unidirectional = seg.is_unidirectional;
@@ -1748,9 +1747,9 @@ impl SolidLayersPass {
         }
 
         // Emit final polyline
-        if let Some(poly) = current_polyline {
+        if !current_polyline.is_empty() {
             emit_polyline(
-                poly,
+                &mut current_polyline,
                 current_tag.unwrap(),
                 z_mm,
                 width_mm,
@@ -1803,6 +1802,7 @@ impl SolidLayersPass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn edge_index_degenerate_polygons_do_not_panic() {
