@@ -1368,6 +1368,7 @@ fn clip_segment_to_solid_sampled(
     clip_segment_to_solid_sampled(mid, b, solid_m, solid_b, region, honour_band, depth + 1, out);
 }
 
+#[derive(Default)]
 struct ClipBeadScratch {
     pieces: Vec<(BeadVertex, BeadVertex)>,
     ts_buf: Vec<f64>,
@@ -1616,6 +1617,26 @@ pub type BrickStackTopologyPlugin = BrickStackPerimeterPass;
 pub type ScarfSeamPass = ScarfJointSeamPass;
 
 /// Complete Out-of-Core Z-Slab Slicing Pipeline Executive.
+/// Reusable cross-layer scratch buffers for `TesseraStreamingPipeline`.
+/// Taken via `core::mem::take` at the start of each layer and restored before return
+/// so warm heap capacities persist across all layers with zero borrow-checker friction.
+#[derive(Default)]
+struct LayerScratch {
+    main_wall_rings: Vec<usize>,
+    classified_beads_buf: Vec<ExtrusionBeadComponent>,
+    sparse_beads_buf: Vec<ExtrusionBeadComponent>,
+    hole_gate_cache: Vec<(EntityId, u32, Option<[f64; 4]>)>,
+    wall_clip_scratch: ClipBeadScratch,
+    wall_offset_scratch: crate::polygon_clipper::WallOffsetScratch,
+    classified_scratch: crate::solid_layers::ClassifiedInfillScratch,
+    mask_scratch: crate::solid_layers::MaskSolidScratch,
+    gyroid_scratch: crate::gyroid_infill::GyroidScratch,
+    shared_parity: crate::infill_patterns::ScanParityIndex,
+    spline_scratch: crate::mesh_slicer::SplineEncodeScratch,
+    travel_group: Vec<ExtrusionBeadComponent>,
+    travel_scratch: crate::travel_planner::TravelScratch,
+}
+
 pub struct TesseraStreamingPipeline {
     pub world: SliceWorld,
     pub intent: IntentVector,
@@ -1681,6 +1702,7 @@ pub struct TesseraStreamingPipeline {
     /// (`run_automated_slice_to_packets_with_sink`) where the model bounds are
     /// known; `0.0` for direct per-layer callers (CLAIM-915).
     measured_top_gap_mm: f64,
+    layer_scratch: LayerScratch,
 }
 
 /// Infill and feedrate request for one layer of the streaming pipeline.
@@ -1723,6 +1745,7 @@ impl TesseraStreamingPipeline {
             last_layer_filament_mm: 0.0,
             cumulative_travel_time_s: 0.0,
             measured_top_gap_mm: 0.0,
+            layer_scratch: LayerScratch::default(),
         }
     }
 
@@ -2725,12 +2748,18 @@ impl TesseraStreamingPipeline {
         // fallback (below) only emits rings the main pass never generated
         // instead of duplicating rings 0..1 at a half-pitch offset
         // (wall_solid_bond Fix A).
-        let mut main_wall_rings: Vec<usize> = alloc::vec![0; contours.len()];
-        let mut classified_beads_buf: Vec<ExtrusionBeadComponent> = Vec::new();
-        let mut sparse_beads_buf: Vec<ExtrusionBeadComponent> = Vec::new();
+        let mut ls = core::mem::take(&mut self.layer_scratch);
+        ls.main_wall_rings.clear();
+        ls.main_wall_rings.resize(contours.len(), 0);
+        ls.classified_beads_buf.clear();
+        ls.sparse_beads_buf.clear();
+        ls.hole_gate_cache.clear();
+        let main_wall_rings = &mut ls.main_wall_rings;
+        let classified_beads_buf = &mut ls.classified_beads_buf;
+        let sparse_beads_buf = &mut ls.sparse_beads_buf;
         let mut already_clipped_ids: alloc::collections::BTreeSet<EntityId> =
             alloc::collections::BTreeSet::new();
-        let mut wall_clip_scratch = ClipBeadScratch::new();
+        let wall_clip_scratch = &mut ls.wall_clip_scratch;
 
         // First-layer bed adhesion (Skirt / Brim / Raft) with Auto-Brim fallback (air.md Section 2.3)
         if layer_index == 0 && self.profile.adhesion_kind != AdhesionKind::None {
@@ -2803,9 +2832,9 @@ impl TesseraStreamingPipeline {
         // the gate's `any` (bbox-overlap prefilter + `segments_intersect_proper`)
         // is bit-identical with precomputed bboxes instead of the full
         // all-layers BTreeMap scan and per-candidate bbox Vec allocation.
-        let mut hole_gate_cache: Vec<(EntityId, u32, Option<[f64; 4]>)> = Vec::new();
+        let hole_gate_cache = &mut ls.hole_gate_cache;
         let mut hole_gate_scanned = self.world.next_id();
-        collect_hole_gate_entries(&self.world, layer_index, 0, &mut hole_gate_cache);
+        collect_hole_gate_entries(&self.world, layer_index, 0, hole_gate_cache);
 
         // Hoist the layer-wide solid-region classifier once per layer instead
         // of rebuilding it for every island (4,761 -> 125 builds on 738k-tri dragon;
@@ -2893,11 +2922,11 @@ impl TesseraStreamingPipeline {
         // 1. Generate multi-wall concentric perimeter loops and innermost infill boundary
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
-        let mut wall_offset_scratch = crate::polygon_clipper::WallOffsetScratch::default();
-        let mut classified_scratch = crate::solid_layers::ClassifiedInfillScratch::default();
-        let mut mask_scratch = crate::solid_layers::MaskSolidScratch::default();
-        let mut gyroid_scratch = crate::gyroid_infill::GyroidScratch::default();
-        let mut shared_parity = crate::infill_patterns::ScanParityIndex::default();
+        let wall_offset_scratch = &mut ls.wall_offset_scratch;
+        let classified_scratch = &mut ls.classified_scratch;
+        let mask_scratch = &mut ls.mask_scratch;
+        let gyroid_scratch = &mut ls.gyroid_scratch;
+        let shared_parity = &mut ls.shared_parity;
 
         for (island_idx, contour) in contours.iter().enumerate() {
             // Void contours only receive boundary walls, never skin or infill.
@@ -2930,14 +2959,14 @@ impl TesseraStreamingPipeline {
                             hole_wall_count,
                             self.profile.outer_wall_width_mm as f64,
                             hole_outset_mm,
-                            &mut wall_offset_scratch,
+                            wall_offset_scratch,
                         )
                     } else {
                         crate::polygon_clipper::generate_multiwall_perimeters_scratch(
                             base,
                             self.profile.perimeter_count as usize,
                             self.profile.outer_wall_width_mm as f64,
-                            &mut wall_offset_scratch,
+                            wall_offset_scratch,
                         )
                     }
                 };
@@ -3259,7 +3288,7 @@ impl TesseraStreamingPipeline {
                         let bead_bb = bead_bbox_mm(&bead.vertices);
                         // CLAIM-331: scan the per-layer cache (ascending id
                         // order, same predicate) instead of all world perimeters.
-                        for &(id, isl, ex_bb) in &hole_gate_cache {
+                        for &(id, isl, ex_bb) in hole_gate_cache.iter() {
                             if isl == island_idx as u32 {
                                 continue;
                             }
@@ -3340,7 +3369,7 @@ impl TesseraStreamingPipeline {
 
                                 let fb_bb = bead_bbox_mm(&fb_verts);
                                 let mut fb_collides = false;
-                                for &(id, isl, ex_bb) in &hole_gate_cache {
+                                for &(id, isl, ex_bb) in hole_gate_cache.iter() {
                                     if isl == island_idx as u32 {
                                         continue;
                                     }
@@ -3411,7 +3440,7 @@ impl TesseraStreamingPipeline {
                         bead,
                         &wall_clip_region,
                         Some(&mut already_clipped_ids),
-                        &mut wall_clip_scratch,
+                        wall_clip_scratch,
                     );
                 }
             });
@@ -3552,7 +3581,7 @@ impl TesseraStreamingPipeline {
                                         .or(fallback_classifier.as_ref())
                                         .unwrap();
                                     shared_parity.rebuild_with_holes(&infill_poly, &expanded_holes);
-                                    let sparse_parity = expanded_holes.is_empty().then_some(&shared_parity);
+                                    let sparse_parity = expanded_holes.is_empty().then_some(&*shared_parity);
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::SolidClassifiedGen,
                                         || {
@@ -3566,8 +3595,8 @@ impl TesseraStreamingPipeline {
                                                     h_mm,
                                                     self.effective_width_for_role("Skin::SolidTop"),
                                                     &shared_parity,
-                                                    &mut classified_beads_buf,
-                                                    &mut classified_scratch,
+                                                    classified_beads_buf,
+                                                    classified_scratch,
                                                 );
                                         },
                                     );
@@ -3575,7 +3604,7 @@ impl TesseraStreamingPipeline {
                                     // infill is always 100% masked away by `combine_skin_and_sparse_infill`.
                                     if classifier.is_bottom_zone() {
                                         let mut out = Vec::with_capacity(classified_beads_buf.len());
-                                        out.append(&mut classified_beads_buf);
+                                        out.append(classified_beads_buf);
                                         out
                                     } else {
                                         // The pattern generator owns the sparse core; clip it to the
@@ -3594,8 +3623,8 @@ impl TesseraStreamingPipeline {
                                                     infill_density,
                                                     self.profile.gyroid_saddle_mode,
                                                     sparse_parity,
-                                                    &mut sparse_beads_buf,
-                                                    &mut gyroid_scratch,
+                                                    sparse_beads_buf,
+                                                    gyroid_scratch,
                                                 );
                                             },
                                         );
@@ -3605,13 +3634,13 @@ impl TesseraStreamingPipeline {
                                                 crate::solid_layers::mask_solid_regions_iter_into(
                                                     sparse_beads_buf.drain(..),
                                                     classifier,
-                                                    &mut classified_beads_buf,
-                                                    &mut mask_scratch,
+                                                    classified_beads_buf,
+                                                    mask_scratch,
                                                 );
                                             },
                                         );
                                         let mut out = Vec::with_capacity(classified_beads_buf.len());
-                                        out.append(&mut classified_beads_buf);
+                                        out.append(classified_beads_buf);
                                         out
                                     }
                                 } else {
@@ -3896,7 +3925,7 @@ impl TesseraStreamingPipeline {
                 &self.world,
                 layer_index,
                 hole_gate_scanned,
-                &mut hole_gate_cache,
+                hole_gate_cache,
             );
             hole_gate_scanned = self.world.next_id();
         }
@@ -3941,7 +3970,7 @@ impl TesseraStreamingPipeline {
                     medial_bead,
                     &wall_clip_region,
                     Some(&mut already_clipped_ids),
-                    &mut wall_clip_scratch,
+                    wall_clip_scratch,
                 );
             }
         }
@@ -4367,9 +4396,9 @@ impl TesseraStreamingPipeline {
             .as_ref()
             .map(|_| crate::stray_veto::PrebuiltLayerCoverage::from_contours(contours));
         let mut emitted = 0usize;
-        let mut spline_scratch = crate::mesh_slicer::SplineEncodeScratch::default();
-        let mut travel_group: Vec<ExtrusionBeadComponent> = Vec::new();
-        let mut travel_scratch = crate::travel_planner::TravelScratch::default();
+        let spline_scratch = &mut ls.spline_scratch;
+        let travel_group = &mut ls.travel_group;
+        let travel_scratch = &mut ls.travel_scratch;
         for (group_idx, phase) in schedule {
             let range = flat_groups[group_idx].1[phase].clone();
             if range.is_empty() {
@@ -4389,12 +4418,12 @@ impl TesseraStreamingPipeline {
                     crate::lean_profile::Stage::Travel,
                     || {
                         planner.plan_layer_travel_into(
-                            &mut travel_group,
+                            travel_group,
                             contours,
                             &contour_boxes,
                             prebuilt_veto.as_ref(),
                             self.last_layer_exit_xy,
-                            &mut travel_scratch,
+                            travel_scratch,
                         )
                     },
                 );
@@ -4411,7 +4440,7 @@ impl TesseraStreamingPipeline {
                             layer_temp_c,
                             layer_fan_pwm,
                             &mut self.cumulative_extruder_mm,
-                            &mut spline_scratch,
+                            spline_scratch,
                             &mut packets,
                         );
                     });
@@ -4439,7 +4468,7 @@ impl TesseraStreamingPipeline {
                                 layer_temp_c,
                                 layer_fan_pwm,
                                 &mut self.cumulative_extruder_mm,
-                                &mut spline_scratch,
+                                spline_scratch,
                                 &mut packets,
                             );
                         });
@@ -4458,6 +4487,7 @@ impl TesseraStreamingPipeline {
         );
         self.last_layer_emitted_beads = emitted;
         self.last_layer_grouped_beads = grouped;
+        self.layer_scratch = ls;
 
         // Enforce Global Minimum Layer Time for proper cooling on all layers
         if !packets.is_empty() {
