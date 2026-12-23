@@ -326,20 +326,62 @@ use crate::polygon_clipper::floor_to_isize;
 /// only crosses the handful of edges whose Y span covers the query point. Bucketing
 /// edges by Y turns the inside test from O(total vertices) into O(edges in band),
 /// which matters because the clip pass samples every bead vertex.
+#[derive(Default)]
 struct EdgeGrid {
     edges: Vec<([f64; 2], [f64; 2])>,
     /// CSR band layout: band `b` holds `band_idx[band_off[b]..band_off[b+1]]`.
-    /// Flat arrays keep the build at two allocations instead of one per band.
     band_off: Vec<u32>,
     band_idx: Vec<u32>,
+    csr_cursor: Vec<u32>,
     min_y: f64,
     band_h: f64,
 }
 
 impl EdgeGrid {
+    #[cfg(test)]
+    fn build(contours: &[PolygonContour2D]) -> Self {
+        let mut grid = Self::default();
+        grid.rebuild(contours);
+        grid
+    }
+
+    #[cfg(test)]
     fn collect_edges(contours: &[PolygonContour2D]) -> (Vec<([f64; 2], [f64; 2])>, f64, f64) {
-        let total_verts: usize = contours.iter().filter(|c| c.vertices.len() >= 3).map(|c| c.vertices.len()).sum();
-        let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(total_verts);
+        let mut g = Self::default();
+        g.rebuild(contours);
+        let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+        for (a, b) in &g.edges {
+            min_y = min_y.min(a[1]);
+            max_y = max_y.max(a[1]);
+        }
+        (g.edges, min_y, max_y)
+    }
+
+    #[cfg(test)]
+    fn build_with_band_h(
+        edges: Vec<([f64; 2], [f64; 2])>,
+        min_y: f64,
+        max_y: f64,
+        band_h: f64,
+    ) -> Self {
+        let mut g = Self {
+            edges,
+            ..Self::default()
+        };
+        g.rebuild_with_band_h(min_y, max_y, band_h);
+        g
+    }
+
+    fn rebuild(&mut self, contours: &[PolygonContour2D]) {
+        let total_verts: usize = contours
+            .iter()
+            .filter(|c| c.vertices.len() >= 3)
+            .map(|c| c.vertices.len())
+            .sum();
+        self.edges.clear();
+        if self.edges.capacity() < total_verts {
+            self.edges.reserve(total_verts - self.edges.capacity());
+        }
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
         for c in contours {
             if c.vertices.len() < 3 {
@@ -353,88 +395,65 @@ impl EdgeGrid {
                 }
                 min_y = min_y.min(a[1]);
                 max_y = max_y.max(a[1]);
-                edges.push((a, b));
+                self.edges.push((a, b));
             }
         }
-        (edges, min_y, max_y)
-    }
-
-    fn build(contours: &[PolygonContour2D]) -> Self {
-        let (edges, min_y, max_y) = Self::collect_edges(contours);
-        if edges.is_empty() {
-            return Self {
-                edges,
-                band_off: Vec::new(),
-                band_idx: Vec::new(),
-                min_y: 0.0,
-                band_h: 1.0,
-            };
+        if self.edges.is_empty() {
+            self.band_off.clear();
+            self.band_idx.clear();
+            self.min_y = 0.0;
+            self.band_h = 1.0;
+            return;
         }
-        // CLAIM-326: the band height is FREE — any band_h > 0 is bit-identical,
-        // because the query band is a superset of the predicate-true edges
-        // (floor-division monotonicity; Lean `band_covers_near_edge` +
-        // `banded_parity_eq`) and every banded edge is re-tested with the exact
-        // per-edge predicate. So drop the old 1 mm floor and target ~1024
-        // bands, but cap registrations at ~16 per edge on average so contours
-        // with a few very long edges do not get copied into thousands of bands.
         let span = max_y - min_y;
-        let total_span: f64 = edges
+        let total_span: f64 = self
+            .edges
             .iter()
             .map(|(a, b)| a[1].max(b[1]) - a[1].min(b[1]))
             .sum();
         let reg_cap = if total_span > 0.0 {
-            total_span / (16.0 * edges.len() as f64)
+            total_span / (16.0 * self.edges.len() as f64)
         } else {
             f64::MAX
         };
         let band_h = (span / 1024.0).max(reg_cap).max(1e-9);
-        Self::build_with_band_h(edges, min_y, max_y, band_h)
+        self.rebuild_with_band_h(min_y, max_y, band_h);
     }
 
-    fn build_with_band_h(
-        edges: Vec<([f64; 2], [f64; 2])>,
-        min_y: f64,
-        max_y: f64,
-        band_h: f64,
-    ) -> Self {
+    fn rebuild_with_band_h(&mut self, min_y: f64, max_y: f64, band_h: f64) {
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
-        // CSR build: count registrations per band, prefix-sum, then fill.
-        let mut counts = alloc::vec![0u32; band_count];
-        for (a, b) in &edges {
+        // Right-shifted CSR build in band_off + warm csr_cursor (zero temp allocs).
+        self.band_off.clear();
+        self.band_off.resize(band_count + 1, 0);
+        for (a, b) in &self.edges {
             let lo = floor_to_isize((a[1].min(b[1]) - min_y) / band_h).max(0) as usize;
             let hi = floor_to_isize((a[1].max(b[1]) - min_y) / band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
-            for c in &mut counts[lo..=hi] {
+            for c in &mut self.band_off[lo + 1..=hi + 1] {
                 *c += 1;
             }
         }
-        let mut band_off = Vec::with_capacity(band_count + 1);
         let mut acc = 0u32;
-        band_off.push(0);
-        for c in &mut counts {
-            let next = acc + *c;
+        for c in &mut self.band_off {
+            acc += *c;
             *c = acc;
-            acc = next;
-            band_off.push(acc);
         }
-        let mut band_idx = alloc::vec![0u32; acc as usize];
-        for (i, (a, b)) in edges.iter().enumerate() {
+        self.csr_cursor.clear();
+        self.csr_cursor.extend_from_slice(&self.band_off[..band_count]);
+        self.band_idx.clear();
+        self.band_idx.resize(acc as usize, 0u32);
+        for (i, (a, b)) in self.edges.iter().enumerate() {
             let lo = floor_to_isize((a[1].min(b[1]) - min_y) / band_h).max(0) as usize;
             let hi = floor_to_isize((a[1].max(b[1]) - min_y) / band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
             for band in lo..=hi {
-                let at = counts[band] as usize;
-                band_idx[at] = i as u32;
-                counts[band] += 1;
+                let at = self.csr_cursor[band] as usize;
+                self.band_idx[at] = i as u32;
+                self.csr_cursor[band] += 1;
             }
         }
-        Self {
-            edges,
-            band_off,
-            band_idx,
-            min_y,
-            band_h,
-        }
+        self.min_y = min_y;
+        self.band_h = band_h;
     }
 
     /// Even-odd containment: cast a +X ray and count crossings in the point's band.
@@ -506,12 +525,14 @@ struct ParityEdge {
 ///    is more than `pad` away in Y, hence more than `clearance <= pad` away in
 ///    2D, so its `d2 > limit_sq` and it cannot flip the strict `< limit_sq`
 ///    comparison (Lean `banded_any_eq`).
+#[derive(Default)]
 struct ParityIndex {
     edges: Vec<ParityEdge>,
     bounds: Vec<ContourBounds>,
     /// CSR band layout: band `b` holds `band_idx[band_off[b]..band_off[b+1]]`.
     band_off: Vec<u32>,
     band_idx: Vec<u32>,
+    csr_cursor: Vec<u32>,
     min_y: f64,
     band_h: f64,
     /// Y-expansion used at band-insertion time; queries with
@@ -521,17 +542,63 @@ struct ParityIndex {
 }
 
 impl ParityIndex {
+    fn build(contours: &[PolygonContour2D], pad: f64) -> Self {
+        let mut idx = Self::default();
+        idx.rebuild(contours, pad);
+        idx
+    }
+
+    #[cfg(test)]
     fn collect(contours: &[PolygonContour2D]) -> (Vec<ParityEdge>, Vec<ContourBounds>, f64, f64) {
-        let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
-        let total_verts: usize = contours.iter().filter(|c| c.vertices.len() >= 2).map(|c| c.vertices.len()).sum();
-        let mut edges: Vec<ParityEdge> = Vec::with_capacity(total_verts);
+        let mut idx = Self::default();
+        idx.rebuild(contours, 0.0);
+        let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+        for e in &idx.edges {
+            min_y = min_y.min(e.yi).min(e.yj);
+            max_y = max_y.max(e.yi).max(e.yj);
+        }
+        (idx.edges, idx.bounds, min_y, max_y)
+    }
+
+    #[cfg(test)]
+    fn build_with_band_h(
+        edges: Vec<ParityEdge>,
+        bounds: Vec<ContourBounds>,
+        min_y: f64,
+        max_y: f64,
+        band_h: f64,
+        pad: f64,
+    ) -> Self {
+        let mut idx = Self {
+            edges,
+            bounds,
+            ..Self::default()
+        };
+        idx.rebuild_with_band_h(min_y, max_y, band_h, pad);
+        idx
+    }
+
+    fn rebuild(&mut self, contours: &[PolygonContour2D], pad: f64) {
+        self.bounds.clear();
+        if self.bounds.capacity() < contours.len() {
+            self.bounds.reserve(contours.len() - self.bounds.capacity());
+        }
+        for c in contours {
+            self.bounds.push(ContourBounds::of(c));
+        }
+        let total_verts: usize = contours
+            .iter()
+            .filter(|c| c.vertices.len() >= 2)
+            .map(|c| c.vertices.len())
+            .sum();
+        self.edges.clear();
+        if self.edges.capacity() < total_verts {
+            self.edges.reserve(total_verts - self.edges.capacity());
+        }
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
         for (ci, c) in contours.iter().enumerate() {
             let n = c.vertices.len();
             if n < 2 {
-                // `min_dist_sq_to_polygon_boundary` returns MAX for n < 2 and
-                // `point_in_polygon_vertices` returns false for n < 3: such
-                // contours contribute nothing to a full scan, so store nothing.
                 continue;
             }
             let counted = n >= 3;
@@ -541,7 +608,7 @@ impl ParityIndex {
                 let (xj, yj) = (c.vertices[j][0], c.vertices[j][1]);
                 min_y = min_y.min(yi).min(yj);
                 max_y = max_y.max(yi).max(yj);
-                edges.push(ParityEdge {
+                self.edges.push(ParityEdge {
                     xi,
                     yi,
                     xj,
@@ -551,94 +618,64 @@ impl ParityIndex {
                 });
             }
         }
-        (edges, bounds, min_y, max_y)
-    }
-
-    fn build(contours: &[PolygonContour2D], pad: f64) -> Self {
-        let (edges, bounds, min_y, max_y) = Self::collect(contours);
-        if edges.is_empty() {
-            return Self {
-                edges,
-                bounds,
-                band_off: Vec::new(),
-                band_idx: Vec::new(),
-                min_y: 0.0,
-                band_h: 1.0,
-                pad,
-            };
+        if self.edges.is_empty() {
+            self.band_off.clear();
+            self.band_idx.clear();
+            self.min_y = 0.0;
+            self.band_h = 1.0;
+            self.pad = pad;
+            return;
         }
-        // CLAIM-326: band height is free (any band_h > 0 is bit-identical —
-        // the pad-expanded insertion range plus the monotone clamped query
-        // index guarantee the query band contains every edge within `pad` in
-        // Y of the query, for ANY pad and band_h; Lean `band_covers_near_edge`).
-        // Target ~1024 bands, capped so registrations stay <= ~16 per edge
-        // (each edge is registered in (span + 2*pad)/band_h + 1 bands).
         let span = max_y - min_y;
-        let total_span: f64 = edges
+        let total_span: f64 = self
+            .edges
             .iter()
             .map(|e| e.yi.max(e.yj) - e.yi.min(e.yj) + 2.0 * pad)
             .sum();
         let reg_cap = if total_span > 0.0 {
-            total_span / (16.0 * edges.len() as f64)
+            total_span / (16.0 * self.edges.len() as f64)
         } else {
             f64::MAX
         };
         let band_h = (span / 1024.0).max(reg_cap).max(1e-9);
-        Self::build_with_band_h(edges, bounds, min_y, max_y, band_h, pad)
+        self.rebuild_with_band_h(min_y, max_y, band_h, pad);
     }
 
-    fn build_with_band_h(
-        edges: Vec<ParityEdge>,
-        bounds: Vec<ContourBounds>,
-        min_y: f64,
-        max_y: f64,
-        band_h: f64,
-        pad: f64,
-    ) -> Self {
+    fn rebuild_with_band_h(&mut self, min_y: f64, max_y: f64, band_h: f64, pad: f64) {
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
-        // CSR build: count, prefix-sum, fill. Pad-expanded Y span: any edge
-        // within `pad` in Y of a query point lands in that point's band. Both
-        // the insertion range and the query index clamp to [0, band_count-1]
-        // the same monotone way, so the invariant survives clamping for any
-        // pad, band_h > 0.
-        let mut counts = alloc::vec![0u32; band_count];
-        for e in &edges {
+        // Right-shifted CSR build in band_off + warm csr_cursor (zero temp allocs).
+        self.band_off.clear();
+        self.band_off.resize(band_count + 1, 0);
+        for e in &self.edges {
             let lo = floor_to_isize((e.yi.min(e.yj) - pad - min_y) / band_h).max(0) as usize;
             let hi = floor_to_isize((e.yi.max(e.yj) + pad - min_y) / band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
-            for c in &mut counts[lo..=hi] {
+            for c in &mut self.band_off[lo + 1..=hi + 1] {
                 *c += 1;
             }
         }
-        let mut band_off = Vec::with_capacity(band_count + 1);
         let mut acc = 0u32;
-        band_off.push(0);
-        for c in &mut counts {
-            let next = acc + *c;
+        for c in &mut self.band_off {
+            acc += *c;
             *c = acc;
-            acc = next;
-            band_off.push(acc);
         }
-        let mut band_idx = alloc::vec![0u32; acc as usize];
-        for (i, e) in edges.iter().enumerate() {
+        self.csr_cursor.clear();
+        self.csr_cursor.extend_from_slice(&self.band_off[..band_count]);
+        self.band_idx.clear();
+        self.band_idx.resize(acc as usize, 0u32);
+        for (i, e) in self.edges.iter().enumerate() {
             let lo = floor_to_isize((e.yi.min(e.yj) - pad - min_y) / band_h).max(0) as usize;
             let hi = floor_to_isize((e.yi.max(e.yj) + pad - min_y) / band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
             for band in lo..=hi {
-                let at = counts[band] as usize;
-                band_idx[at] = i as u32;
-                counts[band] += 1;
+                let at = self.csr_cursor[band] as usize;
+                self.band_idx[at] = i as u32;
+                self.csr_cursor[band] += 1;
             }
         }
-        Self {
-            edges,
-            bounds,
-            band_off,
-            band_idx,
-            min_y,
-            band_h,
-            pad,
-        }
+        self.min_y = min_y;
+        self.band_h = band_h;
+        self.pad = pad;
     }
 
     /// Bit-identical to the `clearly_outside_solid` closure of
@@ -1006,61 +1043,85 @@ impl CentroidGrid {
 /// the dominant slicing cost. Bounds now reject most contours up front, and the
 /// boundary band is only evaluated for points the even-odd test already placed
 /// outside the solid.
-pub(crate) struct SolidRegion<'a> {
-    contours: &'a [PolygonContour2D],
+#[derive(Default)]
+pub(crate) struct SolidRegion {
     bounds: Vec<ContourBounds>,
     grid: EdgeGrid,
     /// Y-banded parity/boundary-distance index for the BROKEN-005 whole-bead
     /// veto (CLAIM-319); built once per region.
     parity: ParityIndex,
-    /// Contours whose boundary band must be honoured (the voids). `None` means the
-    /// nesting depth is unknown, so every contour is considered.
-    band: Option<Vec<usize>>,
+    /// Contours whose boundary band must be honoured (the voids).
+    /// When `use_band` is false, the nesting depth is unknown so every contour is considered.
+    band: Vec<usize>,
+    use_band: bool,
 }
 
-impl<'a> SolidRegion<'a> {
+impl SolidRegion {
     #[cfg(test)]
-    pub(crate) fn new(contours: &'a [PolygonContour2D]) -> Self {
-        let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
-        Self {
-            contours,
-            bounds,
-            grid: EdgeGrid::build(contours),
-            parity: ParityIndex::build(contours, GENERATING_PASS_CLEARANCE_MM),
-            band: None,
-        }
+    pub(crate) fn new(contours: &[PolygonContour2D]) -> Self {
+        let mut r = Self::default();
+        r.rebuild(contours);
+        r
     }
 
-    fn with_nesting(contours: &'a [PolygonContour2D], depths: &[usize]) -> Self {
-        let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
-        let band: Vec<usize> = depths
-            .iter()
-            .enumerate()
-            .filter(|(_, depth)| **depth % 2 == 1)
-            .map(|(i, _)| i)
-            .collect();
-        Self {
-            contours,
-            bounds,
-            grid: EdgeGrid::build(contours),
-            parity: ParityIndex::build(contours, GENERATING_PASS_CLEARANCE_MM),
-            band: Some(band),
+    fn with_nesting(contours: &[PolygonContour2D], depths: &[usize]) -> Self {
+        let mut r = Self::default();
+        r.rebuild_with_nesting(contours, depths);
+        r
+    }
+
+    #[cfg(test)]
+    fn rebuild(&mut self, contours: &[PolygonContour2D]) {
+        self.bounds.clear();
+        if self.bounds.capacity() < contours.len() {
+            self.bounds.reserve(contours.len() - self.bounds.capacity());
         }
+        for c in contours {
+            self.bounds.push(ContourBounds::of(c));
+        }
+        self.grid.rebuild(contours);
+        self.parity.rebuild(contours, GENERATING_PASS_CLEARANCE_MM);
+        self.band.clear();
+        self.use_band = false;
+    }
+
+    fn rebuild_with_nesting(&mut self, contours: &[PolygonContour2D], depths: &[usize]) {
+        self.bounds.clear();
+        if self.bounds.capacity() < contours.len() {
+            self.bounds.reserve(contours.len() - self.bounds.capacity());
+        }
+        for c in contours {
+            self.bounds.push(ContourBounds::of(c));
+        }
+        self.band.clear();
+        for (i, depth) in depths.iter().enumerate() {
+            if *depth % 2 == 1 {
+                self.band.push(i);
+            }
+        }
+        self.use_band = true;
+        self.grid.rebuild(contours);
+        self.parity.rebuild(contours, GENERATING_PASS_CLEARANCE_MM);
     }
 
     /// Whole-bead veto on the banded index (CLAIM-319). Bit-identical to the
     /// free `bead_inside_solid_with_bounds` on the same contours: uses the
     /// `parity` index when `clearance_mm <= pad`, else falls back to the full
     /// scan (pinned by `test_parity_index_matches_full_scan`).
-    fn bead_inside_solid(&self, bead: &ExtrusionBeadComponent, clearance_mm: f64) -> bool {
+    fn bead_inside_solid(
+        &self,
+        bead: &ExtrusionBeadComponent,
+        contours: &[PolygonContour2D],
+        clearance_mm: f64,
+    ) -> bool {
         if generating_pass_role_exempt(bead.role_tag) {
             return true;
         }
-        if self.contours.is_empty() || bead.vertices.len() < 2 {
+        if contours.is_empty() || bead.vertices.len() < 2 {
             return true;
         }
         if clearance_mm > self.parity.pad {
-            return bead_inside_solid_with_bounds(bead, self.contours, &self.bounds, clearance_mm);
+            return bead_inside_solid_with_bounds(bead, contours, &self.bounds, clearance_mm);
         }
         let mut last_checked: Option<usize> = None;
         for (i, w) in bead.vertices.windows(2).enumerate() {
@@ -1102,7 +1163,7 @@ impl<'a> SolidRegion<'a> {
     /// `SOLID_BOUNDARY_EPS_MM <= GENERATING_PASS_CLEARANCE_MM` (= `parity.pad`).
     fn near_void_boundary(&self, p: [f64; 2]) -> bool {
         self.parity
-            .near_void_boundary(p, SOLID_BOUNDARY_EPS_MM, self.band.as_deref())
+            .near_void_boundary(p, SOLID_BOUNDARY_EPS_MM, self.use_band.then_some(self.band.as_slice()))
     }
 
     /// Parameters in `0..1` where segment `a`–`b` crosses a contour edge,
@@ -1264,7 +1325,7 @@ fn segment_intersection_t(a: [f64; 2], b: [f64; 2], p: [f64; 2], q: [f64; 2]) ->
 pub(crate) fn clip_segment_exact(
     a: BeadVertex,
     b: BeadVertex,
-    region: &SolidRegion<'_>,
+    region: &SolidRegion,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
 ) {
     let mut ts = Vec::new();
@@ -1274,7 +1335,7 @@ pub(crate) fn clip_segment_exact(
 fn clip_segment_exact_with_buf(
     a: BeadVertex,
     b: BeadVertex,
-    region: &SolidRegion<'_>,
+    region: &SolidRegion,
     ts: &mut Vec<f64>,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
 ) {
@@ -1324,7 +1385,7 @@ fn clip_segment_exact_with_buf(
 fn clip_segment_to_solid(
     a: BeadVertex,
     b: BeadVertex,
-    region: &SolidRegion<'_>,
+    region: &SolidRegion,
     honour_band: bool,
     depth: u8,
     ts: &mut Vec<f64>,
@@ -1349,7 +1410,7 @@ fn clip_segment_to_solid_sampled(
     b: BeadVertex,
     solid_a: bool,
     solid_b: bool,
-    region: &SolidRegion<'_>,
+    region: &SolidRegion,
     honour_band: bool,
     depth: u8,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
@@ -1394,7 +1455,7 @@ impl ClipBeadScratch {
 #[cfg(test)]
 fn clip_bead_with_region(
     bead: &ExtrusionBeadComponent,
-    region: &SolidRegion<'_>,
+    region: &SolidRegion,
 ) -> Vec<ExtrusionBeadComponent> {
     let mut scratch = ClipBeadScratch::new();
     clip_bead_with_region_with_scratch(bead, region, &mut scratch)
@@ -1402,7 +1463,7 @@ fn clip_bead_with_region(
 
 fn clip_bead_with_region_with_scratch(
     bead: &ExtrusionBeadComponent,
-    region: &SolidRegion<'_>,
+    region: &SolidRegion,
     scratch: &mut ClipBeadScratch,
 ) -> Vec<ExtrusionBeadComponent> {
     match clip_bead_if_changed_with_scratch(bead, region, scratch) {
@@ -1415,7 +1476,7 @@ fn clip_bead_with_region_with_scratch(
 /// directly without cloning), or `Some(pieces)` when clipped/dropped.
 fn clip_bead_if_changed_with_scratch(
     bead: &ExtrusionBeadComponent,
-    region: &SolidRegion<'_>,
+    region: &SolidRegion,
     scratch: &mut ClipBeadScratch,
 ) -> Option<Vec<ExtrusionBeadComponent>> {
     let n = bead.vertices.len();
@@ -1648,6 +1709,7 @@ struct LayerScratch {
     flat_groups: Vec<(u32, [core::ops::Range<usize>; PRINT_ORDER_PHASES])>,
     layer_bridge_idx: crate::bridging::LayerBridgeIndex,
     bridge_scratch: crate::bridging::BridgeScanScratch,
+    wall_clip_region: SolidRegion,
 }
 
 pub struct TesseraStreamingPipeline {
@@ -1910,9 +1972,10 @@ impl TesseraStreamingPipeline {
         world: &mut SliceWorld,
         meta: PerimeterLoopComponent,
         bead: ExtrusionBeadComponent,
-        region: &SolidRegion<'_>,
+        region: &SolidRegion,
+        contours: &[PolygonContour2D],
     ) -> bool {
-        if region.bead_inside_solid(&bead, GENERATING_PASS_CLEARANCE_MM) {
+        if region.bead_inside_solid(&bead, contours, GENERATING_PASS_CLEARANCE_MM) {
             world.spawn_perimeter(meta, bead);
             true
         } else {
@@ -1927,10 +1990,11 @@ impl TesseraStreamingPipeline {
         world: &mut SliceWorld,
         meta: PerimeterLoopComponent,
         bead: ExtrusionBeadComponent,
-        region: &SolidRegion<'_>,
+        region: &SolidRegion,
+        contours: &[PolygonContour2D],
     ) -> bool {
         crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
-            if region.bead_inside_solid(&bead, GENERATING_PASS_CLEARANCE_MM) {
+            if region.bead_inside_solid(&bead, contours, GENERATING_PASS_CLEARANCE_MM) {
                 world.spawn_perimeter(meta, bead);
                 true
             } else {
@@ -1957,7 +2021,7 @@ impl TesseraStreamingPipeline {
         world: &mut SliceWorld,
         meta: PerimeterLoopComponent,
         bead: ExtrusionBeadComponent,
-        region: &SolidRegion<'_>,
+        region: &SolidRegion,
     ) -> bool {
         let mut scratch = ClipBeadScratch::new();
         Self::spawn_wall_bead_clipped_to_solid_tracking(
@@ -1974,7 +2038,7 @@ impl TesseraStreamingPipeline {
         world: &mut SliceWorld,
         meta: PerimeterLoopComponent,
         bead: ExtrusionBeadComponent,
-        region: &SolidRegion<'_>,
+        region: &SolidRegion,
         clipped_ids: Option<&mut alloc::collections::BTreeSet<EntityId>>,
         scratch: &mut ClipBeadScratch,
     ) -> bool {
@@ -2264,7 +2328,7 @@ impl TesseraStreamingPipeline {
         &mut self,
         layer_index: u32,
         contours: &[PolygonContour2D],
-        region: &SolidRegion<'_>,
+        region: &SolidRegion,
     ) {
         self.clip_layer_beads_to_solid_with_skip(layer_index, contours, region, None);
     }
@@ -2273,7 +2337,7 @@ impl TesseraStreamingPipeline {
         &mut self,
         layer_index: u32,
         contours: &[PolygonContour2D],
-        region: &SolidRegion<'_>,
+        region: &SolidRegion,
         already_clipped: Option<&alloc::collections::BTreeSet<EntityId>>,
     ) {
         if contours.is_empty() {
@@ -2752,16 +2816,15 @@ impl TesseraStreamingPipeline {
         // Wall-preserving spawn clips rings crossing voids to their solid
         // arcs instead of dropping them whole (wall_solid_bond Fix B); the
         // region matches the step-3 clip so spawn and clip agree.
-        let wall_clip_region =
-            crate::lean_profile::stage(crate::lean_profile::Stage::Regions, || {
-                SolidRegion::with_nesting(contours, &depths)
-            });
-
         // Main-wall rings attempted per island, so the bottom/top skin-wall
         // fallback (below) only emits rings the main pass never generated
         // instead of duplicating rings 0..1 at a half-pitch offset
         // (wall_solid_bond Fix A).
         let mut ls = core::mem::take(&mut self.layer_scratch);
+        crate::lean_profile::stage(crate::lean_profile::Stage::Regions, || {
+            ls.wall_clip_region.rebuild_with_nesting(contours, &depths);
+        });
+        let wall_clip_region = &ls.wall_clip_region;
         ls.main_wall_rings.clear();
         ls.main_wall_rings.resize(contours.len(), 0);
         ls.classified_beads_buf.clear();
@@ -3752,7 +3815,7 @@ impl TesseraStreamingPipeline {
                                             has_lower_neighbor: layer_index > 0,
                                         },
                                         bead,
-                                        &wall_clip_region,
+                                        wall_clip_region,
                                     ) {
                                         skin_spawned_any = true;
                                     }
@@ -3821,7 +3884,7 @@ impl TesseraStreamingPipeline {
                                         has_lower_neighbor: layer_index > 0,
                                     },
                                     bead,
-                                    &wall_clip_region,
+                                    wall_clip_region,
                                 );
                             }
                             // Double under-roof: same solid skin half a layer lower.
@@ -3854,7 +3917,8 @@ impl TesseraStreamingPipeline {
                                     &mut self.world,
                                     meta,
                                     bead,
-                                    &wall_clip_region,
+                                    wall_clip_region,
+                                    contours,
                                 );
                             }
                         }
@@ -3877,7 +3941,7 @@ impl TesseraStreamingPipeline {
                         for bead in infill_beads {
                             if bead.role_tag.starts_with("Infill::")
                                 && !wall_clip_region
-                                    .bead_inside_solid(&bead, GENERATING_PASS_CLEARANCE_MM)
+                                    .bead_inside_solid(&bead, contours, GENERATING_PASS_CLEARANCE_MM)
                             {
                                 // Sparse infill generators do not receive island holes, so a
                                 // gyroid/grid polyline crossing a hole or concave corner would
@@ -3901,7 +3965,8 @@ impl TesseraStreamingPipeline {
                                         &mut self.world,
                                         meta,
                                         frag,
-                                        &wall_clip_region,
+                                        wall_clip_region,
+                                        contours,
                                     ) {
                                         next_b_idx = next_b_idx.saturating_add(1);
                                     }
@@ -3920,7 +3985,8 @@ impl TesseraStreamingPipeline {
                                     &mut self.world,
                                     meta,
                                     bead,
-                                    &wall_clip_region,
+                                    wall_clip_region,
+                                    contours,
                                 );
                                 next_b_idx = next_b_idx.saturating_add(1);
                             }
@@ -4049,7 +4115,8 @@ impl TesseraStreamingPipeline {
                         &mut self.world,
                         meta,
                         bead,
-                        &wall_clip_region,
+                        wall_clip_region,
+                        contours,
                     );
                 }
             } else {
@@ -4245,7 +4312,8 @@ impl TesseraStreamingPipeline {
                         &mut self.world,
                         meta,
                         bead,
-                        &wall_clip_region,
+                        wall_clip_region,
+                        contours,
                     );
                 }
             }
@@ -7123,14 +7191,14 @@ mod tests {
         ];
         for bead in &beads {
             assert_eq!(
-                region.bead_inside_solid(bead, GENERATING_PASS_CLEARANCE_MM),
+                region.bead_inside_solid(bead, &contours, GENERATING_PASS_CLEARANCE_MM),
                 bead_inside_solid(bead, &contours, GENERATING_PASS_CLEARANCE_MM),
                 "indexed veto diverges from full scan on bead {:?}",
                 bead.vertices
             );
             // clearance > pad takes the full-scan fallback — must agree too.
             assert_eq!(
-                region.bead_inside_solid(bead, 0.2),
+                region.bead_inside_solid(bead, &contours, 0.2),
                 bead_inside_solid(bead, &contours, 0.2),
                 "fallback veto diverges on bead {:?}",
                 bead.vertices
@@ -7545,7 +7613,7 @@ mod tests {
         world: &mut SliceWorld,
         layer_index: u32,
         contours: &[PolygonContour2D],
-        region: &SolidRegion<'_>,
+        region: &SolidRegion,
     ) {
         if contours.is_empty() {
             return;
