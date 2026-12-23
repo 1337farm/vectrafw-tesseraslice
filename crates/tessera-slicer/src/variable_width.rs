@@ -44,6 +44,7 @@ pub const DEFAULT_W_NOM_MM: f64 = 0.45;
 pub struct MedialAxisScratch {
     off: Vec<u32>,
     idx: Vec<u32>,
+    current_vertices: Vec<BeadVertex>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -214,13 +215,26 @@ impl VariableWidthWallPass {
         layer_height_mm: f64,
         scratch: &mut MedialAxisScratch,
     ) -> Vec<ExtrusionBeadComponent> {
+        let mut beads = Vec::new();
+        self.generate_medial_axis_variable_beads_into(contour, z_mm, layer_height_mm, scratch, &mut beads);
+        beads
+    }
+
+    pub fn generate_medial_axis_variable_beads_into(
+        &self,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+        scratch: &mut MedialAxisScratch,
+        beads: &mut Vec<ExtrusionBeadComponent>,
+    ) {
+        beads.clear();
         let n = contour.vertices.len();
         if n < 4 {
-            return Vec::new();
+            return;
         }
 
-        let mut beads = Vec::new();
-        let mut current_vertices: Vec<BeadVertex> = Vec::new();
+        scratch.current_vertices.clear();
 
         let cell_size = (2.0 * self.max_width_mm).max(1.0);
         let inv_cell = 1.0 / cell_size;
@@ -388,44 +402,42 @@ impl VariableWidthWallPass {
                     width_mm: gap_width,
                     height_mm: layer_height_mm,
                 };
-                if let Some(last) = current_vertices.last() {
+                if let Some(last) = scratch.current_vertices.last() {
                     let dx = new_v.x - last.x;
                     let dy = new_v.y - last.y;
                     if dx * dx + dy * dy > 9.0 {
-                        if current_vertices.len() >= 2 {
+                        if scratch.current_vertices.len() >= 2 {
                             beads.push(ExtrusionBeadComponent {
-                                vertices: core::mem::take(&mut current_vertices),
+                                vertices: core::mem::take(&mut scratch.current_vertices),
                                 is_closed_loop: false,
                                 role_tag: "Perimeter::VariableWidth",
                             });
                         } else {
-                            current_vertices.clear();
+                            scratch.current_vertices.clear();
                         }
                     }
                 }
-                current_vertices.push(new_v);
-            } else if !current_vertices.is_empty() {
-                if current_vertices.len() >= 2 {
+                scratch.current_vertices.push(new_v);
+            } else if !scratch.current_vertices.is_empty() {
+                if scratch.current_vertices.len() >= 2 {
                     beads.push(ExtrusionBeadComponent {
-                        vertices: core::mem::take(&mut current_vertices),
+                        vertices: core::mem::take(&mut scratch.current_vertices),
                         is_closed_loop: false,
                         role_tag: "Perimeter::VariableWidth",
                     });
                 } else {
-                    current_vertices.clear();
+                    scratch.current_vertices.clear();
                 }
             }
         }
 
-        if current_vertices.len() >= 2 {
+        if scratch.current_vertices.len() >= 2 {
             beads.push(ExtrusionBeadComponent {
-                vertices: current_vertices,
+                vertices: core::mem::take(&mut scratch.current_vertices),
                 is_closed_loop: false,
                 role_tag: "Perimeter::VariableWidth",
             });
         }
-
-        beads
     }
 
     /// Generates a single medial-axis variable-width bead along thin geometric regions

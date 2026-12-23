@@ -1696,6 +1696,7 @@ struct LayerScratch {
     wall_clip_scratch: ClipBeadScratch,
     wall_offset_scratch: crate::polygon_clipper::WallOffsetScratch,
     perimeters_buf: Vec<PolygonContour2D>,
+    medial_beads_buf: Vec<ExtrusionBeadComponent>,
     classified_scratch: crate::solid_layers::ClassifiedInfillScratch,
     mask_scratch: crate::solid_layers::MaskSolidScratch,
     gyroid_scratch: crate::gyroid_infill::GyroidScratch,
@@ -4030,16 +4031,16 @@ impl TesseraStreamingPipeline {
             if contour.signed_area_mm2 < 0.0 || depths[island_idx] % 2 == 1 {
                 continue;
             }
-            let medial_beads =
-                crate::lean_profile::stage(crate::lean_profile::Stage::MedialFill, || {
-                    vw_pass.generate_medial_axis_variable_beads_with_scratch(
-                        contour,
-                        z_mm,
-                        h_mm,
-                        &mut medial_scratch,
-                    )
-                });
-            for (m_idx, medial_bead) in medial_beads.into_iter().enumerate() {
+            crate::lean_profile::stage(crate::lean_profile::Stage::MedialFill, || {
+                vw_pass.generate_medial_axis_variable_beads_into(
+                    contour,
+                    z_mm,
+                    h_mm,
+                    &mut medial_scratch,
+                    &mut ls.medial_beads_buf,
+                );
+            });
+            for (m_idx, medial_bead) in ls.medial_beads_buf.drain(..).enumerate() {
                 let meta = PerimeterLoopComponent {
                     island_id: 80_000 + (island_idx as u32 * 1_000) + (m_idx as u32),
                     layer_index,
