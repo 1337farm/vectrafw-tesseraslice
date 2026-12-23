@@ -1266,7 +1266,8 @@ impl SolidLayersPass {
             chord_hi: f64,
         }
 
-        let mut scanline_segments: Vec<Vec<SolidSegment>> = Vec::new();
+        let mut scanline_segs: Vec<SolidSegment> = Vec::new();
+        let mut scanline_offs: Vec<usize> = alloc::vec![0usize];
         let mut c = start_c;
         let mut line_idx = 0usize;
 
@@ -1538,7 +1539,8 @@ impl SolidLayersPass {
             }
 
             if !line_segments.is_empty() {
-                scanline_segments.push(core::mem::take(&mut line_segments));
+                scanline_segs.extend_from_slice(&line_segments);
+                scanline_offs.push(scanline_segs.len());
             }
 
             c += spacing;
@@ -1583,10 +1585,13 @@ impl SolidLayersPass {
             });
         }
 
-        for (line_idx, segments) in scanline_segments.into_iter().enumerate() {
+        let mut merged: Vec<SolidSegment> = Vec::new();
+        let mut anchored_segments: Vec<SolidSegment> = Vec::new();
+        for (line_idx, seg_win) in scanline_offs.windows(2).enumerate() {
+            let segments = &scanline_segs[seg_win[0]..seg_win[1]];
             // Merge adjacent solid segments on this scanline across kind boundaries into continuous runs
-            let mut merged: Vec<SolidSegment> = Vec::new();
-            for seg in segments {
+            merged.clear();
+            for &seg in segments {
                 if let Some(last) = merged.last_mut() {
                     // Contiguous if gap <= 1e-4
                     if (seg.s_start - last.s_end).abs() <= 1e-4 {
@@ -1620,8 +1625,8 @@ impl SolidLayersPass {
             }
 
             // Enforce Anchored-span Invariant (Invariant L6):
-            let mut anchored_segments: Vec<SolidSegment> = Vec::new();
-            for mut seg in merged {
+            anchored_segments.clear();
+            for mut seg in merged.drain(..) {
                 let seg_len = seg.s_end - seg.s_start;
                 if seg_len < 0.05 {
                     continue;
@@ -1677,15 +1682,11 @@ impl SolidLayersPass {
 
             // Determine serpentine direction: even lines forward, odd lines backward
             let forward = line_idx % 2 == 0;
-            let ordered_segments: Vec<SolidSegment> = if forward {
-                anchored_segments
-            } else {
-                let mut rev = anchored_segments;
-                rev.reverse();
-                rev
-            };
+            if !forward {
+                anchored_segments.reverse();
+            }
 
-            for seg in ordered_segments {
+            for seg in anchored_segments.drain(..) {
                 let p_start = [seg.c * nx + seg.s_start * ux, seg.c * ny + seg.s_start * uy];
                 let p_end = [seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy];
 
@@ -2622,7 +2623,8 @@ mod tests {
             chord_hi: f64,
         }
 
-        let mut scanline_segments: Vec<Vec<SolidSegment>> = Vec::new();
+        let mut scanline_segs: Vec<SolidSegment> = Vec::new();
+        let mut scanline_offs: Vec<usize> = alloc::vec![0usize];
         let mut c = min_c + 0.5 * spacing;
 
         while c < max_c {
@@ -2855,7 +2857,8 @@ mod tests {
             }
 
             if !line_segments.is_empty() {
-                scanline_segments.push(line_segments);
+                scanline_segs.extend_from_slice(&line_segments);
+                scanline_offs.push(scanline_segs.len());
             }
 
             c += spacing;
@@ -2899,10 +2902,13 @@ mod tests {
             });
         }
 
-        for (line_idx, segments) in scanline_segments.into_iter().enumerate() {
+        let mut merged: Vec<SolidSegment> = Vec::new();
+        let mut anchored_segments: Vec<SolidSegment> = Vec::new();
+        for (line_idx, seg_win) in scanline_offs.windows(2).enumerate() {
+            let segments = &scanline_segs[seg_win[0]..seg_win[1]];
             // Merge adjacent solid segments on this scanline across kind boundaries into continuous runs
-            let mut merged: Vec<SolidSegment> = Vec::new();
-            for seg in segments {
+            merged.clear();
+            for &seg in segments {
                 if let Some(last) = merged.last_mut() {
                     // Contiguous if gap <= 1e-4
                     if (seg.s_start - last.s_end).abs() <= 1e-4 {
@@ -2936,8 +2942,8 @@ mod tests {
             }
 
             // Enforce Anchored-span Invariant (Invariant L6):
-            let mut anchored_segments: Vec<SolidSegment> = Vec::new();
-            for mut seg in merged {
+            anchored_segments.clear();
+            for mut seg in merged.drain(..) {
                 let seg_len = seg.s_end - seg.s_start;
                 if seg_len < 0.05 {
                     continue;
@@ -2993,15 +2999,11 @@ mod tests {
 
             // Determine serpentine direction: even lines forward, odd lines backward
             let forward = line_idx % 2 == 0;
-            let ordered_segments: Vec<SolidSegment> = if forward {
-                anchored_segments
-            } else {
-                let mut rev = anchored_segments;
-                rev.reverse();
-                rev
-            };
+            if !forward {
+                anchored_segments.reverse();
+            }
 
-            for seg in ordered_segments {
+            for seg in anchored_segments.drain(..) {
                 let p_start = [seg.c * nx + seg.s_start * ux, seg.c * ny + seg.s_start * uy];
                 let p_end = [seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy];
 

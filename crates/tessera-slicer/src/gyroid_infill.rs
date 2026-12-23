@@ -123,28 +123,35 @@ impl ContourEdgeIndex {
             }
             b.clamp(0, last) as usize
         };
-        let mut counts = alloc::vec![0u32; band_count];
+        let mut band_off = alloc::vec![0u32; band_count + 1];
         for &(a, b) in &edges {
             let lo = band_of(a[1].min(b[1]));
             let hi = band_of(a[1].max(b[1]));
-            for c in &mut counts[lo..=hi] {
+            for c in &mut band_off[lo + 1..=hi + 1] {
                 *c += 1;
             }
         }
-        let mut band_off = alloc::vec![0u32; band_count + 1];
+        let mut total = 0u32;
         for i in 0..band_count {
-            band_off[i + 1] = band_off[i] + counts[i];
+            let c = band_off[i + 1];
+            band_off[i] = total;
+            total += c;
         }
-        let mut band_idx = alloc::vec![0u32; band_off[band_count] as usize];
-        let mut cursor = band_off[..band_count].to_vec();
+        band_off[band_count] = total;
+        let mut band_idx = alloc::vec![0u32; total as usize];
         for (ei, &(a, b)) in edges.iter().enumerate() {
             let lo = band_of(a[1].min(b[1]));
             let hi = band_of(a[1].max(b[1]));
             for band in lo..=hi {
-                band_idx[cursor[band] as usize] = ei as u32;
-                cursor[band] += 1;
+                let pos = band_off[band] as usize;
+                band_idx[pos] = ei as u32;
+                band_off[band] = (pos + 1) as u32;
             }
         }
+        for i in (1..=band_count).rev() {
+            band_off[i] = band_off[i - 1];
+        }
+        band_off[0] = 0;
         Self {
             edges,
             band_off,
