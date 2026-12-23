@@ -776,27 +776,35 @@ impl ParityIndex {
         let (px, py) = (p[0], p[1]);
         let last = self.band_off.len() as isize - 2;
         let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
-        // Per-contour crossing counts; a band holds few edges, so a linear
-        // assoc list beats a hash map here.
-        let mut counts: Vec<(u32, usize)> = Vec::new();
+        // Stack-buffered per-contour parity (zero heap alloc on common bands).
+        let mut seen: [(u32, bool); 16] = [(0, false); 16];
+        let mut n_seen = 0usize;
+        let mut overflow: Vec<(u32, bool)> = Vec::new();
         let band_slice =
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         for &idx in band_slice {
             let e = &self.edges[idx as usize];
-            if !e.counted || !self.bounds[e.ci as usize].contains(p, 0.0) {
+            if !e.counted || ((e.yi > py) == (e.yj > py)) {
+                continue;
+            }
+            if !self.bounds[e.ci as usize].contains(p, 0.0) {
                 continue;
             }
             // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs:1012).
-            let intersect = ((e.yi > py) != (e.yj > py))
-                && (px < (e.xj - e.xi) * (py - e.yi) / (e.yj - e.yi + 1e-12) + e.xi);
-            if intersect {
-                match counts.iter_mut().find(|(ci, _)| *ci == e.ci) {
-                    Some(slot) => slot.1 += 1,
-                    None => counts.push((e.ci, 1)),
+            if px < (e.xj - e.xi) * (py - e.yi) / (e.yj - e.yi + 1e-12) + e.xi {
+                if let Some(slot) = seen[..n_seen].iter_mut().find(|(ci, _)| *ci == e.ci) {
+                    slot.1 = !slot.1;
+                } else if n_seen < seen.len() {
+                    seen[n_seen] = (e.ci, true);
+                    n_seen += 1;
+                } else if let Some(slot) = overflow.iter_mut().find(|(ci, _)| *ci == e.ci) {
+                    slot.1 = !slot.1;
+                } else {
+                    overflow.push((e.ci, true));
                 }
             }
         }
-        counts.iter().any(|(_, c)| c % 2 == 1)
+        seen[..n_seen].iter().any(|(_, odd)| *odd) || overflow.iter().any(|(_, odd)| *odd)
     }
 
     /// CLAIM-327: bit-identical to the exact full-scan min
@@ -1387,9 +1395,22 @@ fn clip_bead_with_region_with_scratch(
     region: &SolidRegion<'_>,
     scratch: &mut ClipBeadScratch,
 ) -> Vec<ExtrusionBeadComponent> {
+    match clip_bead_if_changed_with_scratch(bead, region, scratch) {
+        None => alloc::vec![bead.clone()],
+        Some(pieces) => pieces,
+    }
+}
+
+/// Returns `None` when nothing crossed a boundary (caller can move `bead`
+/// directly without cloning), or `Some(pieces)` when clipped/dropped.
+fn clip_bead_if_changed_with_scratch(
+    bead: &ExtrusionBeadComponent,
+    region: &SolidRegion<'_>,
+    scratch: &mut ClipBeadScratch,
+) -> Option<Vec<ExtrusionBeadComponent>> {
     let n = bead.vertices.len();
     if n < 2 {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let seg_count = if bead.is_closed_loop { n } else { n - 1 };
     // Only void-boundary wall loops need the boundary band: they can sit exactly on
@@ -1443,24 +1464,26 @@ fn clip_bead_with_region_with_scratch(
     }
 
     if !changed {
-        // Nothing crossed a boundary: return the original bead untouched so a
-        // closed wall loop stays closed and keeps its exact vertex count.
-        return alloc::vec![bead.clone()];
+        // Nothing crossed a boundary: caller moves the original bead untouched so
+        // a closed wall loop stays closed and keeps its exact vertex count.
+        return None;
     }
 
     if scratch.current.len() >= 2 {
         polylines.push(core::mem::take(&mut scratch.current));
     }
 
-    polylines
-        .into_iter()
-        .filter(|v| v.len() >= 2)
-        .map(|vertices| ExtrusionBeadComponent {
-            vertices,
-            is_closed_loop: false,
-            role_tag: bead.role_tag,
-        })
-        .collect()
+    Some(
+        polylines
+            .into_iter()
+            .filter(|v| v.len() >= 2)
+            .map(|vertices| ExtrusionBeadComponent {
+                vertices,
+                is_closed_loop: false,
+                role_tag: bead.role_tag,
+            })
+            .collect(),
+    )
 }
 
 /// Clips a bead's polyline to the solid cross-section, returning one or more open
@@ -1889,7 +1912,15 @@ impl TesseraStreamingPipeline {
         bead: ExtrusionBeadComponent,
         region: &SolidRegion<'_>,
     ) -> bool {
-        Self::spawn_wall_bead_clipped_to_solid_tracking(world, meta, bead, region, None)
+        let mut scratch = ClipBeadScratch::new();
+        Self::spawn_wall_bead_clipped_to_solid_tracking(
+            world,
+            meta,
+            bead,
+            region,
+            None,
+            &mut scratch,
+        )
     }
 
     fn spawn_wall_bead_clipped_to_solid_tracking(
@@ -1898,27 +1929,38 @@ impl TesseraStreamingPipeline {
         bead: ExtrusionBeadComponent,
         region: &SolidRegion<'_>,
         clipped_ids: Option<&mut alloc::collections::BTreeSet<EntityId>>,
+        scratch: &mut ClipBeadScratch,
     ) -> bool {
         crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
             if generating_pass_role_exempt(bead.role_tag) {
                 world.spawn_perimeter(meta, bead);
                 return true;
             }
-            let pieces = clip_bead_with_region(&bead, region);
-            if pieces.is_empty() {
-                return false;
-            }
-            if let Some(ids) = clipped_ids {
-                for piece in pieces {
-                    let id = world.spawn_perimeter(meta.clone(), piece);
-                    ids.insert(id);
+            match clip_bead_if_changed_with_scratch(&bead, region, scratch) {
+                None => {
+                    let id = world.spawn_perimeter(meta, bead);
+                    if let Some(ids) = clipped_ids {
+                        ids.insert(id);
+                    }
+                    true
                 }
-            } else {
-                for piece in pieces {
-                    world.spawn_perimeter(meta.clone(), piece);
+                Some(pieces) => {
+                    if pieces.is_empty() {
+                        return false;
+                    }
+                    if let Some(ids) = clipped_ids {
+                        for piece in pieces {
+                            let id = world.spawn_perimeter(meta.clone(), piece);
+                            ids.insert(id);
+                        }
+                    } else {
+                        for piece in pieces {
+                            world.spawn_perimeter(meta.clone(), piece);
+                        }
+                    }
+                    true
                 }
             }
-            true
         })
     }
 
@@ -2604,6 +2646,7 @@ impl TesseraStreamingPipeline {
         let mut main_wall_rings: BTreeMap<u32, usize> = BTreeMap::new();
         let mut already_clipped_ids: alloc::collections::BTreeSet<EntityId> =
             alloc::collections::BTreeSet::new();
+        let mut wall_clip_scratch = ClipBeadScratch::new();
 
         // First-layer bed adhesion (Skirt / Brim / Raft) with Auto-Brim fallback (air.md Section 2.3)
         if layer_index == 0 && self.profile.adhesion_kind != AdhesionKind::None {
@@ -3251,6 +3294,7 @@ impl TesseraStreamingPipeline {
                         bead,
                         &wall_clip_region,
                         Some(&mut already_clipped_ids),
+                        &mut wall_clip_scratch,
                     );
                 }
             });
@@ -3780,6 +3824,7 @@ impl TesseraStreamingPipeline {
                     medial_bead,
                     &wall_clip_region,
                     Some(&mut already_clipped_ids),
+                    &mut wall_clip_scratch,
                 );
             }
         }
