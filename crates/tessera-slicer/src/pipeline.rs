@@ -1641,6 +1641,12 @@ pub struct TesseraStreamingPipeline {
     pub fallback_lookahead_used: bool,
     /// Ordered extrusion beads compiled into packets on the most recent layer.
     pub last_ordered_layer_beads: Vec<ExtrusionBeadComponent>,
+    /// When `true`, `last_ordered_layer_beads` is populated during emission (default `true`).
+    /// Streaming callers that discard most layers' bead lists may set this to `false` per layer.
+    pub retain_ordered_layer_beads: bool,
+    /// When `true`, emission moves beads out of `self.world.beads` instead of cloning them
+    /// (default `false` so inspection/tests reading `pipe.world.beads` remain intact).
+    pub consume_world_beads: bool,
     /// Beads grouped into the island schedule on the most recent layer.
     pub last_layer_grouped_beads: usize,
     /// Beads emitted on the most recent layer; equals `last_layer_grouped_beads`
@@ -1706,6 +1712,8 @@ impl TesseraStreamingPipeline {
             seam_policy: SeamPolicy::default(),
             fallback_lookahead_used: false,
             last_ordered_layer_beads: Vec::new(),
+            retain_ordered_layer_beads: true,
+            consume_world_beads: false,
             last_layer_grouped_beads: 0,
             last_layer_emitted_beads: 0,
             zwave_overhang_detector: ZWaveOverhangDetector::new(),
@@ -4365,7 +4373,11 @@ impl TesseraStreamingPipeline {
             let ids = &grouped_ids[range];
             if let Some(planner) = &planner {
                 travel_group.clear();
-                travel_group.extend(ids.iter().filter_map(|id| self.world.beads.get(id).cloned()));
+                if self.consume_world_beads {
+                    travel_group.extend(ids.iter().filter_map(|id| self.world.beads.remove(id)));
+                } else {
+                    travel_group.extend(ids.iter().filter_map(|id| self.world.beads.get(id).cloned()));
+                }
                 // LEAN-STAGE: per-group NN + 2-opt travel plan timed under Travel
                 // (previously unattributed inside the layer pass).
                 let travel_time_s = crate::lean_profile::stage(
@@ -4398,20 +4410,26 @@ impl TesseraStreamingPipeline {
                             &mut packets,
                         );
                     });
-                    self.last_ordered_layer_beads.push(bead);
+                    if self.retain_ordered_layer_beads {
+                        self.last_ordered_layer_beads.push(bead);
+                    }
                     emitted += 1;
                 }
             } else {
                 for id in ids {
-                    if let Some(bead) = self.world.beads.get(id) {
-                        self.last_ordered_layer_beads.push(bead.clone());
+                    let bead_opt = if self.consume_world_beads {
+                        self.world.beads.remove(id)
+                    } else {
+                        self.world.beads.get(id).cloned()
+                    };
+                    if let Some(bead) = bead_opt {
                         if let Some(last_v) = bead.vertices.last() {
                             self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                         }
-                        let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
+                        let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
                         crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
                             crate::mesh_slicer::encode_bead_to_vectra_ir_splines_into(
-                                bead,
+                                &bead,
                                 bead_speed,
                                 layer_temp_c,
                                 layer_fan_pwm,
@@ -4420,6 +4438,9 @@ impl TesseraStreamingPipeline {
                                 &mut packets,
                             );
                         });
+                        if self.retain_ordered_layer_beads {
+                            self.last_ordered_layer_beads.push(bead);
+                        }
                         emitted += 1;
                     }
                 }

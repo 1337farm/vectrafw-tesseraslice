@@ -1391,6 +1391,16 @@ where
 
         let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let keep_layer_beads = std::env::var_os("VECTRA_FULL_LAYER_BEADS").is_some()
+            || reported_layer_beads.len() < 16
+            || layer_idx == last_printable_layer;
+        #[cfg(target_arch = "wasm32")]
+        let keep_layer_beads =
+            reported_layer_beads.len() < 16 || layer_idx == last_printable_layer;
+        pipeline.consume_world_beads = true;
+        pipeline.retain_ordered_layer_beads = keep_layer_beads;
+
         let layer_packets = stage(Stage::LayerPass, || {
             let spec = LayerInfillSpec {
                 pattern: InfillPatternKind::Gyroid,
