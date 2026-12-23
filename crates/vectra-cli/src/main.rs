@@ -1,3 +1,27 @@
+#[cfg(feature = "lean-profile")]
+struct CountingAlloc;
+
+#[cfg(feature = "lean-profile")]
+unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        tessera_slicer::lean_profile::record_alloc(layout.size() as u64);
+        std::alloc::System.alloc(layout)
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        std::alloc::System.dealloc(ptr, layout)
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        tessera_slicer::lean_profile::record_alloc(new_size as u64);
+        std::alloc::System.realloc(ptr, layout, new_size)
+    }
+}
+
+#[cfg(feature = "lean-profile")]
+#[global_allocator]
+static GLOBAL_ALLOC: CountingAlloc = CountingAlloc;
+
 use std::env;
 use std::fs;
 use std::path::Path;

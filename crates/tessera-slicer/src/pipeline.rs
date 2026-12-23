@@ -783,6 +783,7 @@ impl ParityIndex {
         let band_slice =
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         for &idx in band_slice {
+            crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain0, 1);
             let e = &self.edges[idx as usize];
             if !e.counted || ((e.yi > py) == (e.yj > py)) {
                 continue;
@@ -790,6 +791,7 @@ impl ParityIndex {
             if !self.bounds[e.ci as usize].contains(p, 0.0) {
                 continue;
             }
+            crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
             // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs:1012).
             if px < (e.xj - e.xi) * (py - e.yi) / (e.yj - e.yi + 1e-12) + e.xi {
                 if let Some(slot) = seen[..n_seen].iter_mut().find(|(ci, _)| *ci == e.ci) {
@@ -837,6 +839,7 @@ impl ParityIndex {
                 for &idx in
                     &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
                 {
+                    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain1, 1);
                     let e = &self.edges[idx as usize];
                     // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
                     // with p1 = (xj, yj), p2 = (xi, yi).
@@ -1938,6 +1941,7 @@ impl TesseraStreamingPipeline {
             }
             match clip_bead_if_changed_with_scratch(&bead, region, scratch) {
                 None => {
+                    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain3, 1);
                     let id = world.spawn_perimeter(meta, bead);
                     if let Some(ids) = clipped_ids {
                         ids.insert(id);
@@ -3173,6 +3177,10 @@ impl TesseraStreamingPipeline {
                                             bead.vertices[bw + 1].x,
                                             bead.vertices[bw + 1].y,
                                         ];
+                                        crate::lean_profile::count_work(
+                                            crate::lean_profile::WorkSlot::Domain2,
+                                            1,
+                                        );
                                         if crate::polygon_clipper::segments_intersect_proper(
                                             s0, s1, b0, b1,
                                         ) {

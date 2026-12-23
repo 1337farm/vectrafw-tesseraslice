@@ -269,6 +269,49 @@ impl LayerRow {
     }
 }
 
+
+// Copyright (c) 2026 Daniel White (1337farm)
+// SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
+/// Clock-free, deterministic work ledger shared across native, no_std, and WASM
+/// (`rattle_wasm_opt`). 96 bytes total, `#[repr(C)]`, zero allocations, zero strings.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct WorkOp {
+    // 8 shared machine-level buckets (64 B — one cache line)
+    pub branches: u64,
+    pub mem_ops: u64,
+    pub int_divs: u64,
+    pub fp_ops: u64,
+    pub fp_trans: u64,
+    pub calls: u64,
+    pub alloc_ops: u64,
+    pub alloc_bytes: u64,
+    // 4 caller-defined domain slots (32 B)
+    pub domain: [u64; 4],
+}
+
+impl WorkOp {
+    pub const SLOT_COUNT: usize = 12;
+}
+
+/// Slot index into the 12-word [`WorkOp`] atomic table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum WorkSlot {
+    Branches = 0,
+    MemOps = 1,
+    IntDivs = 2,
+    FpOps = 3,
+    FpTrans = 4,
+    Calls = 5,
+    AllocOps = 6,
+    AllocBytes = 7,
+    Domain0 = 8,
+    Domain1 = 9,
+    Domain2 = 10,
+    Domain3 = 11,
+}
+
 /// A finished run: the per-stage table, the per-layer split, the rendered
 /// artifact text and the measured overhead of having recorded it.
 #[derive(Clone, Debug)]
@@ -286,6 +329,7 @@ pub struct RunArtifact {
     /// 1 = every retained layer present; 2, 4, ... = every nth layer.
     pub layer_stride: u32,
     pub stages: Vec<StageRow>,
+    pub work_op: WorkOp,
     pub layer_rows: Vec<LayerRow>,
     /// The exact text the size gate measured and the CLI writes.
     pub text: String,
@@ -305,6 +349,33 @@ mod ledger {
         [const { AtomicU64::new(0) }; super::Stage::COUNT];
     pub static MAX_NS: [AtomicU64; super::Stage::COUNT] =
         [const { AtomicU64::new(0) }; super::Stage::COUNT];
+    pub static WORK: [AtomicU64; super::WorkOp::SLOT_COUNT] =
+        [const { AtomicU64::new(0) }; super::WorkOp::SLOT_COUNT];
+
+    #[inline]
+    pub fn add_work(slot: usize, delta: u64) {
+        WORK[slot].fetch_add(delta, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn work_snapshot() -> super::WorkOp {
+        super::WorkOp {
+            branches: WORK[0].load(Ordering::Relaxed),
+            mem_ops: WORK[1].load(Ordering::Relaxed),
+            int_divs: WORK[2].load(Ordering::Relaxed),
+            fp_ops: WORK[3].load(Ordering::Relaxed),
+            fp_trans: WORK[4].load(Ordering::Relaxed),
+            calls: WORK[5].load(Ordering::Relaxed),
+            alloc_ops: WORK[6].load(Ordering::Relaxed),
+            alloc_bytes: WORK[7].load(Ordering::Relaxed),
+            domain: [
+                WORK[8].load(Ordering::Relaxed),
+                WORK[9].load(Ordering::Relaxed),
+                WORK[10].load(Ordering::Relaxed),
+                WORK[11].load(Ordering::Relaxed),
+            ],
+        }
+    }
     pub static LAYERS: Mutex<alloc::vec::Vec<super::LayerRow>> = Mutex::new(alloc::vec::Vec::new());
     pub static LABEL: Mutex<Option<alloc::string::String>> = Mutex::new(None);
 
@@ -352,6 +423,9 @@ mod ledger {
             CALLS[i].store(0, Ordering::Relaxed);
             MAX_NS[i].store(0, Ordering::Relaxed);
         }
+        for i in 0..super::WorkOp::SLOT_COUNT {
+            WORK[i].store(0, Ordering::Relaxed);
+        }
         LAYERS.lock().expect("layer rows mutex").clear();
     }
 }
@@ -371,6 +445,41 @@ pub fn stage<T>(st: Stage, f: impl FnOnce() -> T) -> T {
 #[inline(always)]
 pub fn stage<T>(_st: Stage, f: impl FnOnce() -> T) -> T {
     f()
+}
+
+/// Adds `delta` to a deterministic [`WorkOp`] counter. Compiles away when `lean-profile` is off.
+#[cfg(feature = "lean-profile")]
+#[inline(always)]
+pub fn count_work(slot: WorkSlot, delta: u64) {
+    ledger::add_work(slot as usize, delta);
+}
+
+#[cfg(not(feature = "lean-profile"))]
+#[inline(always)]
+pub fn count_work(_slot: WorkSlot, _delta: u64) {}
+
+/// Records one heap allocation in `WorkOp::{alloc_ops, alloc_bytes}`. Compiles away when off.
+#[cfg(feature = "lean-profile")]
+#[inline(always)]
+pub fn record_alloc(bytes: u64) {
+    ledger::add_work(WorkSlot::AllocOps as usize, 1);
+    ledger::add_work(WorkSlot::AllocBytes as usize, bytes);
+}
+
+#[cfg(not(feature = "lean-profile"))]
+#[inline(always)]
+pub fn record_alloc(_bytes: u64) {}
+
+/// Returns the current deterministic [`WorkOp`] snapshot (`WorkOp::default()` when off).
+pub fn work_snapshot() -> WorkOp {
+    #[cfg(feature = "lean-profile")]
+    {
+        ledger::work_snapshot()
+    }
+    #[cfg(not(feature = "lean-profile"))]
+    {
+        WorkOp::default()
+    }
 }
 
 /// True when this build actually records stage timings.
@@ -549,6 +658,7 @@ pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
             .clone()
             .unwrap_or_default();
         let rows = ledger::LAYERS.lock().expect("layer rows mutex").clone();
+        let work_op = ledger::work_snapshot();
         let (text, layer_stride, truncated) = render_capped(
             &label,
             layers,
@@ -557,6 +667,7 @@ pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
             ns_per_span,
             &stages,
             &rows,
+            work_op,
         );
         Some(RunArtifact {
             label,
@@ -570,6 +681,7 @@ pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
             truncated,
             layer_stride,
             stages,
+            work_op,
             layer_rows: rows,
             text,
         })
@@ -592,6 +704,7 @@ fn render_capped(
     ns_per_span: f64,
     stages: &[StageRow],
     rows: &[LayerRow],
+    work_op: WorkOp,
 ) -> (String, u32, bool) {
     let mut stride = 1u32;
     loop {
@@ -603,6 +716,7 @@ fn render_capped(
             ns_per_span,
             stages,
             rows,
+            work_op,
             stride,
         );
         let kept = rows.len().div_ceil(stride as usize);
@@ -630,6 +744,7 @@ fn render(
     ns_per_span: f64,
     stages: &[StageRow],
     rows: &[LayerRow],
+    work_op: WorkOp,
     stride: u32,
 ) -> String {
     use alloc::fmt::Write as _;
@@ -652,7 +767,7 @@ fn render(
     };
     let _ = write!(
         out,
-        "{{\"schema\":1,\"label\":\"{}\",\"layers\":{},\"wall_ms\":{:.1},\"spans\":{},\"ns_per_span\":{:.1},\"overhead_ms\":{:.3},\"overhead_pct\":{:.3},\"overhead_floor_ms\":{},\"cap_bytes\":{},\"layer_stride\":{},\"layer_rows\":{},\"stages\":[",
+        "{{\"schema\":1,\"label\":\"{}\",\"layers\":{},\"wall_ms\":{:.1},\"spans\":{},\"ns_per_span\":{:.1},\"overhead_ms\":{:.3},\"overhead_pct\":{:.3},\"overhead_floor_ms\":{},\"cap_bytes\":{},\"layer_stride\":{},\"layer_rows\":{},\"work_op\":{{\"branches\":{},\"mem_ops\":{},\"int_divs\":{},\"fp_ops\":{},\"fp_trans\":{},\"calls\":{},\"alloc_ops\":{},\"alloc_bytes\":{},\"domain\":[{},{},{},{}]}},\"stages\":[",
         safe_label,
         layers,
         wall_s * 1e3,
@@ -663,7 +778,19 @@ fn render(
         OVERHEAD_FLOOR_MS,
         ARTIFACT_CAP_BYTES,
         stride,
-        rows.len().div_ceil(stride as usize)
+        rows.len().div_ceil(stride as usize),
+        work_op.branches,
+        work_op.mem_ops,
+        work_op.int_divs,
+        work_op.fp_ops,
+        work_op.fp_trans,
+        work_op.calls,
+        work_op.alloc_ops,
+        work_op.alloc_bytes,
+        work_op.domain[0],
+        work_op.domain[1],
+        work_op.domain[2],
+        work_op.domain[3],
     );
     let mut first = true;
     for row in stages.iter().filter(|r| r.calls > 0) {
@@ -830,7 +957,7 @@ mod tests {
             .collect();
         let stages = stage_rows();
         let (text, stride, truncated) =
-            render_capped("huge", 40_000, 60.0, 0, 40.0, &stages, &rows);
+            render_capped("huge", 40_000, 60.0, 0, 40.0, &stages, &rows, WorkOp::default());
         assert!(
             text.len() <= ARTIFACT_CAP_BYTES,
             "artifact {} bytes exceeds cap {}",
