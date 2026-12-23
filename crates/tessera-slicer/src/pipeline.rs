@@ -3948,6 +3948,7 @@ impl TesseraStreamingPipeline {
                 crate::lean_profile::stage(crate::lean_profile::Stage::BridgeIndex, || {
                     crate::bridging::LayerBridgeIndex::new(prev_slice)
                 });
+            let mut bridge_scratch = crate::bridging::BridgeScanScratch::default();
             for (island_idx, contour) in contours.iter().enumerate() {
                 // Skip hole contours (interior = void)
                 if depths[island_idx] % 2 == 1 {
@@ -3959,13 +3960,14 @@ impl TesseraStreamingPipeline {
                     * (self.profile.adaptive_width.bridge_width_multiplier as f64);
                 let bridge_beads =
                     crate::lean_profile::stage(crate::lean_profile::Stage::Bridging, || {
-                        bridge_pass.generate_bridge_lines_with_holes_layer_indexed(
+                        bridge_pass.generate_bridge_lines_with_holes_layer_indexed_with_scratch(
                             contour,
                             island_holes,
                             &layer_bridge_idx,
                             z_mm,
                             h_mm,
                             bridge_width,
+                            &mut bridge_scratch,
                         )
                     });
                 let mut prev_bridge_id: Option<crate::ecs_world::EntityId> = None;

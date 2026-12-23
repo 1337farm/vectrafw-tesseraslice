@@ -80,15 +80,82 @@ impl TravelPlannerConfig {
     }
 }
 
+/// Inline storage for a traversal unit's beads: avoids a heap Vec per unlocked bead.
+#[derive(Clone, Debug, PartialEq)]
+enum UnitBeads {
+    Empty,
+    Single(ExtrusionBeadComponent),
+    Chain(Vec<ExtrusionBeadComponent>),
+}
+
+impl UnitBeads {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Single(_) => 1,
+            Self::Chain(v) => v.len(),
+        }
+    }
+    #[inline]
+    fn as_slice(&self) -> &[ExtrusionBeadComponent] {
+        match self {
+            Self::Empty => &[],
+            Self::Single(b) => core::slice::from_ref(b),
+            Self::Chain(v) => v.as_slice(),
+        }
+    }
+    #[inline]
+    fn first(&self) -> Option<&ExtrusionBeadComponent> {
+        match self {
+            Self::Empty => None,
+            Self::Single(b) => Some(b),
+            Self::Chain(v) => v.first(),
+        }
+    }
+    #[inline]
+    fn last(&self) -> Option<&ExtrusionBeadComponent> {
+        match self {
+            Self::Empty => None,
+            Self::Single(b) => Some(b),
+            Self::Chain(v) => v.last(),
+        }
+    }
+    #[inline]
+    fn reverse_beads(&mut self) {
+        match self {
+            Self::Empty => {}
+            Self::Single(b) => b.vertices.reverse(),
+            Self::Chain(v) => {
+                v.reverse();
+                for b in v.iter_mut() {
+                    b.vertices.reverse();
+                }
+            }
+        }
+    }
+}
+
 /// Traversal unit: a free bead or a locked monotonic chain, with its current orientation.
 #[derive(Clone, Debug)]
 struct Unit {
-    beads: Vec<ExtrusionBeadComponent>,
+    beads: UnitBeads,
     reversible: bool,
     flipped: bool,
 }
 
 impl Unit {
+    fn take_unit(&mut self) -> Self {
+        Self {
+            beads: core::mem::replace(&mut self.beads, UnitBeads::Empty),
+            reversible: self.reversible,
+            flipped: self.flipped,
+        }
+    }
     fn first_pt(&self) -> [f64; 2] {
         self.beads
             .first()
@@ -117,10 +184,7 @@ impl Unit {
     }
     /// Reverses chain order and every bead's vertex order in place.
     fn flip(&mut self) {
-        self.beads.reverse();
-        for b in &mut self.beads {
-            b.vertices.reverse();
-        }
+        self.beads.reverse_beads();
         self.flipped = !self.flipped;
     }
 }
@@ -187,20 +251,28 @@ impl TravelPlanner {
         while let Some(first) = it.next() {
             let locked = Self::is_order_locked(first.role_tag);
             let lead_role = first.role_tag;
-            let mut chunk = alloc::vec![first];
-            if locked {
+            let unit_beads = if locked
+                && it
+                    .peek()
+                    .is_some_and(|b| Self::shares_order_lock(lead_role, b.role_tag))
+            {
+                let mut chunk = alloc::vec![first];
                 while let Some(next) =
                     it.next_if(|b| Self::shares_order_lock(lead_role, b.role_tag))
                 {
                     chunk.push(next);
                 }
-            }
-            let is_perim_chain = chunk.iter().any(|b| b.role_tag.starts_with("Perimeter::"));
-            let is_bridge_chain = chunk.iter().any(|b| b.role_tag.starts_with("Bridge::"));
+                UnitBeads::Chain(chunk)
+            } else {
+                UnitBeads::Single(first)
+            };
+            let slice = unit_beads.as_slice();
+            let is_perim_chain = slice.iter().any(|b| b.role_tag.starts_with("Perimeter::"));
+            let is_bridge_chain = slice.iter().any(|b| b.role_tag.starts_with("Bridge::"));
             let reversible =
-                !is_perim_chain && !is_bridge_chain && chunk.iter().all(Self::bead_reversible);
+                !is_perim_chain && !is_bridge_chain && slice.iter().all(Self::bead_reversible);
             units.push(Unit {
-                beads: chunk,
+                beads: unit_beads,
                 reversible,
                 flipped: false,
             });
@@ -212,18 +284,17 @@ impl TravelPlanner {
     /// nozzle position, when known) it repeatedly picks the unvisited unit whose nearest
     /// endpoint is closest, entering it from that end. Unit 0 stays first and unflipped when no
     /// start position is supplied, preserving caller-chosen entry points.
-    fn nearest_neighbour_units(units: Vec<Unit>, start: Option<[f64; 2]>) -> Vec<Unit> {
+    fn nearest_neighbour_units(mut units: Vec<Unit>, start: Option<[f64; 2]>) -> Vec<Unit> {
         let n = units.len();
         if n == 0 || (n == 1 && start.is_none()) {
             return units;
         }
-        let mut pool: Vec<Option<Unit>> = units.into_iter().map(Some).collect();
         let mut out: Vec<Unit> = Vec::with_capacity(n);
 
         let mut cursor = match start {
             Some(p) => p,
             None => {
-                let u = pool[0].take().unwrap();
+                let u = units[0].take_unit();
                 let e = u.exit();
                 out.push(u);
                 e
@@ -249,8 +320,8 @@ impl TravelPlanner {
         // or per-cell Vec allocations, exact (i64, i64) key equality, and
         // insertion-order chaining for deterministic (d, idx, flip) min selection).
         let mut buckets = crate::polygon_clipper::SpatialCellGrid::with_entry_capacity(2 * n);
-        for (idx, slot) in pool.iter().enumerate() {
-            if let Some(u) = slot {
+        for (idx, u) in units.iter().enumerate() {
+            if !u.beads.is_empty() {
                 let e0 = u.entry_if(false);
                 buckets.push((fl(e0[0] / CELL), fl(e0[1] / CELL)), idx, false);
                 if u.reversible {
@@ -289,10 +360,10 @@ impl TravelPlanner {
                                 let idx = entry.idx as usize;
                                 let flip = entry.flag;
                                 cur = entry.next;
-                                if pool[idx].is_none() {
+                                let u = &units[idx];
+                                if u.beads.is_empty() {
                                     continue;
                                 }
-                                let u = pool[idx].as_ref().unwrap();
                                 let e = u.entry_if(flip);
                                 let d = Self::dist_2d(cursor, e);
                                 if d.is_nan() {
@@ -320,8 +391,8 @@ impl TravelPlanner {
             }
             if best.is_none() {
                 let mut first_remaining: Option<usize> = None;
-                for (idx, slot) in pool.iter().enumerate() {
-                    let Some(u) = slot else { continue };
+                for (idx, u) in units.iter().enumerate() {
+                    if u.beads.is_empty() { continue; }
                     if first_remaining.is_none() {
                         first_remaining = Some(idx);
                     }
@@ -353,7 +424,7 @@ impl TravelPlanner {
                 }
             }
             let (_, idx, flip) = best.unwrap();
-            let mut u = pool[idx].take().unwrap();
+            let mut u = units[idx].take_unit();
             if flip {
                 u.flip();
             }
@@ -444,7 +515,16 @@ impl TravelPlanner {
 
     /// Flattens units back into an ordered bead list, honouring each unit's orientation.
     fn flatten_units(units: Vec<Unit>) -> Vec<ExtrusionBeadComponent> {
-        units.into_iter().flat_map(|u| u.beads).collect()
+        let total: usize = units.iter().map(|u| u.beads.len()).sum();
+        let mut out = Vec::with_capacity(total);
+        for u in units {
+            match u.beads {
+                UnitBeads::Empty => {}
+                UnitBeads::Single(b) => out.push(b),
+                UnitBeads::Chain(v) => out.extend(v),
+            }
+        }
+        out
     }
 
     /// Checks whether a straight line segment crosses outside all provided island perimeters.
@@ -576,7 +656,7 @@ impl TravelPlanner {
             0.0
         };
 
-        let mut travel_moves = Vec::new();
+        let mut travel_moves = Vec::with_capacity(optimized.len().saturating_sub(1));
         let mut total_retractions = 0usize;
         let mut total_zhops = 0usize;
 
@@ -743,7 +823,7 @@ mod tests {
                     let x1 = x0 + (xorshift(&mut rng) % 50) as f64 * 0.05;
                     let y1 = y0 + (xorshift(&mut rng) % 50) as f64 * 0.05;
                     Unit {
-                        beads: vec![ExtrusionBeadComponent {
+                        beads: UnitBeads::Single(ExtrusionBeadComponent {
                             vertices: vec![
                                 BeadVertex {
                                     x: x0,
@@ -762,7 +842,7 @@ mod tests {
                             ],
                             is_closed_loop: false,
                             role_tag: "Infill::Test",
-                        }],
+                        }),
                         reversible: xorshift(&mut rng) % 3 == 0,
                         flipped: false,
                     }
@@ -781,7 +861,7 @@ mod tests {
             let key = |us: &[Unit]| -> Vec<(u64, u64, u64, u64)> {
                 us.iter()
                     .map(|u| {
-                        let v = &u.beads[0].vertices;
+                        let v = &u.beads.as_slice()[0].vertices;
                         (
                             v[0].x.to_bits(),
                             v[0].y.to_bits(),
@@ -910,7 +990,7 @@ mod tests {
         assert!(TravelPlanner::nearest_neighbour_units(Vec::new(), Some([0.0, 0.0])).is_empty());
 
         let rev_unit = Unit {
-            beads: vec![make_bead(0.0, 0.0, 5.0, 0.0)],
+            beads: UnitBeads::Single(make_bead(0.0, 0.0, 5.0, 0.0)),
             reversible: true,
             flipped: false,
         };
@@ -919,27 +999,27 @@ mod tests {
         assert!(!s_none[0].flipped);
         let s_far = TravelPlanner::nearest_neighbour_units(vec![rev_unit], Some([10.0, 0.0]));
         assert!(s_far[0].flipped);
-        assert_eq!(s_far[0].beads[0].vertices[0].x, 5.0);
+        assert_eq!(s_far[0].beads.as_slice()[0].vertices[0].x, 5.0);
 
         // Exact distance ties on dense grid: multiple endpoints equidistant from cursor
         let tie_units = vec![
             Unit {
-                beads: vec![make_bead(0.0, 0.0, 1.0, 0.0)], // idx 0 (start anchor)
+                beads: UnitBeads::Single(make_bead(0.0, 0.0, 1.0, 0.0)), // idx 0 (start anchor)
                 reversible: true,
                 flipped: false,
             },
             Unit {
-                beads: vec![make_bead(4.0, 0.0, 4.0, 5.0)], // idx 1: dist 3 from (1,0)
+                beads: UnitBeads::Single(make_bead(4.0, 0.0, 4.0, 5.0)), // idx 1: dist 3 from (1,0)
                 reversible: true,
                 flipped: false,
             },
             Unit {
-                beads: vec![make_bead(1.0, 3.0, 1.0, -3.0)], // idx 2: both ends dist 3 from (1,0)
+                beads: UnitBeads::Single(make_bead(1.0, 3.0, 1.0, -3.0)), // idx 2: both ends dist 3 from (1,0)
                 reversible: true,
                 flipped: false,
             },
             Unit {
-                beads: vec![make_bead(-2.0, 0.0, -5.0, 0.0)], // idx 3: dist 3 from (1,0), non-reversible
+                beads: UnitBeads::Single(make_bead(-2.0, 0.0, -5.0, 0.0)), // idx 3: dist 3 from (1,0), non-reversible
                 reversible: false,
                 flipped: false,
             },
@@ -955,12 +1035,12 @@ mod tests {
         // Extreme negative (-1e20) boundary: must not panic with integer underflow in debug mode
         let extreme_units = vec![
             Unit {
-                beads: vec![make_bead(-1e20, -1e20, -1e20 + 1.0, -1e20)],
+                beads: UnitBeads::Single(make_bead(-1e20, -1e20, -1e20 + 1.0, -1e20)),
                 reversible: true,
                 flipped: false,
             },
             Unit {
-                beads: vec![make_bead(-1e20 + 2.0, -1e20, -1e20 + 3.0, -1e20)],
+                beads: UnitBeads::Single(make_bead(-1e20 + 2.0, -1e20, -1e20 + 3.0, -1e20)),
                 reversible: true,
                 flipped: false,
             },
@@ -972,12 +1052,12 @@ mod tests {
         // Far-distant cursor (-1e20 -> origin) and NaN cursor must fall back cleanly
         let far_units = vec![
             Unit {
-                beads: vec![make_bead(0.0, 0.0, 1.0, 0.0)],
+                beads: UnitBeads::Single(make_bead(0.0, 0.0, 1.0, 0.0)),
                 reversible: true,
                 flipped: false,
             },
             Unit {
-                beads: vec![make_bead(5.0, 0.0, 6.0, 0.0)],
+                beads: UnitBeads::Single(make_bead(5.0, 0.0, 6.0, 0.0)),
                 reversible: true,
                 flipped: false,
             },
@@ -1072,10 +1152,10 @@ mod tests {
         let p4 = cell_pt(c4);
         let p5 = cell_pt(c5);
         let units4 = vec![
-            Unit { beads: vec![make_bead(p0.0, p0.1, p1.0, p1.1)], reversible: true, flipped: false },
-            Unit { beads: vec![make_bead(p2.0, p2.1, p3.0, p3.1)], reversible: true, flipped: false },
-            Unit { beads: vec![make_bead(p4.0, p4.1, p5.0, p5.1)], reversible: true, flipped: false },
-            Unit { beads: vec![make_bead(0.5, 0.5, -1.5, -1.5)], reversible: true, flipped: false },
+            Unit { beads: UnitBeads::Single(make_bead(p0.0, p0.1, p1.0, p1.1)), reversible: true, flipped: false },
+            Unit { beads: UnitBeads::Single(make_bead(p2.0, p2.1, p3.0, p3.1)), reversible: true, flipped: false },
+            Unit { beads: UnitBeads::Single(make_bead(p4.0, p4.1, p5.0, p5.1)), reversible: true, flipped: false },
+            Unit { beads: UnitBeads::Single(make_bead(0.5, 0.5, -1.5, -1.5)), reversible: true, flipped: false },
         ];
 
         for start in [
@@ -1101,7 +1181,7 @@ mod tests {
             let bx = -ax + 0.5;
             let by = -ay + 0.5;
             multi_quad.push(Unit {
-                beads: vec![make_bead(ax, ay, bx, by)],
+                beads: UnitBeads::Single(make_bead(ax, ay, bx, by)),
                 reversible: i % 3 != 0,
                 flipped: false,
             });
