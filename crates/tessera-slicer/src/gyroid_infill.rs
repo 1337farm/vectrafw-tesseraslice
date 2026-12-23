@@ -283,6 +283,9 @@ fn clip_polyline_to_beads(
                         height_mm: cfg.layer_height_mm,
                     });
                 }
+                if out_beads.is_empty() {
+                    out_beads.reserve(16);
+                }
                 out_beads.push(ExtrusionBeadComponent {
                     vertices,
                     is_closed_loop: false,
