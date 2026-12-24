@@ -1962,6 +1962,7 @@ struct LayerScratch {
     topo_scratch: crate::ecs_world::TopoSortScratch,
     order_scratch: crate::island_schedule::OrderGroupsScratch,
     nesting_scratch: NestingScratch,
+    contour_boxes_buf: Vec<crate::island_schedule::QuantizedAabb>,
 }
 
 pub struct TesseraStreamingPipeline {
@@ -3556,24 +3557,16 @@ impl TesseraStreamingPipeline {
                     }
 
                     let need = poly.vertices.len() + 1;
-                    let mut vertices: Vec<BeadVertex> = if !wall_vertex_pool.is_empty() {
-                        let scan_start = wall_vertex_pool.len().saturating_sub(16);
-                        let fit = wall_vertex_pool[scan_start..]
-                            .iter()
-                            .position(|b| b.capacity() >= need)
-                            .map(|i| scan_start + i);
-                        let mut v = match fit {
-                            Some(idx) => wall_vertex_pool.swap_remove(idx),
-                            None => wall_vertex_pool.pop().unwrap(),
-                        };
-                        v.clear();
-                        if v.capacity() < need {
-                            let target = need.max(32).next_power_of_two();
-                            v.reserve(target - v.capacity());
+                    let fit = wall_vertex_pool
+                        .iter()
+                        .rposition(|b| b.capacity() >= need);
+                    let mut vertices: Vec<BeadVertex> = match fit {
+                        Some(idx) => {
+                            let mut v = wall_vertex_pool.swap_remove(idx);
+                            v.clear();
+                            v
                         }
-                        v
-                    } else {
-                        Vec::with_capacity(need.max(32).next_power_of_two())
+                        None => Vec::with_capacity(need.max(32).next_power_of_two()),
                     };
                     for p in poly.vertices[seam_idx..]
                         .iter()
@@ -4870,11 +4863,11 @@ impl TesseraStreamingPipeline {
             .profile
             .enable_travel_opt
             .then(|| TravelPlanner::new(TravelPlannerConfig::new_default()));
-        let contour_boxes = if planner.is_some() {
-            TravelPlanner::precompute_contour_boxes(contours)
-        } else {
-            Vec::new()
-        };
+        let contour_boxes = &mut ls.contour_boxes_buf;
+        contour_boxes.clear();
+        if planner.is_some() {
+            contour_boxes.extend(contours.iter().map(|c| crate::island_schedule::QuantizedAabb::from_vertices(&c.vertices)));
+        }
         let prebuilt_veto = planner
             .as_ref()
             .map(|_| crate::stray_veto::PrebuiltLayerCoverage::from_contours(contours));
@@ -4903,7 +4896,7 @@ impl TesseraStreamingPipeline {
                         planner.plan_layer_travel_into(
                             travel_group,
                             contours,
-                            &contour_boxes,
+                            contour_boxes,
                             prebuilt_veto.as_ref(),
                             self.last_layer_exit_xy,
                             travel_scratch,
@@ -5040,7 +5033,22 @@ impl TesseraStreamingPipeline {
             .sum();
         self.last_layer_filament_mm = self.cumulative_extruder_mm - extruder_before_layer;
 
-        self.previous_contours = Some(contours.to_vec());
+        {
+            let mut prev = self.previous_contours.take().unwrap_or_default();
+            if prev.len() < contours.len() {
+                prev.resize_with(contours.len(), || PolygonContour2D {
+                    vertices: Vec::new(),
+                    signed_area_mm2: 0.0,
+                });
+            }
+            for (dst, src) in prev.iter_mut().zip(contours.iter()) {
+                dst.vertices.clear();
+                dst.vertices.extend_from_slice(&src.vertices);
+                dst.signed_area_mm2 = src.signed_area_mm2;
+            }
+            prev.truncate(contours.len());
+            self.previous_contours = Some(prev);
+        }
 
         // PostVectraIrCompile plugin hook
         self.plugin_manager.execute_stage(
