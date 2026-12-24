@@ -2889,8 +2889,9 @@ mod tests {
         assert!(PATHTRACE_V2_WGSL.contains("smoothstep(0.55, 0.10, n_rate)"));
         // Pass v39 anti-ring invariants: distance-based Nyquist bead resolve, smooth flat-cap
         // zero-crossing wall normal (no dn_len <= 0.08 snap to geo_n), and 13-tap print PCF.
+        assert!(REALISTIC_V2_WGSL.contains("smoothstep(75.0, 32.0, vl)"));
+        assert!(GBUFFER_V2_WGSL.contains("smoothstep(75.0, 32.0, length(v_cam))"));
         for src in [REALISTIC_V2_WGSL, GBUFFER_V2_WGSL] {
-            assert!(src.contains("smoothstep(75.0, 32.0, length(v_cam))"));
             assert!(src.contains("let cap_zero = smoothstep(0.22, 0.04, dn_len);"));
         }
         assert!(REALISTIC_V2_WGSL.contains("return vec2<f32>(sum / 13.0, dist_mm);"));

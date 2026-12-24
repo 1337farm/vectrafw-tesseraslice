@@ -47,6 +47,7 @@ fn apply_defect_vertex_displacement(
         }
     }
 
+    var cached_d_corner = -1.0;
     // 2. Warping & Curling: corner Z-lift + vertical squish zone above corner
     if (defect_enabled(DEFECT_WARPING)) {
         let lift_mm = u_defects.warping.x;
@@ -55,6 +56,7 @@ fn apply_defect_vertex_displacement(
         let curl_mm = u_defects.warping.w;
 
         let d_corner = defect_dist_to_bbox_corner_xy(pos.xy);
+        cached_d_corner = d_corner;
         let corner_w = exp(-(d_corner * d_corner) / (decay_r * decay_r));
         let z_fade = exp(-z_rel / squish_h);
         let lift = lift_mm * corner_w * z_fade;
@@ -86,7 +88,7 @@ fn apply_defect_vertex_displacement(
     if (defect_enabled(DEFECT_OVER_EXTRUSION)) {
         let bulge_mm = u_defects.over_extrusion.x * mix(1.0, max(flow_ratio - 0.85, 0.0) * 3.0, tele_mix);
         let corner_w = u_defects.over_extrusion.z;
-        let d_corner = defect_dist_to_bbox_corner_xy(pos.xy);
+        let d_corner = select(defect_dist_to_bbox_corner_xy(pos.xy), cached_d_corner, cached_d_corner >= 0.0);
         let corner_boost = 1.0 + corner_w * exp(-d_corner / 6.0);
         let layer_idx = floor(z_rel / layer_h);
         let layer_var = 0.75 + 0.5 * defect_hash11(layer_idx + u_defects.baseline.w);

@@ -1075,7 +1075,8 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // curved bows & gunwales stay 100% ring-free at normal distance while close-up
     // zoom (< 75 mm) smoothly restores full 3D bead relief.
     let v_cam = u_globals.camera_pos - in.world_pos;
-    let bead_resolve = smoothstep(75.0, 32.0, length(v_cam));
+    let vl = length(v_cam);
+    let bead_resolve = smoothstep(75.0, 32.0, vl);
     let is_horiz_role = is_horizontal_bead_role(in.line_type);
     let wall_n = resolve_bead_wall_normal(in.normal, geo_n, bead_resolve);
     let ao_dims = max(vec2<f32>(textureDimensions(gtao_tex)), vec2<f32>(1.0));
@@ -1130,29 +1131,11 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let lid_a = floor(lz);
     let lf = fract(lz);
     let ls = lf * lf * (3.0 - 2.0 * lf);
-    let ja = fract(sin(lid_a * 127.1 + 31.7) * 43758.5453) - 0.5;
-    let jb = fract(sin((lid_a + 1.0) * 127.1 + 31.7) * 43758.5453) - 0.5;
-    let layer_jit = mix(ja, jb, ls);
-    let ka = fract(sin(lid_a * 269.5 + 17.3) * 43758.5453) - 0.5;
-    let kb = fract(sin((lid_a + 1.0) * 269.5 + 17.3) * 43758.5453) - 0.5;
-    let layer_jit2 = mix(ka, kb, ls);
 
-    // 2-layer harmonic micro-banding (0.40 mm CoreXY Z-flow variation, always >= 3 px/cycle)
-    let lz2 = z_above_bed / (layer_h * 2.0);
-    let lid2_a = floor(lz2);
-    let lf2 = fract(lz2);
-    let ls2 = lf2 * lf2 * (3.0 - 2.0 * lf2);
-    let ma = fract(sin(lid2_a * 73.1 + 91.3) * 43758.5453) - 0.5;
-    let mb = fract(sin((lid2_a + 1.0) * 73.1 + 91.3) * 43758.5453) - 0.5;
-    let macro_strata = mix(ma, mb, ls2);
-
-    let v_vec = u_globals.camera_pos - in.world_pos;
-    let v = v_vec / max(length(v_vec), 1e-6);
+    let v = v_cam / max(vl, 1e-6);
     let ndv_macro = abs(dot(macro_n, v));
     let r_fine = dz_px / layer_h;
     let r_macro = dz_px / (layer_h * 2.0);
-    let fine_pf = exp(-4.0 * r_fine * r_fine);
-    let macro_pf = exp(-2.0 * r_macro * r_macro);
     let upright_w = smoothstep(0.32, 0.08, abs(macro_n.z)) * smoothstep(-0.14, 0.04, macro_n.z);
     // Upright planar/cylindrical walls (chimney, cabin walls, rear box above bow) have
     // strictly horizontal Z-contours (zero curved-overhang wood-grain Moire risk).
@@ -1162,10 +1145,19 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     //   - On curved overhangs: gated to >= 4.5 px/layer (dz_px < 0.045 mm, close-up / HiDPI) -> zero wood-grain Moire!
     //   - On upright upper walls (chimney, cabin): Gaussian prefiltered 0.20 mm bead ridges catch crisp studio highlights.
     let nyq_closeup = smoothstep(0.038, 0.020, dz_px);
-    let nyq_upright = exp(-1.7 * r_fine * r_fine) * smoothstep(0.22, 0.06, dz_px) * upright_upper * 0.92;
+    var nyq_upright = 0.0;
+    if (upright_upper > 0.0) {
+        nyq_upright = exp(-1.7 * r_fine * r_fine) * smoothstep(0.22, 0.06, dz_px) * upright_upper * 0.92;
+    }
     let proc_periodic = max(nyq_closeup, nyq_upright) * wall_excl_cap * (1.0 - bead_resolve * 0.85);
-    let phase = lz * 6.28318530718;
-    let proc_groove = (0.5 + 0.5 * cos(phase)) * proc_periodic;
+    var proc_groove = 0.0;
+    var periodic_nz = 0.0;
+    if (proc_periodic > 0.0) {
+        let phase = lz * 6.28318530718;
+        proc_groove = (0.5 + 0.5 * cos(phase)) * proc_periodic;
+        let ridge_amp = mix(0.18, 0.28, upright_upper);
+        periodic_nz = -sin(phase) * ridge_amp * proc_periodic;
+    }
 
     // Scale B: All-height horizontal FDM strata (aperiodic C1-smooth + Gaussian pixel-footprint
     // prefilter -> zero wood-grain Moire on curved overhangs, pronounced ridges on upright walls).
@@ -1173,9 +1165,30 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let upright_boost = mix(0.24, 0.82, upright_w) * mix(1.0, 2.05, smoothstep(22.5, 26.0, z_above_bed));
     let graze_nz_damp = mix(0.06, 1.0, smoothstep(0.30, 0.70, ndv_macro));
     let graze_alb_damp = mix(0.14, 1.0, smoothstep(0.26, 0.64, ndv_macro));
-    let strata_nz = (layer_jit2 * 0.007 * fine_pf + macro_strata * 0.006 * macro_pf) * strata_vis * upright_boost * graze_nz_damp;
-    let ridge_amp = mix(0.18, 0.28, upright_upper);
-    let layer_nz = -sin(phase) * ridge_amp * proc_periodic + strata_nz;
+    var layer_jit = 0.0;
+    var macro_strata = 0.0;
+    var fine_pf = 0.0;
+    var macro_pf = 0.0;
+    var strata_nz = 0.0;
+    if (strata_vis > 0.0) {
+        let ja = fract(sin(lid_a * 127.1 + 31.7) * 43758.5453) - 0.5;
+        let jb = fract(sin((lid_a + 1.0) * 127.1 + 31.7) * 43758.5453) - 0.5;
+        layer_jit = mix(ja, jb, ls);
+        let ka = fract(sin(lid_a * 269.5 + 17.3) * 43758.5453) - 0.5;
+        let kb = fract(sin((lid_a + 1.0) * 269.5 + 17.3) * 43758.5453) - 0.5;
+        let layer_jit2 = mix(ka, kb, ls);
+        let lz2 = z_above_bed / (layer_h * 2.0);
+        let lid2_a = floor(lz2);
+        let lf2 = fract(lz2);
+        let ls2 = lf2 * lf2 * (3.0 - 2.0 * lf2);
+        let ma = fract(sin(lid2_a * 73.1 + 91.3) * 43758.5453) - 0.5;
+        let mb = fract(sin((lid2_a + 1.0) * 73.1 + 91.3) * 43758.5453) - 0.5;
+        macro_strata = mix(ma, mb, ls2);
+        fine_pf = exp(-4.0 * r_fine * r_fine);
+        macro_pf = exp(-2.0 * r_macro * r_macro);
+        strata_nz = (layer_jit2 * 0.007 * fine_pf + macro_strata * 0.006 * macro_pf) * strata_vis * upright_boost * graze_nz_damp;
+    }
+    let layer_nz = periodic_nz + strata_nz;
 
     let n_proc = macro_n + vec3<f32>(0.0, 0.0, layer_nz);
     let n_proc_u = n_proc / max(length(n_proc), 1e-6);

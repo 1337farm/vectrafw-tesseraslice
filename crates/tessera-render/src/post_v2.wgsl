@@ -76,7 +76,6 @@ fn pt_luma(c: vec3<f32>) -> f32 {
 
 fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f32> {
     var center = max(textureLoad(pt_tex, px, 0).rgb, vec3<f32>(0.0));
-    let c_lum = pt_luma(center);
 
     // Stage 1: 3x3 RGB-channel & luminance outlier/firefly clamp (catches both
     // bright white spikes and isolated chromatic bounce fireflies on the PEI plate).

@@ -92,13 +92,13 @@ fn cs_bilateral_ao(
     var sum_w = 1.0;
 
     // 16 symmetric 2D offsets (radius 1..2) read directly from shared memory.
-    let offsets = array<vec2<i32>, 16>(
+    const offsets = array<vec2<i32>, 16>(
         vec2<i32>( 1,  0), vec2<i32>(-1,  0), vec2<i32>( 0,  1), vec2<i32>( 0, -1),
         vec2<i32>( 1,  1), vec2<i32>(-1,  1), vec2<i32>( 1, -1), vec2<i32>(-1, -1),
         vec2<i32>( 2,  0), vec2<i32>(-2,  0), vec2<i32>( 0,  2), vec2<i32>( 0, -2),
         vec2<i32>( 2,  2), vec2<i32>(-2,  2), vec2<i32>( 2, -2), vec2<i32>(-2, -2),
     );
-    let weights = array<f32, 16>(
+    const weights = array<f32, 16>(
         0.92, 0.92, 0.92, 0.92,
         0.82, 0.82, 0.82, 0.82,
         0.64, 0.64, 0.64, 0.64,
