@@ -108,6 +108,19 @@ impl ZWaveOverhangDetector {
         z_mm: f64,
         triangles: &[QuantizedTriangleMicron],
     ) -> Vec<ZWaveOverhang> {
+        let mut waves = Vec::new();
+        self.observe_layer_into(layer_index, z_mm, triangles, &mut waves);
+        waves
+    }
+
+    pub fn observe_layer_into(
+        &mut self,
+        layer_index: u32,
+        z_mm: f64,
+        triangles: &[QuantizedTriangleMicron],
+        waves: &mut Vec<ZWaveOverhang>,
+    ) {
+        waves.clear();
         self.scratch_normals.clear();
         if z_mm.is_finite() && z_mm >= 0.0 {
             let z_um = (z_mm * 1000.0) as u32;
@@ -203,7 +216,6 @@ impl ZWaveOverhangDetector {
 
         let consecutive =
             self.previous_layer_index.and_then(|p| p.checked_add(1)) == Some(layer_index);
-        let mut waves = Vec::new();
         if consecutive {
             // O(K) two-pointer merge over sorted cell_xy slices.
             let mut pi = 0usize;
@@ -231,7 +243,6 @@ impl ZWaveOverhangDetector {
         }
         self.previous_layer_index = Some(layer_index);
         core::mem::swap(&mut self.previous_normals, &mut self.scratch_normals);
-        waves
     }
 
     /// Appends one intersecting triangle's `(cell, nz)` sample into the

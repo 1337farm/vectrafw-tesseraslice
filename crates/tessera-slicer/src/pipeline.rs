@@ -69,17 +69,27 @@ const OVERHANG_NORMAL_Z_THRESHOLD: f32 = -0.7071;
 /// inside the letter's void) is depth 2. `holes_for_contour[i]` contains only the
 /// immediate void children of contour `i`, so skin generation subtracts the right
 /// region without treating nested solid islands as more holes.
-pub fn classify_contour_nesting(
+#[derive(Default)]
+struct NestingScratch {
+    parents: Vec<Option<usize>>,
+    boxes: Vec<Option<[f64; 4]>>,
+    depths: Vec<usize>,
+    holes_for_contour: Vec<Vec<PolygonContour2D>>,
+}
+
+fn classify_contour_nesting_into(
     contours: &[PolygonContour2D],
-) -> (Vec<usize>, Vec<Option<usize>>, Vec<Vec<PolygonContour2D>>) {
+    scratch: &mut NestingScratch,
+) {
     let n = contours.len();
-    let mut parents: Vec<Option<usize>> = alloc::vec![None; n];
+    let parents = &mut scratch.parents;
+    parents.clear();
+    parents.resize(n, None);
     // LEAN: precompute bboxes — a parent of i must bbox-overlap i, so
     // non-overlapping candidates skip the O(verts) ray casts entirely.
-    let boxes: Vec<Option<[f64; 4]>> = contours
-        .iter()
-        .map(crate::polygon_clipper::contour_bbox_mm)
-        .collect();
+    let boxes = &mut scratch.boxes;
+    boxes.clear();
+    boxes.extend(contours.iter().map(crate::polygon_clipper::contour_bbox_mm));
 
     for i in 0..n {
         if contours[i].vertices.is_empty() {
@@ -118,7 +128,9 @@ pub fn classify_contour_nesting(
         parents[i] = best_parent;
     }
 
-    let mut depths = alloc::vec![0usize; n];
+    let depths = &mut scratch.depths;
+    depths.clear();
+    depths.resize(n, 0usize);
     for i in 0..n {
         let mut depth = 0usize;
         let mut parent = parents[i];
@@ -132,7 +144,13 @@ pub fn classify_contour_nesting(
         depths[i] = depth;
     }
 
-    let mut holes_for_contour: Vec<Vec<PolygonContour2D>> = alloc::vec![Vec::new(); n];
+    let holes_for_contour = &mut scratch.holes_for_contour;
+    if holes_for_contour.len() < n {
+        holes_for_contour.resize_with(n, Vec::new);
+    }
+    for v in &mut holes_for_contour[..n] {
+        v.clear();
+    }
     for i in 0..n {
         if depths[i] % 2 == 1 {
             if let Some(p) = parents[i] {
@@ -140,8 +158,15 @@ pub fn classify_contour_nesting(
             }
         }
     }
+}
 
-    (depths, parents, holes_for_contour)
+pub fn classify_contour_nesting(
+    contours: &[PolygonContour2D],
+) -> (Vec<usize>, Vec<Option<usize>>, Vec<Vec<PolygonContour2D>>) {
+    let mut scratch = NestingScratch::default();
+    classify_contour_nesting_into(contours, &mut scratch);
+    scratch.holes_for_contour.truncate(contours.len());
+    (scratch.depths, scratch.parents, scratch.holes_for_contour)
 }
 
 /// Returns true when any vertex or edge midpoint of `poly` lies inside `other` by
@@ -1908,6 +1933,7 @@ struct LayerScratch {
     expanded_holes_buf: Vec<PolygonContour2D>,
     topo_scratch: crate::ecs_world::TopoSortScratch,
     order_scratch: crate::island_schedule::OrderGroupsScratch,
+    nesting_scratch: NestingScratch,
 }
 
 pub struct TesseraStreamingPipeline {
@@ -3084,13 +3110,21 @@ impl TesseraStreamingPipeline {
             let h_mm = self.profile.layer_height_mm as f64;
             (h_mm, (layer_index as f64 + 1.0) * h_mm)
         };
-        self.last_layer_zwave_overhangs = crate::lean_profile::stage(
-            crate::lean_profile::Stage::ZWaveObserve,
-            || {
-                self.zwave_overhang_detector
-                    .observe_layer(layer_index, z_mm, observe_triangles)
-            },
-        );
+        {
+            let mut waves = core::mem::take(&mut self.last_layer_zwave_overhangs);
+            crate::lean_profile::stage(
+                crate::lean_profile::Stage::ZWaveObserve,
+                || {
+                    self.zwave_overhang_detector.observe_layer_into(
+                        layer_index,
+                        z_mm,
+                        observe_triangles,
+                        &mut waves,
+                    );
+                },
+            );
+            self.last_layer_zwave_overhangs = waves;
+        }
         self.fallback_lookahead_used = false;
         let mut ctx = HookExecutionContext::new(
             layer_index,
@@ -3108,19 +3142,13 @@ impl TesseraStreamingPipeline {
         // immediate child voids belong to an island's skin subtraction set.
         // (Hoisted above the adhesion block: BROKEN-002 needs the depths to feed
         // the skirt pass outer depth-0 contours only.)
-        let (depths, parents, holes_for_contour) =
-            crate::lean_profile::stage(crate::lean_profile::Stage::Nesting, || {
-                classify_contour_nesting(contours)
-            });
-
-        // Wall-preserving spawn clips rings crossing voids to their solid
-        // arcs instead of dropping them whole (wall_solid_bond Fix B); the
-        // region matches the step-3 clip so spawn and clip agree.
-        // Main-wall rings attempted per island, so the bottom/top skin-wall
-        // fallback (below) only emits rings the main pass never generated
-        // instead of duplicating rings 0..1 at a half-pitch offset
-        // (wall_solid_bond Fix A).
         let mut ls = core::mem::take(&mut self.layer_scratch);
+        crate::lean_profile::stage(crate::lean_profile::Stage::Nesting, || {
+            classify_contour_nesting_into(contours, &mut ls.nesting_scratch);
+        });
+        let depths = &ls.nesting_scratch.depths;
+        let parents = &ls.nesting_scratch.parents;
+        let holes_for_contour = &ls.nesting_scratch.holes_for_contour;
         crate::lean_profile::stage(crate::lean_profile::Stage::Regions, || {
             ls.wall_clip_region.rebuild_with_nesting(contours, &depths);
         });
