@@ -38,14 +38,13 @@ const TRAVEL_HEIGHT_MM: f32 = 0.12;
 /// mirrors `push_travel` in `viz.rs`.
 const TRAVEL_DEGEN_EPS_SQ: f32 = 1e-4;
 /// Midpoint-chord deviation in mm below which a curved span is accepted as
-/// straight. Derivation: the fixed-16 probe on benchy showed 90.7% of pieces
-/// are visually straight at 0.02 mm (12.0% kept at 0.01 mm, 9.3% at 0.02 mm,
-/// 7.0% at 0.05 mm); 0.02 mm sits far below the 0.4 mm bead and the finest
-/// FDM step, so accepted spans are pixel-identical at phone zoom.
-const SUBDIV_EPS_MM: f32 = 0.02;
-/// Hard cap on pieces per packet: 2^5 bisection depth. Tight corners that
-/// never fall below eps still terminate; straight packets exit after 1.
-const SUBDIV_MAX_PIECES: usize = 32;
+/// straight. Matches the slicer's unconditional 0.004 mm (4 um) chord tolerance
+/// so fine organic curvature (e.g. Water Dragon scales) is preserved cleanly.
+const SUBDIV_EPS_MM: f32 = 0.004;
+/// Hard cap on pieces per packet: 2^6 bisection depth. Increased from 32 to 64
+/// so curved arcs stay evenly tessellated under the 0.004 mm tolerance without
+/// DFS left-side saturation; straight packets exit after 1.
+const SUBDIV_MAX_PIECES: usize = 64;
 
 /// One tessellated segment in original packet order. Draw instances remain
 /// role-bucketed; a timed stationary packet has no instance but retains its
@@ -784,8 +783,8 @@ mod tests {
 
     #[test]
     fn adaptive_gentle_arc_needs_few_pieces() {
-        // 0.05 mm bow over 10 mm: midpoint deviation 0.025 mm, one bisection
-        // drops children to ~0.006 mm, so 2 spans suffice.
+        // 0.05 mm bow over 10 mm: midpoint deviation 0.025 mm, two bisections
+        // drop children below 0.004 mm, so 4 spans suffice.
         let mut gentle = straight_packet(0.0, 10.0, 1, 0.084);
         gentle.poly_y = [0.0, 0.0, 0.2, -0.2, 0.0, 0.0]; // bow 0.05 at u=0.5
         gentle.duration_ticks = 100;
@@ -1101,7 +1100,7 @@ mod tests {
         assert_eq!(q_spans.as_slice(), reference_adaptive_spans(&quintic).as_slice());
         assert!(q_spans.len() > 1 && q_spans.len() <= SUBDIV_MAX_PIECES);
 
-        // Tightly curved hitting SUBDIV_MAX_PIECES = 32 cap
+        // Tightly curved hitting SUBDIV_MAX_PIECES = 64 cap
         let mut tight = straight_packet(0.0, 0.0, 1, 0.084);
         tight.poly_x = [0.0, 0.0, 128.0, -128.0, 0.0, 0.0];
         tight.poly_y = [0.0, 0.0, 64.0, -64.0, 32.0, -32.0];
