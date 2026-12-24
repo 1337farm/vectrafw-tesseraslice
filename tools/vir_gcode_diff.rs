@@ -92,6 +92,7 @@ fn main() {
     println!("Alignment dx={:.3} dy={:.3}", dx, dy);
     // Compare per layer
     let mut max_delta = 0.0;
+    let mut vir_pts = Vec::new();
     for (li, layer) in report.vir_layers.iter().enumerate() {
         let z_mm = layer.z_nm as f64 / 1_000_000.0;
         let z_key_microns = (z_mm * 1000.0).round() as i64;
@@ -108,7 +109,7 @@ fn main() {
         if let Some(pts) = gcode_by_z.get(&gz) {
             let start = layer.first_packet as usize;
             let end = start + layer.packet_count as usize;
-            let mut vir_pts = Vec::new();
+            vir_pts.clear();
             for pkt in &report.spline_packets[start..end] {
                 for i in 0..=8 {
                     let u = i as f32 / 8.0;

@@ -51,6 +51,7 @@ fn main() {
     let mut global_max = 0.0f64;
     let mut global_count = 0usize;
 
+    let mut void_areas: Vec<f64> = Vec::new();
     for i in 0..layers {
         let z = h * (i as f64 + 1.0);
         let segs = horizon.advance_and_slice(&triangles, z);
@@ -58,7 +59,7 @@ fn main() {
 
         // Nesting depth of contour k = # of *other* contours containing its
         // first vertex. Depth-odd => enclosed hole/void under even-odd parity.
-        let mut void_areas: Vec<f64> = Vec::new();
+        void_areas.clear();
         for (k, c) in contours.iter().enumerate() {
             if c.vertices.is_empty() {
                 continue;

@@ -62,6 +62,7 @@ fn main() {
     let mut ok = 0usize;
     let mut total = 0usize;
     let mut tiny_void_skipped = 0usize;
+    let mut tiny_void_idx: Vec<usize> = Vec::new();
     for lb in &report.layer_beads {
         let h = lb
             .beads
@@ -77,7 +78,7 @@ fn main() {
         // contours: a contour nested at odd depth is a void (hole in solid);
         // voids with area < min_void_area are tiny letter voids, self-bridging
         // by design, not support territory.
-        let mut tiny_void_idx: Vec<usize> = Vec::new();
+        tiny_void_idx.clear();
         for (i, ci) in contours.iter().enumerate() {
             if ci.vertices.len() < 3 {
                 continue;

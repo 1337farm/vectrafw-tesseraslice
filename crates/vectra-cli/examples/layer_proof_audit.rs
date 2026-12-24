@@ -355,6 +355,8 @@ fn main() -> ExitCode {
     let mut solid_count = 0usize;
     let (mut solid_miss, mut solid_phantom, mut solid_double) = (0.0f64, 0.0f64, 0.0f64);
 
+    let mut mismatch_examples: Vec<String> = Vec::with_capacity(8);
+    let mut segs: Vec<SegEnv> = Vec::new();
     for layer in layers {
         if layer.beads.is_empty() {
             // Empty plane (no contours intersected): not a printable layer.
@@ -404,7 +406,7 @@ fn main() -> ExitCode {
         let mut bead_mismatches = 0usize;
         let mut bead_edge_fragments = 0usize;
         let mut bead_segments = 0usize;
-        let mut mismatch_examples: Vec<String> = Vec::new();
+        mismatch_examples.clear();
         // A mismatch whose midpoint lies within half a skin width of an
         // above/below contour edge is a boundary clip (tolerated); farther than
         // that is a true interior role/classifier disagreement.
@@ -587,7 +589,7 @@ fn main() -> ExitCode {
         // Bead centreline segments; half_width = max endpoint width / 2
         // (triage C2: quarter-sum (w_a+w_b)/4 undercovers tapered segments,
         // half-max covers the wider end).
-        let mut segs: Vec<SegEnv> = Vec::new();
+        segs.clear();
         for bead in &layer.beads {
             let n = bead.vertices.len();
             if n < 2 {

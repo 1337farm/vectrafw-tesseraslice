@@ -185,9 +185,10 @@ fn main() {
             parents[i],
             rings.len()
         );
+        let mut overlaps: Vec<usize> = Vec::new();
         for (k, ring) in rings.iter().enumerate() {
             let bad_self = intrudes(ring, c);
-            let mut overlaps: Vec<usize> = Vec::new();
+            overlaps.clear();
             for (j, other) in contours.iter().enumerate() {
                 if j == i {
                     continue;

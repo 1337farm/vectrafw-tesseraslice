@@ -1289,12 +1289,11 @@ impl BridgingPass {
                 crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
                 m_cross = crossings.len();
             } else if general_fast {
-                scan_xing
-                    .as_ref()
-                    .expect("scan_xing built whenever fast && uy != 0")
-                    .push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, crossings);
-                crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
-                m_cross = crossings.len();
+                if let Some(ref sx) = scan_xing {
+                    sx.push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, crossings);
+                    crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    m_cross = crossings.len();
+                }
             }
 
             for &(s0, s1) in base_intervals.iter() {
@@ -2450,12 +2449,11 @@ mod claim337_ref {
                 crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
                 m_cross = crossings.len();
             } else if general_fast {
-                scan_xing
-                    .as_ref()
-                    .expect("scan_xing built whenever fast && uy != 0")
-                    .push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, &mut crossings);
-                crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
-                m_cross = crossings.len();
+                if let Some(ref sx) = scan_xing {
+                    sx.push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, &mut crossings);
+                    crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    m_cross = crossings.len();
+                }
             }
 
             for &(s0, s1) in base_intervals.iter() {

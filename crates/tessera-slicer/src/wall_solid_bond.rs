@@ -772,6 +772,7 @@ fn test_lean_formal_invariants_contract() {
     }
 
     // 4. GAP-L1: Terminal layer odd column continuity for r = 0.5 and r = 0.35
+    let mut spans: Vec<(f64, f64)> = Vec::new();
     for &r in &[0.5, 0.35] {
         use crate::brick_stack_plugin::BrickStackPerimeterPass;
         use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent};
@@ -828,7 +829,7 @@ fn test_lean_formal_invariants_contract() {
         }
         pass.run_pass(&mut world, 0.2);
 
-        let mut spans: Vec<(f64, f64)> = Vec::new();
+        spans.clear();
         for (id, meta) in &world.perimeters {
             if meta.concentric_ring_index == 1 {
                 if let Some(bead) = world.beads.get(id) {
