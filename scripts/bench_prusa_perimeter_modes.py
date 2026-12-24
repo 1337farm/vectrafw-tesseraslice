@@ -46,7 +46,8 @@ CONFIGS = {
 
 
 def make_ini(out_dir, name, overrides):
-    base = open(BASE_INI).read().splitlines()
+    with open(BASE_INI) as f:
+        base = f.read().splitlines()
     seen = set()
     lines = []
     for l in base:
@@ -60,7 +61,8 @@ def make_ini(out_dir, name, overrides):
         if k not in seen:
             lines.append(f"{k} = {v}")
     path = os.path.join(out_dir, f"prusa_{name}.ini")
-    open(path, "w").write("\n".join(lines) + "\n")
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
     return path
 
 

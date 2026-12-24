@@ -651,6 +651,7 @@ fn find_elongated_blobs(
         (-1, 0), (1, 0), (0, -1), (0, 1),
         (-1, -1), (-1, 1), (1, -1), (1, 1),
     ];
+    let mut pts: Vec<(f64, f64)> = Vec::new();
     for y in 0..h {
         for x in 0..w {
             let idx = y * w + x;
@@ -660,7 +661,7 @@ fn find_elongated_blobs(
             vis[idx] = true;
             queue.clear();
             queue.push_back((x, y));
-            let mut pts: Vec<(f64, f64)> = Vec::new();
+            pts.clear();
             while let Some((cx, cy)) = queue.pop_front() {
                 pts.push((cx as f64, cy as f64));
                 for (dx, dy) in DIRS {
@@ -813,6 +814,7 @@ pub fn check_all_ripple_blob_rules(
 ) -> Result<Vec<(&'static str, RippleBlobReport)>, String> {
     let mut results = Vec::with_capacity(rules.len());
     let mut errors = Vec::new();
+    let mut fails = Vec::new();
     for rule in rules {
         let t = rule.thresholds;
         let r = detect_ripple_blobs(
@@ -824,7 +826,7 @@ pub fn check_all_ripple_blob_rules(
             t.min_blob_area,
             t.min_elongation,
         );
-        let mut fails = Vec::new();
+        fails.clear();
         if r.ripple_blob_count > t.max_ripple_blobs {
             fails.push(format!("blobs={} > {}", r.ripple_blob_count, t.max_ripple_blobs));
         }

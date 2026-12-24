@@ -62,22 +62,23 @@ def load_ours(path, stride, cap):
     """Sampled (x, y, z, bucket) segment midpoints from dump_all_layers TSV."""
     pts = []
     n = 0
-    for line in open(path):
-        p = line.rstrip("\n").split("\t")
-        if len(p) < 7:
-            continue
-        z = float(p[1])
-        bucket = ROLE_MAP.get(p[3])
-        if bucket is None:
-            continue
-        v = [tuple(map(float, q.split(","))) for q in p[6].split(" ") if q]
-        for a, b in zip(v, v[1:]):
-            n += 1
-            if n % stride != 0 and bucket != "outer":
+    with open(path) as f:
+        for line in f:
+            p = line.rstrip("\n").split("\t")
+            if len(p) < 7:
                 continue
-            pts.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, z, bucket))
-            if len(pts) >= cap:
-                return pts
+            z = float(p[1])
+            bucket = ROLE_MAP.get(p[3])
+            if bucket is None:
+                continue
+            v = [tuple(map(float, q.split(","))) for q in p[6].split(" ") if q]
+            for a, b in zip(v, v[1:]):
+                n += 1
+                if n % stride != 0 and bucket != "outer":
+                    continue
+                pts.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, z, bucket))
+                if len(pts) >= cap:
+                    return pts
     return pts
 
 
@@ -114,18 +115,19 @@ def frame_offset(ours_path, ref_path):
     """
     ox0 = oy0 = 1e9
     ox1 = oy1 = -1e9
-    for line in open(ours_path):
-        p = line.rstrip("\n").split("\t")
-        if len(p) < 7 or p[3] != "Perimeter::Outer":
-            continue
-        for q in p[6].split(" "):
-            if not q:
+    with open(ours_path) as f:
+        for line in f:
+            p = line.rstrip("\n").split("\t")
+            if len(p) < 7 or p[3] != "Perimeter::Outer":
                 continue
-            x, y = map(float, q.split(","))
-            ox0 = min(ox0, x)
-            ox1 = max(ox1, x)
-            oy0 = min(oy0, y)
-            oy1 = max(oy1, y)
+            for q in p[6].split(" "):
+                if not q:
+                    continue
+                x, y = map(float, q.split(","))
+                ox0 = min(ox0, x)
+                ox1 = max(ox1, x)
+                oy0 = min(oy0, y)
+                oy1 = max(oy1, y)
     ref, _ = parse_reference_gcode_all(ref_path)
     rx0 = ry0 = 1e9
     rx1 = ry1 = -1e9
@@ -283,13 +285,14 @@ def check_presence(feats, ours_p, ref_p, dx, dy, zmap):
     import math
     # index ours beads by layer z (rounded)
     ours_by_z = {}
-    for line in open(ours_p):
-        p = line.rstrip("\n").split("\t")
-        if len(p) < 7:
-            continue
-        z = round(float(p[1]), 3)
-        pts = [tuple(map(float, q.split(","))) for q in p[6].split(" ") if q]
-        ours_by_z.setdefault(z, []).extend(pts)
+    with open(ours_p) as f:
+        for line in f:
+            p = line.rstrip("\n").split("\t")
+            if len(p) < 7:
+                continue
+            z = round(float(p[1]), 3)
+            pts = [tuple(map(float, q.split(","))) for q in p[6].split(" ") if q]
+            ours_by_z.setdefault(z, []).extend(pts)
     ref, _ = parse_reference_gcode_all(ref_p)
     ref_by_z = {}
     for layer, subs in ref.items():

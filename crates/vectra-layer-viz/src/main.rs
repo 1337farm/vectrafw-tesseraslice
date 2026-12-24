@@ -149,11 +149,9 @@ fn run() -> i32 {
         }
         v
     };
-    let f1 = positional
-        .first()
-        .cloned()
-        .unwrap_or_else(default_input);
-    let f2 = positional.get(1).cloned();
+    let mut pos = positional.into_iter();
+    let f1 = pos.next().unwrap_or_else(default_input);
+    let f2 = pos.next();
     let layer_idx: usize = arg("--layer", "0").parse().unwrap_or(0);
     let t_frac: f32 = arg("--t", "0.5").parse().unwrap_or(0.5);
     let layout = arg("--layout", "side");

@@ -674,6 +674,10 @@ fn render(app: &mut App) -> Result<(), JsValue> {
             app.gpu.pt.reset();
         }
     }
+    let mut prior_draws: Vec<viz::SweptDraw> = Vec::new();
+    let mut all_hot = Vec::new();
+    let mut all_cold = Vec::new();
+    let mut all_indices = Vec::new();
     for slot in 0..2 {
         if slot_viewport(app, slot).is_none() {
             continue;
@@ -709,7 +713,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         // 1) Resident per-model swept buffer for frozen prior layers (0..li):
         //    built ONCE per (model_gen, heat) so layer scrubbing is O(1) draw!
         let top_down = app.gpu.camera.pitch_rad > 0.05;
-        let mut prior_draws: Vec<viz::SweptDraw> = Vec::new();
+        prior_draws.clear();
         let mut prior_drawn = false;
         if let Some(m) = app.models[slot].as_ref() {
             if !m.layers.is_empty() {
@@ -722,9 +726,9 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     None => true,
                 };
                 if needs_build {
-                    let mut all_hot = Vec::new();
-                    let mut all_cold = Vec::new();
-                    let mut all_indices = Vec::new();
+                    all_hot.clear();
+                    all_cold.clear();
+                    all_indices.clear();
                     let mut layer_idx_end = Vec::with_capacity(m.layers.len());
                     sweep_layers_into(
                         &m.layers,
@@ -906,9 +910,9 @@ fn render(app: &mut App) -> Result<(), JsValue> {
             if let Some(sd) = suffix_draw {
                 draws.push(sd);
             }
-            draws.extend(prior_draws);
+            draws.extend(prior_draws.drain(..));
         } else {
-            draws.extend(prior_draws);
+            draws.extend(prior_draws.drain(..));
             if let Some(sd) = suffix_draw {
                 draws.push(sd);
             }

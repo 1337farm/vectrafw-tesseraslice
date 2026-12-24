@@ -89,7 +89,8 @@ def run_once(cmd, cwd, log_path):
 
 
 def parse_our_stdout(path, vir_path):
-    txt = open(path, errors="replace").read()
+    with open(path, errors="replace") as f:
+        txt = f.read()
 
     def num(pat):
         m = re.search(pat, txt)
@@ -232,7 +233,8 @@ def validate_lean_spec():
     if not os.path.exists(spec_path):
         return {"ok": False, "error": "Lean spec file missing"}
 
-    content = open(spec_path).read()
+    with open(spec_path) as f:
+        content = f.read()
     found_theorems = re.findall(r"theorem\s+([A-Za-z0-9_]+)", content)
     missing = [t for t in REQUIRED_LEAN_THEOREMS if t not in found_theorems]
     has_sorry = "sorry" in content or "admit" in content
@@ -562,7 +564,8 @@ def _st_selftest_tri_csv_golden(failures, tmp):
     }
     out = os.path.join(tmp, "tri.csv")
     write_csv(out, results)
-    got = open(out, newline="").read()
+    with open(out, newline="") as f:
+        got = f.read()
     want = ("slicer,run,wall_s,user_s,sys_s,cpu_s,cpu_pct_of_wall,maxrss_mb,exit,"
             "layers,filament_mm,travel_mm,out_bytes,print_time\r\n"
             "vectra-cli,1,2.0,1.5,0.5,2.0,100.0,200.0,0,211,4000.0,,12345,100.0\r\n"
@@ -636,12 +639,15 @@ def main():
         print(f"error: STL not found at {stl}", file=sys.stderr)
         return 2
 
-    cpuinfo = open("/proc/cpuinfo").read()
+    with open("/proc/cpuinfo") as f:
+        cpuinfo = f.read()
+    with open("/proc/meminfo") as f:
+        _mem_total_kb = int([l for l in f if l.startswith("MemTotal")][0].split()[1])
     env = {
         "uname": os.uname().release + " " + os.uname().machine,
         "cpu": cpuinfo.split("Model\t\t:", 1)[1].splitlines()[0].strip() if "Model\t\t:" in cpuinfo else "n/a",
         "cores": os.cpu_count(),
-        "mem_total_gb": round(int([l for l in open("/proc/meminfo") if l.startswith("MemTotal")][0].split()[1]) / 1024 / 1024, 1),
+        "mem_total_gb": round(_mem_total_kb / 1024 / 1024, 1),
         "stl": stl,
         "run_date": time.strftime("%Y-%m-%d"),
     }

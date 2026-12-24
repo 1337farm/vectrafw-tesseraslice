@@ -46,7 +46,7 @@ pub struct PolygonIslandComponent {
 
 /// `PerimeterLoopComponent`: Metadata tagging concentric ring index (`0 = outer wall`, `1 = inner wall`),
 /// layer index, and vertical Z-neighbors.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PerimeterLoopComponent {
     pub island_id: u32,
     pub layer_index: u32,

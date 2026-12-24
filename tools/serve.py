@@ -376,7 +376,8 @@ def default_stl_info():
     """Cached z-bounds/est_layers of the default STL (WEB-05: computed once)."""
     global _DEFAULT_STL_INFO_CACHE
     if _DEFAULT_STL_INFO_CACHE is None and os.path.isfile(DEFAULT_STL):
-        data = open(DEFAULT_STL, "rb").read()
+        with open(DEFAULT_STL, "rb") as f:
+            data = f.read()
         zb = stl_z_bounds(data)
         _DEFAULT_STL_INFO_CACHE = {
             "size_bytes": len(data),
@@ -1111,7 +1112,8 @@ def get_default_stl_info():
         return _cached_default_stl_info
     if os.path.isfile(DEFAULT_STL):
         try:
-            data = open(DEFAULT_STL, "rb").read()
+            with open(DEFAULT_STL, "rb") as f:
+                data = f.read()
             zb = stl_z_bounds(data)
             _cached_default_stl_info = {
                 "size_bytes": len(data),
@@ -1686,7 +1688,8 @@ class Handler(SimpleHTTPRequestHandler):
                     payload = data
             else:
                 out_file = job["out_path"]
-                data = open(out_file, "rb").read()
+                with open(out_file, "rb") as f:
+                    data = f.read()
                 payload = _gzip_result_payload(data) if gzip_result else data
             self.send_response(200)
             if job.get("format") == "gcode":
@@ -1866,7 +1869,8 @@ class Handler(SimpleHTTPRequestHandler):
                     tail = (res.stderr or res.stdout or "")[-1500:]
                     return self._json(500, {"error": "%s slice failed (exit %d): %s" % (slicer, res.returncode, tail)})
 
-            data = open(out_path, "rb").read()
+            with open(out_path, "rb") as f:
+                data = f.read()
             gzip_result = _accepts_gzip(self.headers)
             payload = _gzip_result_payload(data) if gzip_result else data
             self.send_response(200)

@@ -400,7 +400,7 @@ pub fn render_audit(a: &Audit, json: bool) -> String {
             a.missing_markdown
                 .iter()
                 .take(8)
-                .cloned()
+                .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -521,7 +521,7 @@ pub fn clean(paths: &Paths, apply: bool, json: bool) -> CmdResult<i32> {
         let mut out = String::new();
         out.push_str("# Quarantined ledger sections\n\n");
         out.push_str(&format!("Run `{}` — moved verbatim by `vectra-cli ledger clean`.\n\n", run));
-        let mut ranges: Vec<(usize, usize, String)> = candidates.clone();
+        let mut ranges: Vec<(usize, usize, String)> = candidates;
         ranges.sort_by_key(|(s, _, _)| *s);
         let mut keep = Vec::with_capacity(data.len());
         let mut cursor = 0usize;

@@ -126,9 +126,10 @@ impl IroningPass {
         let spacing = self.config.line_spacing_mm;
         let mut c = min_c + 0.5 * spacing;
         let mut flip = false;
+        let mut s_hits = Vec::new();
 
         while c < max_c {
-            let mut s_hits = Vec::new();
+            s_hits.clear();
 
             for i in 0..n_verts {
                 let p0 = top_contour.vertices[i];

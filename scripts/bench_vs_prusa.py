@@ -76,7 +76,8 @@ def run_once(cmd, cwd, log_path):
 
 
 def parse_our_stdout(path, vir_path):
-    txt = open(path, errors="replace").read()
+    with open(path, errors="replace") as f:
+        txt = f.read()
 
     def num(pat):
         m = __import__("re").search(pat, txt)
@@ -654,7 +655,8 @@ def _st_selftest_csv_golden(failures, tmp):
     results = {"env": {"prusa_label": "prusaslicer-test"}, "ours": [ours], "prusa": [prusa]}
     out = os.path.join(tmp, "results.csv")
     write_csv(out, results)
-    got = open(out, newline="").read()
+    with open(out, newline="") as f:
+        got = f.read()
     want = ("slicer,run,wall_s,user_s,sys_s,cpu_s,cpu_pct_of_wall,maxrss_mb,exit,"
             "layers,filament_mm,travel_mm,out_bytes,print_time\r\n"
             "vectra-cli,1,2.0,1.5,0.5,2.0,100.0,200.0,0,211,4000.0,,12345,100.0\r\n"
@@ -673,7 +675,8 @@ def _st_selftest_report_fragments(failures, tmp):
     summary = build_summary(results)
     out = os.path.join(tmp, "report.md")
     write_report_md(out, results, summary)
-    txt = open(out).read()
+    with open(out) as f:
+        txt = f.read()
     _st_check(failures, "report headline wall",
               "| **Wall clock** | **2.0 s** | 6.0 s | **0.33×** (3.00× faster) |" in txt)
     _st_check(failures, "report verdict flips",
@@ -870,7 +873,10 @@ def resolve_prusa(args, quiet=False):
 
 
 def collect_env(args, stl):
-    cpuinfo = open("/proc/cpuinfo").read()
+    with open("/proc/cpuinfo") as f:
+        cpuinfo = f.read()
+    with open("/proc/meminfo") as f:
+        mem_total_gb = round(int([l for l in f if l.startswith("MemTotal")][0].split()[1]) / 1024 / 1024, 1)
     vectra = ours_binary(args)
     # Which machine produced these numbers: without this, a Pi number and a VM
     # number look like the same measurement. See scripts/bench_fingerprint.py.
@@ -892,7 +898,7 @@ def collect_env(args, stl):
             "uname": os.uname().release + " " + os.uname().machine,
             "cpu": cpuinfo.split("Model\t\t:", 1)[1].splitlines()[0].strip() if "Model\t\t:" in cpuinfo else "n/a",
             "cores": os.cpu_count(),
-            "mem_total_gb": round(int([l for l in open("/proc/meminfo") if l.startswith("MemTotal")][0].split()[1]) / 1024 / 1024, 1),
+            "mem_total_gb": mem_total_gb,
             "vectra_bin": vectra + " (ours-only, " + mtime_label(vectra) + ")",
             "prusa": "not run (--ours-only: A/B of our own builds with identical rusage methodology)",
             "prusa_label": "prusa-not-run",
@@ -920,7 +926,7 @@ def collect_env(args, stl):
         "uname": os.uname().release + " " + os.uname().machine,
         "cpu": cpuinfo.split("Model\t\t:", 1)[1].splitlines()[0].strip() if "Model\t\t:" in cpuinfo else "n/a",
         "cores": os.cpu_count(),
-        "mem_total_gb": round(int([l for l in open("/proc/meminfo") if l.startswith("MemTotal")][0].split()[1]) / 1024 / 1024, 1),
+        "mem_total_gb": mem_total_gb,
         "vectra_bin": vectra + " (" + mtime_label(vectra) + ")",
         "prusa": prusa_desc,
         "prusa_label": prusa_label,
@@ -982,7 +988,8 @@ def main():
         if not os.path.exists(args.from_json):
             print(f"error: --from file not found: {args.from_json}", file=sys.stderr)
             return 2
-        results = json.load(open(args.from_json))
+        with open(args.from_json) as f:
+            results = json.load(f)
         results.setdefault("env", {})
         if not results["env"].get("commands"):
             stl = os.path.join(REPO, args.stl)

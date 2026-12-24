@@ -263,6 +263,13 @@ impl AdhesionPass {
 
         let mouse_ear_centers = self.collect_mouse_ear_centers(contours);
         let safe_r2 = self.config.mouse_ear_radius_mm * self.config.mouse_ear_radius_mm;
+        // LEAN: contour bboxes precomputed once; a vertex outside a
+        // contour's bbox is necessarily outside the polygon, so the
+        // O(verts) ray cast is skipped — identical culling decisions.
+        let boxes: Vec<Option<[f64; 4]>> = contours
+            .iter()
+            .map(crate::polygon_clipper::contour_bbox_mm)
+            .collect();
 
         for contour in contours {
             // Only outer boundary contours (positive signed area) generate external brim loops.
@@ -277,13 +284,6 @@ impl AdhesionPass {
                 if let Some(poly) = offset_polygon_contour(contour, offset, 2.0) {
                     let mut vertices = Vec::new();
 
-                    // LEAN: contour bboxes precomputed once; a vertex outside a
-                    // contour's bbox is necessarily outside the polygon, so the
-                    // O(verts) ray cast is skipped — identical culling decisions.
-                    let boxes: Vec<Option<[f64; 4]>> = contours
-                        .iter()
-                        .map(crate::polygon_clipper::contour_bbox_mm)
-                        .collect();
                     for p in &poly.vertices {
                         let mut pt = *p;
 

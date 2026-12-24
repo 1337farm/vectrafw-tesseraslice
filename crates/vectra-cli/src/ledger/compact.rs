@@ -75,13 +75,13 @@ pub fn plan(paths: &Paths, keep_days: u32, max_bytes: u64) -> CmdResult<Plan> {
     let jsonl = model::load_jsonl(&paths.jsonl).map_err(|e| CmdError::new(1, e))?;
     model::verify_chain(&jsonl).map_err(|e| CmdError::new(5, format!("JSONL chain FAIL: {}", e)))?;
 
-    let mut ids: Vec<String> = sections
-        .iter()
-        .filter(|s| s.is_create)
-        .filter_map(|s| s.id.clone())
-        .collect();
-    ids.extend(jsonl.current.keys().cloned());
-    let max_id = model::max_id(ids.iter().map(|s| s.as_str()));
+    let max_id = model::max_id(
+        sections
+            .iter()
+            .filter(|s| s.is_create)
+            .filter_map(|s| s.id.as_deref())
+            .chain(jsonl.current.keys().map(String::as_str)),
+    );
 
     let mut unmirrored: BTreeSet<String> = BTreeSet::new();
     for s in &sections {
