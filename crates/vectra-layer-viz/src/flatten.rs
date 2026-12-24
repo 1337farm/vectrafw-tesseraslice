@@ -176,15 +176,13 @@ fn adaptive_spans(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket) -> 
         out.push((0.0, 1.0));
         return out;
     }
-    let mut stack = [(0.0f32, 0.0f32); SUBDIV_MAX_PIECES];
+    let mut stack = [(0.0f32, 0.0f32, [0.0f32; 3], [0.0f32; 3]); SUBDIV_MAX_PIECES];
     let mut stack_len = 1usize;
-    stack[0] = (0.0, 1.0);
+    stack[0] = (0.0, 1.0, pkt.eval_position(0.0), pkt.eval_position(1.0));
     while stack_len > 0 {
         stack_len -= 1;
-        let (a, b) = stack[stack_len];
+        let (a, b, s, e) = stack[stack_len];
         let m = (a + b) * 0.5;
-        let s = pkt.eval_position(a);
-        let e = pkt.eval_position(b);
         let mid = pkt.eval_position(m);
         let chord = [
             (s[0] + e[0]) * 0.5,
@@ -202,8 +200,8 @@ fn adaptive_spans(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket) -> 
             && dev_sq > SUBDIV_EPS_MM * SUBDIV_EPS_MM
             && out.len + stack_len + 2 <= SUBDIV_MAX_PIECES
         {
-            stack[stack_len] = (m, b);
-            stack[stack_len + 1] = (a, m);
+            stack[stack_len] = (m, b, mid, e);
+            stack[stack_len + 1] = (a, m, s, mid);
             stack_len += 2;
         } else {
             out.push((a, b));

@@ -207,7 +207,8 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     // curved bows & gunwales stay 100% ring-free at normal distance while close-up
     // zoom (< 75 mm) smoothly restores full 3D bead relief.
     let v_cam = u_globals.camera_pos - in.world_pos;
-    let bead_resolve = smoothstep(75.0, 32.0, length(v_cam));
+    let vl = length(v_cam);
+    let bead_resolve = smoothstep(75.0, 32.0, vl);
     let is_horiz_role = is_horizontal_bead_role(in.line_type);
     let wall_n = resolve_bead_wall_normal(in.normal, geo_n, bead_resolve);
     var ao_rgba_n = vec4<f32>(1.0, 0.5, 0.5, 1.0);
@@ -231,9 +232,7 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let n_blend = mix(macro_n, n_raw, relief);
     let n = n_blend / max(length(n_blend), 1e-6);
 
-    let v_vec = u_globals.camera_pos - in.world_pos;
-    let vl = length(v_vec);
-    let v = select(vec3<f32>(0.0, 0.0, 1.0), v_vec / max(vl, 1e-6), vl > 1e-6);
+    let v = select(vec3<f32>(0.0, 0.0, 1.0), v_cam / max(vl, 1e-6), vl > 1e-6);
 
     var n_eff = n;
     var def_albedo = albedo;
@@ -307,14 +306,20 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let amb_irr = (mix(vec3<f32>(0.13, 0.14, 0.16), vec3<f32>(0.26, 0.30, 0.36), hemi) + vec3<f32>(0.14, 0.13, 0.12) * down_face_ed) * gentle_ao * overhang_env;
 
     // Satin PLA dielectric specular (IOR 1.49 -> F0=0.039) with Toksvig AA
-    let hk = normalize(LK + v);
-    let hr = normalize(LR + v);
     let f0_ed = 0.039 + 0.22 * pow(1.0 - ndv, 4.5);
     let aa_r = clamp(max(n_var * 0.85 + (1.0 - relief) * 0.55, (def_rough - 0.16) * 1.1), 0.0, 1.0);
     let s_exp = mix(48.0, 12.0, aa_r);
     let s_gain = mix(0.95, 0.28, aa_r) * mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50);
-    let spec_k = vec3<f32>(1.00, 0.97, 0.94) * (pow(max(dot(n_eff, hk), 0.0), s_exp) * sh_ed * s_gain * f0_ed * 2.2);
-    let spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * s_gain * f0_ed * 0.45);
+    var spec_k = vec3<f32>(0.0);
+    if (ndl_k > 0.001 && sh_ed > 0.0) {
+        let hk = normalize(LK + v);
+        spec_k = vec3<f32>(1.00, 0.97, 0.94) * (pow(max(dot(n_eff, hk), 0.0), s_exp) * sh_ed * s_gain * f0_ed * 2.2);
+    }
+    var spec_r = vec3<f32>(0.0);
+    if (ndl_r > 0.001) {
+        let hr = normalize(LR + v);
+        spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * s_gain * f0_ed * 0.45);
+    }
 
     let linear_col = albedo_s * (key_irr + rim_irr + fill_irr + amb_irr) * cavity + spec_k + spec_r;
     return vec4<f32>(srgb_encode(agx_punchy_tonemap(linear_col)), 1.0);

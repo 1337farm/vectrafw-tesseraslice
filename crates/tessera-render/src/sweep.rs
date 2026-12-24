@@ -459,7 +459,7 @@ fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 #[derive(Default)]
-struct SweepScratch {
+pub struct SweepScratch {
     pts: Vec<[f32; 3]>,
     widths: Vec<f32>,
     heights: Vec<f32>,
@@ -655,18 +655,35 @@ pub fn sweep_segments_to_mesh(
     segments: &[ToolpathSegmentInstance],
     sides: usize,
 ) -> (Vec<SweptVertex>, Vec<u32>) {
+    if segments.is_empty() {
+        assert!(sides >= 3, "tube needs at least 3 sides");
+        return (Vec::new(), Vec::new());
+    }
+    let mut scratch = SweepScratch::default();
+    let mut verts = Vec::with_capacity(segments.len() * sides + 2);
+    let mut indices = Vec::with_capacity(segments.len() * sides * 6);
+    sweep_segments_into(segments, sides, &mut scratch, &mut verts, &mut indices);
+    (verts, indices)
+}
+
+/// Appends swept tube geometry directly into caller-owned `verts` and `indices`
+/// using a reusable `SweepScratch`, avoiding intermediate per-layer allocations.
+pub fn sweep_segments_into(
+    segments: &[ToolpathSegmentInstance],
+    sides: usize,
+    scratch: &mut SweepScratch,
+    verts: &mut Vec<SweptVertex>,
+    indices: &mut Vec<u32>,
+) {
     assert!(sides >= 3, "tube needs at least 3 sides");
     const CONTIGUOUS_EPS2: f32 = 1e-4; // (0.01 mm)^2 — absorbs f32 spline endpoint ULP noise
 
     if segments.is_empty() {
-        return (Vec::new(), Vec::new());
+        return;
     }
 
     let unit_ring = UnitRing::new(sides);
     let ring_cs = unit_ring.as_slice();
-    let mut scratch = SweepScratch::default();
-    let mut verts = Vec::with_capacity(segments.len() * sides + 2);
-    let mut indices = Vec::with_capacity(segments.len() * sides * 6);
     let mut i = 0;
     let mut run_idx = 0usize;
     while i < segments.len() {
@@ -695,16 +712,14 @@ pub fn sweep_segments_to_mesh(
             run_idx,
             sides,
             ring_cs,
-            &mut scratch,
-            &mut verts,
-            &mut indices,
+            scratch,
+            verts,
+            indices,
         );
         run_idx += 1;
 
         i = end;
     }
-
-    (verts, indices)
 }
 
 /// Collect extruded printed segments (`line_type` in `1..=12` and enabled in

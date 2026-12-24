@@ -2629,13 +2629,15 @@ fn prepare_panel_shadow(
         g.queue.write_buffer(&g.shadow_ubos[ubo_slot], 0, &ubo_bytes);
         g.shadow_ubo_bytes[ubo_slot] = Some(ubo_bytes);
     }
-    let mut rim_shadow_u = shadow_u;
-    rim_shadow_u.light_view_proj = shadow_u.rim_light_view_proj;
-    let mut rim_ubo_bytes = [0u8; SHADOW_UBO_BYTES];
-    rim_ubo_bytes.copy_from_slice(bytemuck::bytes_of(&rim_shadow_u));
-    if g.rim_shadow_ubo_bytes[ubo_slot] != Some(rim_ubo_bytes) {
-        g.queue.write_buffer(&g.rim_shadow_ubos[ubo_slot], 0, &rim_ubo_bytes);
-        g.rim_shadow_ubo_bytes[ubo_slot] = Some(rim_ubo_bytes);
+    if realistic {
+        let mut rim_shadow_u = shadow_u;
+        rim_shadow_u.light_view_proj = shadow_u.rim_light_view_proj;
+        let mut rim_ubo_bytes = [0u8; SHADOW_UBO_BYTES];
+        rim_ubo_bytes.copy_from_slice(bytemuck::bytes_of(&rim_shadow_u));
+        if g.rim_shadow_ubo_bytes[ubo_slot] != Some(rim_ubo_bytes) {
+            g.queue.write_buffer(&g.rim_shadow_ubos[ubo_slot], 0, &rim_ubo_bytes);
+            g.rim_shadow_ubo_bytes[ubo_slot] = Some(rim_ubo_bytes);
+        }
     }
     let dir_tag = 1u8 | (u8::from(realistic) << 1);
     let mut next_key = ShadowCacheKey::build_with_dir(
@@ -2668,26 +2670,28 @@ fn prepare_panel_shadow(
         spass.set_bind_group(3, &g.shader_defects_bg, &[]);
         draw_swept_list(&mut spass, draws);
         drop(spass);
-        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("layer-viz-rim-shadow-pass"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &g.rim_shadow_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
+        if realistic {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("layer-viz-rim-shadow-pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &g.rim_shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
                 }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        rpass.set_pipeline(&g.shadow_pipeline);
-        rpass.set_bind_group(0, &g.rim_shadow_pass_bgs[ubo_slot], &[]);
-        rpass.set_bind_group(3, &g.shader_defects_bg, &[]);
-        draw_swept_list(&mut rpass, draws);
-        drop(rpass);
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rpass.set_pipeline(&g.shadow_pipeline);
+            rpass.set_bind_group(0, &g.rim_shadow_pass_bgs[ubo_slot], &[]);
+            rpass.set_bind_group(3, &g.shader_defects_bg, &[]);
+            draw_swept_list(&mut rpass, draws);
+            drop(rpass);
+        }
         g.shadow_key = Some(next_key);
         return true;
     }

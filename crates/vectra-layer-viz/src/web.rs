@@ -221,6 +221,7 @@ fn sweep_layers_into(
     layer_idx_end: &mut Vec<u32>,
 ) {
     let mut tmp_prefix = viz::Prefix::default();
+    let mut sweep_scratch = tessera_render::sweep::SweepScratch::default();
     for layer in layers {
         tmp_prefix.lod.clear();
         tmp_prefix.hero.clear();
@@ -231,12 +232,13 @@ fn sweep_layers_into(
             if slice.is_empty() {
                 continue;
             }
-            let (lv, li) = tessera_render::sweep::sweep_segments_to_mesh(slice, 4);
-            if !li.is_empty() {
-                let base_v = all_verts.len() as u32;
-                all_verts.extend_from_slice(&lv);
-                all_indices.extend(li.into_iter().map(|idx| base_v + idx));
-            }
+            tessera_render::sweep::sweep_segments_into(
+                slice,
+                4,
+                &mut sweep_scratch,
+                all_verts,
+                all_indices,
+            );
         }
         layer_idx_end.push(all_indices.len() as u32);
     }
