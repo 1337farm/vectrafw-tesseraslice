@@ -161,6 +161,12 @@ BENCHMARK_MODELS = {
         "description": "Organic curvature, high-density mesh, horns, wings & scales",
         "file": "dragon.stl",
     },
+    "dragon_high_poly": {
+        "id": "dragon_high_poly",
+        "name": "Dragon High Poly",
+        "description": "High-density organic mesh stress test (738k triangles, 126 layers)",
+        "file": "dragon_high_poly.stl",
+    },
     "autodesk_kickstarter_fdm": {
         "id": "autodesk_kickstarter_fdm",
         "name": "Autodesk & Kickstarter FDM Test",

@@ -162,6 +162,7 @@ Superseded history stays in the chain table above, so there is one place per fac
 | all_in_one_torture | `d34f11fdbb6d986e40739bb4fda8fafe` | recorded | full |
 | print_in_place_flexi_rex | `d200405485b44e1155a74123e6e2f3a0` | recorded | full |
 | stanford_bunny | `ed5d558bec1a87e91358c9a3de07517f` | recorded | full |
+| dragon_high_poly | `94985da16929657442c6495445807705` | recorded | full |
 <!-- fixtures-table:end -->
 
 `stl-md5` is the fixture file's own md5. A re-exported or swapped model is then
