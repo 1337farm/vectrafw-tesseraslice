@@ -32,6 +32,7 @@ pub enum InfillPatternKind {
 
 /// Per-scanline sample bundle: line offset `c`, source edge index, and the
 /// `(s_start, s_end)` chord intervals clipped from that line.
+#[cfg(test)]
 type ScanlineSamples = (f64, usize, Vec<(f64, f64)>);
 
 /// Scanline sweep parameters: angle, spacing, phase, layer geometry and bead role.
@@ -378,20 +379,6 @@ pub(crate) fn build_scanline_bands_into(
     off[0] = 0;
 }
 
-pub(crate) fn build_scanline_bands(
-    vertices: &[[f64; 2]],
-    nx: f64,
-    ny: f64,
-    start_c: f64,
-    spacing: f64,
-    n_scan: usize,
-) -> (Vec<u32>, Vec<u32>) {
-    let mut off = Vec::new();
-    let mut idx = Vec::new();
-    build_scanline_bands_into(vertices, nx, ny, start_c, spacing, n_scan, &mut off, &mut idx);
-    (off, idx)
-}
-
 struct ScanlineSegmentNode {
     l_idx: usize,
     c: f64,
@@ -435,7 +422,7 @@ impl MultiPatternInfillGenerator {
         spec: ScanlineSpec,
     ) -> Vec<ExtrusionBeadComponent> {
         let mut scratch = ScanlineScratch::default();
-        Self::generate_parallel_scanlines_with_holes_scratch(contour, holes, spec, &mut scratch)
+        Self::generate_parallel_scanlines_with_holes_scratch(contour, holes, spec, &mut scratch, None)
     }
 
     pub fn generate_parallel_scanlines_with_holes_scratch(
@@ -443,11 +430,12 @@ impl MultiPatternInfillGenerator {
         holes: &[PolygonContour2D],
         spec: ScanlineSpec,
         scratch: &mut ScanlineScratch,
+        vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
     ) -> Vec<ExtrusionBeadComponent> {
         let mut parity = core::mem::take(&mut scratch.parity);
         parity.rebuild_with_holes(contour, holes);
         let beads = Self::generate_parallel_scanlines_with_holes_and_parity_scratch(
-            contour, holes, spec, &parity, scratch,
+            contour, holes, spec, &parity, scratch, vertex_pool,
         );
         scratch.parity = parity;
         beads
@@ -461,7 +449,7 @@ impl MultiPatternInfillGenerator {
     ) -> Vec<ExtrusionBeadComponent> {
         let mut scratch = ScanlineScratch::default();
         Self::generate_parallel_scanlines_with_holes_and_parity_scratch(
-            contour, holes, spec, parity, &mut scratch,
+            contour, holes, spec, parity, &mut scratch, None,
         )
     }
 
@@ -471,6 +459,7 @@ impl MultiPatternInfillGenerator {
         spec: ScanlineSpec,
         parity: &ScanParityIndex,
         scratch: &mut ScanlineScratch,
+        mut vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
     ) -> Vec<ExtrusionBeadComponent> {
         let ScanlineSpec {
             angle_rad,
@@ -977,6 +966,7 @@ impl MultiPatternInfillGenerator {
         // the previous line), and when a new branch resumes it is the closest end instead of
         // blindly the low-`s` end. `unidirectional` forces a fixed sweep direction.
         let mut last_end: Option<[f64; 2]> = None;
+        beads.reserve(ordered_nodes.len());
 
         for &node_id in ordered_nodes.iter() {
             let seg = &all_segments[node_id];
@@ -1002,23 +992,35 @@ impl MultiPatternInfillGenerator {
             };
             last_end = Some(v_to);
 
+            let mut vertices = if let Some(pool) = vertex_pool.as_deref_mut() {
+                if let Some(mut v) = pool.pop() {
+                    v.clear();
+                    if v.capacity() < 2 {
+                        v.reserve(2 - v.capacity());
+                    }
+                    v
+                } else {
+                    Vec::with_capacity(2)
+                }
+            } else {
+                Vec::with_capacity(2)
+            };
+            vertices.push(BeadVertex {
+                x: v_from[0],
+                y: v_from[1],
+                z: z_mm,
+                width_mm,
+                height_mm: layer_height_mm,
+            });
+            vertices.push(BeadVertex {
+                x: v_to[0],
+                y: v_to[1],
+                z: z_mm,
+                width_mm,
+                height_mm: layer_height_mm,
+            });
             beads.push(ExtrusionBeadComponent {
-                vertices: vec![
-                    BeadVertex {
-                        x: v_from[0],
-                        y: v_from[1],
-                        z: z_mm,
-                        width_mm,
-                        height_mm: layer_height_mm,
-                    },
-                    BeadVertex {
-                        x: v_to[0],
-                        y: v_to[1],
-                        z: z_mm,
-                        width_mm,
-                        height_mm: layer_height_mm,
-                    },
-                ],
+                vertices,
                 is_closed_loop: false,
                 role_tag,
             });
@@ -1076,6 +1078,7 @@ impl MultiPatternInfillGenerator {
             width_mm,
             role_tag,
             &mut scratch,
+            None,
         )
     }
 
@@ -1089,6 +1092,7 @@ impl MultiPatternInfillGenerator {
         width_mm: f64,
         role_tag: &'static str,
         scratch: &mut ScanlineScratch,
+        vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
     ) -> Vec<ExtrusionBeadComponent> {
         let angle_rad = if layer_index.is_multiple_of(2) {
             core::f64::consts::FRAC_PI_4
@@ -1110,6 +1114,7 @@ impl MultiPatternInfillGenerator {
                 unidirectional: false,
             },
             scratch,
+            vertex_pool,
         )
     }
 

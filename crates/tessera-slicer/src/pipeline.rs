@@ -3872,6 +3872,7 @@ impl TesseraStreamingPipeline {
                                 skin_width,
                                 "Skin::SolidBottom",
                                 scanline_scratch,
+                                Some(&mut classified_scratch.vertex_pool),
                             )
                                         },
                                     )
@@ -3899,6 +3900,7 @@ impl TesseraStreamingPipeline {
                                 skin_width,
                                 role,
                                 scanline_scratch,
+                                Some(&mut classified_scratch.vertex_pool),
                             )
                                         },
                                     )
@@ -4199,6 +4201,7 @@ impl TesseraStreamingPipeline {
                                 skin_width,
                                 "Skin::SolidTopUnder",
                                 scanline_scratch,
+                                Some(&mut classified_scratch.vertex_pool),
                             )
                                 },
                             );
