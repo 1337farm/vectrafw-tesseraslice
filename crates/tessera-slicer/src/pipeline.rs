@@ -2656,6 +2656,7 @@ impl TesseraStreamingPipeline {
                 .map(|(id, _)| *id),
         );
 
+        let mut related_buf: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)> = Vec::new();
         for &id in ids.iter() {
             // CLAIM-332: borrow the bead instead of cloning it up front. The
             // old code did `beads.get(&id).cloned()` here, cloned it again
@@ -2786,24 +2787,15 @@ impl TesseraStreamingPipeline {
                             if let Some(meta) = self.world.perimeters.get(&id).cloned() {
                                 for piece in pieces_iter {
                                     let new_id = self.world.spawn_perimeter(meta.clone(), piece);
-                                    let related: Vec<(
-                                        crate::ecs_world::EntityId,
-                                        crate::ecs_world::EntityId,
-                                    )> = self
-                                        .world
-                                        .order_constraints
-                                        .iter()
-                                        .filter_map(|c| {
-                                            if c.predecessor == id {
-                                                Some((new_id, c.successor))
-                                            } else if c.successor == id {
-                                                Some((c.predecessor, new_id))
-                                            } else {
-                                                None
-                                            }
-                                        })
-                                        .collect();
-                                    for (pred, succ) in related {
+                                    related_buf.clear();
+                                    for c in &self.world.order_constraints {
+                                        if c.predecessor == id {
+                                            related_buf.push((new_id, c.successor));
+                                        } else if c.successor == id {
+                                            related_buf.push((c.predecessor, new_id));
+                                        }
+                                    }
+                                    for &(pred, succ) in &related_buf {
                                         self.world.add_constraint(pred, succ);
                                     }
                                 }
@@ -2911,21 +2903,15 @@ impl TesseraStreamingPipeline {
                 if let Some(meta) = self.world.perimeters.get(&id).cloned() {
                     for piece in pieces_iter {
                         let new_id = self.world.spawn_perimeter(meta.clone(), piece);
-                        let related: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)> =
-                            self.world
-                                .order_constraints
-                                .iter()
-                                .filter_map(|c| {
-                                    if c.predecessor == id {
-                                        Some((new_id, c.successor))
-                                    } else if c.successor == id {
-                                        Some((c.predecessor, new_id))
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .collect();
-                        for (pred, succ) in related {
+                        related_buf.clear();
+                        for c in &self.world.order_constraints {
+                            if c.predecessor == id {
+                                related_buf.push((new_id, c.successor));
+                            } else if c.successor == id {
+                                related_buf.push((c.predecessor, new_id));
+                            }
+                        }
+                        for &(pred, succ) in &related_buf {
                             self.world.add_constraint(pred, succ);
                         }
                     }
@@ -4035,10 +4021,11 @@ impl TesseraStreamingPipeline {
                                     // Use adaptive skin width for bottom layer
                                     let skin_width =
                                         self.effective_width_for_role("Skin::SolidBottom");
+                                    reused_classified_buf = true;
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::Infill,
                                         || {
-                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch(
+                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_into(
                                 &infill_poly,
                                 &expanded_holes,
                                 z_mm,
@@ -4048,7 +4035,9 @@ impl TesseraStreamingPipeline {
                                 "Skin::SolidBottom",
                                 scanline_scratch,
                                 Some(&mut classified_scratch.vertex_pool),
-                            )
+                                classified_beads_buf,
+                            );
+                                            core::mem::take(classified_beads_buf)
                                         },
                                     )
                                 } else if is_top_layer {
@@ -4063,10 +4052,11 @@ impl TesseraStreamingPipeline {
                                     // Use adaptive skin width for top/bottom solid layers
                                     let skin_width =
                                         self.effective_width_for_role("Skin::SolidTop");
+                                    reused_classified_buf = true;
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::Infill,
                                         || {
-                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch(
+                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_into(
                                 &infill_poly,
                                 &expanded_holes,
                                 z_mm,
@@ -4076,7 +4066,9 @@ impl TesseraStreamingPipeline {
                                 role,
                                 scanline_scratch,
                                 Some(&mut classified_scratch.vertex_pool),
-                            )
+                                classified_beads_buf,
+                            );
+                                            core::mem::take(classified_beads_buf)
                                         },
                                     )
                                 } else if self.profile.enable_solid_skin_detection {

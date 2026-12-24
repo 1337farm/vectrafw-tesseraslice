@@ -1136,6 +1136,48 @@ impl MultiPatternInfillGenerator {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_monotonic_solid_skin_with_holes_scratch_into(
+        contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        role_tag: &'static str,
+        scratch: &mut ScanlineScratch,
+        vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
+        out_beads: &mut Vec<ExtrusionBeadComponent>,
+    ) {
+        out_beads.clear();
+        let mut parity = core::mem::take(&mut scratch.parity);
+        parity.rebuild_with_holes(contour, holes);
+        let angle_rad = if layer_index.is_multiple_of(2) {
+            core::f64::consts::FRAC_PI_4
+        } else {
+            -core::f64::consts::FRAC_PI_4
+        };
+        Self::generate_parallel_scanlines_with_holes_and_parity_into(
+            contour,
+            holes,
+            ScanlineSpec {
+                angle_rad,
+                spacing_mm: width_mm,
+                phase_mm: 0.0,
+                z_mm,
+                layer_height_mm,
+                width_mm,
+                role_tag,
+                unidirectional: false,
+            },
+            &parity,
+            scratch,
+            vertex_pool,
+            out_beads,
+        );
+        scratch.parity = parity;
+    }
+
     /// Generates strictly monotonic $45^\circ$ / $-45^\circ$ alternating solid scanlines
     /// clipped against `contour` with a specified `role_tag` for top or bottom surfaces.
     pub fn generate_monotonic_solid_skin_with_role(
