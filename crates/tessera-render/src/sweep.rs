@@ -430,14 +430,23 @@ pub fn audit_hull(hull: &SweptHull) -> (bool, i64, usize, usize, usize, usize, u
     )
 }
 
-/// Vertex for continuous swept-tube rendering (`swept_v2.wgsl`).
+/// Hot vertex stream (16 B) for continuous swept-tube rendering (`swept_v2.wgsl`).
+/// Holds only position + feature role (`@location(0)`, `@location(3)`) so depth/shadow
+/// passes stream 16 B/vertex instead of 40 B/vertex.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct SweptVertex {
+pub struct SweptVertexHot {
     pub pos: [f32; 3],
+    pub line_type: u32,
+}
+
+/// Cold vertex stream (24 B) for continuous swept-tube rendering (`swept_v2.wgsl`).
+/// Holds shading normal + heat color (`@location(1)`, `@location(2)`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct SweptVertexCold {
     pub normal: [f32; 3],
     pub heat: [f32; 3],
-    pub line_type: u32,
 }
 
 #[inline]
@@ -495,7 +504,8 @@ fn sweep_run_into(
     sides: usize,
     unit_ring: &[(f32, f32)],
     scratch: &mut SweepScratch,
-    verts: &mut Vec<SweptVertex>,
+    hot: &mut Vec<SweptVertexHot>,
+    cold: &mut Vec<SweptVertexCold>,
     indices: &mut Vec<u32>,
 ) {
     // 1.02x vertical overlap seals flat-top/flat-bottom FDM beads flush without
@@ -573,8 +583,9 @@ fn sweep_run_into(
     );
 
     let line_type = run[0].line_type;
-    let base_v = verts.len() as u32;
-    verts.reserve(n * sides + 2);
+    let base_v = hot.len() as u32;
+    hot.reserve(n * sides + 2);
+    cold.reserve(n * sides + 2);
     indices.reserve((n - 1) * sides * 6 + 6 * sides);
 
     for r in 0..n {
@@ -596,11 +607,10 @@ fn sweep_run_into(
             let ny = nrm[1] * cn / w2s + bin[1] * sn / h2s;
             let nz = nrm[2] * cn / w2s + bin[2] * sn / h2s;
             let l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-9);
-            verts.push(SweptVertex {
-                pos,
+            hot.push(SweptVertexHot { pos, line_type });
+            cold.push(SweptVertexCold {
                 normal: [nx / l, ny / l, nz / l],
                 heat,
-                line_type,
             });
         }
     }
@@ -609,21 +619,25 @@ fn sweep_run_into(
     // both start cap center (`vi = n * sides`) and end cap center (`vi = n * sides + 1`)
     // receive `heats[n - 1]`.
     let cap_heat = scratch.heats[n - 1];
-    let c_start = verts.len() as u32;
+    let c_start = hot.len() as u32;
     let t0 = scratch.tangents[0];
-    verts.push(SweptVertex {
+    hot.push(SweptVertexHot {
         pos: scratch.pts[0],
-        normal: [-t0[0], -t0[1], -t0[2]],
-        heat: cap_heat,
         line_type,
     });
-    let c_end = verts.len() as u32;
+    cold.push(SweptVertexCold {
+        normal: [-t0[0], -t0[1], -t0[2]],
+        heat: cap_heat,
+    });
+    let c_end = hot.len() as u32;
     let t_last = scratch.tangents[n - 1];
-    verts.push(SweptVertex {
+    hot.push(SweptVertexHot {
         pos: scratch.pts[n - 1],
+        line_type,
+    });
+    cold.push(SweptVertexCold {
         normal: t_last,
         heat: cap_heat,
-        line_type,
     });
 
     for r in 0..n - 1 {
@@ -654,25 +668,27 @@ fn sweep_run_into(
 pub fn sweep_segments_to_mesh(
     segments: &[ToolpathSegmentInstance],
     sides: usize,
-) -> (Vec<SweptVertex>, Vec<u32>) {
+) -> (Vec<SweptVertexHot>, Vec<SweptVertexCold>, Vec<u32>) {
     if segments.is_empty() {
         assert!(sides >= 3, "tube needs at least 3 sides");
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     }
     let mut scratch = SweepScratch::default();
-    let mut verts = Vec::with_capacity(segments.len() * sides + 2);
+    let mut hot = Vec::with_capacity(segments.len() * sides + 2);
+    let mut cold = Vec::with_capacity(segments.len() * sides + 2);
     let mut indices = Vec::with_capacity(segments.len() * sides * 6);
-    sweep_segments_into(segments, sides, &mut scratch, &mut verts, &mut indices);
-    (verts, indices)
+    sweep_segments_into(segments, sides, &mut scratch, &mut hot, &mut cold, &mut indices);
+    (hot, cold, indices)
 }
 
-/// Appends swept tube geometry directly into caller-owned `verts` and `indices`
+/// Appends swept tube geometry directly into caller-owned `hot`, `cold`, and `indices`
 /// using a reusable `SweepScratch`, avoiding intermediate per-layer allocations.
 pub fn sweep_segments_into(
     segments: &[ToolpathSegmentInstance],
     sides: usize,
     scratch: &mut SweepScratch,
-    verts: &mut Vec<SweptVertex>,
+    hot: &mut Vec<SweptVertexHot>,
+    cold: &mut Vec<SweptVertexCold>,
     indices: &mut Vec<u32>,
 ) {
     assert!(sides >= 3, "tube needs at least 3 sides");
@@ -713,7 +729,8 @@ pub fn sweep_segments_into(
             sides,
             ring_cs,
             scratch,
-            verts,
+            hot,
+            cold,
             indices,
         );
         run_idx += 1;
@@ -1002,21 +1019,23 @@ mod tests {
             mk([1.8, 0.6, 0.35], [2.0, 1.5, 0.5], 1),
             mk([2.0, 1.5, 0.5], [10.0, 10.0, 0.5], 14), // travel skipped
         ];
-        let (verts, indices) = sweep_segments_to_mesh(&segs, 8);
+        let (hot, cold, indices) = sweep_segments_to_mesh(&segs, 8);
         // 4 stations * 8 sides + 2 cap centers = 34 vertices
-        assert_eq!(verts.len(), 34);
+        assert_eq!(hot.len(), 34);
+        assert_eq!(cold.len(), 34);
         assert!(!indices.is_empty());
-        assert!(verts.iter().all(|v| v.line_type == 1));
+        assert!(hot.iter().all(|v| v.line_type == 1));
     }
 
     fn ref_sweep_segments_to_mesh(
         segments: &[ToolpathSegmentInstance],
         sides: usize,
-    ) -> (Vec<SweptVertex>, Vec<u32>) {
+    ) -> (Vec<SweptVertexHot>, Vec<SweptVertexCold>, Vec<u32>) {
         const VERTICAL_OVERLAP: f32 = 1.02;
         const CONTIGUOUS_EPS2: f32 = 1e-4;
 
-        let mut verts = Vec::with_capacity(segments.len() * sides + 2);
+        let mut hot = Vec::with_capacity(segments.len() * sides + 2);
+        let mut cold = Vec::with_capacity(segments.len() * sides + 2);
         let mut indices = Vec::with_capacity(segments.len() * sides * 6);
         let mut i = 0;
         let mut run_idx = 0usize;
@@ -1105,14 +1124,16 @@ mod tests {
             }
 
             let hull = sweep_tube(&stations, sides, true, true);
-            let base_v = verts.len() as u32;
+            let base_v = hot.len() as u32;
             for (vi, (&pos, &normal)) in hull.positions.iter().zip(hull.normals.iter()).enumerate() {
                 let station_idx = (vi / sides).min(n - 1);
-                verts.push(SweptVertex {
+                hot.push(SweptVertexHot {
                     pos,
+                    line_type: first.line_type,
+                });
+                cold.push(SweptVertexCold {
                     normal,
                     heat: heats[station_idx],
-                    line_type: first.line_type,
                 });
             }
             for idx in hull.indices {
@@ -1121,20 +1142,28 @@ mod tests {
 
             i = end;
         }
-        (verts, indices)
+        (hot, cold, indices)
     }
 
     fn assert_swept_mesh_bit_identical(
-        got: &(Vec<SweptVertex>, Vec<u32>),
-        want: &(Vec<SweptVertex>, Vec<u32>),
+        got: &(Vec<SweptVertexHot>, Vec<SweptVertexCold>, Vec<u32>),
+        want: &(Vec<SweptVertexHot>, Vec<SweptVertexCold>, Vec<u32>),
     ) {
-        assert_eq!(got.0.len(), want.0.len(), "vertex count mismatch");
-        assert_eq!(got.1, want.1, "index buffer mismatch");
+        assert_eq!(got.0.len(), want.0.len(), "hot vertex count mismatch");
+        assert_eq!(got.1.len(), want.1.len(), "cold vertex count mismatch");
+        assert_eq!(got.2, want.2, "index buffer mismatch");
         for (idx, (a, b)) in got.0.iter().zip(want.0.iter()).enumerate() {
             assert_eq!(
                 bytemuck::bytes_of(a),
                 bytemuck::bytes_of(b),
-                "vertex {idx} differs bit-wise: got={a:?} want={b:?}"
+                "hot vertex {idx} differs bit-wise: got={a:?} want={b:?}"
+            );
+        }
+        for (idx, (a, b)) in got.1.iter().zip(want.1.iter()).enumerate() {
+            assert_eq!(
+                bytemuck::bytes_of(a),
+                bytemuck::bytes_of(b),
+                "cold vertex {idx} differs bit-wise: got={a:?} want={b:?}"
             );
         }
     }
@@ -1179,13 +1208,13 @@ mod tests {
 
             // Empty and travel/degenerate-only slices stay empty.
             let empty_res = sweep_segments_to_mesh(&[], sides);
-            assert!(empty_res.0.is_empty() && empty_res.1.is_empty());
+            assert!(empty_res.0.is_empty() && empty_res.1.is_empty() && empty_res.2.is_empty());
             let travel_only = [
                 mk([0.0, 0.0, 0.0], [5.0, 0.0, 0.0], 14, 0.4, 0.2, [0.0; 3]),
                 mk([5.0, 0.0, 0.0], [5.0, 0.0, 0.0], 1, 0.4, 0.2, [0.0; 3]),
             ];
             let tr_res = sweep_segments_to_mesh(&travel_only, sides);
-            assert!(tr_res.0.is_empty() && tr_res.1.is_empty());
+            assert!(tr_res.0.is_empty() && tr_res.1.is_empty() && tr_res.2.is_empty());
         }
     }
 
@@ -1301,7 +1330,7 @@ mod tests {
             new_dt.as_secs_f64() * 1000.0,
             ref_dt.as_secs_f64() * 1000.0,
             got.0.len(),
-            got.1.len(),
+            got.2.len(),
         );
     }
 
@@ -1365,7 +1394,7 @@ mod tests {
             heat_rgb: [1.0, 0.5, 0.0],
             line_type: 4,
         };
-        let (verts, _idx) = sweep_segments_to_mesh(&[seg], 8);
+        let (verts, _cold, _idx) = sweep_segments_to_mesh(&[seg], 8);
         let vy_span = verts.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max)
             - verts.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
         let vz_span = verts.iter().map(|v| v.pos[2]).fold(f32::MIN, f32::max)
@@ -1401,8 +1430,8 @@ mod tests {
                 0.228,
                 0.228,
             );
-            let (v_lo, _) = sweep_segments_to_mesh(&[seg_lo], sides);
-            let (v_hi, _) = sweep_segments_to_mesh(&[seg_hi], sides);
+            let (v_lo, _, _) = sweep_segments_to_mesh(&[seg_lo], sides);
+            let (v_hi, _, _) = sweep_segments_to_mesh(&[seg_hi], sides);
             let lo_top_z = v_lo.iter().map(|v| v.pos[2]).fold(f32::MIN, f32::max);
             let hi_bot_z = v_hi.iter().map(|v| v.pos[2]).fold(f32::MAX, f32::min);
             assert!(

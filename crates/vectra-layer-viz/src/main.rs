@@ -784,13 +784,18 @@ fn run() -> i32 {
                 .iter()
                 .enumerate()
                 .map(|(pi, p)| {
-                    let (sv, si) =
+                    let (sv_hot, sv_cold, si) =
                         tessera_render::sweep::sweep_segments_to_mesh(&p.instances, sweep_sides);
                     let mut out = Vec::new();
                     if !si.is_empty() {
-                        let vb = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("swept-v2-vb"),
-                            contents: bytemuck::cast_slice(&sv),
+                        let vb_hot = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("swept-v2-vb-hot"),
+                            contents: bytemuck::cast_slice(&sv_hot),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                        let vb_cold = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("swept-v2-vb-cold"),
+                            contents: bytemuck::cast_slice(&sv_cold),
                             usage: wgpu::BufferUsages::VERTEX,
                         });
                         let ib = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -798,21 +803,26 @@ fn run() -> i32 {
                             contents: bytemuck::cast_slice(&si),
                             usage: wgpu::BufferUsages::INDEX,
                         });
-                        out.push((vb, ib, 0, si.len() as u32));
+                        out.push(viz::SweptDraw { vb_hot, vb_cold, ib, start: 0, end: si.len() as u32 });
                     }
                     if realistic && g.defects.has_geometry() {
                         let mref = if pi == 0 { Some(&m1) } else { m2.as_ref() };
                         if let Some(m) = mref {
                             let pmask = p.feature_mask & tessera_render::v2::PRINTED_ROLE_MASK;
                             let bz = if pi == 0 { bed_z_0 } else { bed_z_1 };
-                            let (dv, di) = vectra_layer_viz::defects::build_model_defects_swept(
+                            let (dv_hot, dv_cold, di) = vectra_layer_viz::defects::build_model_defects_swept(
                                 m, layer_idx, t_frac, pmask, bz, g.defects,
                             );
                             if !di.is_empty() {
                                 eprintln!("built defect mesh (panel {pi}): {} tris", di.len() / 3);
-                                let dvb = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                    label: Some("defect-v2-vb"),
-                                    contents: bytemuck::cast_slice(&dv),
+                                let dvb_hot = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some("defect-v2-vb-hot"),
+                                    contents: bytemuck::cast_slice(&dv_hot),
+                                    usage: wgpu::BufferUsages::VERTEX,
+                                });
+                                let dvb_cold = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some("defect-v2-vb-cold"),
+                                    contents: bytemuck::cast_slice(&dv_cold),
                                     usage: wgpu::BufferUsages::VERTEX,
                                 });
                                 let dib = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -820,7 +830,7 @@ fn run() -> i32 {
                                     contents: bytemuck::cast_slice(&di),
                                     usage: wgpu::BufferUsages::INDEX,
                                 });
-                                out.push((dvb, dib, 0, di.len() as u32));
+                                out.push(viz::SweptDraw { vb_hot: dvb_hot, vb_cold: dvb_cold, ib: dib, start: 0, end: di.len() as u32 });
                             }
                         }
                     }

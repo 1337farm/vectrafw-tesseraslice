@@ -63,8 +63,15 @@ impl Panel {
     }
 }
 
-/// One indexed swept-tube mesh draw: `(vertex_buffer, index_buffer, start_idx, end_idx)`.
-pub type SweptDraw = (wgpu::Buffer, wgpu::Buffer, u32, u32);
+/// One indexed swept-tube mesh draw using split hot (16 B) and cold (24 B) vertex streams.
+#[derive(Clone)]
+pub struct SweptDraw {
+    pub vb_hot: wgpu::Buffer,
+    pub vb_cold: wgpu::Buffer,
+    pub ib: wgpu::Buffer,
+    pub start: u32,
+    pub end: u32,
+}
 
 /// World-space shadow bounds and geometry-revision identity for one v2 panel.
 /// Anchoring the directional shadow frustum to the model's full bounding box
@@ -2572,11 +2579,12 @@ fn begin_v2_color_pass<'a>(
 }
 
 fn draw_swept_list<'a>(pass: &mut wgpu::RenderPass<'a>, draws: &'a [SweptDraw]) {
-    for (svb, sib, start, end) in draws {
-        if *end > *start {
-            pass.set_vertex_buffer(0, svb.slice(..));
-            pass.set_index_buffer(sib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(*start..*end, 0, 0..1);
+    for d in draws {
+        if d.end > d.start {
+            pass.set_vertex_buffer(0, d.vb_hot.slice(..));
+            pass.set_vertex_buffer(1, d.vb_cold.slice(..));
+            pass.set_index_buffer(d.ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(d.start..d.end, 0, 0..1);
         }
     }
 }
@@ -2595,9 +2603,9 @@ fn prepare_panel_shadow(
     record_ts: bool,
 ) -> bool {
     let mut total_indices = 0u64;
-    for (_, _, start, end) in draws {
-        if *end > *start {
-            total_indices += (*end - *start) as u64;
+    for d in draws {
+        if d.end > d.start {
+            total_indices += (d.end - d.start) as u64;
         }
     }
     let non_empty_draws = usize::from(total_indices > 0);
@@ -2880,8 +2888,8 @@ fn compute_gtao_cache_key(
             let (draw_count, total_idx) = swept_bufs.get(i).map_or((0, 0), |draws| {
                 let sum = draws
                     .iter()
-                    .filter(|&&(_, _, start, end)| end > start)
-                    .map(|&(_, _, start, end)| (end - start) as u64)
+                    .filter(|d| d.end > d.start)
+                    .map(|d| (d.end - d.start) as u64)
                     .sum();
                 (draws.len(), sum)
             });

@@ -1021,7 +1021,7 @@ pub fn create_shadow_pipeline(
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some("vs_shadow"),
-            buffers: &[Some(swept_vertex_buffer_layout())],
+            buffers: &swept_vertex_buffer_layouts(),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: None,
@@ -1236,7 +1236,7 @@ pub fn create_realistic_swept_pipeline(
 ) -> wgpu::RenderPipeline {
     create_realistic_pipeline(
         device, V2_HDR_FORMAT, samples, globals_bgl, shadow_bgl, real_bgl,
-        "realistic-swept-v2", "vs_swept", "fs_swept", &[Some(swept_vertex_buffer_layout())],
+        "realistic-swept-v2", "vs_swept", "fs_swept", &swept_vertex_buffer_layouts(),
         Some(wgpu::Face::Back), true, wgpu::CompareFunction::Greater,
     )
 }
@@ -1558,7 +1558,7 @@ fn create_gbuffer_pipeline(
     label: &str,
     vs_entry: &str,
     fs_entry: &str,
-    vertex_layout: wgpu::VertexBufferLayout<'static>,
+    vertex_layouts: &[Option<wgpu::VertexBufferLayout<'static>>],
     cull_mode: Option<wgpu::Face>,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1576,7 +1576,7 @@ fn create_gbuffer_pipeline(
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some(vs_entry),
-            buffers: &[Some(vertex_layout)],
+            buffers: vertex_layouts,
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
@@ -1619,7 +1619,7 @@ pub fn create_gbuffer_plate_pipeline(
         "gbuffer-plate-v2-pipeline",
         "vs_plate",
         "fs_plate",
-        plate_buffer_layout(),
+        &[Some(plate_buffer_layout())],
         Some(wgpu::Face::Back),
     )
 }
@@ -1635,7 +1635,7 @@ pub fn create_gbuffer_swept_pipeline(
         "gbuffer-swept-v2-pipeline",
         "vs_swept",
         "fs_swept",
-        swept_vertex_buffer_layout(),
+        &swept_vertex_buffer_layouts(),
         Some(wgpu::Face::Back),
     )
 }
@@ -2065,23 +2065,35 @@ pub fn create_bead_pipeline(
 /// instance buffer on slot 0 and each instance draws 2 vertices
 /// non-indexed. Culling is meaningless for lines (kept None); depth
 /// test stays Less so hidden lines hide like hidden beads.
-/// Vertex buffer layout for [`crate::sweep::SweptVertex`] (40 bytes).
-pub fn swept_vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+/// Split vertex buffer layouts for [`crate::sweep::SweptVertexHot`] (16 B, slot 0)
+/// and [`crate::sweep::SweptVertexCold`] (24 B, slot 1). Keeps exact shader
+/// `@location(0..3)` bindings so zero WGSL edits are required.
+pub fn swept_vertex_buffer_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
+    const HOT_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
         0 => Float32x3, // pos
-        1 => Float32x3, // normal
-        2 => Float32x3, // heat
         3 => Uint32     // line_type
     ];
-    wgpu::VertexBufferLayout {
-        array_stride: core::mem::size_of::<crate::sweep::SweptVertex>() as wgpu::BufferAddress,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &ATTRS,
-    }
+    const COLD_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
+        1 => Float32x3, // normal
+        2 => Float32x3  // heat
+    ];
+    [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: core::mem::size_of::<crate::sweep::SweptVertexHot>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &HOT_ATTRS,
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: core::mem::size_of::<crate::sweep::SweptVertexCold>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &COLD_ATTRS,
+        }),
+    ]
 }
 
 /// Swept-tube v2 render pipeline: continuous parallel-transport swept hulls
-/// (`sweep::SweptVertex`), outward-CCW backface-culled with Reversed-Z depth test.
+/// (`sweep::SweptVertexHot` + `sweep::SweptVertexCold`), outward-CCW backface-culled
+/// with Reversed-Z depth test.
 pub fn create_swept_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,
@@ -2107,7 +2119,7 @@ pub fn create_swept_pipeline(
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some("vs_main"),
-            buffers: &[Some(swept_vertex_buffer_layout())],
+            buffers: &swept_vertex_buffer_layouts(),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {

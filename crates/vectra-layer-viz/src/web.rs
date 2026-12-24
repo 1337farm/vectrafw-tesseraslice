@@ -24,7 +24,8 @@ struct ModelSweptCache {
     model_gen: usize,
     layer_count: usize,
     heat_key: (u8, u32, u32),
-    vb: wgpu::Buffer,
+    vb_hot: wgpu::Buffer,
+    vb_cold: wgpu::Buffer,
     ib: wgpu::Buffer,
     /// `layer_idx_end[L]` = index count in `ib` covering all layers `0..=L`.
     layer_idx_end: Vec<u32>,
@@ -41,8 +42,10 @@ struct CachedSlot {
 
 struct SuffixSweptCache {
     key: (usize, usize, u32, (u8, u32, u32)),
-    vb: wgpu::Buffer,
-    vb_cap_bytes: usize,
+    vb_hot: wgpu::Buffer,
+    vb_hot_cap_bytes: usize,
+    vb_cold: wgpu::Buffer,
+    vb_cold_cap_bytes: usize,
     ib: wgpu::Buffer,
     ib_cap_bytes: usize,
     idx_cnt: u32,
@@ -50,16 +53,19 @@ struct SuffixSweptCache {
 
 struct ModelDefectCache {
     key: (usize, usize, u32, u64),
-    vb: wgpu::Buffer,
+    vb_hot: wgpu::Buffer,
+    vb_cold: wgpu::Buffer,
     ib: wgpu::Buffer,
     layer_idx_end: Vec<u32>,
 }
 
 struct SuffixDefectCache {
     key: (usize, usize, u32, u32, u64),
-    vb: wgpu::Buffer,
+    vb_hot: wgpu::Buffer,
+    vb_cold: wgpu::Buffer,
     ib: wgpu::Buffer,
-    vb_cap_bytes: usize,
+    vb_hot_cap_bytes: usize,
+    vb_cold_cap_bytes: usize,
     ib_cap_bytes: usize,
     idx_cnt: u32,
 }
@@ -175,7 +181,8 @@ struct PendingVir {
     /// Incrementally swept mesh buffers built per chunked poll so the final
     /// render never freezes the main thread sweeping all layers at once.
     heat_key: (u8, u32, u32),
-    swept_verts: Vec<tessera_render::sweep::SweptVertex>,
+    swept_hot: Vec<tessera_render::sweep::SweptVertexHot>,
+    swept_cold: Vec<tessera_render::sweep::SweptVertexCold>,
     swept_indices: Vec<u32>,
     layer_idx_end: Vec<u32>,
 }
@@ -185,16 +192,24 @@ fn build_model_swept_cache(
     model_gen: usize,
     layer_count: usize,
     heat_key: (u8, u32, u32),
-    all_verts: &[tessera_render::sweep::SweptVertex],
+    all_hot: &[tessera_render::sweep::SweptVertexHot],
+    all_cold: &[tessera_render::sweep::SweptVertexCold],
     all_indices: &[u32],
     layer_idx_end: Vec<u32>,
 ) -> ModelSweptCache {
-    let vb = viz::upload_buffer_chunked(
+    let vb_hot = viz::upload_buffer_chunked(
         &gpu.device,
         &gpu.queue,
-        "swept-model-vb",
+        "swept-model-vb-hot",
         wgpu::BufferUsages::VERTEX,
-        bytemuck::cast_slice(all_verts),
+        bytemuck::cast_slice(all_hot),
+    );
+    let vb_cold = viz::upload_buffer_chunked(
+        &gpu.device,
+        &gpu.queue,
+        "swept-model-vb-cold",
+        wgpu::BufferUsages::VERTEX,
+        bytemuck::cast_slice(all_cold),
     );
     let ib = viz::upload_buffer_chunked(
         &gpu.device,
@@ -207,7 +222,8 @@ fn build_model_swept_cache(
         model_gen,
         layer_count,
         heat_key,
-        vb,
+        vb_hot,
+        vb_cold,
         ib,
         layer_idx_end,
     }
@@ -216,7 +232,8 @@ fn build_model_swept_cache(
 fn sweep_layers_into(
     layers: &[Layer],
     heat: &viz::HeatSpec,
-    all_verts: &mut Vec<tessera_render::sweep::SweptVertex>,
+    all_hot: &mut Vec<tessera_render::sweep::SweptVertexHot>,
+    all_cold: &mut Vec<tessera_render::sweep::SweptVertexCold>,
     all_indices: &mut Vec<u32>,
     layer_idx_end: &mut Vec<u32>,
 ) {
@@ -236,7 +253,8 @@ fn sweep_layers_into(
                 slice,
                 4,
                 &mut sweep_scratch,
-                all_verts,
+                all_hot,
+                all_cold,
                 all_indices,
             );
         }
@@ -704,13 +722,15 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     None => true,
                 };
                 if needs_build {
-                    let mut all_verts = Vec::new();
+                    let mut all_hot = Vec::new();
+                    let mut all_cold = Vec::new();
                     let mut all_indices = Vec::new();
                     let mut layer_idx_end = Vec::with_capacity(m.layers.len());
                     sweep_layers_into(
                         &m.layers,
                         &app.heat,
-                        &mut all_verts,
+                        &mut all_hot,
+                        &mut all_cold,
                         &mut all_indices,
                         &mut layer_idx_end,
                     );
@@ -720,7 +740,8 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                             app.model_gen,
                             m.layers.len(),
                             heat_key,
-                            &all_verts,
+                            &all_hot,
+                            &all_cold,
                             &all_indices,
                             layer_idx_end,
                         ))
@@ -753,12 +774,24 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                                 let start = if bot > 0 { cache.layer_idx_end[bot - 1] } else { 0 };
                                 let end = cache.layer_idx_end[top - 1];
                                 if end > start {
-                                    prior_draws.push((cache.vb.clone(), cache.ib.clone(), start, end));
+                                    prior_draws.push(viz::SweptDraw {
+                                        vb_hot: cache.vb_hot.clone(),
+                                        vb_cold: cache.vb_cold.clone(),
+                                        ib: cache.ib.clone(),
+                                        start,
+                                        end,
+                                    });
                                 }
                                 top = bot;
                             }
                         } else {
-                            prior_draws.push((cache.vb.clone(), cache.ib.clone(), prior_start, prior_end));
+                            prior_draws.push(viz::SweptDraw {
+                                vb_hot: cache.vb_hot.clone(),
+                                vb_cold: cache.vb_cold.clone(),
+                                ib: cache.ib.clone(),
+                                start: prior_start,
+                                end: prior_end,
+                            });
                         }
                     }
                     prior_drawn = true;
@@ -780,44 +813,63 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         // uniform-only in `swept_v2.wgsl`), so toggling Smooth keeps the cache.
         let suffix_key = (app.model_gen, app.layer_idx, t_q, heat_key);
         let hit = match &app.swept_cache[slot] {
-            Some(c) if c.key == suffix_key => Some((c.idx_cnt, c.vb.clone(), c.ib.clone())),
+            Some(c) if c.key == suffix_key => Some((c.idx_cnt, c.vb_hot.clone(), c.vb_cold.clone(), c.ib.clone())),
             _ => None,
         };
         let mut suffix_draw: Option<viz::SweptDraw> = None;
-        if let Some((cnt, vb, ib)) = hit {
+        if let Some((cnt, vb_hot, vb_cold, ib)) = hit {
             if cnt > 0 {
-                suffix_draw = Some((vb, ib, 0, cnt));
+                suffix_draw = Some(viz::SweptDraw { vb_hot, vb_cold, ib, start: 0, end: cnt });
             }
         } else {
-            let (sv, si) = tessera_render::sweep::sweep_segments_to_mesh(suffix, 6);
+            let (sv_hot, sv_cold, si) = tessera_render::sweep::sweep_segments_to_mesh(suffix, 6);
             if si.is_empty() {
                 if let Some(c) = app.swept_cache[slot].as_mut() {
                     c.key = suffix_key;
                     c.idx_cnt = 0;
                 }
             } else {
-                let vb_bytes: &[u8] = bytemuck::cast_slice(&sv);
+                let hot_bytes: &[u8] = bytemuck::cast_slice(&sv_hot);
+                let cold_bytes: &[u8] = bytemuck::cast_slice(&sv_cold);
                 let ib_bytes: &[u8] = bytemuck::cast_slice(&si);
                 let cnt = si.len() as u32;
                 let reuse_ok = match &app.swept_cache[slot] {
-                    Some(c) => c.vb_cap_bytes >= vb_bytes.len() && c.ib_cap_bytes >= ib_bytes.len(),
+                    Some(c) => {
+                        c.vb_hot_cap_bytes >= hot_bytes.len()
+                            && c.vb_cold_cap_bytes >= cold_bytes.len()
+                            && c.ib_cap_bytes >= ib_bytes.len()
+                    }
                     None => false,
                 };
                 if reuse_ok {
                     let c = app.swept_cache[slot].as_mut().unwrap();
-                    app.gpu.queue.write_buffer(&c.vb, 0, vb_bytes);
+                    app.gpu.queue.write_buffer(&c.vb_hot, 0, hot_bytes);
+                    app.gpu.queue.write_buffer(&c.vb_cold, 0, cold_bytes);
                     app.gpu.queue.write_buffer(&c.ib, 0, ib_bytes);
                     c.key = suffix_key;
                     c.idx_cnt = cnt;
-                    suffix_draw = Some((c.vb.clone(), c.ib.clone(), 0, cnt));
+                    suffix_draw = Some(viz::SweptDraw {
+                        vb_hot: c.vb_hot.clone(),
+                        vb_cold: c.vb_cold.clone(),
+                        ib: c.ib.clone(),
+                        start: 0,
+                        end: cnt,
+                    });
                 } else {
                     // Allocate with 1.5x headroom (4-byte aligned for COPY_BUFFER_ALIGNMENT)
                     // so growing layers during Play rarely reallocate.
-                    let vb_cap = crate::align_copy_buffer_size(vb_bytes.len(), 4096);
+                    let vb_hot_cap = crate::align_copy_buffer_size(hot_bytes.len(), 2048);
+                    let vb_cold_cap = crate::align_copy_buffer_size(cold_bytes.len(), 2048);
                     let ib_cap = crate::align_copy_buffer_size(ib_bytes.len(), 2048);
-                    let vb = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("swept-suffix-vb"),
-                        size: vb_cap as u64,
+                    let vb_hot = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("swept-suffix-vb-hot"),
+                        size: vb_hot_cap as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    let vb_cold = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("swept-suffix-vb-cold"),
+                        size: vb_cold_cap as u64,
                         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     });
@@ -827,13 +879,22 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                         usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     });
-                    app.gpu.queue.write_buffer(&vb, 0, vb_bytes);
+                    app.gpu.queue.write_buffer(&vb_hot, 0, hot_bytes);
+                    app.gpu.queue.write_buffer(&vb_cold, 0, cold_bytes);
                     app.gpu.queue.write_buffer(&ib, 0, ib_bytes);
-                    suffix_draw = Some((vb.clone(), ib.clone(), 0, cnt));
+                    suffix_draw = Some(viz::SweptDraw {
+                        vb_hot: vb_hot.clone(),
+                        vb_cold: vb_cold.clone(),
+                        ib: ib.clone(),
+                        start: 0,
+                        end: cnt,
+                    });
                     app.swept_cache[slot] = Some(SuffixSweptCache {
                         key: suffix_key,
-                        vb,
-                        vb_cap_bytes: vb_cap,
+                        vb_hot,
+                        vb_hot_cap_bytes: vb_hot_cap,
+                        vb_cold,
+                        vb_cold_cap_bytes: vb_cold_cap,
                         ib,
                         ib_cap_bytes: ib_cap,
                         idx_cnt: cnt,
@@ -861,19 +922,23 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                 let bed_z = viz::model_bed_z(Some(m));
                 let pkey = (app.model_gen, m.layers.len(), printed_mask, def_geom_key);
                 if app.model_defects[slot].as_ref().is_none_or(|c| c.key != pkey) {
-                    let (dv, di, dend) = crate::defects::build_prefix_defects_swept(
+                    let (dv_hot, dv_cold, di, dend) = crate::defects::build_prefix_defects_swept(
                         m, printed_mask, bed_z, app.gpu.defects,
                     );
                     if !di.is_empty() {
-                        let vb = viz::upload_buffer_chunked(
-                            &app.gpu.device, &app.gpu.queue, "defect-model-vb",
-                            wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&dv),
+                        let vb_hot = viz::upload_buffer_chunked(
+                            &app.gpu.device, &app.gpu.queue, "defect-model-vb-hot",
+                            wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&dv_hot),
+                        );
+                        let vb_cold = viz::upload_buffer_chunked(
+                            &app.gpu.device, &app.gpu.queue, "defect-model-vb-cold",
+                            wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&dv_cold),
                         );
                         let ib = viz::upload_buffer_chunked(
                             &app.gpu.device, &app.gpu.queue, "defect-model-ib",
                             wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&di),
                         );
-                        app.model_defects[slot] = Some(ModelDefectCache { key: pkey, vb, ib, layer_idx_end: dend });
+                        app.model_defects[slot] = Some(ModelDefectCache { key: pkey, vb_hot, vb_cold, ib, layer_idx_end: dend });
                     } else {
                         app.model_defects[slot] = None;
                     }
@@ -884,16 +949,28 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     let prior_start = if lo > 0 { dc.layer_idx_end.get(lo - 1).copied().unwrap_or(0) } else { 0 };
                     let prior_end = if li > 0 { dc.layer_idx_end.get(li - 1).copied().unwrap_or(0) } else { 0 };
                     if prior_end > prior_start {
-                        draws.push((dc.vb.clone(), dc.ib.clone(), prior_start, prior_end));
+                        draws.push(viz::SweptDraw {
+                            vb_hot: dc.vb_hot.clone(),
+                            vb_cold: dc.vb_cold.clone(),
+                            ib: dc.ib.clone(),
+                            start: prior_start,
+                            end: prior_end,
+                        });
                     }
                 }
                 let skey = (app.model_gen, li, t_q, printed_mask, def_geom_key);
                 if let Some(sc) = app.suffix_defects[slot].as_ref().filter(|c| c.key == skey) {
                     if sc.idx_cnt > 0 {
-                        draws.push((sc.vb.clone(), sc.ib.clone(), 0, sc.idx_cnt));
+                        draws.push(viz::SweptDraw {
+                            vb_hot: sc.vb_hot.clone(),
+                            vb_cold: sc.vb_cold.clone(),
+                            ib: sc.ib.clone(),
+                            start: 0,
+                            end: sc.idx_cnt,
+                        });
                     }
                 } else {
-                    let (sv, si) = crate::defects::build_suffix_defects_swept(
+                    let (sv_hot, sv_cold, si) = crate::defects::build_suffix_defects_swept(
                         m, li, app.t_frac, printed_mask, bed_z, app.gpu.defects,
                     );
                     if si.is_empty() {
@@ -902,25 +979,44 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                             sc.idx_cnt = 0;
                         }
                     } else {
-                        let vb_b: &[u8] = bytemuck::cast_slice(&sv);
+                        let hot_b: &[u8] = bytemuck::cast_slice(&sv_hot);
+                        let cold_b: &[u8] = bytemuck::cast_slice(&sv_cold);
                         let ib_b: &[u8] = bytemuck::cast_slice(&si);
                         let cnt = si.len() as u32;
                         let reuse = app.suffix_defects[slot]
                             .as_ref()
-                            .is_some_and(|c| c.vb_cap_bytes >= vb_b.len() && c.ib_cap_bytes >= ib_b.len());
+                            .is_some_and(|c| {
+                                c.vb_hot_cap_bytes >= hot_b.len()
+                                    && c.vb_cold_cap_bytes >= cold_b.len()
+                                    && c.ib_cap_bytes >= ib_b.len()
+                            });
                         if reuse {
                             let sc = app.suffix_defects[slot].as_mut().unwrap();
-                            app.gpu.queue.write_buffer(&sc.vb, 0, vb_b);
+                            app.gpu.queue.write_buffer(&sc.vb_hot, 0, hot_b);
+                            app.gpu.queue.write_buffer(&sc.vb_cold, 0, cold_b);
                             app.gpu.queue.write_buffer(&sc.ib, 0, ib_b);
                             sc.key = skey;
                             sc.idx_cnt = cnt;
-                            draws.push((sc.vb.clone(), sc.ib.clone(), 0, cnt));
+                            draws.push(viz::SweptDraw {
+                                vb_hot: sc.vb_hot.clone(),
+                                vb_cold: sc.vb_cold.clone(),
+                                ib: sc.ib.clone(),
+                                start: 0,
+                                end: cnt,
+                            });
                         } else {
-                            let vc = crate::align_copy_buffer_size(vb_b.len(), 2048);
+                            let vhc = crate::align_copy_buffer_size(hot_b.len(), 1024);
+                            let vcc = crate::align_copy_buffer_size(cold_b.len(), 1024);
                             let ic = crate::align_copy_buffer_size(ib_b.len(), 1024);
-                            let vb = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                                label: Some("defect-suffix-vb"),
-                                size: vc as u64,
+                            let vb_hot = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("defect-suffix-vb-hot"),
+                                size: vhc as u64,
+                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            });
+                            let vb_cold = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("defect-suffix-vb-cold"),
+                                size: vcc as u64,
                                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                                 mapped_at_creation: false,
                             });
@@ -930,11 +1026,18 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                                 usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
                                 mapped_at_creation: false,
                             });
-                            app.gpu.queue.write_buffer(&vb, 0, vb_b);
+                            app.gpu.queue.write_buffer(&vb_hot, 0, hot_b);
+                            app.gpu.queue.write_buffer(&vb_cold, 0, cold_b);
                             app.gpu.queue.write_buffer(&ib, 0, ib_b);
-                            draws.push((vb.clone(), ib.clone(), 0, cnt));
+                            draws.push(viz::SweptDraw {
+                                vb_hot: vb_hot.clone(),
+                                vb_cold: vb_cold.clone(),
+                                ib: ib.clone(),
+                                start: 0,
+                                end: cnt,
+                            });
                             app.suffix_defects[slot] = Some(SuffixDefectCache {
-                                key: skey, vb, ib, vb_cap_bytes: vc, ib_cap_bytes: ic, idx_cnt: cnt,
+                                key: skey, vb_hot, vb_cold, ib, vb_hot_cap_bytes: vhc, vb_cold_cap_bytes: vcc, ib_cap_bytes: ic, idx_cnt: cnt,
                             });
                         }
                     }
@@ -1221,7 +1324,7 @@ fn append_parsed_layers_with_swept(
     loaded: u32,
     total: u32,
     done: bool,
-    pre_swept: Option<((u8, u32, u32), Vec<tessera_render::sweep::SweptVertex>, Vec<u32>, Vec<u32>)>,
+    pre_swept: Option<((u8, u32, u32), Vec<tessera_render::sweep::SweptVertexHot>, Vec<tessera_render::sweep::SweptVertexCold>, Vec<u32>, Vec<u32>)>,
 ) -> Result<String, JsValue> {
     let prev_layer_idx = app.layer_idx;
     let new_layer_idx = loaded.saturating_sub(1) as usize;
@@ -1254,14 +1357,15 @@ fn append_parsed_layers_with_swept(
     // When chunked poll pre-swept every layer incrementally, upload those
     // buffers directly here so `render(app)` skips the monolithic CPU sweep.
     if done {
-        if let Some((heat_key, all_verts, all_indices, layer_idx_end)) = pre_swept {
+        if let Some((heat_key, all_hot, all_cold, all_indices, layer_idx_end)) = pre_swept {
             if !all_indices.is_empty() && layer_idx_end.len() == n {
                 app.model_swept[slot] = Some(build_model_swept_cache(
                     &app.gpu,
                     app.model_gen,
                     n,
                     heat_key,
-                    &all_verts,
+                    &all_hot,
+                    &all_cold,
                     &all_indices,
                     layer_idx_end,
                 ));
@@ -1327,7 +1431,8 @@ pub fn viz_load_slot_begin(slot: u32, name: String, bytes: &[u8]) -> Result<Stri
                 total,
                 prev_z_mm: 0.0,
                 heat_key,
-                swept_verts: Vec::new(),
+                swept_hot: Vec::new(),
+                swept_cold: Vec::new(),
                 swept_indices: Vec::new(),
                 layer_idx_end: Vec::with_capacity(total as usize),
             })
@@ -1407,20 +1512,23 @@ pub fn viz_load_slot_poll(_slot: u32, chunk: u32, gen: u32) -> Result<String, Js
                     sweep_layers_into(
                         &recs,
                         &app.heat,
-                        &mut pend.swept_verts,
+                        &mut pend.swept_hot,
+                        &mut pend.swept_cold,
                         &mut pend.swept_indices,
                         &mut pend.layer_idx_end,
                     );
                 } else {
                     // Heat mode changed mid-load; discard partial sweep so render() rebuilds cleanly.
-                    pend.swept_verts.clear();
+                    pend.swept_hot.clear();
+                    pend.swept_cold.clear();
                     pend.swept_indices.clear();
                     pend.layer_idx_end.clear();
                 }
                 let pre_swept = if done && pend.heat_key == cur_heat_key && !pend.swept_indices.is_empty() {
                     Some((
                         pend.heat_key,
-                        core::mem::take(&mut pend.swept_verts),
+                        core::mem::take(&mut pend.swept_hot),
+                        core::mem::take(&mut pend.swept_cold),
                         core::mem::take(&mut pend.swept_indices),
                         core::mem::take(&mut pend.layer_idx_end),
                     ))

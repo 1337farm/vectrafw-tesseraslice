@@ -16,7 +16,7 @@
 //! completely untouched.
 
 use tessera_render::bvh::PtVertex;
-use tessera_render::sweep::SweptVertex;
+use tessera_render::sweep::{SweptVertexCold, SweptVertexHot};
 use tessera_render::v2::{
     layer_shift_xy, DefectParams, DEFECT_BLOB_LINE_TYPE, DEFECT_STRING_LINE_TYPE, PT_MAT_BLOB,
     PT_MAT_STRING,
@@ -39,7 +39,8 @@ const RING5: [(f32, f32); 5] = [
 
 enum DefectSink<'a> {
     Swept {
-        verts: &'a mut Vec<SweptVertex>,
+        hot: &'a mut Vec<SweptVertexHot>,
+        cold: &'a mut Vec<SweptVertexCold>,
         indices: &'a mut Vec<u32>,
     },
     Pt {
@@ -52,7 +53,7 @@ impl<'a> DefectSink<'a> {
     #[inline]
     fn vlen(&self) -> u32 {
         match self {
-            Self::Swept { verts, .. } => verts.len() as u32,
+            Self::Swept { hot, .. } => hot.len() as u32,
             Self::Pt { verts, .. } => verts.len() as u32,
         }
     }
@@ -68,12 +69,13 @@ impl<'a> DefectSink<'a> {
     #[inline]
     fn push_v(&mut self, pos: [f32; 3], n: [f32; 3], tan: [f32; 3], line_type: u32, mat_id: u16) {
         match self {
-            Self::Swept { verts, .. } => verts.push(SweptVertex {
-                pos,
-                normal: n,
-                heat: [0.0; 3],
-                line_type,
-            }),
+            Self::Swept { hot, cold, .. } => {
+                hot.push(SweptVertexHot { pos, line_type });
+                cold.push(SweptVertexCold {
+                    normal: n,
+                    heat: [0.0; 3],
+                });
+            }
             Self::Pt { verts, .. } => verts.push(PtVertex::new(pos, n, tan, 0.0, mat_id)),
         }
     }
@@ -460,28 +462,29 @@ fn active_cursor(layer: &Layer, t_frac: f32) -> (usize, Option<(usize, f32)>) {
     (layer.segs.len(), None)
 }
 
-/// Build the full-model prefix defect mesh (`SweptVertex`) plus per-layer index
+/// Build the full-model prefix defect mesh (`SweptVertexHot` + `SweptVertexCold`) plus per-layer index
 /// end offsets so layer scrubbing is O(1) without rebuilding GPU buffers.
 pub fn build_prefix_defects_swept(
     model: &Model,
     printed_mask: u32,
     bed_z: f32,
     params: DefectParams,
-) -> (Vec<SweptVertex>, Vec<u32>, Vec<u32>) {
+) -> (Vec<SweptVertexHot>, Vec<SweptVertexCold>, Vec<u32>, Vec<u32>) {
     let params = params.clamped();
     if model.layers.is_empty() || !params.has_geometry() {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
-    let mut verts = Vec::new();
+    let mut hot = Vec::new();
+    let mut cold = Vec::new();
     let mut indices = Vec::new();
     let mut layer_idx_end = Vec::with_capacity(model.layers.len());
     let mut budget = make_budget(model.layers.len());
-    let mut sink = DefectSink::Swept { verts: &mut verts, indices: &mut indices };
+    let mut sink = DefectSink::Swept { hot: &mut hot, cold: &mut cold, indices: &mut indices };
     for (li, layer) in model.layers.iter().enumerate() {
         emit_layer_defects(layer, li, layer.segs.len(), None, printed_mask, bed_z, params, &mut budget, &mut sink);
         layer_idx_end.push(sink.ilen());
     }
-    (verts, indices, layer_idx_end)
+    (hot, cold, indices, layer_idx_end)
 }
 
 /// Build defect mesh for the single active layer `li` clipped at `t_frac` (so
@@ -493,18 +496,19 @@ pub fn build_suffix_defects_swept(
     printed_mask: u32,
     bed_z: f32,
     params: DefectParams,
-) -> (Vec<SweptVertex>, Vec<u32>) {
+) -> (Vec<SweptVertexHot>, Vec<SweptVertexCold>, Vec<u32>) {
     let params = params.clamped();
     let Some(layer) = model.layers.get(li).filter(|_| params.has_geometry()) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     };
     let (seg_end, active) = active_cursor(layer, t_frac);
-    let mut verts = Vec::new();
+    let mut hot = Vec::new();
+    let mut cold = Vec::new();
     let mut indices = Vec::new();
     let mut budget = make_budget(model.layers.len());
-    let mut sink = DefectSink::Swept { verts: &mut verts, indices: &mut indices };
+    let mut sink = DefectSink::Swept { hot: &mut hot, cold: &mut cold, indices: &mut indices };
     emit_layer_defects(layer, li, seg_end, active, printed_mask, bed_z, params, &mut budget, &mut sink);
-    (verts, indices)
+    (hot, cold, indices)
 }
 
 /// Build the complete defect mesh up to `(layer_idx, t_frac)` for headless renders.
@@ -515,22 +519,23 @@ pub fn build_model_defects_swept(
     printed_mask: u32,
     bed_z: f32,
     params: DefectParams,
-) -> (Vec<SweptVertex>, Vec<u32>) {
+) -> (Vec<SweptVertexHot>, Vec<SweptVertexCold>, Vec<u32>) {
     let params = params.clamped();
     if model.layers.is_empty() || !params.has_geometry() {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     }
     let li = layer_idx.min(model.layers.len() - 1);
-    let mut verts = Vec::new();
+    let mut hot = Vec::new();
+    let mut cold = Vec::new();
     let mut indices = Vec::new();
     let mut budget = make_budget(model.layers.len());
-    let mut sink = DefectSink::Swept { verts: &mut verts, indices: &mut indices };
+    let mut sink = DefectSink::Swept { hot: &mut hot, cold: &mut cold, indices: &mut indices };
     for (i, layer) in model.layers[..li].iter().enumerate() {
         emit_layer_defects(layer, i, layer.segs.len(), None, printed_mask, bed_z, params, &mut budget, &mut sink);
     }
     let (seg_end, active) = active_cursor(&model.layers[li], t_frac);
     emit_layer_defects(&model.layers[li], li, seg_end, active, printed_mask, bed_z, params, &mut budget, &mut sink);
-    (verts, indices)
+    (hot, cold, indices)
 }
 
 /// Append defect geometry up to `(layer_idx, t_frac)` directly into Tier 2B BVH buffers.
@@ -610,14 +615,14 @@ mod tests {
     #[test]
     fn clean_params_emit_zero_geometry() {
         let m = two_pillar_model(0);
-        let (v, i, e) = build_prefix_defects_swept(&m, PRINTED_ROLE_MASK, 0.1, DefectParams::clean());
-        assert!(v.is_empty() && i.is_empty() && e.is_empty());
+        let (vh, vc, i, e) = build_prefix_defects_swept(&m, PRINTED_ROLE_MASK, 0.1, DefectParams::clean());
+        assert!(vh.is_empty() && vc.is_empty() && i.is_empty() && e.is_empty());
     }
 
     #[test]
     fn defects_emit_strings_and_blobs_clamped_above_bed() {
         let m = two_pillar_model(pack_retract_meta(0.0, false, true));
-        let (v, idx, _) = build_prefix_defects_swept(&m, PRINTED_ROLE_MASK, 0.1, DefectParams::no_retraction());
+        let (v, _vc, idx, _) = build_prefix_defects_swept(&m, PRINTED_ROLE_MASK, 0.1, DefectParams::no_retraction());
         assert!(!idx.is_empty());
         assert!(v.iter().any(|p| p.line_type == DEFECT_STRING_LINE_TYPE));
         assert!(v.iter().any(|p| p.line_type == DEFECT_BLOB_LINE_TYPE));
@@ -635,11 +640,11 @@ mod tests {
         assert!(tr.retract_meta().0 && tr.retract_meta().1 >= 0.99);
         assert!(tu.retract_meta().0 && tu.retract_meta().1 < 0.01);
         let p = DefectParams { stringing: 0.0, retraction: 1.0, moisture: 0.0, seam_zits: 0.0, ringing: 0.0, under_extrusion: 0.0, nozzle_temp_c: 215.0 };
-        let (_, ir, _) = build_prefix_defects_swept(&mr, PRINTED_ROLE_MASK, 0.1, p);
+        let (_, _, ir, _) = build_prefix_defects_swept(&mr, PRINTED_ROLE_MASK, 0.1, p);
         assert!(ir.is_empty(), "clean params stay empty");
         let p2 = DefectParams { stringing: 0.25, ..p };
-        let (_, ir2, _) = build_prefix_defects_swept(&mr, PRINTED_ROLE_MASK, 0.1, p2);
-        let (_, iu2, _) = build_prefix_defects_swept(&mu, PRINTED_ROLE_MASK, 0.1, p2);
+        let (_, _, ir2, _) = build_prefix_defects_swept(&mr, PRINTED_ROLE_MASK, 0.1, p2);
+        let (_, _, iu2, _) = build_prefix_defects_swept(&mu, PRINTED_ROLE_MASK, 0.1, p2);
         assert!(iu2.len() >= ir2.len());
     }
 
@@ -660,7 +665,7 @@ mod tests {
             bbox_min: [0.0, 0.0],
             bbox_max: [112.0, 110.0],
         };
-        let (v, _, _) = build_prefix_defects_swept(&m, PRINTED_ROLE_MASK, 0.1, DefectParams::no_retraction());
+        let (v, _, _, _) = build_prefix_defects_swept(&m, PRINTED_ROLE_MASK, 0.1, DefectParams::no_retraction());
         assert!(!v.iter().any(|p| p.line_type == DEFECT_STRING_LINE_TYPE));
     }
 
@@ -668,7 +673,7 @@ mod tests {
     fn active_travel_trails_up_to_frac() {
         let m = two_pillar_model(pack_retract_meta(0.0, false, true));
         // Midpoint of the travel segment (seg 1 of 3 -> t_frac = 0.5 -> x = 108 mm).
-        let (v, _) = build_suffix_defects_swept(&m, 0, 0.5, PRINTED_ROLE_MASK, 0.1, DefectParams::no_retraction());
+        let (v, _, _) = build_suffix_defects_swept(&m, 0, 0.5, PRINTED_ROLE_MASK, 0.1, DefectParams::no_retraction());
         let max_x = v.iter().filter(|p| p.line_type == DEFECT_STRING_LINE_TYPE).map(|p| p.pos[0]).fold(0.0f32, f32::max);
         assert!(max_x > 107.0 && max_x < 109.0, "expected trailing tip near x=108, got {max_x}");
     }
@@ -676,13 +681,16 @@ mod tests {
     #[test]
     fn defect_triangles_are_outward_ccw() {
         let m = two_pillar_model(pack_retract_meta(0.0, false, true));
-        let (v, idx, _) = build_prefix_defects_swept(&m, PRINTED_ROLE_MASK, 0.1, DefectParams::wet());
+        let (vh, vc, idx, _) = build_prefix_defects_swept(&m, PRINTED_ROLE_MASK, 0.1, DefectParams::wet());
         assert!(!idx.is_empty());
         let mut checked = 0usize;
         for tri in idx.chunks_exact(3) {
-            let a = &v[tri[0] as usize];
-            let b = &v[tri[1] as usize];
-            let c = &v[tri[2] as usize];
+            let a = &vh[tri[0] as usize];
+            let b = &vh[tri[1] as usize];
+            let c = &vh[tri[2] as usize];
+            let an = &vc[tri[0] as usize];
+            let bn = &vc[tri[1] as usize];
+            let cn = &vc[tri[2] as usize];
             assert_eq!(a.line_type, b.line_type);
             assert_eq!(b.line_type, c.line_type);
             let e1 = [b.pos[0] - a.pos[0], b.pos[1] - a.pos[1], b.pos[2] - a.pos[2]];
@@ -692,7 +700,7 @@ mod tests {
             if gl2 < 1e-12 {
                 continue;
             }
-            let n = [a.normal[0] + b.normal[0] + c.normal[0], a.normal[1] + b.normal[1] + c.normal[1], a.normal[2] + b.normal[2] + c.normal[2]];
+            let n = [an.normal[0] + bn.normal[0] + cn.normal[0], an.normal[1] + bn.normal[1] + cn.normal[1], an.normal[2] + bn.normal[2] + cn.normal[2]];
             let d = g[0] * n[0] + g[1] * n[1] + g[2] * n[2];
             assert!(d > 0.0, "inward triangle on line_type {}: dot={d}", a.line_type);
             checked += 1;
