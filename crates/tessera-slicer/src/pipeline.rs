@@ -1900,6 +1900,7 @@ struct LayerScratch {
     bridge_scratch: crate::bridging::BridgeScanScratch,
     wall_clip_region: SolidRegion,
     sanitize_scratch: SanitizeScratch,
+    scanline_scratch: crate::infill_patterns::ScanlineScratch,
 }
 
 pub struct TesseraStreamingPipeline {
@@ -3274,6 +3275,7 @@ impl TesseraStreamingPipeline {
         let classified_scratch = &mut ls.classified_scratch;
         let mask_scratch = &mut ls.mask_scratch;
         let gyroid_scratch = &mut ls.gyroid_scratch;
+        let scanline_scratch = &mut ls.scanline_scratch;
         let wall_vertex_pool = &mut ls.wall_vertex_pool;
         let shared_parity = &mut ls.shared_parity;
 
@@ -3861,7 +3863,7 @@ impl TesseraStreamingPipeline {
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::Infill,
                                         || {
-                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch(
                                 &infill_poly,
                                 &expanded_holes,
                                 z_mm,
@@ -3869,6 +3871,7 @@ impl TesseraStreamingPipeline {
                                 h_mm,
                                 skin_width,
                                 "Skin::SolidBottom",
+                                scanline_scratch,
                             )
                                         },
                                     )
@@ -3887,7 +3890,7 @@ impl TesseraStreamingPipeline {
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::Infill,
                                         || {
-                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch(
                                 &infill_poly,
                                 &expanded_holes,
                                 z_mm,
@@ -3895,6 +3898,7 @@ impl TesseraStreamingPipeline {
                                 h_mm,
                                 skin_width,
                                 role,
+                                scanline_scratch,
                             )
                                         },
                                     )
@@ -4186,7 +4190,7 @@ impl TesseraStreamingPipeline {
                             let under_beads = crate::lean_profile::stage(
                                 crate::lean_profile::Stage::Infill,
                                 || {
-                                    MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                                    MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch(
                                 &infill_poly,
                                 &expanded_holes,
                                 z_mm - 0.5 * h_mm,
@@ -4194,6 +4198,7 @@ impl TesseraStreamingPipeline {
                                 h_mm,
                                 skin_width,
                                 "Skin::SolidTopUnder",
+                                scanline_scratch,
                             )
                                 },
                             );

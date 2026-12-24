@@ -392,6 +392,37 @@ pub(crate) fn build_scanline_bands(
     (off, idx)
 }
 
+struct ScanlineSegmentNode {
+    l_idx: usize,
+    c: f64,
+    s0: f64,
+    s1: f64,
+}
+
+/// Reusable scratch buffers for parallel scanline / monotonic solid skin generation.
+#[derive(Default)]
+pub struct ScanlineScratch {
+    parity: ScanParityIndex,
+    cvals: Vec<f64>,
+    all_segments: Vec<ScanlineSegmentNode>,
+    line_off: Vec<usize>,
+    edge_off: Vec<u32>,
+    edge_idx: Vec<u32>,
+    hole_bands: Vec<(Vec<u32>, Vec<u32>)>,
+    hole_cvals: Vec<Vec<f64>>,
+    s_hits: Vec<f64>,
+    intervals: Vec<(f64, f64)>,
+    hole_s_hits: Vec<f64>,
+    next_intervals: Vec<(f64, f64)>,
+    current_sub: Vec<(f64, f64)>,
+    split: Vec<(f64, f64)>,
+    line_segs: Vec<(f64, f64)>,
+    visited: Vec<bool>,
+    ordered_nodes: Vec<usize>,
+    stack: Vec<usize>,
+    candidates: Vec<(f64, usize)>,
+}
+
 /// Multi-Pattern Infill Generator.
 pub struct MultiPatternInfillGenerator;
 
@@ -403,11 +434,23 @@ impl MultiPatternInfillGenerator {
         holes: &[PolygonContour2D],
         spec: ScanlineSpec,
     ) -> Vec<ExtrusionBeadComponent> {
-        let mut all_contours: Vec<&PolygonContour2D> = Vec::with_capacity(1 + holes.len());
-        all_contours.push(contour);
-        all_contours.extend(holes.iter());
-        let parity = ScanParityIndex::build(&all_contours);
-        Self::generate_parallel_scanlines_with_holes_and_parity(contour, holes, spec, &parity)
+        let mut scratch = ScanlineScratch::default();
+        Self::generate_parallel_scanlines_with_holes_scratch(contour, holes, spec, &mut scratch)
+    }
+
+    pub fn generate_parallel_scanlines_with_holes_scratch(
+        contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        spec: ScanlineSpec,
+        scratch: &mut ScanlineScratch,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let mut parity = core::mem::take(&mut scratch.parity);
+        parity.rebuild_with_holes(contour, holes);
+        let beads = Self::generate_parallel_scanlines_with_holes_and_parity_scratch(
+            contour, holes, spec, &parity, scratch,
+        );
+        scratch.parity = parity;
+        beads
     }
 
     fn generate_parallel_scanlines_with_holes_and_parity(
@@ -415,6 +458,19 @@ impl MultiPatternInfillGenerator {
         holes: &[PolygonContour2D],
         spec: ScanlineSpec,
         parity: &ScanParityIndex,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let mut scratch = ScanlineScratch::default();
+        Self::generate_parallel_scanlines_with_holes_and_parity_scratch(
+            contour, holes, spec, parity, &mut scratch,
+        )
+    }
+
+    fn generate_parallel_scanlines_with_holes_and_parity_scratch(
+        contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        spec: ScanlineSpec,
+        parity: &ScanParityIndex,
+        scratch: &mut ScanlineScratch,
     ) -> Vec<ExtrusionBeadComponent> {
         let ScanlineSpec {
             angle_rad,
@@ -441,14 +497,12 @@ impl MultiPatternInfillGenerator {
         // CLAIM-338: per-vertex c-projection `v[0]*nx + v[1]*ny` computed ONCE,
         // reused by the min/max pass, the edge_bands build, and every per-scanline
         // band edge test below (identical expression -> bit-identical f64).
-        let cvals: Vec<f64> = contour
-            .vertices
-            .iter()
-            .map(|v| v[0] * nx + v[1] * ny)
-            .collect();
+        let cvals = &mut scratch.cvals;
+        cvals.clear();
+        cvals.extend(contour.vertices.iter().map(|v| v[0] * nx + v[1] * ny));
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for &c in &cvals {
+        for &c in cvals.iter() {
             if c < min_c {
                 min_c = c;
             }
@@ -465,14 +519,10 @@ impl MultiPatternInfillGenerator {
         let phase_offset = phase_mm % spacing_mm;
         let start_c = min_c + 0.5 * spacing_mm + phase_offset;
 
-        struct SegmentNode {
-            l_idx: usize,
-            c: f64,
-            s0: f64,
-            s1: f64,
-        }
-        let mut all_segments: Vec<SegmentNode> = Vec::new();
-        let mut line_off: Vec<usize> = Vec::new();
+        let all_segments = &mut scratch.all_segments;
+        all_segments.clear();
+        let line_off = &mut scratch.line_off;
+        line_off.clear();
         let mut line_idx = 0usize;
         let mut c = start_c;
 
@@ -482,8 +532,18 @@ impl MultiPatternInfillGenerator {
         // instead of `n_scan` separate heap Vecs; the hit SET is identical and
         // s_hits is sorted afterwards, so output is byte-identical.
         let n_scan = ceil_f64((max_c - start_c) / spacing_mm).max(0.0) as usize + 1;
-        let (edge_off, edge_idx) =
-            build_scanline_bands(&contour.vertices, nx, ny, start_c, spacing_mm, n_scan);
+        let edge_off = &mut scratch.edge_off;
+        let edge_idx = &mut scratch.edge_idx;
+        build_scanline_bands_into(
+            &contour.vertices,
+            nx,
+            ny,
+            start_c,
+            spacing_mm,
+            n_scan,
+            edge_off,
+            edge_idx,
+        );
 
         // CLAIM-328: one pad-0 Y-band parity index over contour (ci 0) + holes
         // (ci 1..), replacing the per-interval-midpoint and per-bisection-probe
@@ -504,32 +564,45 @@ impl MultiPatternInfillGenerator {
         // [0, n_scan-1] monotonically, so the band is a superset of the
         // predicate-true scanlines and the per-edge t-test is re-applied, so
         // the hit SET is identical and the post-sort output is byte-identical.
-        let hole_bands: Vec<(Vec<u32>, Vec<u32>)> = holes
-            .iter()
-            .map(|hole| build_scanline_bands(&hole.vertices, nx, ny, start_c, spacing_mm, n_scan))
-            .collect();
+        let hole_bands = &mut scratch.hole_bands;
+        if hole_bands.len() < holes.len() {
+            hole_bands.resize_with(holes.len(), Default::default);
+        }
+        for (hi, hole) in holes.iter().enumerate() {
+            let (off, idx) = &mut hole_bands[hi];
+            build_scanline_bands_into(
+                &hole.vertices,
+                nx,
+                ny,
+                start_c,
+                spacing_mm,
+                n_scan,
+                off,
+                idx,
+            );
+        }
         // CLAIM-338: per-hole per-vertex c-projection hoisted once, reused by the
         // per-scanline hole edge test (bit-identical).
-        let hole_cvals: Vec<Vec<f64>> = holes
-            .iter()
-            .map(|hole| {
-                hole.vertices
-                    .iter()
-                    .map(|v| v[0] * nx + v[1] * ny)
-                    .collect()
-            })
-            .collect();
+        let hole_cvals = &mut scratch.hole_cvals;
+        if hole_cvals.len() < holes.len() {
+            hole_cvals.resize_with(holes.len(), Vec::new);
+        }
+        for (hi, hole) in holes.iter().enumerate() {
+            let hcv = &mut hole_cvals[hi];
+            hcv.clear();
+            hcv.extend(hole.vertices.iter().map(|v| v[0] * nx + v[1] * ny));
+        }
 
         // CLAIM-341: per-scanline scratch buffers hoisted out of the loop and
         // clear()ed per iteration — same push order, so bit-identical contents,
         // but no per-scanline allocation churn.
-        let mut s_hits: Vec<f64> = Vec::new();
-        let mut intervals: Vec<(f64, f64)> = Vec::new();
-        let mut hole_s_hits: Vec<f64> = Vec::new();
-        let mut next_intervals: Vec<(f64, f64)> = Vec::new();
-        let mut current_sub: Vec<(f64, f64)> = Vec::new();
-        let mut split: Vec<(f64, f64)> = Vec::new();
-        let mut line_segs: Vec<(f64, f64)> = Vec::new();
+        let s_hits = &mut scratch.s_hits;
+        let intervals = &mut scratch.intervals;
+        let hole_s_hits = &mut scratch.hole_s_hits;
+        let next_intervals = &mut scratch.next_intervals;
+        let current_sub = &mut scratch.current_sub;
+        let split = &mut scratch.split;
+        let line_segs = &mut scratch.line_segs;
 
         while c < max_c {
             // Find all intersections of line (x*nx + y*ny = c) with polygon edges
@@ -641,7 +714,7 @@ impl MultiPatternInfillGenerator {
                     }
 
                     next_intervals.clear();
-                    for &(int_s0, int_s1) in &intervals {
+                    for &(int_s0, int_s1) in intervals.iter() {
                         // Subtract hole chords from [int_s0, int_s1]
                         current_sub.clear();
                         current_sub.push((int_s0, int_s1));
@@ -649,7 +722,7 @@ impl MultiPatternInfillGenerator {
                             let hs0 = h_pair[0];
                             let hs1 = h_pair[1];
                             split.clear();
-                            for &(cs0, cs1) in &current_sub {
+                            for &(cs0, cs1) in current_sub.iter() {
                                 if hs1 <= cs0 || hs0 >= cs1 {
                                     // Disjoint
                                     split.push((cs0, cs1));
@@ -663,11 +736,11 @@ impl MultiPatternInfillGenerator {
                                     }
                                 }
                             }
-                            current_sub = core::mem::take(&mut split);
+                            core::mem::swap(current_sub, split);
                         }
-                        next_intervals.append(&mut current_sub);
+                        next_intervals.append(current_sub);
                     }
-                    core::mem::swap(&mut intervals, &mut next_intervals);
+                    core::mem::swap(intervals, next_intervals);
                     next_intervals.clear();
                 }
             }
@@ -680,7 +753,7 @@ impl MultiPatternInfillGenerator {
             // queries), and the margin probes are all dead. One
             // hoisted flag skips them per segment.
             let has_holes = !holes.is_empty();
-            for &(s0, s1) in &intervals {
+            for &(s0, s1) in intervals.iter() {
                 let mut chord = s1 - s0;
                 if chord > 0.05 {
                     let pt_at = |s: f64| [c * nx + s * ux, c * ny + s * uy];
@@ -801,8 +874,8 @@ impl MultiPatternInfillGenerator {
             if !line_segs.is_empty() {
                 let l_idx = line_off.len();
                 line_off.push(all_segments.len());
-                for &(s0, s1) in &line_segs {
-                    all_segments.push(SegmentNode {
+                for &(s0, s1) in line_segs.iter() {
+                    all_segments.push(ScanlineSegmentNode {
                         l_idx,
                         c,
                         s0,
@@ -829,10 +902,15 @@ impl MultiPatternInfillGenerator {
 
         // Traverse greedily to the farthest reachable scanline in the current contiguous branch,
         // pushing alternative branches onto a backtrack stack to be resumed in LIFO order.
-        let mut visited = alloc::vec![false; total_nodes];
-        let mut ordered_nodes = Vec::with_capacity(total_nodes);
-        let mut stack: Vec<usize> = Vec::new();
-        let mut candidates: Vec<(f64, usize)> = Vec::new();
+        let visited = &mut scratch.visited;
+        visited.clear();
+        visited.resize(total_nodes, false);
+        let ordered_nodes = &mut scratch.ordered_nodes;
+        ordered_nodes.clear();
+        let stack = &mut scratch.stack;
+        stack.clear();
+        let candidates = &mut scratch.candidates;
+        candidates.clear();
 
         for start_id in 0..total_nodes {
             if !visited[start_id] {
@@ -900,7 +978,7 @@ impl MultiPatternInfillGenerator {
         // blindly the low-`s` end. `unidirectional` forces a fixed sweep direction.
         let mut last_end: Option<[f64; 2]> = None;
 
-        for &node_id in &ordered_nodes {
+        for &node_id in ordered_nodes.iter() {
             let seg = &all_segments[node_id];
 
             let p_start = [seg.c * nx + seg.s0 * ux, seg.c * ny + seg.s0 * uy];
@@ -988,13 +1066,37 @@ impl MultiPatternInfillGenerator {
         width_mm: f64,
         role_tag: &'static str,
     ) -> Vec<ExtrusionBeadComponent> {
+        let mut scratch = ScanlineScratch::default();
+        Self::generate_monotonic_solid_skin_with_holes_scratch(
+            contour,
+            holes,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            role_tag,
+            &mut scratch,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_monotonic_solid_skin_with_holes_scratch(
+        contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        role_tag: &'static str,
+        scratch: &mut ScanlineScratch,
+    ) -> Vec<ExtrusionBeadComponent> {
         let angle_rad = if layer_index.is_multiple_of(2) {
             core::f64::consts::FRAC_PI_4
         } else {
             -core::f64::consts::FRAC_PI_4
         };
 
-        Self::generate_parallel_scanlines_with_holes(
+        Self::generate_parallel_scanlines_with_holes_scratch(
             contour,
             holes,
             ScanlineSpec {
@@ -1007,6 +1109,7 @@ impl MultiPatternInfillGenerator {
                 role_tag,
                 unidirectional: false,
             },
+            scratch,
         )
     }
 
