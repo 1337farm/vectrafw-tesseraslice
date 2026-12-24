@@ -647,8 +647,8 @@ WebAssembly.instantiateStreaming(fetch('hil.wasm')).then(result => {
   // Initialize interactive fault simulation with pre-warmed hotend at 220°C
   WasmModule.emu_fault_init(42, 0);
 
-  // Start animation loop
-  requestAnimationFrame(renderLoop);
+  // Start timer-paced render loop (Zero-rAF)
+  setTimeout(renderLoop, 0);
 }).catch(err => {
   console.error("WASM load failed:", err);
   document.getElementById('wasm-status').textContent = 'WASM ERROR: ' + err.message;
@@ -698,7 +698,7 @@ function renderLoop(now) {
   }
 
   drawFaultOscilloscope();
-  requestAnimationFrame(renderLoop);
+  setTimeout(renderLoop, document.hidden ? 200 : 16);
 }
 
 function updateFaultUI(latest) {

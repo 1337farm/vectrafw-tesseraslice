@@ -79,10 +79,10 @@
     playing = !playing;
     document.getElementById('play').textContent = playing ? '⏸' : '▶';
     set_playing(playing);
-    // CLAIM-1147: the rAF chain runs only while playing. Every input above
-    // presents synchronously in-task, so an idle loop re-presents the same
-    // frame 60x/s for nothing (GPU busy, input starved on phones).
-    if (playing) { last = performance.now(); requestAnimationFrame(loop); }
+    // CLAIM-1147: timer-paced playback runs only while playing (Zero-rAF). Every
+    // input above presents synchronously in-task, so idle uses zero timers.
+    if (playTimer) { clearTimeout(playTimer); playTimer = 0; }
+    if (playing) { last = performance.now(); playTimer = setTimeout(loop, 0); }
   });
   document.getElementById('layer').addEventListener('input', e => setHud(set_layer(Number(e.target.value))));
   document.getElementById('time').addEventListener('input', e => setHud(set_time_frac(Number(e.target.value) / 1000)));
@@ -99,12 +99,16 @@
   // inputs present synchronously in-task, so chaining here would re-render
   // an unchanged frame and keep the compositor from ever settling.
   let last = performance.now();
-  const loop = (now) => {
+  let playTimer = 0;
+  const loop = () => {
+    playTimer = 0;
     if (!playing) return;
+    if (document.hidden) { playTimer = setTimeout(loop, 50); return; }
+    const now = performance.now();
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     setHud(tick(dt));
-    requestAnimationFrame(loop);
+    if (playing) playTimer = setTimeout(loop, 16);
   };
 </script>
 </body>
