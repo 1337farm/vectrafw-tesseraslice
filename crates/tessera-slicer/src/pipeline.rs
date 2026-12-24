@@ -2725,8 +2725,58 @@ impl TesseraStreamingPipeline {
                 continue;
             }
 
+            let changed = clip_bead_if_changed_into(bead, region, clip_scratch);
+            if changed && clip_scratch.out_beads.is_empty() {
+                let footprint = core::mem::size_of::<PerimeterLoopComponent>()
+                    + core::mem::size_of::<ExtrusionBeadComponent>()
+                    + bead_vlen * core::mem::size_of::<BeadVertex>();
+                self.world.arena_tracker.record_reclaim(footprint);
+                self.world.perimeters.remove(&id);
+                self.world.beads.remove(&id);
+                continue;
+            }
+            if changed
+                && !clip_scratch.out_beads.iter().any(|piece| {
+                    piece.vertices.iter().any(|v| {
+                        v.x < cmin_x - CLAMP_TOL_MM
+                            || v.x > cmax_x + CLAMP_TOL_MM
+                            || v.y < cmin_y - CLAMP_TOL_MM
+                            || v.y > cmax_y + CLAMP_TOL_MM
+                    })
+                })
+            {
+                let mut pieces_iter = clip_scratch.out_beads.drain(..);
+                if let Some(first) = pieces_iter.next() {
+                    if let Some(target) = self.world.beads.get_mut(&id) {
+                        *target = first;
+                    }
+                }
+                if pieces_iter.len() > 0 {
+                    if let Some(meta) = self.world.perimeters.get(&id).cloned() {
+                        for piece in pieces_iter {
+                            let new_id = self.world.spawn_perimeter(meta.clone(), piece);
+                            related_buf.clear();
+                            for c in &self.world.order_constraints {
+                                if c.predecessor == id {
+                                    related_buf.push((new_id, c.successor));
+                                } else if c.successor == id {
+                                    related_buf.push((c.predecessor, new_id));
+                                }
+                            }
+                            for &(pred, succ) in &related_buf {
+                                self.world.add_constraint(pred, succ);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let pieces: Vec<ExtrusionBeadComponent> =
-                match clip_bead_if_changed_with_scratch(bead, region, clip_scratch) {
+                match if changed {
+                    Some(core::mem::take(&mut clip_scratch.out_beads))
+                } else {
+                    None
+                } {
                     None => {
                         let needs_clamp = bead.vertices.iter().any(|v| {
                             v.x < cmin_x - CLAMP_TOL_MM
