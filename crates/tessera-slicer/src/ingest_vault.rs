@@ -208,11 +208,7 @@ impl IngestVault {
         if self.min_coords[0].is_finite() && self.max_coords[0].is_finite() {
             let x0 = 110.0 - (self.min_coords[0] + self.max_coords[0]) / 2.0;
             let y0 = 110.0 - (self.min_coords[1] + self.max_coords[1]) / 2.0;
-            let z0 = if self.min_coords[2] < 0.0 {
-                -self.min_coords[2]
-            } else {
-                0.0
-            };
+            let z0 = -self.min_coords[2];
             self.auto_centering_offset = [x0, y0, z0];
         }
         self.auto_centering_offset
@@ -391,6 +387,16 @@ mod tests {
         let off = vault.compute_auto_centering_offset();
         // min z < 0 -> z0 = -min_z
         assert_eq!(off[2], 5.0);
+    }
+
+    #[test]
+    fn test_compute_auto_centering_offset_positive_z() {
+        let mut vault = IngestVault::new();
+        vault.min_coords = [0.0, 0.0, 18.756];
+        vault.max_coords = [10.0, 10.0, 47.355];
+        let off = vault.compute_auto_centering_offset();
+        // min z > 0 -> also grounded onto build plate z = 0
+        assert_eq!(off[2], -18.756);
     }
 
     #[test]
