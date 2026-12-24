@@ -31,7 +31,7 @@ use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile};
 use crate::ironing::{IroningConfig, IroningPass};
 use crate::island_schedule::{
-    build_island_schedule_from_flat, is_pre_key, nearest_neighbour_order,
+    is_pre_key,
     IslandLocator, schedule_key_indexed,
 };
 use crate::mesh_slicer::{
@@ -1906,6 +1906,8 @@ struct LayerScratch {
     brick_scratch: crate::brick_stack_plugin::BrickStackScratch,
     scarf_outer_ids: Vec<EntityId>,
     expanded_holes_buf: Vec<PolygonContour2D>,
+    topo_scratch: crate::ecs_world::TopoSortScratch,
+    order_scratch: crate::island_schedule::OrderGroupsScratch,
 }
 
 pub struct TesseraStreamingPipeline {
@@ -4018,7 +4020,7 @@ impl TesseraStreamingPipeline {
                                         crate::lean_profile::stage(
                                             crate::lean_profile::Stage::Infill,
                                             || {
-                                                MultiPatternInfillGenerator::generate_sparse_infill_with_mode_and_parity_into(
+                                                MultiPatternInfillGenerator::generate_sparse_infill_with_mode_and_parity_with_scanline_scratch_into(
                                                     infill_pattern,
                                                     &infill_poly,
                                                     z_mm,
@@ -4029,6 +4031,7 @@ impl TesseraStreamingPipeline {
                                                     self.profile.gyroid_saddle_mode,
                                                     sparse_parity,
                                                     sparse_beads_buf,
+                                                    scanline_scratch,
                                                     gyroid_scratch,
                                                 );
                                             },
@@ -4690,18 +4693,19 @@ impl TesseraStreamingPipeline {
         const BBOX_EPS_MM: f64 = 1e-4;
 
         // 10. DAG Topological Sort & Spline Encoding
-        let layer_entities =
-            crate::lean_profile::stage(crate::lean_profile::Stage::PrintOrder, || {
-                ls.raw_layer_entities.clear();
-                ls.raw_layer_entities.extend(
-                    self.world
-                        .perimeters
-                        .iter()
-                        .filter(|(_, m)| m.layer_index == layer_index)
-                        .map(|(id, _)| *id),
-                );
-                self.world.topological_sort_entities(&ls.raw_layer_entities)
-            });
+        crate::lean_profile::stage(crate::lean_profile::Stage::PrintOrder, || {
+            ls.raw_layer_entities.clear();
+            ls.raw_layer_entities.extend(
+                self.world
+                    .perimeters
+                    .iter()
+                    .filter(|(_, m)| m.layer_index == layer_index)
+                    .map(|(id, _)| *id),
+            );
+            self.world
+                .topological_sort_entities_into(&ls.raw_layer_entities, &mut ls.topo_scratch);
+        });
+        let layer_entities = &ls.topo_scratch.ordered;
 
         self.last_ordered_layer_beads.clear();
         // Capture the extruder position before this layer's encode pass so we
@@ -4711,7 +4715,7 @@ impl TesseraStreamingPipeline {
         // `layer0_global_prewall_drain`, `island_major_changes_le_islands`).
         // Flat CSR grouping by `(key, phase, seq)` eliminates per-island BTreeMap nodes
         // and per-phase Vec allocations while preserving exact per-group entity order.
-        let (grouped, total_verts, schedule) = crate::lean_profile::stage(
+        let (grouped, total_verts) = crate::lean_profile::stage(
             crate::lean_profile::Stage::OrderGroups,
             || {
                 let entries = &mut ls.order_entries;
@@ -4719,7 +4723,8 @@ impl TesseraStreamingPipeline {
                 entries.reserve(layer_entities.len());
                 let mut total_verts = 0usize;
                 {
-                    let locator = IslandLocator::new(contours);
+                    let outers = core::mem::take(&mut ls.order_scratch.locator_outers);
+                    let locator = IslandLocator::new_with_buf(contours, outers);
                     shared_parity.rebuild_slice(contours);
                     let parity = &*shared_parity;
                     for (seq, id) in layer_entities.iter().enumerate() {
@@ -4739,6 +4744,7 @@ impl TesseraStreamingPipeline {
                             total_verts += bead.vertices.len();
                         }
                     }
+                    ls.order_scratch.locator_outers = locator.into_buf();
                 }
                 entries.sort_unstable_by_key(|&(k, p, seq, _)| (k, p, seq));
                 let grouped = entries.len();
@@ -4768,8 +4774,10 @@ impl TesseraStreamingPipeline {
                 }
 
                 // Centroids computed once per key: the nearest-neighbour tour is O(K²), not O(K²·N).
-                let tour = {
-                    let mut items = Vec::with_capacity(flat_groups.len());
+                {
+                    let items = &mut ls.order_scratch.nn_items;
+                    items.clear();
+                    items.reserve(flat_groups.len());
                     for (key, ranges) in flat_groups.iter() {
                         if is_pre_key(*key) {
                             continue;
@@ -4793,16 +4801,24 @@ impl TesseraStreamingPipeline {
                         };
                         items.push((*key, c));
                     }
-                    nearest_neighbour_order(
+                    crate::island_schedule::nearest_neighbour_order_into(
                         items,
                         self.last_layer_exit_xy.unwrap_or([100.0, 100.0]),
-                    )
-                };
+                        &mut ls.order_scratch.nn_tour,
+                    );
+                }
                 // Bottom layers (layer_index < solid_layers_bottom): all walls (incl. text
                 // walls) before any bottom solid fill — see island_schedule doc.
                 let is_bottom = layer_index < self.profile.solid_layers_bottom as u32;
-                let schedule = build_island_schedule_from_flat(&flat_groups, &tour, is_bottom);
-                (grouped, total_verts, schedule)
+                let tour = core::mem::take(&mut ls.order_scratch.nn_tour);
+                crate::island_schedule::build_island_schedule_from_flat_into(
+                    &flat_groups,
+                    &tour,
+                    is_bottom,
+                    &mut ls.order_scratch,
+                );
+                ls.order_scratch.nn_tour = tour;
+                (grouped, total_verts)
             },
         );
 
@@ -4828,7 +4844,7 @@ impl TesseraStreamingPipeline {
         let spline_scratch = &mut ls.spline_scratch;
         let travel_group = &mut ls.travel_group;
         let travel_scratch = &mut ls.travel_scratch;
-        for (group_idx, phase) in schedule {
+        for &(group_idx, phase) in &ls.order_scratch.schedule {
             let range = flat_groups[group_idx].1[phase].clone();
             if range.is_empty() {
                 continue;

@@ -459,8 +459,30 @@ impl MultiPatternInfillGenerator {
         spec: ScanlineSpec,
         parity: &ScanParityIndex,
         scratch: &mut ScanlineScratch,
-        mut vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
+        vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
     ) -> Vec<ExtrusionBeadComponent> {
+        let mut beads = Vec::new();
+        Self::generate_parallel_scanlines_with_holes_and_parity_into(
+            contour,
+            holes,
+            spec,
+            parity,
+            scratch,
+            vertex_pool,
+            &mut beads,
+        );
+        beads
+    }
+
+    fn generate_parallel_scanlines_with_holes_and_parity_into(
+        contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        spec: ScanlineSpec,
+        parity: &ScanParityIndex,
+        scratch: &mut ScanlineScratch,
+        mut vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
+        beads: &mut Vec<ExtrusionBeadComponent>,
+    ) {
         let ScanlineSpec {
             angle_rad,
             spacing_mm,
@@ -473,7 +495,7 @@ impl MultiPatternInfillGenerator {
         } = spec;
         let n_verts = contour.vertices.len();
         if n_verts < 3 || spacing_mm <= 0.05 {
-            return Vec::new();
+            return;
         }
 
         // Unit direction vector u and normal vector n
@@ -501,10 +523,8 @@ impl MultiPatternInfillGenerator {
         }
 
         if max_c <= min_c {
-            return Vec::new();
+            return;
         }
-
-        let mut beads = Vec::new();
         let phase_offset = phase_mm % spacing_mm;
         let start_c = min_c + 0.5 * spacing_mm + phase_offset;
 
@@ -878,7 +898,7 @@ impl MultiPatternInfillGenerator {
         }
 
         if all_segments.is_empty() {
-            return Vec::new();
+            return;
         }
         let line_count = line_off.len();
         line_off.push(all_segments.len());
@@ -1025,8 +1045,6 @@ impl MultiPatternInfillGenerator {
                 role_tag,
             });
         }
-
-        beads
     }
 
     /// Helper that sweeps parallel scanlines at `angle_rad` across `contour`, clips them against
@@ -1234,7 +1252,7 @@ impl MultiPatternInfillGenerator {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn generate_sparse_infill_with_mode_and_parity_into(
+    pub(crate) fn generate_sparse_infill_with_mode_and_parity_with_scanline_scratch_into(
         kind: InfillPatternKind,
         contour: &PolygonContour2D,
         z_mm: f64,
@@ -1245,6 +1263,7 @@ impl MultiPatternInfillGenerator {
         gyroid_saddle_mode: GyroidSaddleMode,
         prebuilt_parity: Option<&ScanParityIndex>,
         out_beads: &mut Vec<ExtrusionBeadComponent>,
+        scanline_scratch: &mut ScanlineScratch,
         gyroid_scratch: &mut crate::gyroid_infill::GyroidScratch,
     ) {
         out_beads.clear();
@@ -1260,6 +1279,55 @@ impl MultiPatternInfillGenerator {
                 width_mm,
                 out_beads,
                 gyroid_scratch,
+            );
+            return;
+        }
+        if matches!(kind, InfillPatternKind::Grid) {
+            let density = density_fraction.clamp(0.01, 1.0);
+            let spacing_mm = width_mm / density;
+            let owned_parity;
+            let parity = match prebuilt_parity {
+                Some(p) => p,
+                None => {
+                    owned_parity = ScanParityIndex::build(core::slice::from_ref(&contour));
+                    &owned_parity
+                }
+            };
+            Self::generate_parallel_scanlines_with_holes_and_parity_into(
+                contour,
+                &[],
+                ScanlineSpec {
+                    angle_rad: core::f64::consts::FRAC_PI_4,
+                    spacing_mm,
+                    phase_mm: 0.0,
+                    z_mm,
+                    layer_height_mm,
+                    width_mm,
+                    role_tag: "Infill::Grid",
+                    unidirectional: false,
+                },
+                parity,
+                scanline_scratch,
+                Some(&mut gyroid_scratch.vertex_pool),
+                out_beads,
+            );
+            Self::generate_parallel_scanlines_with_holes_and_parity_into(
+                contour,
+                &[],
+                ScanlineSpec {
+                    angle_rad: 2.356_194_490_192_345,
+                    spacing_mm,
+                    phase_mm: 0.0,
+                    z_mm,
+                    layer_height_mm,
+                    width_mm,
+                    role_tag: "Infill::Grid",
+                    unidirectional: false,
+                },
+                parity,
+                scanline_scratch,
+                Some(&mut gyroid_scratch.vertex_pool),
+                out_beads,
             );
             return;
         }

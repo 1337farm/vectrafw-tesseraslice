@@ -109,22 +109,47 @@ pub struct IslandLocator<'a> {
     outers: Vec<(u32, QuantizedAabb, f64)>,
 }
 
+#[derive(Default)]
+pub struct OrderGroupsScratch {
+    pub locator_outers: Vec<(u32, QuantizedAabb, f64)>,
+    pub nn_items: Vec<(u32, [f64; 2])>,
+    pub nn_tour: Vec<u32>,
+    pub seen: Vec<bool>,
+    pub part_order: Vec<usize>,
+    pub pre: Vec<usize>,
+    pub schedule: Vec<(usize, usize)>,
+}
+
 impl<'a> IslandLocator<'a> {
     pub fn new(contours: &'a [PolygonContour2D]) -> Self {
-        let mut outers: Vec<(u32, QuantizedAabb, f64)> = contours
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.signed_area_mm2 > 0.0 && c.vertices.len() >= 3)
-            .map(|(i, c)| {
-                (
-                    i as u32,
-                    QuantizedAabb::from_vertices(&c.vertices),
-                    c.signed_area_mm2,
-                )
-            })
-            .collect();
+        let outers = Vec::new();
+        Self::new_with_buf(contours, outers)
+    }
+
+    pub fn new_with_buf(
+        contours: &'a [PolygonContour2D],
+        mut outers: Vec<(u32, QuantizedAabb, f64)>,
+    ) -> Self {
+        outers.clear();
+        outers.extend(
+            contours
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.signed_area_mm2 > 0.0 && c.vertices.len() >= 3)
+                .map(|(i, c)| {
+                    (
+                        i as u32,
+                        QuantizedAabb::from_vertices(&c.vertices),
+                        c.signed_area_mm2,
+                    )
+                }),
+        );
         outers.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(core::cmp::Ordering::Equal));
         Self { contours, outers }
+    }
+
+    pub fn into_buf(self) -> Vec<(u32, QuantizedAabb, f64)> {
+        self.outers
     }
 
     /// Index of the smallest outer contour containing `p`, if any.
@@ -217,6 +242,17 @@ pub fn is_pre_key(key: u32) -> bool {
 /// Each key's centroid is computed once by the caller, so the tour costs `O(K²)`.
 pub fn nearest_neighbour_order(mut items: Vec<(u32, [f64; 2])>, start: [f64; 2]) -> Vec<u32> {
     let mut out = Vec::with_capacity(items.len());
+    nearest_neighbour_order_into(&mut items, start, &mut out);
+    out
+}
+
+pub fn nearest_neighbour_order_into(
+    items: &mut Vec<(u32, [f64; 2])>,
+    start: [f64; 2],
+    out: &mut Vec<u32>,
+) {
+    out.clear();
+    out.reserve(items.len());
     let mut cur = start;
     while !items.is_empty() {
         let mut best = 0usize;
@@ -234,7 +270,6 @@ pub fn nearest_neighbour_order(mut items: Vec<(u32, [f64; 2])>, start: [f64; 2])
         cur = c;
         out.push(k);
     }
-    out
 }
 
 /// Builds the two-stage schedule over `groups` (key → per-phase item lists).
@@ -338,9 +373,24 @@ pub fn build_island_schedule_from_flat<const PHASES: usize>(
     tour: &[u32],
     bottom_layer: bool,
 ) -> Vec<(usize, usize)> {
+    let mut scratch = OrderGroupsScratch::default();
+    build_island_schedule_from_flat_into(groups, tour, bottom_layer, &mut scratch);
+    scratch.schedule
+}
+
+pub fn build_island_schedule_from_flat_into<const PHASES: usize>(
+    groups: &[(u32, [core::ops::Range<usize>; PHASES])],
+    tour: &[u32],
+    bottom_layer: bool,
+    scratch: &mut OrderGroupsScratch,
+) {
     let ng = groups.len();
-    let mut seen = alloc::vec![false; ng];
-    let mut part_order: Vec<usize> = Vec::with_capacity(ng);
+    let seen = &mut scratch.seen;
+    seen.clear();
+    seen.resize(ng, false);
+    let part_order = &mut scratch.part_order;
+    part_order.clear();
+    part_order.reserve(ng);
     for &k in tour {
         if !is_pre_key(k) {
             if let Ok(idx) = groups.binary_search_by_key(&k, |g| g.0) {
@@ -351,7 +401,8 @@ pub fn build_island_schedule_from_flat<const PHASES: usize>(
             }
         }
     }
-    let mut pre: Vec<usize> = Vec::new();
+    let pre = &mut scratch.pre;
+    pre.clear();
     for (idx, (k, _)) in groups.iter().enumerate() {
         if is_pre_key(*k) {
             pre.push(idx);
@@ -363,7 +414,9 @@ pub fn build_island_schedule_from_flat<const PHASES: usize>(
 
     let nonempty = |idx: usize, p: usize| p < PHASES && !groups[idx].1[p].is_empty();
 
-    let mut schedule = Vec::with_capacity(ng * 2);
+    let schedule = &mut scratch.schedule;
+    schedule.clear();
+    schedule.reserve(ng * 2);
     // Stage 0: global pre-wall drain.
     for p in 0..=PRE_WALL_LAST_PHASE.min(PHASES.saturating_sub(1)) {
         for &idx in pre.iter().chain(part_order.iter()) {
@@ -397,7 +450,6 @@ pub fn build_island_schedule_from_flat<const PHASES: usize>(
             }
         }
     }
-    schedule
 }
 
 #[cfg(test)]

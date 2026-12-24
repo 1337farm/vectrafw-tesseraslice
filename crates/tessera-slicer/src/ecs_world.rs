@@ -310,6 +310,18 @@ pub struct SliceWorld {
     pub order_constraints: Vec<PrintOrderConstraint>,
 }
 
+#[derive(Default)]
+pub struct TopoSortScratch {
+    pub unique_ids: Vec<EntityId>,
+    pub items: Vec<(f64, EntityId)>,
+    pub in_degree: Vec<usize>,
+    pub out_degree: Vec<usize>,
+    pub cursor: Vec<usize>,
+    pub adj_edges: Vec<usize>,
+    pub ready: Vec<(f64, EntityId, usize)>,
+    pub ordered: Vec<EntityId>,
+}
+
 impl SliceWorld {
     pub const ARENA_PHYS_BASE: usize = TESSERA_ECS_ARENA_BASE;
     pub const ARENA_MAX_BYTES: usize = TESSERA_ECS_ARENA_SIZE;
@@ -358,8 +370,19 @@ impl SliceWorld {
     /// ascending Z elevation (ensuring monotonic Z progression for the 3D nozzle cone check).
     /// Optimized to $O(V + E)$ using pre-grouped adjacency lists.
     pub fn topological_sort_entities(&self, candidates: &[EntityId]) -> Vec<EntityId> {
+        let mut scratch = TopoSortScratch::default();
+        self.topological_sort_entities_into(candidates, &mut scratch);
+        scratch.ordered
+    }
+
+    pub fn topological_sort_entities_into(
+        &self,
+        candidates: &[EntityId],
+        scratch: &mut TopoSortScratch,
+    ) {
+        scratch.ordered.clear();
         if candidates.is_empty() {
-            return Vec::new();
+            return;
         }
         let z_of = |id: &EntityId| -> f64 {
             self.beads
@@ -375,7 +398,9 @@ impl SliceWorld {
         };
 
         // Deduplicate candidates into a dense sorted index table (zero BTreeMap allocations).
-        let mut unique_ids: Vec<EntityId> = candidates.to_vec();
+        let unique_ids = &mut scratch.unique_ids;
+        unique_ids.clear();
+        unique_ids.extend_from_slice(candidates);
         unique_ids.sort_unstable();
         unique_ids.dedup();
         let n = unique_ids.len();
@@ -383,19 +408,25 @@ impl SliceWorld {
         // Fast path: when there are no constraint edges at all, sort unique
         // candidates directly by cached (z, id) ascending.
         if self.order_constraints.is_empty() {
-            let mut items: Vec<(f64, EntityId)> =
-                unique_ids.iter().map(|&id| (z_of(&id), id)).collect();
+            let items = &mut scratch.items;
+            items.clear();
+            items.extend(unique_ids.iter().map(|&id| (z_of(&id), id)));
             items.sort_unstable_by(|a, b| {
                 a.0.partial_cmp(&b.0)
                     .unwrap_or(core::cmp::Ordering::Equal)
                     .then_with(|| a.1.cmp(&b.1))
             });
-            return items.into_iter().map(|(_, id)| id).collect();
+            scratch.ordered.extend(items.iter().map(|&(_, id)| id));
+            return;
         }
 
         // Two-pass flat CSR adjacency + dense in-degree table over 0..n.
-        let mut in_degree: Vec<usize> = alloc::vec![0usize; n];
-        let mut out_degree: Vec<usize> = alloc::vec![0usize; n + 1];
+        let in_degree = &mut scratch.in_degree;
+        in_degree.clear();
+        in_degree.resize(n, 0);
+        let out_degree = &mut scratch.out_degree;
+        out_degree.clear();
+        out_degree.resize(n + 1, 0);
         let mut edge_count = 0usize;
         for edge in &self.order_constraints {
             if let (Ok(u), Ok(v)) = (
@@ -409,21 +440,27 @@ impl SliceWorld {
         }
 
         if edge_count == 0 {
-            let mut items: Vec<(f64, EntityId)> =
-                unique_ids.iter().map(|&id| (z_of(&id), id)).collect();
+            let items = &mut scratch.items;
+            items.clear();
+            items.extend(unique_ids.iter().map(|&id| (z_of(&id), id)));
             items.sort_unstable_by(|a, b| {
                 a.0.partial_cmp(&b.0)
                     .unwrap_or(core::cmp::Ordering::Equal)
                     .then_with(|| a.1.cmp(&b.1))
             });
-            return items.into_iter().map(|(_, id)| id).collect();
+            scratch.ordered.extend(items.iter().map(|&(_, id)| id));
+            return;
         }
 
         for i in 1..=n {
             out_degree[i] += out_degree[i - 1];
         }
-        let mut cursor = out_degree[..n].to_vec();
-        let mut adj_edges: Vec<usize> = alloc::vec![0usize; edge_count];
+        let cursor = &mut scratch.cursor;
+        cursor.clear();
+        cursor.extend_from_slice(&out_degree[..n]);
+        let adj_edges = &mut scratch.adj_edges;
+        adj_edges.clear();
+        adj_edges.resize(edge_count, 0);
         for edge in &self.order_constraints {
             if let (Ok(u), Ok(v)) = (
                 unique_ids.binary_search(&edge.predecessor),
@@ -436,7 +473,9 @@ impl SliceWorld {
         }
 
         // Sort descending by cached (z, id) so pop() returns the minimal element in O(1).
-        let mut ready: Vec<(f64, EntityId, usize)> = Vec::with_capacity(n);
+        let ready = &mut scratch.ready;
+        ready.clear();
+        ready.reserve(n);
         for (idx, &deg) in in_degree.iter().enumerate() {
             if deg == 0 {
                 let id = unique_ids[idx];
@@ -445,7 +484,8 @@ impl SliceWorld {
         }
         ready.sort_unstable_by(cmp_desc);
 
-        let mut ordered = Vec::with_capacity(n);
+        let ordered = &mut scratch.ordered;
+        ordered.reserve(n);
         while let Some((_, current_id, u)) = ready.pop() {
             ordered.push(current_id);
 
@@ -467,22 +507,21 @@ impl SliceWorld {
 
         // If any cycle existed, append remaining nodes sorted by ascending Z
         if ordered.len() < n {
-            let mut remaining: Vec<(f64, EntityId)> = Vec::new();
+            let items = &mut scratch.items;
+            items.clear();
             for (idx, &deg) in in_degree.iter().enumerate() {
                 if deg > 0 {
                     let id = unique_ids[idx];
-                    remaining.push((z_of(&id), id));
+                    items.push((z_of(&id), id));
                 }
             }
-            remaining.sort_unstable_by(|a, b| {
+            items.sort_unstable_by(|a, b| {
                 a.0.partial_cmp(&b.0)
                     .unwrap_or(core::cmp::Ordering::Equal)
                     .then_with(|| a.1.cmp(&b.1))
             });
-            ordered.extend(remaining.into_iter().map(|(_, id)| id));
+            ordered.extend(items.iter().map(|&(_, id)| id));
         }
-
-        ordered
     }
 
     /// Advances the 16-layer out-of-core sliding window to `new_base_layer`, dropping and

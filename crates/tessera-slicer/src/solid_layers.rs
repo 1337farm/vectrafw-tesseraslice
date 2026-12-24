@@ -1955,24 +1955,16 @@ impl SolidLayersPass {
                 return;
             }
             let need = polyline.len();
-            let mut vertices = if !vertex_pool.is_empty() {
-                let scan_start = vertex_pool.len().saturating_sub(16);
-                let fit = vertex_pool[scan_start..]
-                    .iter()
-                    .position(|b| b.capacity() >= need)
-                    .map(|i| scan_start + i);
-                let mut v = match fit {
-                    Some(idx) => vertex_pool.swap_remove(idx),
-                    None => vertex_pool.pop().unwrap(),
-                };
-                v.clear();
-                if v.capacity() < need {
-                    let target = need.max(16).next_power_of_two();
-                    v.reserve(target - v.capacity());
+            let fit = vertex_pool
+                .iter()
+                .rposition(|b| b.capacity() >= need);
+            let mut vertices = match fit {
+                Some(idx) => {
+                    let mut v = vertex_pool.swap_remove(idx);
+                    v.clear();
+                    v
                 }
-                v
-            } else {
-                Vec::with_capacity(need.max(16).next_power_of_two())
+                None => Vec::with_capacity(need.max(16).next_power_of_two()),
             };
             for &pt in polyline.iter() {
                 vertices.push(BeadVertex {
