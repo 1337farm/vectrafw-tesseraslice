@@ -1905,6 +1905,7 @@ struct LayerScratch {
     scanline_scratch: crate::infill_patterns::ScanlineScratch,
     brick_scratch: crate::brick_stack_plugin::BrickStackScratch,
     scarf_outer_ids: Vec<EntityId>,
+    expanded_holes_buf: Vec<PolygonContour2D>,
 }
 
 pub struct TesseraStreamingPipeline {
@@ -3860,22 +3861,24 @@ impl TesseraStreamingPipeline {
                         let island_holes = &holes_for_contour[island_idx];
                         // Outset hole keep-outs for bottom solid skin so scanlines do not collide
                         // with or overwrite hole perimeter walls (CLAIM-221).
-                        let expanded_holes: Vec<PolygonContour2D> = crate::lean_profile::stage(
+                        let expanded_holes = &mut ls.expanded_holes_buf;
+                        crate::lean_profile::stage(
                             crate::lean_profile::Stage::HoleExpand,
                             || {
-                                island_holes
-                                    .iter()
-                                    .map(|h| {
+                                expanded_holes.clear();
+                                for h in island_holes.iter() {
+                                    expanded_holes.push(
                                         crate::polygon_clipper::offset_polygon_contour(
                                             h,
                                             self.profile.outer_wall_width_mm as f64 * 0.9,
                                             2.5,
                                         )
-                                        .unwrap_or_else(|| h.clone())
-                                    })
-                                    .collect()
+                                        .unwrap_or_else(|| h.clone()),
+                                    );
+                                }
                             },
                         );
+                        let expanded_holes: &[PolygonContour2D] = expanded_holes.as_slice();
 
                         let mut reused_classified_buf = false;
                         let mut infill_beads = crate::lean_profile::stage(
@@ -4131,7 +4134,7 @@ impl TesseraStreamingPipeline {
                                     // BROKEN-005: veto stray skin walls before they exist.
                                     // Wall-preserving spawn (Fix B): fallback walls
                                     // crossing voids clip to solid arcs.
-                                    if Self::spawn_wall_bead_clipped_to_solid(
+                                    if Self::spawn_wall_bead_clipped_to_solid_tracking(
                                         &mut self.world,
                                         PerimeterLoopComponent {
                                             island_id,
@@ -4142,6 +4145,8 @@ impl TesseraStreamingPipeline {
                                         },
                                         bead,
                                         wall_clip_region,
+                                        Some(already_clipped_ids),
+                                        wall_clip_scratch,
                                     ) {
                                         skin_spawned_any = true;
                                     }
@@ -4197,7 +4202,7 @@ impl TesseraStreamingPipeline {
                                     is_closed_loop: true,
                                     role_tag: "Perimeter::RoofAnchor",
                                 };
-                                Self::spawn_wall_bead_clipped_to_solid(
+                                Self::spawn_wall_bead_clipped_to_solid_tracking(
                                     &mut self.world,
                                     PerimeterLoopComponent {
                                         island_id: 50_000
@@ -4211,6 +4216,8 @@ impl TesseraStreamingPipeline {
                                     },
                                     bead,
                                     wall_clip_region,
+                                    Some(already_clipped_ids),
+                                    wall_clip_scratch,
                                 );
                             }
                             // Double under-roof: same solid skin half a layer lower.
