@@ -1731,6 +1731,134 @@ pub type ScarfSeamPass = ScarfJointSeamPass;
 /// Reusable cross-layer scratch buffers for `TesseraStreamingPipeline`.
 /// Taken via `core::mem::take` at the start of each layer and restored before return
 /// so warm heap capacities persist across all layers with zero borrow-checker friction.
+struct SanitizeSegData {
+    idx: usize,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    role: u8,
+}
+
+struct SanitizeWallSeg {
+    bx0: f64,
+    by0: f64,
+    bx1: f64,
+    by1: f64,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+    b_dist: f64,
+    wx: f64,
+    wy: f64,
+}
+
+#[derive(Default)]
+struct SanitizeWallBandIndex {
+    segs: Vec<SanitizeWallSeg>,
+    band_off: Vec<u32>,
+    band_idx: Vec<u32>,
+    min_y: f64,
+    inv_band_h: f64,
+    band_count: usize,
+}
+
+impl SanitizeWallBandIndex {
+    fn rebuild(&mut self, counts: &mut Vec<u32>, cursor: &mut Vec<u32>) {
+        if self.segs.is_empty() {
+            self.band_off.clear();
+            self.band_idx.clear();
+            self.min_y = 0.0;
+            self.inv_band_h = 0.0;
+            self.band_count = 0;
+            return;
+        }
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for b in &self.segs {
+            if b.min_y < min_y {
+                min_y = b.min_y;
+            }
+            if b.max_y > max_y {
+                max_y = b.max_y;
+            }
+        }
+        let span = (max_y - min_y).max(1e-6);
+        let band_count = (self.segs.len() / 8).clamp(1, 256);
+        let inv_band_h = band_count as f64 / span;
+        let last = (band_count - 1) as isize;
+        counts.clear();
+        counts.resize(band_count, 0);
+        for b in &self.segs {
+            let lo = (floor_to_isize((b.min_y - min_y) * inv_band_h)).clamp(0, last) as usize;
+            let hi = (floor_to_isize((b.max_y - min_y) * inv_band_h)).clamp(0, last) as usize;
+            for c in &mut counts[lo..=hi] {
+                *c += 1;
+            }
+        }
+        self.band_off.clear();
+        self.band_off.resize(band_count + 1, 0);
+        for i in 0..band_count {
+            self.band_off[i + 1] = self.band_off[i] + counts[i];
+        }
+        let total = self.band_off[band_count] as usize;
+        self.band_idx.clear();
+        self.band_idx.resize(total, 0);
+        cursor.clear();
+        cursor.extend_from_slice(&self.band_off[..band_count]);
+        for (si, b) in self.segs.iter().enumerate() {
+            let lo = (floor_to_isize((b.min_y - min_y) * inv_band_h)).clamp(0, last) as usize;
+            let hi = (floor_to_isize((b.max_y - min_y) * inv_band_h)).clamp(0, last) as usize;
+            for band in lo..=hi {
+                self.band_idx[cursor[band] as usize] = si as u32;
+                cursor[band] += 1;
+            }
+        }
+        self.min_y = min_y;
+        self.inv_band_h = inv_band_h;
+        self.band_count = band_count;
+    }
+
+    fn collect_candidates(
+        &self,
+        q_min_y: f64,
+        q_max_y: f64,
+        out: &mut Vec<u32>,
+    ) {
+        out.clear();
+        if self.band_count == 0 {
+            return;
+        }
+        let last = (self.band_count - 1) as isize;
+        let lo = (floor_to_isize((q_min_y - self.min_y) * self.inv_band_h)).clamp(0, last) as usize;
+        let hi = (floor_to_isize((q_max_y - self.min_y) * self.inv_band_h)).clamp(0, last) as usize;
+        if lo == hi {
+            let s = self.band_off[lo] as usize;
+            let e = self.band_off[lo + 1] as usize;
+            out.extend_from_slice(&self.band_idx[s..e]);
+        } else {
+            for band in lo..=hi {
+                let s = self.band_off[band] as usize;
+                let e = self.band_off[band + 1] as usize;
+                out.extend_from_slice(&self.band_idx[s..e]);
+            }
+            out.sort_unstable();
+            out.dedup();
+        }
+    }
+}
+
+#[derive(Default)]
+struct SanitizeScratch {
+    segs: Vec<SanitizeSegData>,
+    outers: SanitizeWallBandIndex,
+    holes: SanitizeWallBandIndex,
+    cands: Vec<u32>,
+    counts: Vec<u32>,
+    cursor: Vec<u32>,
+}
+
 #[derive(Default)]
 struct LayerScratch {
     main_wall_rings: Vec<usize>,
@@ -1758,6 +1886,7 @@ struct LayerScratch {
     layer_bridge_idx: crate::bridging::LayerBridgeIndex,
     bridge_scratch: crate::bridging::BridgeScanScratch,
     wall_clip_region: SolidRegion,
+    sanitize_scratch: SanitizeScratch,
 }
 
 pub struct TesseraStreamingPipeline {
@@ -4861,36 +4990,17 @@ impl TesseraStreamingPipeline {
             }
         }
 
-        Self::sanitize_layer_packets_against_collisions(packets);
+        Self::sanitize_layer_packets_against_collisions_with_scratch(packets, &mut self.layer_scratch.sanitize_scratch);
         self.audit_zwave_packets_before_emission(packets);
     }
 
-    fn sanitize_layer_packets_against_collisions(packets: &mut [VectraIrQuinticSplinePacket]) {
-        struct SegData {
-            idx: usize,
-            x0: f64,
-            y0: f64,
-            x1: f64,
-            y1: f64,
-            role: u8,
-        }
-
-        struct WallSeg {
-            bx0: f64,
-            by0: f64,
-            bx1: f64,
-            by1: f64,
-            min_x: f64,
-            max_x: f64,
-            min_y: f64,
-            max_y: f64,
-            b_dist: f64,
-            wx: f64,
-            wy: f64,
-        }
-
+    fn sanitize_layer_packets_against_collisions_with_scratch(
+        packets: &mut [VectraIrQuinticSplinePacket],
+        scratch: &mut SanitizeScratch,
+    ) {
         let mut has_wall = false;
-        let mut segs = Vec::with_capacity(packets.len());
+        let segs = &mut scratch.segs;
+        segs.clear();
         for (i, p) in packets.iter().enumerate() {
             let role = p.reserved_pad;
             let area0 = p.area_poly[0];
@@ -4902,7 +5012,7 @@ impl TesseraStreamingPipeline {
                 let y0 = p.poly_y[0] as f64;
                 let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
                 let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
-                segs.push(SegData {
+                segs.push(SanitizeSegData {
                     idx: i,
                     x0,
                     y0,
@@ -4939,7 +5049,7 @@ impl TesseraStreamingPipeline {
             }
         };
 
-        let make_wall_seg = |bx0: f64, by0: f64, bx1: f64, by1: f64| -> Option<WallSeg> {
+        let make_wall_seg = |bx0: f64, by0: f64, bx1: f64, by1: f64| -> Option<SanitizeWallSeg> {
             let b_dx = bx1 - bx0;
             let b_dy = by1 - by0;
             let b_dist = sqrt_f64(b_dx * b_dx + b_dy * b_dy);
@@ -4953,7 +5063,7 @@ impl TesseraStreamingPipeline {
             let max_x = bx0.max(bx1) + margin;
             let min_y = by0.min(by1) - margin;
             let max_y = by0.max(by1) + margin;
-            Some(WallSeg {
+            Some(SanitizeWallSeg {
                 bx0,
                 by0,
                 bx1,
@@ -4968,144 +5078,42 @@ impl TesseraStreamingPipeline {
             })
         };
 
-        struct WallBandIndex {
-            segs: Vec<WallSeg>,
-            band_off: Vec<u32>,
-            band_idx: Vec<u32>,
-            min_y: f64,
-            inv_band_h: f64,
-            band_count: usize,
-        }
-
-        impl WallBandIndex {
-            fn build(segs: Vec<WallSeg>) -> Self {
-                if segs.is_empty() {
-                    return Self {
-                        segs,
-                        band_off: Vec::new(),
-                        band_idx: Vec::new(),
-                        min_y: 0.0,
-                        inv_band_h: 0.0,
-                        band_count: 0,
-                    };
-                }
-                let mut min_y = f64::INFINITY;
-                let mut max_y = f64::NEG_INFINITY;
-                for b in &segs {
-                    if b.min_y < min_y {
-                        min_y = b.min_y;
-                    }
-                    if b.max_y > max_y {
-                        max_y = b.max_y;
-                    }
-                }
-                let span = (max_y - min_y).max(1e-6);
-                let band_count = (segs.len() / 8).clamp(1, 256);
-                let inv_band_h = band_count as f64 / span;
-                let last = (band_count - 1) as isize;
-                let mut counts = alloc::vec![0u32; band_count];
-                for b in &segs {
-                    let lo = (floor_to_isize((b.min_y - min_y) * inv_band_h)).clamp(0, last) as usize;
-                    let hi = (floor_to_isize((b.max_y - min_y) * inv_band_h)).clamp(0, last) as usize;
-                    for c in &mut counts[lo..=hi] {
-                        *c += 1;
-                    }
-                }
-                let mut band_off = alloc::vec![0u32; band_count + 1];
-                for i in 0..band_count {
-                    band_off[i + 1] = band_off[i] + counts[i];
-                }
-                let total = band_off[band_count] as usize;
-                let mut band_idx = alloc::vec![0u32; total];
-                let mut cursor = band_off[..band_count].to_vec();
-                for (si, b) in segs.iter().enumerate() {
-                    let lo = (floor_to_isize((b.min_y - min_y) * inv_band_h)).clamp(0, last) as usize;
-                    let hi = (floor_to_isize((b.max_y - min_y) * inv_band_h)).clamp(0, last) as usize;
-                    for band in lo..=hi {
-                        band_idx[cursor[band] as usize] = si as u32;
-                        cursor[band] += 1;
-                    }
-                }
-                Self {
-                    segs,
-                    band_off,
-                    band_idx,
-                    min_y,
-                    inv_band_h,
-                    band_count,
-                }
-            }
-
-            #[inline]
-            fn collect_candidates(
-                &self,
-                min_x: f64,
-                max_x: f64,
-                min_y: f64,
-                max_y: f64,
-                out: &mut Vec<u32>,
-            ) {
-                out.clear();
-                if self.band_count == 0 {
-                    return;
-                }
-                let lo_raw = floor_to_isize((min_y - self.min_y) * self.inv_band_h);
-                let hi_raw = floor_to_isize((max_y - self.min_y) * self.inv_band_h);
-                let last = (self.band_count - 1) as isize;
-                if hi_raw < 0 || lo_raw > last {
-                    return;
-                }
-                let lo = lo_raw.clamp(0, last) as usize;
-                let hi = hi_raw.clamp(0, last) as usize;
-                for band in lo..=hi {
-                    let start = self.band_off[band] as usize;
-                    let end = self.band_off[band + 1] as usize;
-                    for &idx in &self.band_idx[start..end] {
-                        let b = &self.segs[idx as usize];
-                        if max_x >= b.min_x
-                            && min_x <= b.max_x
-                            && max_y >= b.min_y
-                            && min_y <= b.max_y
-                        {
-                            out.push(idx);
-                        }
-                    }
-                }
-                if out.len() > 1 {
-                    out.sort_unstable();
-                    out.dedup();
-                }
-            }
-        }
-
         // Role 1 is never a trim target below, so outer walls are immutable
         // across all three ordered rounds. Holes (role 11) are trimmed against
         // outers and must still be rebuilt from the updated segments each round.
-        let outers = WallBandIndex::build(
-            segs.iter()
-                .filter(|s| s.role == 1)
-                .filter_map(|s| make_wall_seg(s.x0, s.y0, s.x1, s.y1))
-                .collect(),
-        );
-        let mut cands: Vec<u32> = Vec::new();
+        scratch.outers.segs.clear();
+        for s in segs.iter() {
+            if s.role == 1 {
+                if let Some(ws) = make_wall_seg(s.x0, s.y0, s.x1, s.y1) {
+                    scratch.outers.segs.push(ws);
+                }
+            }
+        }
+        scratch.outers.rebuild(&mut scratch.counts, &mut scratch.cursor);
+        let cands = &mut scratch.cands;
         for _ in 0..3 {
-            let holes = WallBandIndex::build(
-                segs.iter()
-                    .filter(|s| s.role == 11)
-                    .filter_map(|s| make_wall_seg(s.x0, s.y0, s.x1, s.y1))
-                    .collect(),
-            );
+            scratch.holes.segs.clear();
+            for s in segs.iter() {
+                if s.role == 11 {
+                    if let Some(ws) = make_wall_seg(s.x0, s.y0, s.x1, s.y1) {
+                        scratch.holes.segs.push(ws);
+                    }
+                }
+            }
+            scratch.holes.rebuild(&mut scratch.counts, &mut scratch.cursor);
 
-            if outers.segs.is_empty() && holes.segs.is_empty() {
+            if scratch.outers.segs.is_empty() && scratch.holes.segs.is_empty() {
                 break;
             }
 
-            for s in &mut segs {
+            let outers = &scratch.outers;
+            let holes = &scratch.holes;
+            for s in segs.iter_mut() {
                 if !matches!(s.role, 2 | 3 | 4 | 11 | 12) {
                     continue;
                 }
                 let trim_against =
-                    |s: &mut SegData, index: &WallBandIndex, cands: &mut Vec<u32>| {
+                    |s: &mut SanitizeSegData, index: &SanitizeWallBandIndex, cands: &mut Vec<u32>| {
                         if index.segs.is_empty() {
                             return;
                         }
@@ -5113,7 +5121,7 @@ impl TesseraStreamingPipeline {
                         let mut s_max_x = s.x0.max(s.x1);
                         let mut s_min_y = s.y0.min(s.y1);
                         let mut s_max_y = s.y0.max(s.y1);
-                        index.collect_candidates(s_min_x, s_max_x, s_min_y, s_max_y, cands);
+                        index.collect_candidates(s_min_y, s_max_y, cands);
                         for &idx in cands.iter() {
                             let b = &index.segs[idx as usize];
                             if s_max_x < b.min_x
@@ -5211,13 +5219,13 @@ impl TesseraStreamingPipeline {
                     };
 
                 if s.role == 3 || s.role == 4 {
-                    trim_against(s, &outers, &mut cands);
-                    trim_against(s, &holes, &mut cands);
+                    trim_against(s, outers, cands);
+                    trim_against(s, holes, cands);
                 } else if s.role == 2 || s.role == 12 {
-                    trim_against(s, &holes, &mut cands);
-                    trim_against(s, &outers, &mut cands);
+                    trim_against(s, holes, cands);
+                    trim_against(s, outers, cands);
                 } else if s.role == 11 {
-                    trim_against(s, &outers, &mut cands);
+                    trim_against(s, outers, cands);
                 }
             }
         }
