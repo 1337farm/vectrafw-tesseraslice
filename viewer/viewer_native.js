@@ -319,9 +319,14 @@
             if (rows[i].text.indexOf(needle) !== -1) { matchIdx = i; break; }
           }
         }
+        var histPool = historyOverlayBody.__rowPool || (historyOverlayBody.__rowPool = []);
         var histFrag = document.createDocumentFragment();
         for (var j = 0; j < rows.length; j++) {
-          var line = document.createElement('div');
+          var line = histPool[j];
+          if (!line) {
+            line = document.createElement('div');
+            histPool.push(line);
+          }
           line.textContent = '[' + rows[j].ts + '] ' + rows[j].text;
           line.style.cssText = 'padding:2px 6px;border-radius:4px;border-left:3px solid transparent;';
           if (j === matchIdx) {
@@ -416,7 +421,10 @@
   var playing = false;
   var speed = 1.0;
   var looping = false;
-  var rafId = 0;
+  var playTimer = 0;
+  function stopPlayTimer() {
+    if (playTimer) { clearTimeout(playTimer); playTimer = 0; }
+  }
   var lastT = 0;
   var curLayer = 0, curLayerMin = 0, maxLayer = 0, curIntra1000 = 1000, lastLayerZ = '0.00';
   // CLAIM-1009: last box sent to WASM (wireResize dedups identical sends to
@@ -576,14 +584,12 @@
   var detectedHz = 0;
   var activePointers = 0;
   var inertiaActive = false;
-  var gestureRaf = 0;
   var gestureTimer = 0;
   var gestureDirty = false;
   var hasRawPointer = (typeof window !== 'undefined' && 'onpointerrawupdate' in window);
   var lastActivityMs = 0;
   var lastActiveRafMs = 0;
   var activeRafDeltas = [];
-  var probeRaf = 0;
   var probeDelayTimer = 0;
   var qualitySettleTimer = 0;
   var perfState = { tier: 0, slowStreak: 0, fastStreak: 0, lastChangeMs: 0, upCooldownMs: 900 };
@@ -649,10 +655,6 @@
   }
   function cancelGestureRender() {
     if (gestureTimer) { clearTimeout(gestureTimer); gestureTimer = 0; }
-    if (gestureRaf && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(gestureRaf);
-      gestureRaf = 0;
-    }
     gestureDirty = false;
   }
   function recordPerfSample(now, cpuMs, continuous, fromRaf) {
@@ -709,27 +711,6 @@
     recordPerfSample(tNow, Math.max(lastCpuMs, lastBucketGpuMs), true, !!fromRaf);
     if (activePointers === 0 && !inertiaActive) scheduleQualitySettle();
   }
-  function armGestureAnchorRaf() {
-    if (gestureRaf || typeof requestAnimationFrame !== 'function') return;
-    gestureRaf = requestAnimationFrame(function (ts) {
-      gestureRaf = 0;
-      var now = performance.now();
-      anchorVsync(ts, now);
-      if (playing || !W || !ready || !gestureDirty) return;
-      if (gestureTimer) { armGestureAnchorRaf(); return; }
-      var delay = W.viz_plan_gesture
-        ? W.viz_plan_gesture(now, detectedHz || 60, true, hasRawPointer)
-        : 0;
-      if (delay === 0) {
-        flushGestureFrame(now, true);
-      } else if (delay > 0 && typeof setTimeout === 'function') {
-        gestureTimer = setTimeout(onGestureTimer, delay);
-        armGestureAnchorRaf();
-      } else if (delay === -1) {
-        armGestureAnchorRaf();
-      }
-    });
-  }
   function onGestureTimer() {
     gestureTimer = 0;
     if (playing || !W || !ready || !gestureDirty) return;
@@ -741,9 +722,8 @@
       flushGestureFrame(now, false);
     } else if (delay > 0 && typeof setTimeout === 'function') {
       gestureTimer = setTimeout(onGestureTimer, delay);
-      armGestureAnchorRaf();
-    } else if (delay === -1) {
-      armGestureAnchorRaf();
+    } else if (delay === -1 && typeof setTimeout === 'function') {
+      gestureTimer = setTimeout(onGestureTimer, Math.max(1, Math.round(1000 / (detectedHz || 60))));
     }
   }
   function onGpuDone(seq) {
@@ -759,10 +739,8 @@
       if ((rep.flush || gestureDirty) && !playing) {
         scheduleGestureRender();
       } else if (rep.matched && rep.bucket === 13 && ptActiveLoop && ptStepFn && !playing && activePointers === 0 && isRenderMode()) {
-        // Chain next PT tile immediately on GPU completion (yield 0ms so UI touches preempt)
-        // instead of leaving the GPU idle waiting 16.6ms for the next requestAnimationFrame.
+        // Chain next PT tile immediately on GPU completion (yield 0ms so UI touches preempt).
         if (ptBgTimer) { clearTimeout(ptBgTimer); ptBgTimer = 0; }
-        if (ptRafId && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(ptRafId); ptRafId = 0; }
         ptBgTimer = setTimeout(ptStepFn, 0);
       }
     } catch (_) {}
@@ -771,55 +749,27 @@
     if (!W || !ready) return;
     cancelQualitySettle();
     cancelPtSettle();
-    // During playback `tick()` already draws once per vsync with the updated camera.
+    // During playback `tick()` already draws on its active frame timer.
     if (playing) return;
     gestureDirty = true;
-    if (typeof requestAnimationFrame !== 'function') { flushGestureFrame(performance.now()); return; }
-    if (gestureTimer) return; // keep existing pre-rAF JIT deadline so touch cannot starve it
+    if (typeof setTimeout !== 'function') { flushGestureFrame(performance.now(), false); return; }
+    if (gestureTimer) return;
     var now = performance.now();
     var delay = W.viz_plan_gesture
       ? W.viz_plan_gesture(now, detectedHz || 60, false, hasRawPointer)
-      : -1;
+      : 0;
     if (delay === 0) {
       flushGestureFrame(now, false);
-      armGestureAnchorRaf();
-    } else if (delay > 0 && typeof setTimeout === 'function') {
+    } else if (delay > 0) {
       gestureTimer = setTimeout(onGestureTimer, delay);
-      armGestureAnchorRaf();
     } else if (delay === -1) {
-      armGestureAnchorRaf();
+      gestureTimer = setTimeout(onGestureTimer, Math.max(1, Math.round(1000 / (detectedHz || 60))));
     }
     // delay === -2 (WAIT_GPU): onGpuDone wakes scheduleGestureRender() with latest pose.
   }
   function probeRefreshRate() {
-    if (probeRaf || typeof requestAnimationFrame !== 'function') return;
-    if (typeof document !== 'undefined' && document.hidden) return;
-    var samples = [], prev = 0, clean = true, ticks = 0;
-    var step = function (now) {
-      probeRaf = 0;
-      ticks += 1;
-      if (typeof document !== 'undefined' && document.hidden) return;
-      if (now > 0) anchorVsync(now, performance.now());
-      if (playing || activePointers > 0 || inertiaActive || gestureRaf) clean = false;
-      if (prev > 0) {
-        var dt = now - prev;
-        if (dt > 2.5 && dt <= 45) samples.push(dt);
-      }
-      prev = now;
-      if (samples.length >= 10) {
-        var early = estimateRefreshHz(samples);
-        if (early > detectedHz) applyDetectedHz(early);
-      }
-      if (samples.length < 28 && ticks < 90) {
-        probeRaf = requestAnimationFrame(step);
-        return;
-      }
-      var est = estimateRefreshHz(samples);
-      if (est > 0 && (clean || detectedHz === 0 || est > detectedHz)) {
-        applyDetectedHz(est);
-      }
-    };
-    probeRaf = requestAnimationFrame(step);
+    // Zero-rAF: default to 60 Hz until passive deltas in recordPerfSample() raise it.
+    if (detectedHz === 0) applyDetectedHz(60);
   }
   function scheduleRefreshProbe(delayMs) {
     if (typeof setTimeout !== 'function') return;
@@ -869,7 +819,6 @@
     scheduleRefreshProbe(250);
   }
   var ptSettleTimer = 0;
-  var ptRafId = 0;
   var ptBgTimer = 0;
   var ptSppCap = (function () {
     try {
@@ -885,7 +834,6 @@
     ptStepFn = null;
     if (ptSettleTimer) { clearTimeout(ptSettleTimer); ptSettleTimer = 0; }
     if (ptBgTimer) { clearTimeout(ptBgTimer); ptBgTimer = 0; }
-    if (ptRafId && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(ptRafId); ptRafId = 0; }
   }
   function isRenderMode() {
     var rb = $('btn-mode-render');
@@ -903,15 +851,14 @@
       var scheduleNext = function (fn, presented) {
         if (typeof document !== 'undefined' && document.hidden) {
           ptBgTimer = setTimeout(fn, 4);
-        } else if (presented && typeof requestAnimationFrame === 'function') {
-          ptRafId = requestAnimationFrame(fn);
+        } else if (presented) {
+          ptBgTimer = setTimeout(fn, 0);
         } else {
           // Fallback timer if onGpuDone hasn't already woken the next tile.
           ptBgTimer = setTimeout(fn, 32);
         }
       };
       var step = function () {
-        ptRafId = 0;
         ptBgTimer = 0;
         if (!ptActiveLoop || !W || !ready || playing || activePointers > 0 || !isRenderMode()) {
           ptActiveLoop = false;
@@ -1240,8 +1187,7 @@
               try { pushBatch(batch); }
               catch (e) { try { showLoading('Stream error: ' + fmtErr3d(e)); } catch (_) {} }
             };
-            if (typeof window !== 'undefined' && window.requestAnimationFrame) window.requestAnimationFrame(run);
-            else setTimeout(run, 0);
+            setTimeout(run, 0);
           };
           var beginRes;
           try {
@@ -2061,8 +2007,8 @@
       if (playBtn) playBtn.innerHTML = p
         ? '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="2" width="3.5" height="12" rx="1"/><rect x="9.5" y="2" width="3.5" height="12" rx="1"/></svg>'
         : '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>';
-      if (p) { lastT = performance.now(); cancelAnimationFrame(rafId); rafId = requestAnimationFrame(tick); }
-      else cancelAnimationFrame(rafId);
+      if (p) { lastT = performance.now(); stopPlayTimer(); playTimer = setTimeout(tick, 0); }
+      else stopPlayTimer();
     };
     if (playBtn) playBtn.addEventListener('click', function () { setPlaying(!playing); });
     var loopBtn = $('btn-loop-toggle');
@@ -2287,9 +2233,8 @@
       } catch (_) {}
     };
     var scheduleDefectPush = function () {
-      if (typeof requestAnimationFrame !== 'function') { pushDefectsNow(); return; }
       if (defectRaf) return;
-      defectRaf = requestAnimationFrame(function () { defectRaf = 0; pushDefectsNow(); });
+      defectRaf = setTimeout(function () { defectRaf = 0; pushDefectsNow(); }, 16);
     };
     var defGroup = $('defect-preset-group');
     var setDefectButtons = function (key) {
@@ -2512,10 +2457,10 @@
     if (!canvas) return;
     var pointers = new Map();
     var lastSpread = 0, lastCx = 0, lastCy = 0, reanchor = false;
-    var velX = 0, velY = 0, lastMoveT = 0, inertiaRaf = 0;
+    var velX = 0, velY = 0, lastMoveT = 0, inertiaTimer = 0;
     var tapCand = null, tapMulti = false; // tap-to-pivot candidate + multi-touch flag
     var stopInertia = function () {
-      if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; }
+      if (inertiaTimer) { clearTimeout(inertiaTimer); inertiaTimer = 0; }
       inertiaActive = false;
       velX = 0; velY = 0;
     };
@@ -2675,25 +2620,28 @@
         if (Math.hypot(vx, vy) > 0.5) {
           inertiaActive = true;
           var lastStepT = performance.now();
-          var step = function (now) {
-            if (!W || !ready) { inertiaRaf = 0; inertiaActive = false; return; }
+          var inertiaDelayMs = function () {
+            return Math.max(4, Math.round(1000 / (detectedHz || 60)));
+          };
+          var step = function () {
+            inertiaTimer = 0;
+            if (!W || !ready) { inertiaActive = false; return; }
             var tNow = performance.now();
-            anchorVsync(now, tNow);
             var stepScale = Math.max(1, Math.min(50, tNow - lastStepT)) / 16.667;
             lastStepT = tNow;
             try {
               W.viz_camera_drag(vx * stepScale, vy * stepScale);
               if (!playing && !isGpuBusy(tNow)) {
                 renderNow();
-                recordPerfSample(tNow, Math.max(lastCpuMs, lastBucketGpuMs), true);
+                recordPerfSample(tNow, Math.max(lastCpuMs, lastBucketGpuMs), true, false);
               }
             } catch (_) {}
             var damp = Math.pow(INERTIA_RETAIN, stepScale);
             vx *= damp; vy *= damp;
-            if (Math.hypot(vx, vy) > 0.5) inertiaRaf = requestAnimationFrame(step);
-            else { inertiaRaf = 0; inertiaActive = false; resetPerfStream(); scheduleQualitySettle(); }
+            if (Math.hypot(vx, vy) > 0.5) inertiaTimer = setTimeout(step, inertiaDelayMs());
+            else { inertiaActive = false; resetPerfStream(); scheduleQualitySettle(); }
           };
-          inertiaRaf = requestAnimationFrame(step);
+          inertiaTimer = setTimeout(step, inertiaDelayMs());
         } else {
           resetPerfStream();
           scheduleQualitySettle();
@@ -2715,22 +2663,30 @@
   }
 
   // --- rAF playback loop: viz_tick advances time, HUD syncs DOM ---
-  function tick(now) {
+  function tick() {
+    playTimer = 0;
     if (!playing) return;
-    rafId = requestAnimationFrame(tick);
     cancelGestureRender();
     var tNow = performance.now();
-    anchorVsync(now, tNow);
-    if (!W || !ready || isGpuBusy(tNow)) return;
-    var dt = Math.min(0.05, (now - lastT) / 1000 || 0.016);
-    lastT = now;
+    var frameBudgetMs = 1000 / (detectedHz || 60);
+    if (!W || !ready || (typeof document !== 'undefined' && document.hidden) || isGpuBusy(tNow)) {
+      playTimer = setTimeout(tick, Math.max(4, Math.round(frameBudgetMs)));
+      return;
+    }
+    var dt = Math.min(0.05, (tNow - lastT) / 1000 || 0.016);
+    lastT = tNow;
+    var cpuMs = 0;
     try {
       var cpuT0 = performance.now();
       var hud = W.viz_tick(dt); // raw dt: Rust viz_set_speed owns scaling (CLAIM-1002: dt*speed here squared it)
       syncHud(hud);
       recordFrame();
-      recordPerfSample(tNow, Math.max(performance.now() - cpuT0, lastBucketGpuMs), true);
+      cpuMs = performance.now() - cpuT0;
+      recordPerfSample(tNow, Math.max(cpuMs, lastBucketGpuMs), true, false);
     } catch (err) {}
+    if (playing) {
+      playTimer = setTimeout(tick, Math.max(1, Math.round(frameBudgetMs - cpuMs)));
+    }
   }
 
   function wireResize() {
@@ -2798,7 +2754,7 @@
       if (!document.hidden) {
         rePresentForeground();
         if (isRenderMode()) schedulePtSettle();
-      } else if (ptRafId && isRenderMode()) {
+      } else if (ptActiveLoop && isRenderMode()) {
         schedulePtSettle();
       }
     });
@@ -3524,8 +3480,7 @@
           else container.style.transition = '';
         } catch (_) {}
       };
-      if (window.requestAnimationFrame) window.requestAnimationFrame(function () { window.requestAnimationFrame(restoreTrans); });
-      else setTimeout(restoreTrans, 50);
+      setTimeout(restoreTrans, 32);
     }
     ['btn-vp-min', 'btn-vp-normal', 'btn-vp-full'].forEach(function (o) {
       var ob = $(o);
@@ -3543,9 +3498,7 @@
     // phone URL-bar settle so the final box always wins. The
     // ResizeObserver in wireResize() also converges these independently.
     syncViewportSize();
-    if (window.requestAnimationFrame) {
-      window.requestAnimationFrame(syncViewportSize);
-    }
+    setTimeout(syncViewportSize, 16);
     convergeViewportSize();
     // CLAIM-1013: one guaranteed late sync past the transition AND past the
     // phone URL-bar settle (~300ms+). Routed through the deduped RO path so

@@ -967,7 +967,7 @@
 
     function nextFrame() {
       return new Promise(function (resolve) {
-        requestAnimationFrame(function () { resolve(); });
+        setTimeout(resolve, 16);
       });
     }
 

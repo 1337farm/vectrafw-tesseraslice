@@ -34,7 +34,7 @@ check('2nd finger down re-baselines spread + centroid', /lastSpread = sc\.d; las
 check('2->1 release re-arms the anchor reset', /wasTwo && pointers\.size === 1\) reanchor = true/.test(js));
 
 // Inertia glide on 1-finger release (legacy damping settle)
-check('release velocity drives an inertia rAF glide', /requestAnimationFrame\(step\)/.test(js));
+check('release velocity drives a timer-paced inertia glide', /inertiaTimer = setTimeout\(step/.test(js));
 check('inertia decays per frame (INERTIA_RETAIN)', /var INERTIA_RETAIN = 0\.90/.test(js));
 check('new pointerdown cancels a running glide', /stopInertia\(\);/.test(js));
 
