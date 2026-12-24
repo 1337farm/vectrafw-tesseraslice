@@ -764,6 +764,7 @@ pub struct VizGpu {
     /// mode can encode both panels' shadow+main passes in one command encoder
     /// without `queue.write_buffer` clobbering panel 0's uniforms.
     pub shadow_pipeline: wgpu::RenderPipeline,
+    pub shadow_hot_pipeline: wgpu::RenderPipeline,
     /// Modular WGSL FDM print defect uniform bind group layout (@group(3)).
     pub shader_defects_bgl: wgpu::BindGroupLayout,
     pub shader_defects_buf: wgpu::Buffer,
@@ -1475,6 +1476,8 @@ pub fn init_with_hdr_samples(
     });
     let shadow_pipeline =
         tessera_render::v2::create_shadow_pipeline(&device, &shadow_pass_bgl, &shader_defects_bgl);
+    let shadow_hot_pipeline =
+        tessera_render::v2::create_shadow_hot_pipeline(&device, &shadow_pass_bgl, &shader_defects_bgl);
     let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("shadow-map-2d"),
         size: wgpu::Extent3d {
@@ -1767,6 +1770,7 @@ pub fn init_with_hdr_samples(
         plate_ib,
         plate_count: plate_indices.len() as u32,
         shadow_pipeline,
+        shadow_hot_pipeline,
         shader_defects_bgl,
         shader_defects_buf,
         shader_defects_bg,
@@ -2589,6 +2593,16 @@ fn draw_swept_list<'a>(pass: &mut wgpu::RenderPass<'a>, draws: &'a [SweptDraw]) 
     }
 }
 
+fn draw_swept_hot_list<'a>(pass: &mut wgpu::RenderPass<'a>, draws: &'a [SweptDraw]) {
+    for d in draws {
+        if d.end > d.start {
+            pass.set_vertex_buffer(0, d.vb_hot.slice(..));
+            pass.set_index_buffer(d.ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(d.start..d.end, 0, 0..1);
+        }
+    }
+}
+
 /// Upload `ShadowUniforms` for `ubo_slot` when changed, and re-rasterize the
 /// 2048x2048 depth map only when geometry, feature mask, or bounds changed.
 #[allow(clippy::too_many_arguments)]
@@ -2673,10 +2687,15 @@ fn prepare_panel_shadow(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        spass.set_pipeline(&g.shadow_pipeline);
+        let use_hot_shadow = realistic || g.shader_defects.flags[0] == 0;
+        spass.set_pipeline(if use_hot_shadow { &g.shadow_hot_pipeline } else { &g.shadow_pipeline });
         spass.set_bind_group(0, &g.shadow_pass_bgs[ubo_slot], &[]);
         spass.set_bind_group(3, &g.shader_defects_bg, &[]);
-        draw_swept_list(&mut spass, draws);
+        if use_hot_shadow {
+            draw_swept_hot_list(&mut spass, draws);
+        } else {
+            draw_swept_list(&mut spass, draws);
+        }
         drop(spass);
         if realistic {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2694,10 +2713,10 @@ fn prepare_panel_shadow(
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rpass.set_pipeline(&g.shadow_pipeline);
+            rpass.set_pipeline(&g.shadow_hot_pipeline);
             rpass.set_bind_group(0, &g.rim_shadow_pass_bgs[ubo_slot], &[]);
             rpass.set_bind_group(3, &g.shader_defects_bg, &[]);
-            draw_swept_list(&mut rpass, draws);
+            draw_swept_hot_list(&mut rpass, draws);
             drop(rpass);
         }
         g.shadow_key = Some(next_key);

@@ -21,34 +21,50 @@ var<uniform> u_shadow: ShadowUniforms;
 struct ShadowVertexInput {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) heat: vec3<f32>,
     @location(3) line_type: u32,
 };
 
-@vertex
-fn vs_shadow(v: ShadowVertexInput) -> @builtin(position) vec4<f32> {
+struct ShadowVertexHotInput {
+    @location(0) pos: vec3<f32>,
+    @location(3) line_type: u32,
+};
+
+fn shadow_clip_pos(pos: vec3<f32>, normal: vec3<f32>, line_type: u32, use_normal_defects: bool) -> vec4<f32> {
     // Only extruded print beads (1..=12) and Render-only defect meshes (22/23)
     // cast shadows; clip travels (0), nozzle furniture (13/14), chrome (15..=21),
     // and masked roles before rasterization.
     let is_realistic = u_shadow.flags.w != 0u;
-    let is_defect = is_realistic && (v.line_type == 22u || v.line_type == 23u);
-    if (!is_defect && (v.line_type == 0u || v.line_type >= 13u || ((u_shadow.flags.x >> v.line_type) & 1u) == 0u)) {
+    let is_defect = is_realistic && (line_type == 22u || line_type == 23u);
+    if (!is_defect && (line_type == 0u || line_type >= 13u || ((u_shadow.flags.x >> line_type) & 1u) == 0u)) {
         return vec4<f32>(0.0, 0.0, 2.0, 1.0);
     }
-    var wp = v.pos;
+    var wp = pos;
     if (!is_defect && u_shadow.flags.y != 0u) {
         let sh = layer_shift_xy(wp.z, bitcast<f32>(u_shadow.flags.z), f32(u_shadow.flags.y) / 65535.0);
         wp.x += sh.x;
         wp.y += sh.y;
     }
-    if (!is_realistic && !is_defect && u_defects.flags.x != 0u) {
+    if (use_normal_defects && !is_realistic && !is_defect && u_defects.flags.x != 0u) {
         let def_v = apply_defect_vertex_displacement(
             wp,
-            v.normal,
-            v.line_type,
+            normal,
+            line_type,
             vec4<f32>(1.0, 0.5, 0.5, 0.0),
         );
         wp = def_v.world_pos;
     }
     return u_shadow.light_view_proj * vec4<f32>(wp, 1.0);
+}
+
+@vertex
+fn vs_shadow(v: ShadowVertexInput) -> @builtin(position) vec4<f32> {
+    return shadow_clip_pos(v.pos, v.normal, v.line_type, true);
+}
+
+// Hot-stream-only shadow entry point (16 B/vert, slot 0 only).
+// Used unconditionally in Realistic Mode (key + rim shadow) and in CAD Mode
+// whenever shader defects are off, cutting shadow-pass vertex bandwidth by 60%.
+@vertex
+fn vs_shadow_hot(v: ShadowVertexHotInput) -> @builtin(position) vec4<f32> {
+    return shadow_clip_pos(v.pos, vec3<f32>(0.0, 0.0, 1.0), v.line_type, false);
 }

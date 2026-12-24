@@ -39,7 +39,6 @@ fn fs_plate(_in: PlateOut) -> @location(0) vec4<f32> {
 struct SweptVertexInput {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) heat: vec3<f32>,
     @location(3) line_type: u32,
 };
 

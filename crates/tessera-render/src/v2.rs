@@ -1000,10 +1000,13 @@ pub fn create_shadow_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 /// Depth-only shadow caster pipeline for swept toolpath tubes.
-pub fn create_shadow_pipeline(
+fn create_shadow_pipeline_inner(
     device: &wgpu::Device,
     shadow_pass_bgl: &wgpu::BindGroupLayout,
     defects_bgl: &wgpu::BindGroupLayout,
+    label: &'static str,
+    vs_entry: &'static str,
+    buffers: &[Option<wgpu::VertexBufferLayout<'static>>],
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("shadow-v2-layout"),
@@ -1016,12 +1019,12 @@ pub fn create_shadow_pipeline(
         source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("shadow-v2-pipeline"),
+        label: Some(label),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &module,
-            entry_point: Some("vs_shadow"),
-            buffers: &swept_vertex_buffer_layouts(),
+            entry_point: Some(vs_entry),
+            buffers,
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: None,
@@ -1046,6 +1049,38 @@ pub fn create_shadow_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+pub fn create_shadow_pipeline(
+    device: &wgpu::Device,
+    shadow_pass_bgl: &wgpu::BindGroupLayout,
+    defects_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    create_shadow_pipeline_inner(
+        device,
+        shadow_pass_bgl,
+        defects_bgl,
+        "shadow-v2-pipeline",
+        "vs_shadow",
+        &swept_vertex_buffer_layouts(),
+    )
+}
+
+/// Hot-stream-only shadow pipeline (slot 0: 16 B/vert) for Realistic Mode and
+/// clean CAD Mode where vertex normal displacement is inactive.
+pub fn create_shadow_hot_pipeline(
+    device: &wgpu::Device,
+    shadow_pass_bgl: &wgpu::BindGroupLayout,
+    defects_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    create_shadow_pipeline_inner(
+        device,
+        shadow_pass_bgl,
+        defects_bgl,
+        "shadow-v2-hot-pipeline",
+        "vs_shadow_hot",
+        &[Some(swept_vertex_hot_layout())],
+    )
 }
 
 /// Upload the embedded 32x32 `rgba16float` GGX LTC LUT pair (`ltc_1`, `ltc_2`).
@@ -2065,24 +2100,29 @@ pub fn create_bead_pipeline(
 /// instance buffer on slot 0 and each instance draws 2 vertices
 /// non-indexed. Culling is meaningless for lines (kept None); depth
 /// test stays Less so hidden lines hide like hidden beads.
-/// Split vertex buffer layouts for [`crate::sweep::SweptVertexHot`] (16 B, slot 0)
-/// and [`crate::sweep::SweptVertexCold`] (24 B, slot 1). Keeps exact shader
-/// `@location(0..3)` bindings so zero WGSL edits are required.
-pub fn swept_vertex_buffer_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
+/// Hot-stream vertex buffer layout for [`crate::sweep::SweptVertexHot`] (16 B, slot 0).
+pub fn swept_vertex_hot_layout() -> wgpu::VertexBufferLayout<'static> {
     const HOT_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
         0 => Float32x3, // pos
         3 => Uint32     // line_type
     ];
+    wgpu::VertexBufferLayout {
+        array_stride: core::mem::size_of::<crate::sweep::SweptVertexHot>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &HOT_ATTRS,
+    }
+}
+
+/// Split vertex buffer layouts for [`crate::sweep::SweptVertexHot`] (16 B, slot 0)
+/// and [`crate::sweep::SweptVertexCold`] (24 B, slot 1). Keeps exact shader
+/// `@location(0..3)` bindings so full shading pipelines need zero WGSL edits.
+pub fn swept_vertex_buffer_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
     const COLD_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
         1 => Float32x3, // normal
         2 => Float32x3  // heat
     ];
     [
-        Some(wgpu::VertexBufferLayout {
-            array_stride: core::mem::size_of::<crate::sweep::SweptVertexHot>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &HOT_ATTRS,
-        }),
+        Some(swept_vertex_hot_layout()),
         Some(wgpu::VertexBufferLayout {
             array_stride: core::mem::size_of::<crate::sweep::SweptVertexCold>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
