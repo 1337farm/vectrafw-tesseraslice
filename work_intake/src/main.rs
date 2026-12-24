@@ -88,14 +88,18 @@ async fn main() -> anyhow::Result<()> {
         llm_agent: llm_agent.clone(),
     };
 
-    // Start background processor
+    // Start background processor with graceful shutdown signal
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let processor_queue = queue.clone();
     let processor_ledger = ledger.clone();
     let processor_llm = llm_agent.clone();
     let poll_interval = args.poll_interval;
 
-    tokio::spawn(async move {
+    let processor_handle = tokio::spawn(async move {
         loop {
+            if *shutdown_rx.borrow() {
+                break;
+            }
             if let Err(e) = process_queue(
                 processor_queue.clone(),
                 processor_ledger.clone(),
@@ -105,7 +109,14 @@ async fn main() -> anyhow::Result<()> {
             {
                 error!("Queue processing error: {}", e);
             }
-            tokio::time::sleep(tokio::time::Duration::from_secs(poll_interval)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(tokio::time::Duration::from_secs(poll_interval)) => {}
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
         }
     });
 
@@ -127,8 +138,13 @@ async fn main() -> anyhow::Result<()> {
     info!("Server listening on http://{}:{}", bind_host, args.port);
 
     serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
         .await?;
+
+    let _ = processor_handle.await;
 
     Ok(())
 }

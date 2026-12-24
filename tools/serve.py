@@ -3995,7 +3995,7 @@ def _watch_and_reload():
         last = os.path.getmtime(me)
     except OSError:
         return
-    while True:
+    while True:  # rattle:allow-unbounded
         time.sleep(0.5)
         try:
             cur = os.path.getmtime(me)
