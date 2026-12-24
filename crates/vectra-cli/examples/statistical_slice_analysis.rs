@@ -89,7 +89,7 @@ pub struct GeometryDeviation {
     pub prusa_value: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Serialize)]
 pub enum DeviationType {
     OverExtrusion,
     UnderExtrusion,
@@ -102,7 +102,7 @@ pub enum DeviationType {
     SupportError,
 }
 
-#[derive(Clone, Debug, PartialEq, PartialOrd, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, PartialOrd, Serialize)]
 pub enum Severity {
     Info,
     Warning,
@@ -110,7 +110,7 @@ pub enum Severity {
 }
 
 /// A detected improvement where our slicer does something better than standard
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum ImprovementType {
     PrintableOverhang,   // Wave overhangs without supports
     OptimizedBridging,   // Better bridge path than standard

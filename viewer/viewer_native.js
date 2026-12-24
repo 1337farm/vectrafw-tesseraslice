@@ -71,12 +71,14 @@
       'On the flags page, set "Insecure origins treated as secure" to Enabled.',
       'Paste the site address below into its textbox and tap Relaunch.'
     ];
+    var stepsFrag = document.createDocumentFragment();
     for (var si = 0; si < stepTexts.length; si++) {
       var li = document.createElement('li');
       li.style.cssText = 'margin-bottom:4px;';
       li.textContent = stepTexts[si];
-      steps.appendChild(li);
+      stepsFrag.appendChild(li);
     }
+    steps.appendChild(stepsFrag);
     remedy.appendChild(steps);
     var remedyRow = document.createElement('div');
     remedyRow.style.cssText = 'display:flex;gap:8px;margin-top:8px;';
@@ -317,6 +319,7 @@
             if (rows[i].text.indexOf(needle) !== -1) { matchIdx = i; break; }
           }
         }
+        var histFrag = document.createDocumentFragment();
         for (var j = 0; j < rows.length; j++) {
           var line = document.createElement('div');
           line.textContent = '[' + rows[j].ts + '] ' + rows[j].text;
@@ -327,8 +330,9 @@
             line.style.color = '#ffffff';
             targetEl = line;
           }
-          historyOverlayBody.appendChild(line);
+          histFrag.appendChild(line);
         }
+        historyOverlayBody.appendChild(histFrag);
       }
     }
     if (historyCopyBtn) historyCopyBtn.textContent = 'Copy all';
@@ -3776,22 +3780,38 @@
         }
         var liveAll = doc.querySelectorAll('*');
         var cloneAll = clone.querySelectorAll('*');
+        // Read pass: collect live scroll/layout metrics before mutating the clone
+        var scrollSnap = [];
         for (var si = 0; si < liveAll.length && si < cloneAll.length; si++) {
-          var st = liveAll[si].scrollTop || 0;
-          var sl = liveAll[si].scrollLeft || 0;
-          if ((st > 0 || sl > 0) && liveAll[si] !== doc && liveAll[si] !== document.body) {
-            var cel = cloneAll[si];
-            var cs = window.getComputedStyle(liveAll[si]);
-            if (liveAll[si].clientHeight > 0) cel.style.height = liveAll[si].clientHeight + 'px';
-            cel.style.overflow = 'hidden';
-            var wrap = document.createElement('div');
-            wrap.style.display = cs.display || 'block';
-            if (cs.flexDirection) wrap.style.flexDirection = cs.flexDirection;
-            if (cs.gap) wrap.style.gap = cs.gap;
-            wrap.style.transform = 'translate(' + (-sl) + 'px, ' + (-st) + 'px)';
-            while (cel.firstChild) wrap.appendChild(cel.firstChild);
-            cel.appendChild(wrap);
+          var lel = liveAll[si];
+          var st = lel.scrollTop || 0;
+          var sl = lel.scrollLeft || 0;
+          if ((st > 0 || sl > 0) && lel !== doc && lel !== document.body) {
+            var cs = window.getComputedStyle(lel);
+            scrollSnap.push({
+              cel: cloneAll[si],
+              st: st,
+              sl: sl,
+              ch: lel.clientHeight || 0,
+              display: cs.display || 'block',
+              flexDirection: cs.flexDirection || '',
+              gap: cs.gap || ''
+            });
           }
+        }
+        // Write pass: mutate detached clone nodes only (zero interleaved live reflow)
+        for (var wi = 0; wi < scrollSnap.length; wi++) {
+          var srec = scrollSnap[wi];
+          var cel = srec.cel;
+          if (srec.ch > 0) cel.style.height = srec.ch + 'px';
+          cel.style.overflow = 'hidden';
+          var wrap = document.createElement('div');
+          wrap.style.display = srec.display;
+          if (srec.flexDirection) wrap.style.flexDirection = srec.flexDirection;
+          if (srec.gap) wrap.style.gap = srec.gap;
+          wrap.style.transform = 'translate(' + (-srec.sl) + 'px, ' + (-srec.st) + 'px)';
+          while (cel.firstChild) wrap.appendChild(cel.firstChild);
+          cel.appendChild(wrap);
         }
       } catch (_) {}
       var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '">' +
