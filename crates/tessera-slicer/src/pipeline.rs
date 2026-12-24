@@ -1741,6 +1741,7 @@ struct LayerScratch {
     wall_offset_scratch: crate::polygon_clipper::WallOffsetScratch,
     perimeters_buf: Vec<PolygonContour2D>,
     medial_beads_buf: Vec<ExtrusionBeadComponent>,
+    medial_scratch: crate::variable_width::MedialAxisScratch,
     wall_vertex_pool: Vec<Vec<BeadVertex>>,
     classified_scratch: crate::solid_layers::ClassifiedInfillScratch,
     mask_scratch: crate::solid_layers::MaskSolidScratch,
@@ -4087,7 +4088,6 @@ impl TesseraStreamingPipeline {
         crate::lean_profile::stage(crate::lean_profile::Stage::Walls, || {
             vw_pass.run_pass(&mut self.world)
         });
-        let mut medial_scratch = crate::variable_width::MedialAxisScratch::default();
         for (island_idx, contour) in contours.iter().enumerate() {
             // Medial-axis fill is for thin *solid* regions. Running it on a void
             // contour (engraved text, holes) extrudes material inside the void and
@@ -4096,11 +4096,12 @@ impl TesseraStreamingPipeline {
                 continue;
             }
             crate::lean_profile::stage(crate::lean_profile::Stage::MedialFill, || {
-                vw_pass.generate_medial_axis_variable_beads_into(
+                vw_pass.generate_medial_axis_variable_beads_with_pool_into(
                     contour,
                     z_mm,
                     h_mm,
-                    &mut medial_scratch,
+                    &mut ls.medial_scratch,
+                    Some(wall_vertex_pool),
                     &mut ls.medial_beads_buf,
                 );
             });

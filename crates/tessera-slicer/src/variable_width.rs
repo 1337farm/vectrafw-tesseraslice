@@ -228,6 +228,25 @@ impl VariableWidthWallPass {
         scratch: &mut MedialAxisScratch,
         beads: &mut Vec<ExtrusionBeadComponent>,
     ) {
+        self.generate_medial_axis_variable_beads_with_pool_into(
+            contour,
+            z_mm,
+            layer_height_mm,
+            scratch,
+            None,
+            beads,
+        );
+    }
+
+    pub fn generate_medial_axis_variable_beads_with_pool_into(
+        &self,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+        scratch: &mut MedialAxisScratch,
+        mut vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
+        beads: &mut Vec<ExtrusionBeadComponent>,
+    ) {
         beads.clear();
         let n = contour.vertices.len();
         if n < 4 {
@@ -407,8 +426,15 @@ impl VariableWidthWallPass {
                     let dy = new_v.y - last.y;
                     if dx * dx + dy * dy > 9.0 {
                         if scratch.current_vertices.len() >= 2 {
+                            let next = if let Some(ref mut pool) = vertex_pool {
+                                let mut v = pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
+                                v.clear();
+                                v
+                            } else {
+                                Vec::with_capacity(16)
+                            };
                             beads.push(ExtrusionBeadComponent {
-                                vertices: core::mem::take(&mut scratch.current_vertices),
+                                vertices: core::mem::replace(&mut scratch.current_vertices, next),
                                 is_closed_loop: false,
                                 role_tag: "Perimeter::VariableWidth",
                             });
@@ -420,8 +446,15 @@ impl VariableWidthWallPass {
                 scratch.current_vertices.push(new_v);
             } else if !scratch.current_vertices.is_empty() {
                 if scratch.current_vertices.len() >= 2 {
+                    let next = if let Some(ref mut pool) = vertex_pool {
+                        let mut v = pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
+                        v.clear();
+                        v
+                    } else {
+                        Vec::with_capacity(16)
+                    };
                     beads.push(ExtrusionBeadComponent {
-                        vertices: core::mem::take(&mut scratch.current_vertices),
+                        vertices: core::mem::replace(&mut scratch.current_vertices, next),
                         is_closed_loop: false,
                         role_tag: "Perimeter::VariableWidth",
                     });
@@ -432,8 +465,15 @@ impl VariableWidthWallPass {
         }
 
         if scratch.current_vertices.len() >= 2 {
+            let next = if let Some(ref mut pool) = vertex_pool {
+                let mut v = pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
+                v.clear();
+                v
+            } else {
+                Vec::with_capacity(16)
+            };
             beads.push(ExtrusionBeadComponent {
-                vertices: core::mem::take(&mut scratch.current_vertices),
+                vertices: core::mem::replace(&mut scratch.current_vertices, next),
                 is_closed_loop: false,
                 role_tag: "Perimeter::VariableWidth",
             });
