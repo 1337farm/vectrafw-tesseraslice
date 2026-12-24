@@ -2766,6 +2766,53 @@ impl TesseraStreamingPipeline {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_full_layer_with_infill_supports_and_indexed_lookahead_into<'a>(
+        &mut self,
+        contours: &[PolygonContour2D],
+        triangles: &[QuantizedTriangleMicron],
+        observe_triangles: &[QuantizedTriangleMicron],
+        layer_index: u32,
+        total_layers: u32,
+        spec: LayerInfillSpec,
+        allocation: Option<&LayerAllocation>,
+        above_indexed: &[(&'a [PolygonContour2D], &'a crate::solid_layers::LayerCoverageIndex)],
+        below_indexed: &[(&'a [PolygonContour2D], &'a crate::solid_layers::LayerCoverageIndex)],
+        packets_out: &mut Vec<VectraIrQuinticSplinePacket>,
+    ) {
+        let mut above_slices: Vec<&'a [PolygonContour2D]> =
+            Vec::with_capacity(above_indexed.len());
+        let mut above_covs: Vec<crate::solid_layers::LayerCoverage<'a>> =
+            Vec::with_capacity(above_indexed.len());
+        for &(p, idx) in above_indexed {
+            above_slices.push(p);
+            above_covs.push(crate::solid_layers::LayerCoverage::from_borrowed(p, idx));
+        }
+        let mut below_slices: Vec<&'a [PolygonContour2D]> =
+            Vec::with_capacity(below_indexed.len());
+        let mut below_covs: Vec<crate::solid_layers::LayerCoverage<'a>> =
+            Vec::with_capacity(below_indexed.len());
+        for &(p, idx) in below_indexed {
+            below_slices.push(p);
+            below_covs.push(crate::solid_layers::LayerCoverage::from_borrowed(p, idx));
+        }
+        let above_refs: Vec<&crate::solid_layers::LayerCoverage<'a>> = above_covs.iter().collect();
+        let below_refs: Vec<&crate::solid_layers::LayerCoverage<'a>> = below_covs.iter().collect();
+        self.execute_full_layer_with_infill_supports_and_lookahead_inner_into(
+            contours,
+            triangles,
+            observe_triangles,
+            layer_index,
+            total_layers,
+            spec,
+            allocation,
+            Some(&above_slices),
+            Some(&below_slices),
+            Some((&above_refs, &below_refs)),
+            packets_out,
+        );
+    }
+
     /// Executes a layer at an explicit planner allocation so its contour cut
     /// plane and emitted packet Z share exactly the same adaptive schedule.
     pub fn execute_full_layer_with_infill_supports_and_lookahead_with_allocation<'a>(
@@ -2810,6 +2857,41 @@ impl TesseraStreamingPipeline {
             &[&'a crate::solid_layers::LayerCoverage<'a>],
         )>,
     ) -> Vec<VectraIrQuinticSplinePacket> {
+        let mut packets = Vec::new();
+        self.execute_full_layer_with_infill_supports_and_lookahead_inner_into(
+            contours,
+            triangles,
+            observe_triangles,
+            layer_index,
+            total_layers,
+            spec,
+            allocation,
+            above_stack_slices,
+            below_stack_slices,
+            precomputed_coverages,
+            &mut packets,
+        );
+        packets
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_full_layer_with_infill_supports_and_lookahead_inner_into<'a>(
+        &mut self,
+        contours: &[PolygonContour2D],
+        triangles: &[QuantizedTriangleMicron],
+        observe_triangles: &[QuantizedTriangleMicron],
+        layer_index: u32,
+        total_layers: u32,
+        spec: LayerInfillSpec,
+        allocation: Option<&LayerAllocation>,
+        above_stack_slices: Option<&[&'a [PolygonContour2D]]>,
+        below_stack_slices: Option<&[&'a [PolygonContour2D]]>,
+        precomputed_coverages: Option<(
+            &[&'a crate::solid_layers::LayerCoverage<'a>],
+            &[&'a crate::solid_layers::LayerCoverage<'a>],
+        )>,
+        packets: &mut Vec<VectraIrQuinticSplinePacket>,
+    ) {
         self.last_layer_zwave_overhangs.clear();
         self.last_zwave_safety_violations.clear();
         let LayerInfillSpec {
@@ -2823,7 +2905,8 @@ impl TesseraStreamingPipeline {
                 || !allocation.layer_height_mm.is_finite()
                 || allocation.layer_height_mm <= 0.0
             {
-                return Vec::new();
+                packets.clear();
+                return;
             }
             (allocation.layer_height_mm, allocation.z_mm)
         } else {
@@ -4541,7 +4624,10 @@ impl TesseraStreamingPipeline {
 
         let grouped_ids = &ls.grouped_ids;
         let flat_groups = &ls.flat_groups;
-        let mut packets = Vec::with_capacity(total_verts);
+        packets.clear();
+        if packets.capacity() < total_verts {
+            packets.reserve(total_verts - packets.capacity());
+        }
         let planner = self
             .profile
             .enable_travel_opt
@@ -4600,7 +4686,7 @@ impl TesseraStreamingPipeline {
                             layer_fan_pwm,
                             &mut self.cumulative_extruder_mm,
                             spline_scratch,
-                            &mut packets,
+                            packets,
                         );
                     });
                     if self.retain_ordered_layer_beads {
@@ -4639,7 +4725,7 @@ impl TesseraStreamingPipeline {
                                 layer_fan_pwm,
                                 &mut self.cumulative_extruder_mm,
                                 spline_scratch,
-                                &mut packets,
+                                packets,
                             );
                         });
                         if self.retain_ordered_layer_beads {
@@ -4675,7 +4761,7 @@ impl TesseraStreamingPipeline {
                 let factor =
                     (self.profile.min_layer_time_s / layer_dur_s.max(0.001)).min(max_slowdown);
                 if factor > 1.001 {
-                    for p in &mut packets {
+                    for p in packets.iter_mut() {
                         p.duration_ticks =
                             (((p.duration_ticks as f32 * factor) + 0.5) as u32).max(1);
                         p.crc32c = p.compute_crc32c();
@@ -4696,7 +4782,7 @@ impl TesseraStreamingPipeline {
                 let factor =
                     (cfg.min_layer_time_overhang_s / layer_dur_s.max(0.001)).min(max_slowdown);
                 if factor > 1.001 {
-                    for p in &mut packets {
+                    for p in packets.iter_mut() {
                         p.duration_ticks =
                             (((p.duration_ticks as f32 * factor) + 0.5) as u32).max(1);
                         p.crc32c = p.compute_crc32c();
@@ -4735,7 +4821,7 @@ impl TesseraStreamingPipeline {
         // cross-section bbox for model-body packets (roles 1..=5, 7, 11, 12).
         // Off-part packets (Skirt role 9, Brim role 8, Support role 6, Fin/Aero role 10)
         // must NOT be clamped to the part bbox.
-        for p in &mut packets {
+        for p in packets.iter_mut() {
             let role = p.reserved_pad;
             if role == 6 || role == 8 || role == 9 || role == 10 {
                 continue;
@@ -4775,10 +4861,8 @@ impl TesseraStreamingPipeline {
             }
         }
 
-        Self::sanitize_layer_packets_against_collisions(&mut packets);
-        self.audit_zwave_packets_before_emission(&packets);
-
-        packets
+        Self::sanitize_layer_packets_against_collisions(packets);
+        self.audit_zwave_packets_before_emission(packets);
     }
 
     fn sanitize_layer_packets_against_collisions(packets: &mut [VectraIrQuinticSplinePacket]) {

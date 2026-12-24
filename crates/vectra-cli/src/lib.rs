@@ -1298,6 +1298,7 @@ where
         pipeline.precompute_overhang_centroids(triangles)
     });
 
+    let mut layer_packets = Vec::new();
     for layer_idx in 0..total_layers {
         let perf_layer = begin_layer(layer_idx);
         let z_layer = layer_z(layer_idx as usize);
@@ -1401,13 +1402,13 @@ where
         pipeline.consume_world_beads = true;
         pipeline.retain_ordered_layer_beads = keep_layer_beads;
 
-        let layer_packets = stage(Stage::LayerPass, || {
+        stage(Stage::LayerPass, || {
             let spec = LayerInfillSpec {
                 pattern: InfillPatternKind::Gyroid,
                 density: 0.20,
                 feedrate_mm_s: 120.0,
             };
-            pipeline.execute_full_layer_with_infill_supports_and_indexed_lookahead(
+            pipeline.execute_full_layer_with_infill_supports_and_indexed_lookahead_into(
                 contours,
                 &triangles[b_start..b_end],
                 triangles,
@@ -1417,7 +1418,8 @@ where
                 adaptive_layers.get(layer_idx as usize),
                 &next_indexed,
                 &prev_indexed,
-            )
+                &mut layer_packets,
+            );
         });
 
         if !layer_packets.is_empty() {
@@ -1505,7 +1507,7 @@ where
         }
 
         if writer.is_none() {
-            spline_packets.extend(layer_packets);
+            spline_packets.extend_from_slice(&layer_packets);
         }
 
         end_layer(perf_layer);
