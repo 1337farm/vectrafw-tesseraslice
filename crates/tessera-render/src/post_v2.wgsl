@@ -333,7 +333,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let cz = linear_depth_mm(textureLoad(depth_tex, px, 0));
             let c_coc = signed_coc_px(cz);
             let max_r = abs(c_coc);
-            let sharp_hdr = fxaa_hdr(px, vp_min, vp_max, center_col) * depth_rim_definition(px, vp_min, vp_max);
+            var sharp_hdr = vec3<f32>(0.0);
+            if (max_r < 1.80) {
+                sharp_hdr = fxaa_hdr(px, vp_min, vp_max, center_col) * depth_rim_definition(px, vp_min, vp_max);
+            }
             if (max_r > 0.35) {
                 let phi0 = ign(vec2<f32>(px)) * (2.0 * PI);
                 var dir = vec2<f32>(cos(phi0), sin(phi0));

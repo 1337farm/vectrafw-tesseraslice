@@ -31,11 +31,6 @@ fn apply_defect_fragment_shading(
 ) -> SurfaceDefectOutput {
     let nl = length(in_normal);
     var N = select(vec3<f32>(0.0, 0.0, 1.0), in_normal / max(nl, 1e-6), nl > 1e-6);
-    let tl = length(in_tangent);
-    let T = select(vec3<f32>(1.0, 0.0, 0.0), in_tangent / max(tl, 1e-6), tl > 1e-6);
-    let b_raw = cross(N, T);
-    let bl = length(b_raw);
-    let B = select(vec3<f32>(0.0, 0.0, 1.0), b_raw / max(bl, 1e-6), bl > 1e-6);
 
     var albedo = in_albedo;
     var rough = in_roughness;
@@ -46,6 +41,12 @@ fn apply_defect_fragment_shading(
     if (u_defects.flags.x == 0u || line_type == 0u || line_type >= 15u) {
         return SurfaceDefectOutput(N, albedo, rough, ao, clearcoat, false);
     }
+
+    let tl = length(in_tangent);
+    let T = select(vec3<f32>(1.0, 0.0, 0.0), in_tangent / max(tl, 1e-6), tl > 1e-6);
+    let b_raw = cross(N, T);
+    let bl = length(b_raw);
+    let B = select(vec3<f32>(0.0, 0.0, 1.0), b_raw / max(bl, 1e-6), bl > 1e-6);
 
     let z_rel = max(world_pos.z - u_defects.bounds_min.w, 0.0);
     let layer_h = max(u_defects.baseline.x, 0.05) / max(squish_factor, 0.5);
@@ -95,7 +96,7 @@ fn apply_defect_fragment_shading(
         let diag_u = (world_pos.x + diag_sign * world_pos.y) * 0.70710678;
         let phase = (diag_u / nozzle_w) * DEFECT_TWO_PI;
         let d_ridge = cos(phase) * (ridge_h / nozzle_w) * 3.5 * top_mask * aa_micro;
-        let ridge_dir = normalize(vec3<f32>(1.0, diag_sign, 0.0));
+        let ridge_dir = vec3<f32>(0.70710678, diag_sign * 0.70710678, 0.0);
         N = normalize(N + ridge_dir * d_ridge);
         ao *= (1.0 - 0.18 * (0.5 - 0.5 * sin(phase)) * top_mask * aa_micro);
     }
@@ -114,7 +115,7 @@ fn apply_defect_fragment_shading(
         let target_ang = mix(rand_ang, u_defects.blobs_zseam.z, aligned);
 
         var d_ang = cur_ang - target_ang;
-        d_ang = atan2(sin(d_ang), cos(d_ang));
+        d_ang -= DEFECT_TWO_PI * floor((d_ang + DEFECT_PI) * (1.0 / DEFECT_TWO_PI));
         let arc_x = d_ang * max(length(rel_xy), 1.0);
         let tele_seam = mix(0.0, tele_b.z, tele_mix);
 

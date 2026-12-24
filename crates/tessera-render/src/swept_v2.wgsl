@@ -162,15 +162,14 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     // peaking at the midpoint where `normalize()` is steepest.
     let dpdx_w = dpdx(in.world_pos);
     let dpdy_w = dpdy(in.world_pos);
-    let px_mm = max(length(dpdx_w), length(dpdy_w));
+    let dpdx_l2 = dot(dpdx_w, dpdx_w);
+    let dpdy_l2 = dot(dpdy_w, dpdy_w);
     let dndx = dpdx(in.normal);
     let dndy = dpdy(in.normal);
     let n_var = dot(dndx, dndx) + dot(dndy, dndy);
     let n_rate = sqrt(max(n_var, 0.0));
     let face_cross = cross(dpdx_w, dpdy_w);
     let face_len = length(face_cross);
-    let raw_curvature = (dot(dndx, dpdx_w) + dot(dndy, dpdy_w))
-        / max(dot(dpdx_w, dpdx_w) + dot(dpdy_w, dpdy_w), 1e-5);
 
     let albedo = role_albedo_for(in.line_type, in.heat);
 
@@ -239,6 +238,7 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     var def_rough = u_defects.bounds_max.w;
     var def_ao = 1.0;
     if (in.line_type >= 1u && in.line_type <= 12u && u_defects.flags.x != 0u) {
+        let px_mm = sqrt(max(dpdx_l2, dpdy_l2));
         let up_ref = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.92);
         let tangent = normalize(cross(up_ref, n));
         let def_s = apply_defect_fragment_shading(
@@ -290,8 +290,12 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let down_t = smoothstep(-0.18, -0.58, macro_n.z) * (1.0 - smoothstep(2.0, 14.0, z_above));
     let under_ao = mix(1.0, 0.76, down_t);
     let overhang_env = mix(1.0, 0.84, down_t);
-    let micro_fade = relief * exp(-max(vl - 80.0, 0.0) * 0.006);
-    let cavity = 1.0 + clamp(raw_curvature * 0.28, -0.5, 0.5) * micro_fade * u_editor.cavity_strength;
+    var cavity = 1.0;
+    if (relief > 0.0 && u_editor.cavity_strength != 0.0) {
+        let raw_curvature = (dot(dndx, dpdx_w) + dot(dndy, dpdy_w)) / max(dpdx_l2 + dpdy_l2, 1e-5);
+        let micro_fade = relief * exp(-max(vl - 80.0, 0.0) * 0.006);
+        cavity = 1.0 + clamp(raw_curvature * 0.28, -0.5, 0.5) * micro_fade * u_editor.cavity_strength;
+    }
 
     let albedo_s = clamp(def_albedo, vec3<f32>(0.02), vec3<f32>(0.95)) * seam_ao * under_ao;
 
@@ -306,19 +310,23 @@ fn fs_main(in: SweptOut) -> @location(0) vec4<f32> {
     let amb_irr = (mix(vec3<f32>(0.13, 0.14, 0.16), vec3<f32>(0.26, 0.30, 0.36), hemi) + vec3<f32>(0.14, 0.13, 0.12) * down_face_ed) * gentle_ao * overhang_env;
 
     // Satin PLA dielectric specular (IOR 1.49 -> F0=0.039) with Toksvig AA
-    let f0_ed = 0.039 + 0.22 * pow(1.0 - ndv, 4.5);
-    let aa_r = clamp(max(n_var * 0.85 + (1.0 - relief) * 0.55, (def_rough - 0.16) * 1.1), 0.0, 1.0);
-    let s_exp = mix(48.0, 12.0, aa_r);
-    let s_gain = mix(0.95, 0.28, aa_r) * mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50);
     var spec_k = vec3<f32>(0.0);
-    if (ndl_k > 0.001 && sh_ed > 0.0) {
-        let hk = normalize(LK + v);
-        spec_k = vec3<f32>(1.00, 0.97, 0.94) * (pow(max(dot(n_eff, hk), 0.0), s_exp) * sh_ed * s_gain * f0_ed * 2.2);
-    }
     var spec_r = vec3<f32>(0.0);
-    if (ndl_r > 0.001) {
-        let hr = normalize(LR + v);
-        spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * s_gain * f0_ed * 0.45);
+    let need_spec_k = ndl_k > 0.001 && sh_ed > 0.0;
+    let need_spec_r = ndl_r > 0.001;
+    if (need_spec_k || need_spec_r) {
+        let f0_ed = 0.039 + 0.22 * pow(1.0 - ndv, 4.5);
+        let aa_r = clamp(max(n_var * 0.85 + (1.0 - relief) * 0.55, (def_rough - 0.16) * 1.1), 0.0, 1.0);
+        let s_exp = mix(48.0, 12.0, aa_r);
+        let s_gain = mix(0.95, 0.28, aa_r) * mix(1.0, seam_ao, 0.58) * mix(1.0, under_ao, 0.50);
+        if (need_spec_k) {
+            let hk = normalize(LK + v);
+            spec_k = vec3<f32>(1.00, 0.97, 0.94) * (pow(max(dot(n_eff, hk), 0.0), s_exp) * sh_ed * s_gain * f0_ed * 2.2);
+        }
+        if (need_spec_r) {
+            let hr = normalize(LR + v);
+            spec_r = vec3<f32>(1.00, 0.95, 0.88) * (pow(max(dot(n_eff, hr), 0.0), s_exp * 0.8) * s_gain * f0_ed * 0.45);
+        }
     }
 
     let linear_col = albedo_s * (key_irr + rim_irr + fill_irr + amb_irr) * cavity + spec_k + spec_r;

@@ -213,10 +213,13 @@ fn ltc_eval_quad_triple(
     }
     let du = quad.u_hh.xyz * quad.pos_hw.w;
     let dv = quad.v_area.xyz * quad.u_hh.w;
-    let r0 = basis * (to_light - du - dv);
-    let r1 = basis * (to_light + du - dv);
-    let r2 = basis * (to_light + du + dv);
-    let r3 = basis * (to_light - du + dv);
+    let c_tl = basis * to_light;
+    let c_du = basis * du;
+    let c_dv = basis * dv;
+    let r0 = c_tl - c_du - c_dv;
+    let r1 = c_tl + c_du - c_dv;
+    let r2 = c_tl + c_du + c_dv;
+    let r3 = c_tl - c_du + c_dv;
 
     var spec = 0.0;
     var diff = 0.0;
@@ -249,6 +252,77 @@ fn ltc_eval_quad_triple(
     return vec3<f32>(spec, diff, back);
 }
 
+// Dual-lobe LTC evaluator: computes (spec1, diff, back_diff, spec2) for one quad
+// in a single pass, sharing corner transforms and surface horizon clip.
+fn ltc_eval_quad_dual(
+    p: vec3<f32>,
+    basis: mat3x3<f32>,
+    t1: vec4<f32>,
+    t1_b: vec4<f32>,
+    quad: AreaQuadLight,
+    want_back: bool,
+) -> vec4<f32> {
+    let to_light = quad.pos_hw.xyz - p;
+    if (quad.n_pad.w < 0.5 && dot(to_light, quad.n_pad.xyz) >= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let du = quad.u_hh.xyz * quad.pos_hw.w;
+    let dv = quad.v_area.xyz * quad.u_hh.w;
+    let c_tl = basis * to_light;
+    let c_du = basis * du;
+    let c_dv = basis * dv;
+    let r0 = c_tl - c_du - c_dv;
+    let r1 = c_tl + c_du - c_dv;
+    let r2 = c_tl + c_du + c_dv;
+    let r3 = c_tl - c_du + c_dv;
+
+    var spec1 = 0.0;
+    var spec2 = 0.0;
+    var diff = 0.0;
+    let any_front = r0.z >= 0.0 || r1.z >= 0.0 || r2.z >= 0.0 || r3.z >= 0.0;
+    if (any_front) {
+        let surf = clip_quad_z(r0, r1, r2, r3);
+        if (surf.n >= 3u) {
+            diff = integrate_poly5(surf);
+            let mp1 = Poly5(
+                apply_minv(t1, surf.c0),
+                apply_minv(t1, surf.c1),
+                apply_minv(t1, surf.c2),
+                select(vec3<f32>(0.0, 0.0, 1.0), apply_minv(t1, surf.c3), surf.n >= 4u),
+                select(vec3<f32>(0.0, 0.0, 1.0), apply_minv(t1, surf.c4), surf.n >= 5u),
+                surf.n,
+            );
+            if (mp1.c0.z >= 0.0 && mp1.c1.z >= 0.0 && mp1.c2.z >= 0.0 && mp1.c3.z >= 0.0 && mp1.c4.z >= 0.0) {
+                spec1 = integrate_poly5(mp1);
+            } else if (mp1.n <= 4u) {
+                spec1 = integrate_poly5(clip_quad_z(mp1.c0, mp1.c1, mp1.c2, select(mp1.c2, mp1.c3, mp1.n == 4u)));
+            } else {
+                spec1 = clip_and_integrate_poly5(mp1);
+            }
+            let mp2 = Poly5(
+                apply_minv(t1_b, surf.c0),
+                apply_minv(t1_b, surf.c1),
+                apply_minv(t1_b, surf.c2),
+                select(vec3<f32>(0.0, 0.0, 1.0), apply_minv(t1_b, surf.c3), surf.n >= 4u),
+                select(vec3<f32>(0.0, 0.0, 1.0), apply_minv(t1_b, surf.c4), surf.n >= 5u),
+                surf.n,
+            );
+            if (mp2.c0.z >= 0.0 && mp2.c1.z >= 0.0 && mp2.c2.z >= 0.0 && mp2.c3.z >= 0.0 && mp2.c4.z >= 0.0) {
+                spec2 = integrate_poly5(mp2);
+            } else if (mp2.n <= 4u) {
+                spec2 = integrate_poly5(clip_quad_z(mp2.c0, mp2.c1, mp2.c2, select(mp2.c2, mp2.c3, mp2.n == 4u)));
+            } else {
+                spec2 = clip_and_integrate_poly5(mp2);
+            }
+        }
+    }
+    var back = 0.0;
+    if (want_back && (r0.z < 0.0 || r1.z < 0.0 || r2.z < 0.0 || r3.z < 0.0)) {
+        back = integrate_poly5(clip_quad_z(-r0, -r1, -r2, -r3));
+    }
+    return vec4<f32>(spec1, diff, back, spec2);
+}
+
 // Specular-only LTC form factor for secondary lobes (e.g. PEI spring-steel undercoat)
 // that discard diffuse and back-face integrals, saving a full 5-edge polygon integration.
 fn ltc_eval_quad_spec(
@@ -263,10 +337,13 @@ fn ltc_eval_quad_spec(
     }
     let du = quad.u_hh.xyz * quad.pos_hw.w;
     let dv = quad.v_area.xyz * quad.u_hh.w;
-    let r0 = basis * (to_light - du - dv);
-    let r1 = basis * (to_light + du - dv);
-    let r2 = basis * (to_light + du + dv);
-    let r3 = basis * (to_light - du + dv);
+    let c_tl = basis * to_light;
+    let c_du = basis * du;
+    let c_dv = basis * dv;
+    let r0 = c_tl - c_du - c_dv;
+    let r1 = c_tl + c_du - c_dv;
+    let r2 = c_tl + c_du + c_dv;
+    let r3 = c_tl - c_du + c_dv;
     if (!(r0.z >= 0.0 || r1.z >= 0.0 || r2.z >= 0.0 || r3.z >= 0.0)) {
         return 0.0;
     }
@@ -1238,10 +1315,11 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
 
     var col = vec3<f32>(0.0);
 
-    // Quad 0: Grazing Key Softbox (skip PCSS & secondary-lobe LTC when backfacing).
-    let k_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.lights[0], true);
-    let key_front = k_res.x + k_res.y > 1e-6;
-    let k_spec_b = select(0.0, ltc_eval_quad_spec(in.world_pos, basis, t1_b, u_real.lights[0]), key_front);
+    // Quad 0: Grazing Key Softbox (single shared dual-lobe LTC pass).
+    let k_dual = ltc_eval_quad_dual(in.world_pos, basis, t1, t1_b, u_real.lights[0], true);
+    let k_res = k_dual.xyz;
+    let key_front = k_dual.x + k_dual.y > 1e-6;
+    let k_spec_b = k_dual.w;
     let top_up = smoothstep(0.65, 0.92, macro_v.z);
     let sh_bias_n = norm_safe(mix(macro_v, vec3<f32>(0.0, 0.0, 1.0), top_up));
     let to_key_dir = norm_safe(u_real.lights[0].pos_hw.xyz - in.world_pos);
@@ -1257,9 +1335,10 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     }
     // Quad 1: Warm 4600K Backlight Rim Strip — shadowed via cached `rim_shadow_map`
     // so the cabin, box, and chimney cast accurate self-shadows across the front deck.
-    let r_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.lights[1], true);
-    let rim_front = r_res.x + r_res.y > 1e-6;
-    let r_spec_b = select(0.0, ltc_eval_quad_spec(in.world_pos, basis, t1_b, u_real.lights[1]), rim_front);
+    let r_dual = ltc_eval_quad_dual(in.world_pos, basis, t1, t1_b, u_real.lights[1], true);
+    let r_res = r_dual.xyz;
+    let rim_front = r_dual.x + r_dual.y > 1e-6;
+    let r_spec_b = r_dual.w;
     var sh_rim = 1.0;
     if (rim_front) {
         sh_rim = sample_rim_print_shadow(in.world_pos + vec3<f32>(0.0, 0.0, 0.12 * top_up), sh_bias_n, to_rim_dir, slope_r);
@@ -1272,7 +1351,10 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let spec_ao_w = spec_tint * mix(0.24, 1.0, smoothstep(0.18, 0.85, ao));
     let spec_fs1 = spec_f1 * spec_ao_w * (1.20 * mix(1.0, 0.72, roof_cap));
     let spec_fs2 = spec_f2 * spec_ao_w * (0.95 * mix(1.0, 0.72, roof_cap));
-    let k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
+    var k_sss = vec3<f32>(0.0);
+    if (k_res.z > 1e-6) {
+        k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
+    }
     let softbox_ao = mix(0.76, 1.0, smoothstep(0.18, 0.84, ao));
     let sh_floor = 0.16 * mix(0.60, 1.0, ao);
     let key_vis = mix(sh_floor, softbox_ao, sh) * roof_tone;
@@ -1306,10 +1388,9 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // Passive Studio Bounce Cards (reflected radiance ~9% of card albedo).
     let overhang_env = mix(1.0, 0.72, down_t);
     for (var b = 0u; b < 2u; b++) {
-        let b_res = ltc_eval_quad_triple(in.world_pos, basis, t1, u_real.bounce[b], false);
-        let b_spec_b = select(0.0, ltc_eval_quad_spec(in.world_pos, basis, t1_b, u_real.bounce[b]), b_res.x + b_res.y > 1e-6);
-        let b_spec = spec_fs1 * b_res.x + spec_fs2 * b_spec_b;
-        col += u_real.bounce[b].emission.xyz * (0.25 * mix(0.52, 1.0, ao) * overhang_env) * (kd * albedo * b_res.y + b_spec);
+        let b_dual = ltc_eval_quad_dual(in.world_pos, basis, t1, t1_b, u_real.bounce[b], false);
+        let b_spec = spec_fs1 * b_dual.x + spec_fs2 * b_dual.w;
+        col += u_real.bounce[b].emission.xyz * (0.25 * mix(0.52, 1.0, ao) * overhang_env) * (kd * albedo * b_dual.y + b_spec);
     }
 
     // Virtual enclosure bounce fill & studio IBL (with warm PEI floor bounce on downward normals).
@@ -1318,10 +1399,13 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // Deep cabin window cavities (z > 18mm) crush IBL to 0.32; small hull recesses like
     // the port hole & gunwale lip (z < 18mm) retain warm 2nd-bounce red PLA inter-reflection.
     let cavity_env = mix(1.0, mix(0.76, 0.32, cabin_h), is_cavity);
-    let env_n = mix(eval_studio_env(n), max(eval_studio_env(n), vec3<f32>(0.11, 0.10, 0.10) * u_real.params.z), down_face * (1.0 - cabin_h));
-    let env_diff = env_n * (overhang_env * cavity_env * 1.56);
-    let env_spec1 = mix(eval_studio_env(refl), env_diff, r_skin * r_skin * 0.72) * (overhang_env * cavity_env);
-    let env_spec2 = mix(eval_studio_env(refl), env_diff, r_body * r_body * 0.85) * (overhang_env * cavity_env);
+    let env_scale = overhang_env * cavity_env;
+    let env_n_raw = eval_studio_env(n);
+    let env_n = mix(env_n_raw, max(env_n_raw, vec3<f32>(0.11, 0.10, 0.10) * u_real.params.z), down_face * (1.0 - cabin_h));
+    let env_diff = env_n * (env_scale * 1.56);
+    let env_refl = eval_studio_env(refl);
+    let env_spec1 = mix(env_refl, env_diff, r_skin * r_skin * 0.72) * env_scale;
+    let env_spec2 = mix(env_refl, env_diff, r_body * r_body * 0.85) * env_scale;
     let multi_bounce_ao = ao / (vec3<f32>(1.0) - clamp(albedo, vec3<f32>(0.0), vec3<f32>(0.92)) * 0.55 * (1.0 - ao));
     let spec_occ1 = clamp(pow(ndv + ao, exp2(-16.0 * r_skin - 1.0)) - 1.0 + ao, 0.12, 1.0);
     let spec_occ2 = clamp(pow(ndv + ao, exp2(-16.0 * r_body - 1.0)) - 1.0 + ao, 0.16, 1.0);

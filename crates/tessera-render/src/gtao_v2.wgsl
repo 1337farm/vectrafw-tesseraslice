@@ -436,6 +436,8 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cs_steps = 6u;
         let inv_cs = 1.0 / f32(cs_steps);
         let half_minus_orig_cs = vec2<f32>(0.5) - vp_origin;
+        let clip_o = gtao.proj * vec4<f32>(biased_origin, 1.0);
+        let clip_d = gtao.proj * vec4<f32>(key_dir_vs * cs_max_mm, 0.0);
         var hit_occ = 0.0;
         for (var c = 0u; c < cs_steps; c++) {
             let frac = (f32(c) + 0.35 + noise.y * 0.55) * inv_cs;
@@ -443,7 +445,7 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (ray_vs.z >= -near) {
                 break;
             }
-            let clip_p = gtao.proj * vec4<f32>(ray_vs, 1.0);
+            let clip_p = clip_o + clip_d * frac;
             if (clip_p.w <= 1e-5) {
                 break;
             }
