@@ -456,6 +456,14 @@ pub struct BridgeScanScratch {
     cvals: Vec<f64>,
     band_off: Vec<u32>,
     band_edges: Vec<u32>,
+    hole_cvals: Vec<Vec<f64>>,
+    hole_bands: Vec<(Vec<u32>, Vec<u32>)>,
+    cand_spans: Vec<BridgeSpanSegment>,
+    best_spans: Vec<BridgeSpanSegment>,
+    g1: Vec<BridgeSpanSegment>,
+    g2: Vec<BridgeSpanSegment>,
+    g3: Vec<BridgeSpanSegment>,
+    ordered_spans: Vec<BridgeSpanSegment>,
 }
 
 impl BridgingPass {
@@ -522,6 +530,60 @@ impl BridgingPass {
         ordered.extend(g2);
         ordered.extend(g3);
         ordered
+    }
+
+    fn order_spans_thermally_into(
+        spans: &mut [BridgeSpanSegment],
+        g1: &mut Vec<BridgeSpanSegment>,
+        g2: &mut Vec<BridgeSpanSegment>,
+        g3: &mut Vec<BridgeSpanSegment>,
+        ordered: &mut Vec<BridgeSpanSegment>,
+    ) {
+        ordered.clear();
+        let n = spans.len();
+        if n <= 1 {
+            ordered.extend_from_slice(spans);
+            return;
+        }
+        spans.sort_by(|a, b| {
+            a.c.partial_cmp(&b.c)
+                .unwrap_or(core::cmp::Ordering::Equal)
+                .then_with(|| {
+                    a.s0.partial_cmp(&b.s0)
+                        .unwrap_or(core::cmp::Ordering::Equal)
+                })
+        });
+        let by_len_then_c = |a: &BridgeSpanSegment, b: &BridgeSpanSegment| {
+            let len_a = (a.s1 - a.s0).abs();
+            let len_b = (b.s1 - b.s0).abs();
+            len_a
+                .partial_cmp(&len_b)
+                .unwrap_or(core::cmp::Ordering::Equal)
+                .then_with(|| a.c.partial_cmp(&b.c).unwrap_or(core::cmp::Ordering::Equal))
+        };
+        if n <= 2 {
+            spans.sort_by(by_len_then_c);
+            ordered.extend_from_slice(spans);
+            return;
+        }
+
+        let n1 = n / 3;
+        let n2 = (2 * n) / 3;
+        g1.clear();
+        g1.extend_from_slice(&spans[0..n1]);
+        g3.clear();
+        g3.extend_from_slice(&spans[n1..n2]);
+        g2.clear();
+        g2.extend_from_slice(&spans[n2..n]);
+
+        g1.sort_by(by_len_then_c);
+        g2.sort_by(by_len_then_c);
+        g3.sort_by(by_len_then_c);
+
+        ordered.reserve(n);
+        ordered.extend_from_slice(g1);
+        ordered.extend_from_slice(g2);
+        ordered.extend_from_slice(g3);
     }
 
     /// Evaluates candidate raster angles across `current_contour` over `previous_contours`
@@ -592,19 +654,22 @@ impl BridgingPass {
         )
     }
 
-    pub fn select_optimal_with_spans_layer_indexed_with_scratch(
+    fn select_optimal_with_spans_layer_indexed_into(
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
         layer_idx: &LayerBridgeIndex,
         width_mm: f64,
         scratch: &mut BridgeScanScratch,
-    ) -> Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> {
+    ) -> Option<BridgeDirectionEvaluation> {
         let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
-        let mut best: Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> = None;
+        let mut best: Option<BridgeDirectionEvaluation> = None;
+        let mut cand_spans = core::mem::take(&mut scratch.cand_spans);
+        let mut best_spans = core::mem::take(&mut scratch.best_spans);
+        best_spans.clear();
 
         for (ai, &angle) in candidate_angles.iter().enumerate() {
-            let spans = self.collect_bridge_spans_inner_with_xing_scratch(
+            self.collect_bridge_spans_inner_with_xing_scratch_into(
                 current_contour,
                 holes,
                 &layer_idx.prev_parity,
@@ -613,33 +678,58 @@ impl BridgingPass {
                 true,
                 layer_idx.scan_xings_active[ai].then_some(&layer_idx.scan_xings[ai]),
                 scratch,
+                &mut cand_spans,
             );
-            if spans.is_empty() {
+            if cand_spans.is_empty() {
                 continue;
             }
             let mut total_len = 0.0f64;
-            for span in &spans {
+            for span in &cand_spans {
                 let dx = span.p1[0] - span.p0[0];
                 let dy = span.p1[1] - span.p0[1];
                 total_len += sqrt_f64(dx * dx + dy * dy);
             }
-            let avg_len = total_len / (spans.len() as f64);
+            let avg_len = total_len / (cand_spans.len() as f64);
             let current_eval = BridgeDirectionEvaluation {
                 angle_rad: angle,
                 average_span_mm: avg_len,
                 total_bridge_length_mm: total_len,
-                span_count: spans.len(),
+                span_count: cand_spans.len(),
             };
             match &best {
-                None => best = Some((current_eval, spans)),
-                Some((prev, _)) => {
+                None => {
+                    best = Some(current_eval);
+                    core::mem::swap(&mut best_spans, &mut cand_spans);
+                }
+                Some(prev) => {
                     if current_eval.average_span_mm < prev.average_span_mm {
-                        best = Some((current_eval, spans));
+                        best = Some(current_eval);
+                        core::mem::swap(&mut best_spans, &mut cand_spans);
                     }
                 }
             }
         }
+        scratch.cand_spans = cand_spans;
+        scratch.best_spans = best_spans;
         best
+    }
+
+    pub fn select_optimal_with_spans_layer_indexed_with_scratch(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        layer_idx: &LayerBridgeIndex,
+        width_mm: f64,
+        scratch: &mut BridgeScanScratch,
+    ) -> Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> {
+        let eval = self.select_optimal_with_spans_layer_indexed_into(
+            current_contour,
+            holes,
+            layer_idx,
+            width_mm,
+            scratch,
+        )?;
+        Some((eval, core::mem::take(&mut scratch.best_spans)))
     }
 
     /// [`Self::select_optimal_with_spans`] reusing a caller-owned previous-layer
@@ -808,9 +898,38 @@ impl BridgingPass {
         prebuilt_scan_xing: Option<&ScanlineCrossingIndex>,
         scratch: &mut BridgeScanScratch,
     ) -> Vec<BridgeSpanSegment> {
+        let mut out = Vec::new();
+        self.collect_bridge_spans_inner_with_xing_scratch_into(
+            current_contour,
+            holes,
+            prev_parity,
+            angle_rad,
+            spacing_mm,
+            fast,
+            prebuilt_scan_xing,
+            scratch,
+            &mut out,
+        );
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_bridge_spans_inner_with_xing_scratch_into(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        prev_parity: &ContourParityIndex,
+        angle_rad: f64,
+        spacing_mm: f64,
+        fast: bool,
+        prebuilt_scan_xing: Option<&ScanlineCrossingIndex>,
+        scratch: &mut BridgeScanScratch,
+        spans: &mut Vec<BridgeSpanSegment>,
+    ) {
+        spans.clear();
         let n_verts = current_contour.vertices.len();
         if n_verts < 3 || spacing_mm <= 0.05 {
-            return Vec::new();
+            return;
         }
 
         let ux = cos_f32(angle_rad as f32) as f64;
@@ -836,65 +955,67 @@ impl BridgingPass {
         }
 
         if max_c <= min_c {
-            return Vec::new();
+            return;
         }
 
         // LEAN: the caller owns the parity index; it is built once per angle
         // sweep (see `select_optimal_with_spans`) instead of per probe.
         // LEAN: flat CSR c-band edge index over the current contour (2 allocations
         // instead of `n_bands` separate heap Vecs; identical hit set and order).
-        let build_c_band_csr = |cv: &[f64], min_c: f64, band_w: f64, n_bands: usize| -> (Vec<u32>, Vec<u32>) {
-            let n = cv.len();
-            let mut off = alloc::vec![0u32; n_bands + 1];
-            if n < 3 {
-                return (off, Vec::new());
-            }
-            for i in 0..n {
-                let j = if i + 1 == n { 0 } else { i + 1 };
-                let c0 = cv[i];
-                let c1 = cv[j];
-                if abs_f64(c1 - c0) <= 1e-9 {
-                    continue;
+        let build_c_band_csr_into =
+            |cv: &[f64], min_c: f64, band_w: f64, n_bands: usize, off: &mut Vec<u32>, edges: &mut Vec<u32>| {
+                off.clear();
+                off.resize(n_bands + 1, 0u32);
+                edges.clear();
+                let n = cv.len();
+                if n < 3 {
+                    return;
                 }
-                let lo = c0.min(c1);
-                let hi = c0.max(c1);
-                let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
-                let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
-                for b in b0..=b1 {
-                    off[b + 1] += 1;
+                for i in 0..n {
+                    let j = if i + 1 == n { 0 } else { i + 1 };
+                    let c0 = cv[i];
+                    let c1 = cv[j];
+                    if abs_f64(c1 - c0) <= 1e-9 {
+                        continue;
+                    }
+                    let lo = c0.min(c1);
+                    let hi = c0.max(c1);
+                    let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+                    let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                    for b in b0..=b1 {
+                        off[b + 1] += 1;
+                    }
                 }
-            }
-            let mut total = 0u32;
-            for b in 0..n_bands {
-                let c = off[b + 1];
-                off[b] = total;
-                total += c;
-            }
-            off[n_bands] = total;
-            let mut edges = alloc::vec![0u32; total as usize];
-            for i in 0..n {
-                let j = if i + 1 == n { 0 } else { i + 1 };
-                let c0 = cv[i];
-                let c1 = cv[j];
-                if abs_f64(c1 - c0) <= 1e-9 {
-                    continue;
+                let mut total = 0u32;
+                for b in 0..n_bands {
+                    let c = off[b + 1];
+                    off[b] = total;
+                    total += c;
                 }
-                let lo = c0.min(c1);
-                let hi = c0.max(c1);
-                let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
-                let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
-                for b in b0..=b1 {
-                    let dst = off[b] as usize;
-                    edges[dst] = i as u32;
-                    off[b] = (dst + 1) as u32;
+                off[n_bands] = total;
+                edges.resize(total as usize, 0u32);
+                for i in 0..n {
+                    let j = if i + 1 == n { 0 } else { i + 1 };
+                    let c0 = cv[i];
+                    let c1 = cv[j];
+                    if abs_f64(c1 - c0) <= 1e-9 {
+                        continue;
+                    }
+                    let lo = c0.min(c1);
+                    let hi = c0.max(c1);
+                    let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+                    let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                    for b in b0..=b1 {
+                        let dst = off[b] as usize;
+                        edges[dst] = i as u32;
+                        off[b] = (dst + 1) as u32;
+                    }
                 }
-            }
-            for b in (1..=n_bands).rev() {
-                off[b] = off[b - 1];
-            }
-            off[0] = 0;
-            (off, edges)
-        };
+                for b in (1..=n_bands).rev() {
+                    off[b] = off[b - 1];
+                }
+                off[0] = 0;
+            };
 
         let band_w = spacing_mm.max(1e-6);
         let n_bands = (((max_c - min_c) / band_w) as usize) + 1;
@@ -956,19 +1077,21 @@ impl BridgingPass {
         // LEAN: per-hole flat CSR c-band edge indices, built once (outside the scanline loop).
         // CLAIM-337: per-hole per-vertex c-projection hoisted alongside, reused
         // by the band build and the per-scanline hole edge test (bit-identical).
-        let hole_cvals: Vec<Vec<f64>> = holes
-            .iter()
-            .map(|hole| {
-                hole.vertices
-                    .iter()
-                    .map(|v| v[0] * nx + v[1] * ny)
-                    .collect()
-            })
-            .collect();
-        let hole_bands: Vec<(Vec<u32>, Vec<u32>)> = hole_cvals
-            .iter()
-            .map(|hcv| build_c_band_csr(hcv, min_c, band_w, n_bands))
-            .collect();
+        let hole_cvals = &mut scratch.hole_cvals;
+        if hole_cvals.len() < holes.len() {
+            hole_cvals.resize_with(holes.len(), Vec::new);
+        }
+        let hole_bands = &mut scratch.hole_bands;
+        if hole_bands.len() < holes.len() {
+            hole_bands.resize_with(holes.len(), || (Vec::new(), Vec::new()));
+        }
+        for (hi, hole) in holes.iter().enumerate() {
+            let hcv = &mut hole_cvals[hi];
+            hcv.clear();
+            hcv.extend(hole.vertices.iter().map(|v| v[0] * nx + v[1] * ny));
+            let (ref mut hoff, ref mut hedges) = hole_bands[hi];
+            build_c_band_csr_into(hcv, min_c, band_w, n_bands, hoff, hedges);
+        }
 
         // CLAIM-311: general-angle sorted-crossing fast path. For non-zero
         // sweep angles the +X-ray parity query set varies per sample, but the
@@ -990,7 +1113,6 @@ impl BridgingPass {
         };
         let scan_xing = prebuilt_scan_xing.or(owned_scan_xing.as_ref());
 
-        let mut spans = Vec::new();
         let mut c = min_c + 0.5 * spacing_mm;
         let sample_step = (spacing_mm * 0.5).max(0.10);
 
@@ -1071,7 +1193,7 @@ impl BridgingPass {
 
             // Subtract all inner holes from the base intervals
             if !holes.is_empty() && !base_intervals.is_empty() {
-                for ((hole, h_bands), hcv) in holes.iter().zip(&hole_bands).zip(&hole_cvals) {
+                for ((hole, h_bands), hcv) in holes.iter().zip(hole_bands.iter()).zip(hole_cvals.iter()) {
                     let h_verts = hole.vertices.len();
                     if h_verts < 3 {
                         continue;
@@ -1262,8 +1384,6 @@ impl BridgingPass {
 
             c += spacing_mm;
         }
-
-        spans
     }
 
     /// Detects unsupported bridge spans, chooses the shortest span axis, and emits
@@ -1336,6 +1456,54 @@ impl BridgingPass {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn generate_bridge_lines_with_holes_layer_indexed_into(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        layer_idx: &LayerBridgeIndex,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+        scratch: &mut BridgeScanScratch,
+        out_beads: &mut Vec<ExtrusionBeadComponent>,
+    ) {
+        out_beads.clear();
+        let Some(_best_dir) = self.select_optimal_with_spans_layer_indexed_into(
+            current_contour,
+            holes,
+            layer_idx,
+            width_mm,
+            scratch,
+        ) else {
+            return;
+        };
+
+        Self::order_spans_thermally_into(
+            &mut scratch.best_spans,
+            &mut scratch.g1,
+            &mut scratch.g2,
+            &mut scratch.g3,
+            &mut scratch.ordered_spans,
+        );
+
+        out_beads.reserve(scratch.ordered_spans.len());
+        let anchor = self.config.anchor_length_mm;
+        let bridge_width = width_mm * (self.config.flow_ratio as f64);
+
+        for (idx, span) in scratch.ordered_spans.iter().enumerate() {
+            let reversed = idx % 2 == 1;
+            out_beads.push(self.create_bridge_bead(
+                span,
+                anchor,
+                z_mm,
+                layer_height_mm,
+                bridge_width,
+                reversed,
+            ));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn generate_bridge_lines_with_holes_layer_indexed_with_scratch(
         &self,
         current_contour: &PolygonContour2D,
@@ -1346,34 +1514,17 @@ impl BridgingPass {
         width_mm: f64,
         scratch: &mut BridgeScanScratch,
     ) -> Vec<ExtrusionBeadComponent> {
-        let Some((_best_dir, spans)) = self.select_optimal_with_spans_layer_indexed_with_scratch(
+        let mut beads = Vec::new();
+        self.generate_bridge_lines_with_holes_layer_indexed_into(
             current_contour,
             holes,
             layer_idx,
+            z_mm,
+            layer_height_mm,
             width_mm,
             scratch,
-        ) else {
-            return Vec::new();
-        };
-
-        let ordered_spans = Self::order_spans_thermally(spans);
-
-        let mut beads = Vec::with_capacity(ordered_spans.len());
-        let anchor = self.config.anchor_length_mm;
-        let bridge_width = width_mm * (self.config.flow_ratio as f64);
-
-        for (idx, span) in ordered_spans.iter().enumerate() {
-            let reversed = idx % 2 == 1;
-            beads.push(self.create_bridge_bead(
-                span,
-                anchor,
-                z_mm,
-                layer_height_mm,
-                bridge_width,
-                reversed,
-            ));
-        }
-
+            &mut beads,
+        );
         beads
     }
 

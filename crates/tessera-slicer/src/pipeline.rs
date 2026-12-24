@@ -1898,6 +1898,7 @@ struct LayerScratch {
     flat_groups: Vec<(u32, [core::ops::Range<usize>; PRINT_ORDER_PHASES])>,
     layer_bridge_idx: crate::bridging::LayerBridgeIndex,
     bridge_scratch: crate::bridging::BridgeScanScratch,
+    bridge_beads_buf: Vec<ExtrusionBeadComponent>,
     wall_clip_region: SolidRegion,
     sanitize_scratch: SanitizeScratch,
     scanline_scratch: crate::infill_patterns::ScanlineScratch,
@@ -4464,20 +4465,20 @@ impl TesseraStreamingPipeline {
                 // Use adaptive bridge width multiplier for better cooling and sag resistance
                 let bridge_width = (self.profile.inner_wall_width_mm as f64)
                     * (self.profile.adaptive_width.bridge_width_multiplier as f64);
-                let bridge_beads =
-                    crate::lean_profile::stage(crate::lean_profile::Stage::Bridging, || {
-                        bridge_pass.generate_bridge_lines_with_holes_layer_indexed_with_scratch(
-                            contour,
-                            island_holes,
-                            &ls.layer_bridge_idx,
-                            z_mm,
-                            h_mm,
-                            bridge_width,
-                            &mut ls.bridge_scratch,
-                        )
-                    });
+                crate::lean_profile::stage(crate::lean_profile::Stage::Bridging, || {
+                    bridge_pass.generate_bridge_lines_with_holes_layer_indexed_into(
+                        contour,
+                        island_holes,
+                        &ls.layer_bridge_idx,
+                        z_mm,
+                        h_mm,
+                        bridge_width,
+                        &mut ls.bridge_scratch,
+                        &mut ls.bridge_beads_buf,
+                    );
+                });
                 let mut prev_bridge_id: Option<crate::ecs_world::EntityId> = None;
-                for bead in bridge_beads {
+                for bead in ls.bridge_beads_buf.drain(..) {
                     let meta = PerimeterLoopComponent {
                         island_id: 60_000 + (island_idx as u32),
                         layer_index,
