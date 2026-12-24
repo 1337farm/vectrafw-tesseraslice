@@ -78,6 +78,18 @@ struct ContourIndex {
 
 impl ContourIndex {
     fn of(c: &PolygonContour2D) -> Self {
+        let mut out = Self {
+            vertices: Vec::with_capacity(c.vertices.len()),
+            min_x: f64::INFINITY,
+            min_y: f64::INFINITY,
+            max_x: f64::NEG_INFINITY,
+            max_y: f64::NEG_INFINITY,
+        };
+        out.refill_from(c);
+        out
+    }
+
+    fn refill_from(&mut self, c: &PolygonContour2D) {
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
@@ -96,13 +108,12 @@ impl ContourIndex {
                 max_y = v[1];
             }
         }
-        Self {
-            vertices: c.vertices.clone(),
-            min_x,
-            min_y,
-            max_x,
-            max_y,
-        }
+        self.vertices.clear();
+        self.vertices.extend_from_slice(&c.vertices);
+        self.min_x = min_x;
+        self.min_y = min_y;
+        self.max_x = max_x;
+        self.max_y = max_y;
     }
 
     #[inline(always)]
@@ -144,8 +155,28 @@ impl LayerCoverage {
     /// no *other* contour contains all of its vertices (the `audit_layer.rs`
     /// rule, multi-island safe: every island's outline is depth-0).
     pub fn from_contours(contours: &[PolygonContour2D]) -> Self {
-        let idx: Vec<ContourIndex> = contours.iter().map(ContourIndex::of).collect();
-        let mut outer = Vec::new();
+        let mut out = Self {
+            contours: Vec::with_capacity(contours.len()),
+            outer: Vec::new(),
+        };
+        out.rebuild_from_contours(contours);
+        out
+    }
+
+    /// Rebuilds the coverage in place, reusing the `contours` slots, inner
+    /// `vertices` buffers, and `outer` index vector across layers.
+    pub fn rebuild_from_contours(&mut self, contours: &[PolygonContour2D]) {
+        let n = contours.len();
+        for (i, c) in contours.iter().enumerate() {
+            if i < self.contours.len() {
+                self.contours[i].refill_from(c);
+            } else {
+                self.contours.push(ContourIndex::of(c));
+            }
+        }
+        self.contours.truncate(n);
+        let idx = &self.contours;
+        self.outer.clear();
         for i in 0..idx.len() {
             let mut nested = false;
             for j in 0..idx.len() {
@@ -171,12 +202,8 @@ impl LayerCoverage {
                 }
             }
             if !nested {
-                outer.push(i);
+                self.outer.push(i);
             }
-        }
-        Self {
-            contours: idx,
-            outer,
         }
     }
 
@@ -239,17 +266,32 @@ struct ActiveVeto {
 
 /// Shareable prebuilt layer coverage so per-island travel planning avoids
 /// rebuilding `LayerCoverage::from_contours` for every group on the same layer.
+#[derive(Default)]
 pub struct PrebuiltLayerCoverage(Option<alloc::sync::Arc<LayerCoverage>>);
 
 impl PrebuiltLayerCoverage {
     pub fn from_contours(contours: &[PolygonContour2D]) -> Self {
+        let mut out = Self(None);
+        out.rebuild_from_contours(contours);
+        out
+    }
+
+    /// Rebuilds the coverage in place when uniquely owned (`Arc::get_mut`),
+    /// reusing every contour vertex buffer across layers.
+    pub fn rebuild_from_contours(&mut self, contours: &[PolygonContour2D]) {
         if contours.is_empty() {
-            Self(None)
-        } else {
-            Self(Some(alloc::sync::Arc::new(LayerCoverage::from_contours(
-                contours,
-            ))))
+            self.0 = None;
+            return;
         }
+        if let Some(arc) = self.0.as_mut() {
+            if let Some(cov) = alloc::sync::Arc::get_mut(arc) {
+                cov.rebuild_from_contours(contours);
+                return;
+            }
+        }
+        self.0 = Some(alloc::sync::Arc::new(LayerCoverage::from_contours(
+            contours,
+        )));
     }
 
     pub fn install_for_beads(&self, beads: &[ExtrusionBeadComponent]) {

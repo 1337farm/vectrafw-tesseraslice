@@ -74,7 +74,7 @@ struct NestingScratch {
     parents: Vec<Option<usize>>,
     boxes: Vec<Option<[f64; 4]>>,
     depths: Vec<usize>,
-    holes_for_contour: Vec<Vec<PolygonContour2D>>,
+    holes_for_contour: Vec<Vec<usize>>,
 }
 
 fn classify_contour_nesting_into(
@@ -154,7 +154,7 @@ fn classify_contour_nesting_into(
     for i in 0..n {
         if depths[i] % 2 == 1 {
             if let Some(p) = parents[i] {
-                holes_for_contour[p].push(contours[i].clone());
+                holes_for_contour[p].push(i);
             }
         }
     }
@@ -165,8 +165,13 @@ pub fn classify_contour_nesting(
 ) -> (Vec<usize>, Vec<Option<usize>>, Vec<Vec<PolygonContour2D>>) {
     let mut scratch = NestingScratch::default();
     classify_contour_nesting_into(contours, &mut scratch);
-    scratch.holes_for_contour.truncate(contours.len());
-    (scratch.depths, scratch.parents, scratch.holes_for_contour)
+    let holes = scratch
+        .holes_for_contour
+        .into_iter()
+        .take(contours.len())
+        .map(|idxs| idxs.into_iter().map(|i| contours[i].clone()).collect())
+        .collect();
+    (scratch.depths, scratch.parents, holes)
 }
 
 /// Returns true when any vertex or edge midpoint of `poly` lies inside `other` by
@@ -1959,6 +1964,8 @@ struct LayerScratch {
     brick_scratch: crate::brick_stack_plugin::BrickStackScratch,
     scarf_outer_ids: Vec<EntityId>,
     expanded_holes_buf: Vec<PolygonContour2D>,
+    bridge_holes_buf: Vec<PolygonContour2D>,
+    prebuilt_veto_buf: crate::stray_veto::PrebuiltLayerCoverage,
     topo_scratch: crate::ecs_world::TopoSortScratch,
     order_scratch: crate::island_schedule::OrderGroupsScratch,
     nesting_scratch: NestingScratch,
@@ -2723,7 +2730,80 @@ impl TesseraStreamingPipeline {
                         if !needs_clamp {
                             continue;
                         }
-                        alloc::vec![bead.clone()]
+                        let mut clamped_verts = Vec::with_capacity(bead.vertices.len());
+                        for v in &bead.vertices {
+                            let mut x = v.x;
+                            let mut y = v.y;
+                            if x < cmin_x - CLAMP_TOL_MM {
+                                x = cmin_x - CLAMP_TOL_MM;
+                            }
+                            if x > cmax_x + CLAMP_TOL_MM {
+                                x = cmax_x + CLAMP_TOL_MM;
+                            }
+                            if y < cmin_y - CLAMP_TOL_MM {
+                                y = cmin_y - CLAMP_TOL_MM;
+                            }
+                            if y > cmax_y + CLAMP_TOL_MM {
+                                y = cmax_y + CLAMP_TOL_MM;
+                            }
+                            clamped_verts.push(BeadVertex {
+                                x,
+                                y,
+                                z: v.z,
+                                width_mm: v.width_mm,
+                                height_mm: v.height_mm,
+                            });
+                        }
+                        let clamped = ExtrusionBeadComponent {
+                            vertices: clamped_verts,
+                            is_closed_loop: bead.is_closed_loop,
+                            role_tag: bead.role_tag,
+                        };
+                        let re_pieces =
+                            clip_bead_with_region_with_scratch(&clamped, region, clip_scratch);
+                        if re_pieces.is_empty() {
+                            let footprint = core::mem::size_of::<PerimeterLoopComponent>()
+                                + core::mem::size_of::<ExtrusionBeadComponent>()
+                                + bead_vlen * core::mem::size_of::<BeadVertex>();
+                            self.world.arena_tracker.record_reclaim(footprint);
+                            self.world.perimeters.remove(&id);
+                            self.world.beads.remove(&id);
+                            continue;
+                        }
+                        let mut pieces_iter = re_pieces.into_iter();
+                        if let Some(first) = pieces_iter.next() {
+                            if let Some(target) = self.world.beads.get_mut(&id) {
+                                *target = first;
+                            }
+                        }
+                        if pieces_iter.len() > 0 {
+                            if let Some(meta) = self.world.perimeters.get(&id).cloned() {
+                                for piece in pieces_iter {
+                                    let new_id = self.world.spawn_perimeter(meta.clone(), piece);
+                                    let related: Vec<(
+                                        crate::ecs_world::EntityId,
+                                        crate::ecs_world::EntityId,
+                                    )> = self
+                                        .world
+                                        .order_constraints
+                                        .iter()
+                                        .filter_map(|c| {
+                                            if c.predecessor == id {
+                                                Some((new_id, c.successor))
+                                            } else if c.successor == id {
+                                                Some((c.predecessor, new_id))
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .collect();
+                                    for (pred, succ) in related {
+                                        self.world.add_constraint(pred, succ);
+                                    }
+                                }
+                            }
+                        }
+                        continue;
                     }
                     Some(p) => {
                         if p.is_empty() {
@@ -3891,27 +3971,43 @@ impl TesseraStreamingPipeline {
                             (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
                         let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
 
-                        let island_holes = &holes_for_contour[island_idx];
+                        let island_hole_indices = &holes_for_contour[island_idx];
                         // Outset hole keep-outs for bottom solid skin so scanlines do not collide
                         // with or overwrite hole perimeter walls (CLAIM-221).
                         let expanded_holes = &mut ls.expanded_holes_buf;
+                        let mut expanded_holes_len = 0usize;
                         crate::lean_profile::stage(
                             crate::lean_profile::Stage::HoleExpand,
                             || {
-                                expanded_holes.clear();
-                                for h in island_holes.iter() {
-                                    expanded_holes.push(
-                                        crate::polygon_clipper::offset_polygon_contour(
+                                for &hi in island_hole_indices.iter() {
+                                    let h = &contours[hi];
+                                    if expanded_holes_len == expanded_holes.len() {
+                                        expanded_holes.push(PolygonContour2D {
+                                            vertices: Vec::with_capacity(h.vertices.len()),
+                                            signed_area_mm2: 0.0,
+                                        });
+                                    }
+                                    let slot = &mut expanded_holes[expanded_holes_len];
+                                    if let Some(new_area) =
+                                        crate::polygon_clipper::offset_polygon_contour_into(
                                             h,
                                             self.profile.outer_wall_width_mm as f64 * 0.9,
                                             2.5,
+                                            &mut slot.vertices,
                                         )
-                                        .unwrap_or_else(|| h.clone()),
-                                    );
+                                    {
+                                        slot.signed_area_mm2 = new_area;
+                                    } else {
+                                        slot.vertices.clear();
+                                        slot.vertices.extend_from_slice(&h.vertices);
+                                        slot.signed_area_mm2 = h.signed_area_mm2;
+                                    }
+                                    expanded_holes_len += 1;
                                 }
                             },
                         );
-                        let expanded_holes: &[PolygonContour2D] = expanded_holes.as_slice();
+                        let expanded_holes: &[PolygonContour2D] =
+                            &expanded_holes[..expanded_holes_len];
 
                         let mut reused_classified_buf = false;
                         let mut infill_beads = crate::lean_profile::stage(
@@ -4526,7 +4622,21 @@ impl TesseraStreamingPipeline {
                 if depths[island_idx] % 2 == 1 {
                     continue;
                 }
-                let island_holes = &holes_for_contour[island_idx];
+                let island_hole_indices = &holes_for_contour[island_idx];
+                let bridge_holes = &mut ls.bridge_holes_buf;
+                for (slot_idx, &hi) in island_hole_indices.iter().enumerate() {
+                    let h = &contours[hi];
+                    if slot_idx == bridge_holes.len() {
+                        bridge_holes.push(PolygonContour2D {
+                            vertices: Vec::with_capacity(h.vertices.len()),
+                            signed_area_mm2: h.signed_area_mm2,
+                        });
+                    }
+                    bridge_holes[slot_idx].vertices.clear();
+                    bridge_holes[slot_idx].vertices.extend_from_slice(&h.vertices);
+                    bridge_holes[slot_idx].signed_area_mm2 = h.signed_area_mm2;
+                }
+                let island_holes = &bridge_holes[..island_hole_indices.len()];
                 // Use adaptive bridge width multiplier for better cooling and sag resistance
                 let bridge_width = (self.profile.inner_wall_width_mm as f64)
                     * (self.profile.adaptive_width.bridge_width_multiplier as f64);
@@ -4868,9 +4978,10 @@ impl TesseraStreamingPipeline {
         if planner.is_some() {
             contour_boxes.extend(contours.iter().map(|c| crate::island_schedule::QuantizedAabb::from_vertices(&c.vertices)));
         }
-        let prebuilt_veto = planner
-            .as_ref()
-            .map(|_| crate::stray_veto::PrebuiltLayerCoverage::from_contours(contours));
+        let prebuilt_veto = planner.as_ref().map(|_| {
+            ls.prebuilt_veto_buf.rebuild_from_contours(contours);
+            &ls.prebuilt_veto_buf
+        });
         let mut emitted = 0usize;
         let spline_scratch = &mut ls.spline_scratch;
         let travel_group = &mut ls.travel_group;
@@ -4897,7 +5008,7 @@ impl TesseraStreamingPipeline {
                             travel_group,
                             contours,
                             contour_boxes,
-                            prebuilt_veto.as_ref(),
+                            prebuilt_veto,
                             self.last_layer_exit_xy,
                             travel_scratch,
                         )
