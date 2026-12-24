@@ -1879,6 +1879,7 @@ struct LayerScratch {
     sparse_beads_buf: Vec<ExtrusionBeadComponent>,
     hole_gate_cache: Vec<(EntityId, u32, Option<[f64; 4]>)>,
     wall_clip_scratch: ClipBeadScratch,
+    solid_clip_scratch: ClipBeadScratch,
     wall_offset_scratch: crate::polygon_clipper::WallOffsetScratch,
     perimeters_buf: Vec<PolygonContour2D>,
     medial_beads_buf: Vec<ExtrusionBeadComponent>,
@@ -2523,12 +2524,34 @@ impl TesseraStreamingPipeline {
         self.clip_layer_beads_to_solid_with_skip(layer_index, contours, region, None);
     }
 
+    #[cfg(test)]
     fn clip_layer_beads_to_solid_with_skip(
         &mut self,
         layer_index: u32,
         contours: &[PolygonContour2D],
         region: &SolidRegion,
         already_clipped: Option<&alloc::collections::BTreeSet<EntityId>>,
+    ) {
+        let mut ids = Vec::new();
+        let mut clip_scratch = ClipBeadScratch::new();
+        self.clip_layer_beads_to_solid_with_scratch(
+            layer_index,
+            contours,
+            region,
+            already_clipped,
+            &mut ids,
+            &mut clip_scratch,
+        );
+    }
+
+    fn clip_layer_beads_to_solid_with_scratch(
+        &mut self,
+        layer_index: u32,
+        contours: &[PolygonContour2D],
+        region: &SolidRegion,
+        already_clipped: Option<&alloc::collections::BTreeSet<EntityId>>,
+        ids: &mut Vec<EntityId>,
+        clip_scratch: &mut ClipBeadScratch,
     ) {
         if contours.is_empty() {
             return;
@@ -2551,17 +2574,16 @@ impl TesseraStreamingPipeline {
         // Centre-line precision gate: 0.2 mm numerical + 0.21 mm half-bead = 0.41 mm XY clamp
         const CLAMP_TOL_MM: f64 = 0.41;
 
-        let ids: Vec<EntityId> = self
-            .world
-            .perimeters
-            .iter()
-            .filter(|(_, m)| m.layer_index == layer_index)
-            .map(|(id, _)| *id)
-            .collect();
+        ids.clear();
+        ids.extend(
+            self.world
+                .perimeters
+                .iter()
+                .filter(|(_, m)| m.layer_index == layer_index)
+                .map(|(id, _)| *id),
+        );
 
-        let mut clip_scratch = ClipBeadScratch::new();
-
-        for id in ids {
+        for &id in ids.iter() {
             // CLAIM-332: borrow the bead instead of cloning it up front. The
             // old code did `beads.get(&id).cloned()` here, cloned it again
             // into `pieces` for non-solid tags, and cloned `first` again for
@@ -2648,7 +2670,7 @@ impl TesseraStreamingPipeline {
             }
 
             let pieces: Vec<ExtrusionBeadComponent> =
-                match clip_bead_if_changed_with_scratch(bead, region, &mut clip_scratch) {
+                match clip_bead_if_changed_with_scratch(bead, region, clip_scratch) {
                     None => {
                         let needs_clamp = bead.vertices.iter().any(|v| {
                             v.x < cmin_x - CLAMP_TOL_MM
@@ -2726,7 +2748,7 @@ impl TesseraStreamingPipeline {
                         role_tag: piece.role_tag,
                     };
                     // For solid-clipped beads, re-clip to ensure still inside solid
-                    let re_pieces = clip_bead_with_region_with_scratch(&clamped, region, &mut clip_scratch);
+                    let re_pieces = clip_bead_with_region_with_scratch(&clamped, region, clip_scratch);
                     if !re_pieces.is_empty() {
                         final_pieces.extend(re_pieces);
                     }
@@ -4630,11 +4652,13 @@ impl TesseraStreamingPipeline {
         // Clamp every extrusion path to the actual solid cross-section before DAG
         // ordering and spline encoding.
         crate::lean_profile::stage(crate::lean_profile::Stage::Clip, || {
-            self.clip_layer_beads_to_solid_with_skip(
+            self.clip_layer_beads_to_solid_with_scratch(
                 layer_index,
                 contours,
                 &wall_clip_region,
                 Some(&*already_clipped_ids),
+                &mut ls.raw_layer_entities,
+                &mut ls.solid_clip_scratch,
             );
         });
 
