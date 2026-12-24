@@ -1898,6 +1898,34 @@ struct SanitizeScratch {
 }
 
 #[derive(Default)]
+struct SortedEntitySet {
+    ids: Vec<EntityId>,
+}
+
+impl SortedEntitySet {
+    #[inline]
+    fn clear(&mut self) {
+        self.ids.clear();
+    }
+
+    #[inline]
+    fn insert(&mut self, id: EntityId) {
+        if self.ids.last().is_none_or(|&last| id > last) {
+            self.ids.push(id);
+            return;
+        }
+        if let Err(pos) = self.ids.binary_search(&id) {
+            self.ids.insert(pos, id);
+        }
+    }
+
+    #[inline]
+    fn contains(&self, id: &EntityId) -> bool {
+        self.ids.binary_search(id).is_ok()
+    }
+}
+
+#[derive(Default)]
 struct LayerScratch {
     main_wall_rings: Vec<usize>,
     classified_beads_buf: Vec<ExtrusionBeadComponent>,
@@ -1917,7 +1945,7 @@ struct LayerScratch {
     spline_scratch: crate::mesh_slicer::SplineEncodeScratch,
     travel_group: Vec<ExtrusionBeadComponent>,
     travel_scratch: crate::travel_planner::TravelScratch,
-    already_clipped_ids: alloc::collections::BTreeSet<EntityId>,
+    already_clipped_ids: SortedEntitySet,
     raw_layer_entities: Vec<EntityId>,
     order_entries: Vec<(u32, u8, u32, EntityId)>,
     grouped_ids: Vec<EntityId>,
@@ -2263,7 +2291,7 @@ impl TesseraStreamingPipeline {
         meta: PerimeterLoopComponent,
         bead: ExtrusionBeadComponent,
         region: &SolidRegion,
-        clipped_ids: Option<&mut alloc::collections::BTreeSet<EntityId>>,
+        clipped_ids: Option<&mut SortedEntitySet>,
         scratch: &mut ClipBeadScratch,
     ) -> bool {
         crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
@@ -2561,7 +2589,7 @@ impl TesseraStreamingPipeline {
         layer_index: u32,
         contours: &[PolygonContour2D],
         region: &SolidRegion,
-        already_clipped: Option<&alloc::collections::BTreeSet<EntityId>>,
+        already_clipped: Option<&SortedEntitySet>,
     ) {
         let mut ids = Vec::new();
         let mut clip_scratch = ClipBeadScratch::new();
@@ -2580,7 +2608,7 @@ impl TesseraStreamingPipeline {
         layer_index: u32,
         contours: &[PolygonContour2D],
         region: &SolidRegion,
-        already_clipped: Option<&alloc::collections::BTreeSet<EntityId>>,
+        already_clipped: Option<&SortedEntitySet>,
         ids: &mut Vec<EntityId>,
         clip_scratch: &mut ClipBeadScratch,
     ) {
@@ -2662,39 +2690,21 @@ impl TesseraStreamingPipeline {
                         || v.y > cmax_y + CLAMP_TOL_MM
                 });
                 if needs_clamp {
-                    let clamped = ExtrusionBeadComponent {
-                        vertices: bead
-                            .vertices
-                            .iter()
-                            .map(|v| {
-                                let mut x = v.x;
-                                let mut y = v.y;
-                                if x < cmin_x - CLAMP_TOL_MM {
-                                    x = cmin_x - CLAMP_TOL_MM;
-                                }
-                                if x > cmax_x + CLAMP_TOL_MM {
-                                    x = cmax_x + CLAMP_TOL_MM;
-                                }
-                                if y < cmin_y - CLAMP_TOL_MM {
-                                    y = cmin_y - CLAMP_TOL_MM;
-                                }
-                                if y > cmax_y + CLAMP_TOL_MM {
-                                    y = cmax_y + CLAMP_TOL_MM;
-                                }
-                                BeadVertex {
-                                    x,
-                                    y,
-                                    z: v.z,
-                                    width_mm: v.width_mm,
-                                    height_mm: v.height_mm,
-                                }
-                            })
-                            .collect(),
-                        is_closed_loop: bead.is_closed_loop,
-                        role_tag: bead.role_tag,
-                    };
                     if let Some(target) = self.world.beads.get_mut(&id) {
-                        *target = clamped;
+                        for v in &mut target.vertices {
+                            if v.x < cmin_x - CLAMP_TOL_MM {
+                                v.x = cmin_x - CLAMP_TOL_MM;
+                            }
+                            if v.x > cmax_x + CLAMP_TOL_MM {
+                                v.x = cmax_x + CLAMP_TOL_MM;
+                            }
+                            if v.y < cmin_y - CLAMP_TOL_MM {
+                                v.y = cmin_y - CLAMP_TOL_MM;
+                            }
+                            if v.y > cmax_y + CLAMP_TOL_MM {
+                                v.y = cmax_y + CLAMP_TOL_MM;
+                            }
+                        }
                     }
                 }
                 continue;

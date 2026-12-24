@@ -1172,7 +1172,7 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
 
             if intervals.is_empty() {
                 if current.len() >= 2 {
-                    let next = vertex_pool.pop().unwrap_or_default();
+                    let next = vertex_pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
                     runs.push(core::mem::replace(current, next));
                 } else {
                     current.clear();
@@ -1190,7 +1190,7 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
                 });
                 if !current.is_empty() && !joins {
                     if current.len() >= 2 {
-                        let next = vertex_pool.pop().unwrap_or_default();
+                        let next = vertex_pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
                         runs.push(core::mem::replace(current, next));
                     } else {
                         current.clear();
@@ -1219,7 +1219,7 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
             continue;
         }
         if current.len() >= 2 {
-            let next = vertex_pool.pop().unwrap_or_default();
+            let next = vertex_pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
             runs.push(core::mem::replace(current, next));
         }
 
