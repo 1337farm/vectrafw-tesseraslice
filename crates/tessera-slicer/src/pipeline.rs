@@ -1903,6 +1903,8 @@ struct LayerScratch {
     wall_clip_region: SolidRegion,
     sanitize_scratch: SanitizeScratch,
     scanline_scratch: crate::infill_patterns::ScanlineScratch,
+    brick_scratch: crate::brick_stack_plugin::BrickStackScratch,
+    scarf_outer_ids: Vec<EntityId>,
 }
 
 pub struct TesseraStreamingPipeline {
@@ -4526,7 +4528,7 @@ impl TesseraStreamingPipeline {
                     layer_index,
                 )
                 .with_measured_top_gap(self.measured_top_gap_mm);
-                brick_pass.run_pass(&mut self.world, h_mm);
+                brick_pass.run_pass_with_scratch(&mut self.world, h_mm, &mut ls.brick_scratch);
                 brick_pass.apply_radial_interlocking_keyways(&mut self.world);
             }
             self.plugin_manager.execute_stage(
@@ -4559,7 +4561,7 @@ impl TesseraStreamingPipeline {
             );
             let mut scarf_pass = ScarfSeamPass::new_default();
             scarf_pass.current_layer = Some(layer_index);
-            scarf_pass.run_pass(&mut self.world);
+            scarf_pass.run_pass_with_scratch(&mut self.world, &mut ls.scarf_outer_ids);
         });
 
         // 8. Rheology and layer thermal ramping

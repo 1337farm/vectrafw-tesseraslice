@@ -371,6 +371,7 @@ pub struct StitchScratch {
     g100: EndpointGrid,
     used: Vec<bool>,
     chain: Vec<[f64; 2]>,
+    decimated_buf: Vec<[f64; 2]>,
 }
 
 pub fn stitch_segments_topological_fixed_point(
@@ -563,7 +564,7 @@ fn stitch_segments_inner(
     let g20 = &sc.g20;
     let g100 = &mut sc.g100;
     let mut polygons = Vec::new();
-    let mut decimated_buf: Vec<[f64; 2]> = Vec::new();
+    let decimated_buf = &mut sc.decimated_buf;
 
     const MAX_STITCH_GAP_MM: f64 = 0.25;
     const MAX_CLOSURE_GAP_MM: f64 = 0.50;

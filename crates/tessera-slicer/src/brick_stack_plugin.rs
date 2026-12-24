@@ -96,6 +96,14 @@ impl HalfLayerBrickPass {
     }
 }
 
+#[derive(Default)]
+pub struct BrickStackScratch {
+    target_entities: Vec<(EntityId, PerimeterLoopComponent)>,
+    ring_entries: Vec<((u32, u32, u32), EntityId)>,
+    adjacent_even_ids: Vec<EntityId>,
+    deduped_even_ids: Vec<EntityId>,
+}
+
 impl BrickStackPerimeterPass {
     pub const fn new(z_stagger_ratio: f64) -> Self {
         Self {
@@ -154,8 +162,20 @@ impl BrickStackPerimeterPass {
     /// entries, one stable sort orders the index exactly like the map, and
     /// binary-searched equal ranges answer the lookups.
     pub fn run_pass(&self, world: &mut SliceWorld, layer_height_mm: f64) {
-        let mut target_entities: Vec<(EntityId, PerimeterLoopComponent)> = Vec::new();
-        let mut ring_entries: Vec<((u32, u32, u32), EntityId)> = Vec::new();
+        let mut scratch = BrickStackScratch::default();
+        self.run_pass_with_scratch(world, layer_height_mm, &mut scratch);
+    }
+
+    pub fn run_pass_with_scratch(
+        &self,
+        world: &mut SliceWorld,
+        layer_height_mm: f64,
+        scratch: &mut BrickStackScratch,
+    ) {
+        let target_entities = &mut scratch.target_entities;
+        target_entities.clear();
+        let ring_entries = &mut scratch.ring_entries;
+        ring_entries.clear();
         // CLAIM-349: early-break + current-layer-only index.
         //
         // Derivation. `world.perimeters` is a `BTreeMap<EntityId, _>` and
@@ -221,10 +241,12 @@ impl BrickStackPerimeterPass {
         // per-entity allocations. First-occurrence dedup by linear scan
         // replaces the per-entity `BTreeSet` — neighbor lists hold a handful
         // of ids and the output order (first-seen) is identical.
-        let mut adjacent_even_ids: Vec<EntityId> = Vec::new();
-        let mut deduped_even_ids: Vec<EntityId> = Vec::new();
+        let adjacent_even_ids = &mut scratch.adjacent_even_ids;
+        adjacent_even_ids.clear();
+        let deduped_even_ids = &mut scratch.deduped_even_ids;
+        deduped_even_ids.clear();
 
-        for (entity_id, meta) in target_entities {
+        for (entity_id, meta) in target_entities.drain(..) {
             let mut terminal_straddle_id: Option<EntityId> = None;
             let mut straddle_bead: Option<ExtrusionBeadComponent> = None;
 
@@ -339,7 +361,7 @@ impl BrickStackPerimeterPass {
             );
 
             deduped_even_ids.clear();
-            for &id in &adjacent_even_ids {
+            for &id in adjacent_even_ids.iter() {
                 if id != entity_id && !deduped_even_ids.contains(&id) {
                     deduped_even_ids.push(id);
                 }
@@ -348,7 +370,7 @@ impl BrickStackPerimeterPass {
             if !meta.has_lower_neighbor {
                 // Layer 0: gate-safe half-height first course (0 .. ratio*h)
                 // prints before the full-height outer wall (0 .. h) and preceding ring.
-                for &even_id in &deduped_even_ids {
+                for &even_id in deduped_even_ids.iter() {
                     // Unconditional: the pair is novel by the freshness proof
                     // above (monotonic ids + tag-before-insert), so the old
                     // set check always passed.
@@ -359,7 +381,7 @@ impl BrickStackPerimeterPass {
                 // before the lower-seam-straddling brick
                 // ((L-1+ratio)h .. (L+ratio)h), which leans on the outer
                 // wall's lower half and the odd course below.
-                for &even_id in &deduped_even_ids {
+                for &even_id in deduped_even_ids.iter() {
                     world.add_constraint(even_id, entity_id);
                     if let Some(s_id) = terminal_straddle_id {
                         world.add_constraint(even_id, s_id);
