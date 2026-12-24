@@ -314,14 +314,14 @@ fixtures_validate() {
   if ! awk '
     !/^[[:space:]]*#/ && NF {
       if (NF < 3) { printf "  line %d: needs <fixture> <md5> <status> [<stl>]\n", NR; bad = 1 }
-      if ($2 !~ /^[0-9a-f]{32}$/) { printf "  %s: md5 is not 32 lowercase hex chars: %s\n", $1, $2; bad = 1 }
+      if (length($2) != 32 || $2 !~ /^[0-9a-f]+$/) { printf "  %s: md5 is not 32 lowercase hex chars: %s\n", $1, $2; bad = 1 }
       if ($3 != "current" && $3 != "superseded" && $3 != "recorded") {
         printf "  %s: unknown status %s (current|superseded|recorded)\n", $1, $3; bad = 1
       }
       if (NF >= 5 && $5 != "fast" && $5 != "full" && $5 != "-") {
         printf "  %s: unknown tier %s (fast|full)\n", $1, $5; bad = 1
       }
-      if (NF >= 6 && $6 != "-" && $6 !~ /^[0-9a-f]{32}$/) {
+      if (NF >= 6 && $6 != "-" && (length($6) != 32 || $6 !~ /^[0-9a-f]+$/)) {
         printf "  %s: stl md5 is not 32 lowercase hex chars: %s\n", $1, $6; bad = 1
       }
     }
