@@ -1820,29 +1820,42 @@ impl SanitizeWallBandIndex {
         self.band_count = band_count;
     }
 
+    #[inline]
     fn collect_candidates(
         &self,
-        q_min_y: f64,
-        q_max_y: f64,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
         out: &mut Vec<u32>,
     ) {
         out.clear();
         if self.band_count == 0 {
             return;
         }
+        let lo_raw = floor_to_isize((min_y - self.min_y) * self.inv_band_h);
+        let hi_raw = floor_to_isize((max_y - self.min_y) * self.inv_band_h);
         let last = (self.band_count - 1) as isize;
-        let lo = (floor_to_isize((q_min_y - self.min_y) * self.inv_band_h)).clamp(0, last) as usize;
-        let hi = (floor_to_isize((q_max_y - self.min_y) * self.inv_band_h)).clamp(0, last) as usize;
-        if lo == hi {
-            let s = self.band_off[lo] as usize;
-            let e = self.band_off[lo + 1] as usize;
-            out.extend_from_slice(&self.band_idx[s..e]);
-        } else {
-            for band in lo..=hi {
-                let s = self.band_off[band] as usize;
-                let e = self.band_off[band + 1] as usize;
-                out.extend_from_slice(&self.band_idx[s..e]);
+        if hi_raw < 0 || lo_raw > last {
+            return;
+        }
+        let lo = lo_raw.clamp(0, last) as usize;
+        let hi = hi_raw.clamp(0, last) as usize;
+        for band in lo..=hi {
+            let start = self.band_off[band] as usize;
+            let end = self.band_off[band + 1] as usize;
+            for &idx in &self.band_idx[start..end] {
+                let b = &self.segs[idx as usize];
+                if max_x >= b.min_x
+                    && min_x <= b.max_x
+                    && max_y >= b.min_y
+                    && min_y <= b.max_y
+                {
+                    out.push(idx);
+                }
             }
+        }
+        if out.len() > 1 {
             out.sort_unstable();
             out.dedup();
         }
@@ -5121,7 +5134,7 @@ impl TesseraStreamingPipeline {
                         let mut s_max_x = s.x0.max(s.x1);
                         let mut s_min_y = s.y0.min(s.y1);
                         let mut s_max_y = s.y0.max(s.y1);
-                        index.collect_candidates(s_min_y, s_max_y, cands);
+                        index.collect_candidates(s_min_x, s_max_x, s_min_y, s_max_y, cands);
                         for &idx in cands.iter() {
                             let b = &index.segs[idx as usize];
                             if s_max_x < b.min_x
