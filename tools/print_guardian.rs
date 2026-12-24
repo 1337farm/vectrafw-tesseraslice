@@ -563,6 +563,7 @@ pub fn audit_vir_file_with_config(
 
     let mut prev_layer_idx: Option<u32> = None;
     let mut prev_support_segs: Vec<Seg2D> = Vec::new();
+    let mut support_below_tmp: Vec<Seg2D> = Vec::new();
 
     for (l_idx, first_pkt, pkt_cnt) in layer_specs {
         let mut segments: Vec<VirSegment> = Vec::with_capacity(pkt_cnt);
@@ -765,16 +766,15 @@ pub fn audit_vir_file_with_config(
 
         // Unsupported angled overhang check against layer L - 1
         if overhang_cfg.enabled && l_idx > 0 {
-            let support_below: Vec<Seg2D>;
             let prev_ref: &[Seg2D] = if prev_layer_idx == Some(l_idx - 1) {
                 &prev_support_segs
             } else {
                 // Single-layer --layer N filter: decode L - 1 support segments on demand.
-                let mut tmp = Vec::new();
+                support_below_tmp.clear();
                 if let Some(&(_, pf, pc)) =
                     all_layer_specs.iter().find(|&&(idx, _, _)| idx == l_idx - 1)
                 {
-                    tmp.reserve(pc * 2);
+                    support_below_tmp.reserve(pc * 2);
                     for p in 0..pc {
                         let packet = &packets[pf + p];
                         let area0 = f32::from_le_bytes(packet[72..76].try_into().unwrap());
@@ -791,13 +791,12 @@ pub fn audit_vir_file_with_config(
                                 );
                             }
                             let s = packet_support_segs(&cx, &cy);
-                            tmp.push(s[0]);
-                            tmp.push(s[1]);
+                            support_below_tmp.push(s[0]);
+                            support_below_tmp.push(s[1]);
                         }
                     }
                 }
-                support_below = tmp;
-                &support_below
+                &support_below_tmp
             };
 
             let violations = check_layer_overhangs(l_idx, &overhang_pkts, prev_ref, overhang_cfg);

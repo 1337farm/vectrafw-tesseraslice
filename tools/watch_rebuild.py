@@ -169,7 +169,7 @@ def main(argv):
     snap = snapshot()
     last_change = 0.0
     log("watching %d source files (poll %.0fs, quiet %.0fs)" % (len(snap), interval, quiet))
-    while True:
+    while True:  # rattle:allow-unbounded
         time.sleep(interval)
         if changed_since(snap):
             snap = snapshot()

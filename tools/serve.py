@@ -1644,6 +1644,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.flush()
 
         sent = 0
+        terminal = False
         deadline = time.time() + SLICE_TIMEOUT_S + 60
         try:
             while time.time() < deadline:

@@ -305,7 +305,8 @@ fn spiral_vase() -> Vec<[[f32; 3]; 3]> {
     let base_radius = 20.0;
     let top_radius = 15.0;
     
-    let mut prev_bottom = Vec::new();
+    let mut prev_bottom = Vec::with_capacity(segments);
+    let mut bottom_verts = Vec::with_capacity(segments);
     
     for layer in 0..50 {
         let z = layer as f32 * 1.0;
@@ -313,7 +314,7 @@ fn spiral_vase() -> Vec<[[f32; 3]; 3]> {
         let radius = base_radius + (top_radius - base_radius) * t;
         let angle_offset = t * 4.0 * std::f32::consts::PI; // Twist
         
-        let mut bottom_verts = Vec::new();
+        bottom_verts.clear();
         for i in 0..segments {
             let angle = 2.0 * std::f32::consts::PI * i as f32 / segments as f32 + angle_offset;
             let x = 50.0 + radius * angle.cos();
@@ -329,7 +330,7 @@ fn spiral_vase() -> Vec<[[f32; 3]; 3]> {
             }
         }
         
-        prev_bottom = bottom_verts;
+        std::mem::swap(&mut prev_bottom, &mut bottom_verts);
     }
     
     // Bottom cap
