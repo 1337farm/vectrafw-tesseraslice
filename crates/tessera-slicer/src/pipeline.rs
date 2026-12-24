@@ -572,6 +572,7 @@ struct ParityIndex {
 }
 
 impl ParityIndex {
+    #[cfg(test)]
     fn build(contours: &[PolygonContour2D], pad: f64) -> Self {
         let mut idx = Self::default();
         idx.rebuild(contours, pad);
@@ -1966,6 +1967,7 @@ struct LayerScratch {
     expanded_holes_buf: Vec<PolygonContour2D>,
     bridge_holes_buf: Vec<PolygonContour2D>,
     prebuilt_veto_buf: crate::stray_veto::PrebuiltLayerCoverage,
+    prev_parity_index: ParityIndex,
     topo_scratch: crate::ecs_world::TopoSortScratch,
     order_scratch: crate::island_schedule::OrderGroupsScratch,
     nesting_scratch: NestingScratch,
@@ -1980,6 +1982,7 @@ pub struct TesseraStreamingPipeline {
     pub cumulative_extruder_mm: f32,
     pub plugin_manager: SlicerPluginManager,
     pub overhang_centroids: Option<Vec<[f32; 3]>>,
+    cached_centroid_grid: Option<CentroidGrid>,
     pub previous_contours: Option<Vec<PolygonContour2D>>,
     pub next_contours: Option<Vec<PolygonContour2D>>,
     pub previous_contours_stack: Vec<Vec<PolygonContour2D>>,
@@ -2059,6 +2062,7 @@ impl TesseraStreamingPipeline {
             cumulative_extruder_mm: 0.0,
             plugin_manager: SlicerPluginManager::new(),
             overhang_centroids: None,
+            cached_centroid_grid: None,
             previous_contours: None,
             next_contours: None,
             previous_contours_stack: Vec::new(),
@@ -2194,7 +2198,9 @@ impl TesseraStreamingPipeline {
     /// all triangles on every layer loop.
     pub fn precompute_overhang_centroids(&mut self, triangles: &[QuantizedTriangleMicron]) {
         let pass = OverhangSupportPass::new_default();
-        self.overhang_centroids = Some(pass.extract_overhang_centroids(triangles, 0.0));
+        let centroids = pass.extract_overhang_centroids(triangles, 0.0);
+        self.cached_centroid_grid = Some(CentroidGrid::build(&centroids));
+        self.overhang_centroids = Some(centroids);
     }
 
     /// Populates `SliceWorld` for `layer_index` by intersecting `.vslab` triangles at $Z = z_{\text{mm}}$,
@@ -3404,12 +3410,24 @@ impl TesseraStreamingPipeline {
         } else {
             None
         };
-        let hoisted_prev_index = prev_slice_for_layer
-            .map(|prev| ParityIndex::build(prev, GENERATING_PASS_CLEARANCE_MM));
-        let hoisted_centroid_grid = if prev_slice_for_layer.is_some() {
-            self.overhang_centroids
+        let hoisted_prev_index: Option<&ParityIndex> = prev_slice_for_layer.map(|prev| {
+            ls.prev_parity_index
+                .rebuild(prev, GENERATING_PASS_CLEARANCE_MM);
+            &ls.prev_parity_index
+        });
+        let cached_centroid_grid = self.cached_centroid_grid.take();
+        let owned_centroid_grid =
+            if prev_slice_for_layer.is_some() && cached_centroid_grid.is_none() {
+                self.overhang_centroids
+                    .as_ref()
+                    .map(|cents| CentroidGrid::build(cents))
+            } else {
+                None
+            };
+        let hoisted_centroid_grid: Option<&CentroidGrid> = if prev_slice_for_layer.is_some() {
+            cached_centroid_grid
                 .as_ref()
-                .map(|cents| CentroidGrid::build(cents))
+                .or(owned_centroid_grid.as_ref())
         } else {
             None
         };
@@ -3593,8 +3611,8 @@ impl TesseraStreamingPipeline {
                 // layer's rings — so building them once per layer answers every
                 // ring-0 query with the bit-identical index a per-ring rebuild
                 // would have produced.
-                let prev_index = hoisted_prev_index.as_ref();
-                let centroid_grid = hoisted_centroid_grid.as_ref();
+                let prev_index = hoisted_prev_index;
+                let centroid_grid = hoisted_centroid_grid;
                 for (i, poly) in perimeters.drain(..).enumerate() {
                     let ring = if is_hole { i } else { ring_count - 1 - i };
                     // The brick pass (step 4) is the single Z authority: it
@@ -5083,8 +5101,12 @@ impl TesseraStreamingPipeline {
             emitted, grouped,
             "island schedule dropped or duplicated beads"
         );
+        // Release the previous layer's Arc clone held in VETO_SLOT so the next
+        // layer's PrebuiltLayerCoverage::rebuild_from_contours hits Arc::get_mut.
+        crate::stray_veto::clear_layer_coverage();
         self.last_layer_emitted_beads = emitted;
         self.last_layer_grouped_beads = grouped;
+        self.cached_centroid_grid = cached_centroid_grid;
         self.layer_scratch = ls;
 
         // Enforce Global Minimum Layer Time for proper cooling on all layers

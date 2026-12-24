@@ -302,6 +302,7 @@ impl<T: PartialEq> PartialEq for EntityMap<T> {
 pub struct SliceWorld {
     next_id: u64,
     pub active_window_base_layer: u32,
+    evicted_ids_buf: Vec<EntityId>,
     pub arena_tracker: StaticSlabArenaTracker,
     pub surfaces: EntityMap<ManifoldSurfaceComponent>,
     pub islands: EntityMap<PolygonIslandComponent>,
@@ -528,15 +529,17 @@ impl SliceWorld {
     /// reclaiming all ECS components belonging to layers $< \text{new\_base\_layer}$.
     pub fn advance_sliding_window(&mut self, new_base_layer: u32) -> usize {
         self.active_window_base_layer = new_base_layer;
-        let evicted_ids: Vec<EntityId> = self
-            .perimeters
-            .iter()
-            .filter(|(_, meta)| meta.layer_index < new_base_layer)
-            .map(|(id, _)| *id)
-            .collect();
+        self.evicted_ids_buf.clear();
+        self.evicted_ids_buf.extend(
+            self.perimeters
+                .iter()
+                .filter(|(_, meta)| meta.layer_index < new_base_layer)
+                .map(|(id, _)| *id),
+        );
 
-        let evicted_count = evicted_ids.len();
-        for id in &evicted_ids {
+        let evicted_count = self.evicted_ids_buf.len();
+        for i in 0..evicted_count {
+            let id = &self.evicted_ids_buf[i];
             let v_count = self.beads.get(id).map(|b| b.vertices.len()).unwrap_or(0);
             let reclaimed = core::mem::size_of::<PerimeterLoopComponent>()
                 + core::mem::size_of::<ExtrusionBeadComponent>()

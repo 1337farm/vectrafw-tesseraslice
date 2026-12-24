@@ -372,20 +372,33 @@ pub struct StitchScratch {
     used: Vec<bool>,
     chain: Vec<[f64; 2]>,
     decimated_buf: Vec<[f64; 2]>,
+    spare_vertices: Vec<Vec<[f64; 2]>>,
 }
 
 pub fn stitch_segments_topological_fixed_point(
     segments: &[LineSegment2D],
 ) -> Vec<PolygonContour2D> {
     let mut scratch = StitchScratch::default();
-    stitch_segments_inner(segments, false, Some(&mut scratch))
+    let mut out = Vec::new();
+    stitch_segments_inner(segments, false, Some(&mut scratch), &mut out);
+    out
 }
 
 pub fn stitch_segments_topological_fixed_point_scratch(
     segments: &[LineSegment2D],
     scratch: &mut StitchScratch,
 ) -> Vec<PolygonContour2D> {
-    stitch_segments_inner(segments, false, Some(scratch))
+    let mut out = Vec::new();
+    stitch_segments_inner(segments, false, Some(scratch), &mut out);
+    out
+}
+
+pub fn stitch_segments_topological_fixed_point_into(
+    segments: &[LineSegment2D],
+    scratch: &mut StitchScratch,
+    out: &mut Vec<PolygonContour2D>,
+) {
+    stitch_segments_inner(segments, false, Some(scratch), out);
 }
 
 /// CLAIM-310 test seam: the legacy BTreeMap-grid implementation (no
@@ -393,7 +406,9 @@ pub fn stitch_segments_topological_fixed_point_scratch(
 /// equivalence property test asserts both produce bit-identical contours.
 #[cfg(test)]
 pub(crate) fn stitch_segments_legacy(segments: &[LineSegment2D]) -> Vec<PolygonContour2D> {
-    stitch_segments_inner(segments, true, None)
+    let mut out = Vec::new();
+    stitch_segments_inner(segments, true, None, &mut out);
+    out
 }
 
 /// CLAIM-310: deterministic open-addressing endpoint grid (no_std + alloc,
@@ -489,9 +504,18 @@ fn stitch_segments_inner(
     segments: &[LineSegment2D],
     legacy_maps: bool,
     mut scratch: Option<&mut StitchScratch>,
-) -> Vec<PolygonContour2D> {
+    out: &mut Vec<PolygonContour2D>,
+) {
     if segments.is_empty() {
-        return Vec::new();
+        if let Some(sc) = scratch.as_deref_mut() {
+            for mut poly in out.drain(..) {
+                poly.vertices.clear();
+                sc.spare_vertices.push(poly.vertices);
+            }
+        } else {
+            out.clear();
+        }
+        return;
     }
 
     #[inline(always)]
@@ -563,8 +587,9 @@ fn stitch_segments_inner(
     let chain = &mut sc.chain;
     let g20 = &sc.g20;
     let g100 = &mut sc.g100;
-    let mut polygons = Vec::new();
+    let mut out_len = 0usize;
     let decimated_buf = &mut sc.decimated_buf;
+    let spare_vertices = &mut sc.spare_vertices;
 
     const MAX_STITCH_GAP_MM: f64 = 0.25;
     const MAX_CLOSURE_GAP_MM: f64 = 0.50;
@@ -762,7 +787,7 @@ fn stitch_segments_inner(
                     area = abs_area;
                 }
                 // Fast micro-chord collinearity decimation for dense STL triangle intersections
-                let vertices = if chain.len() > 16 {
+                let src: &[[f64; 2]] = if chain.len() > 16 {
                     decimated_buf.clear();
                     decimated_buf.push(chain[0]);
                     let mut anchor = chain[0];
@@ -793,22 +818,38 @@ fn stitch_segments_inner(
                     let last_pt = chain[chain.len() - 1];
                     decimated_buf.push(last_pt);
                     if decimated_buf.len() >= 3 {
-                        decimated_buf.clone()
+                        decimated_buf.as_slice()
                     } else {
-                        chain.clone()
+                        chain.as_slice()
                     }
                 } else {
-                    chain.clone()
+                    chain.as_slice()
                 };
-                polygons.push(PolygonContour2D {
-                    vertices,
-                    signed_area_mm2: area,
-                });
+                if out_len < out.len() {
+                    let slot = &mut out[out_len];
+                    slot.vertices.clear();
+                    slot.vertices.extend_from_slice(src);
+                    slot.signed_area_mm2 = area;
+                } else {
+                    let mut vertices = spare_vertices.pop().unwrap_or_default();
+                    vertices.clear();
+                    vertices.extend_from_slice(src);
+                    out.push(PolygonContour2D {
+                        vertices,
+                        signed_area_mm2: area,
+                    });
+                }
+                out_len += 1;
             }
         }
     }
 
-    polygons
+    if out.len() > out_len {
+        for mut poly in out.drain(out_len..) {
+            poly.vertices.clear();
+            spare_vertices.push(poly.vertices);
+        }
+    }
 }
 
 /// Chains unordered 2D slice segments into closed `PolygonContour2D` loops.
@@ -3188,7 +3229,8 @@ mod tests {
         }
         for (ci, segs) in cases.iter().enumerate() {
             for legacy in [false, true] {
-                let new = stitch_segments_inner(segs, legacy, None);
+                let mut new = Vec::new();
+                stitch_segments_inner(segs, legacy, None, &mut new);
                 let old = stitch_segments_inner_ref(segs, legacy);
                 assert_eq!(
                     contour_bits(&new),

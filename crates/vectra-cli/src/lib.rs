@@ -1274,6 +1274,7 @@ where
     horizon.reserve(triangles.len());
     let mut plane_segs = Vec::with_capacity(horizon.active_indices.capacity());
     let mut stitch_scratch = tessera_slicer::mesh_slicer::StitchScratch::default();
+    let mut free_contour_vecs: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(2);
     let empty_cov = tessera_slicer::solid_layers::LayerCoverageIndex::build(&[]);
     let mut ring: std::collections::VecDeque<(
         Vec<PolygonContour2D>,
@@ -1304,6 +1305,14 @@ where
         let z_layer = layer_z(layer_idx as usize);
         let z_um = (z_layer * 1000.0) as u32;
 
+        // Drop layers below the lookbehind window first so popped contour Vecs
+        // (and their inner vertex buffers) are immediately recycled below.
+        while ring_front + n_bottom < layer_idx as usize && !ring.is_empty() {
+            if let Some((old_contours, _old_cov)) = ring.pop_front() {
+                free_contour_vecs.push(old_contours);
+            }
+            ring_front += 1;
+        }
         // Grow the ring to cover layers [layer_idx .. layer_idx + n_top] (clamped to the mesh).
         while ring_front + ring.len() < total_layers as usize
             && ring_front + ring.len() <= layer_idx as usize + n_top
@@ -1313,21 +1322,18 @@ where
             stage(Stage::MeshSlice, || {
                 horizon.advance_and_slice_into(triangles, z_next, &mut plane_segs);
             });
-            let layer_contours = stage(Stage::Stitch, || {
-                tessera_slicer::mesh_slicer::stitch_segments_topological_fixed_point_scratch(
+            let mut layer_contours = free_contour_vecs.pop().unwrap_or_default();
+            stage(Stage::Stitch, || {
+                tessera_slicer::mesh_slicer::stitch_segments_topological_fixed_point_into(
                     &plane_segs,
                     &mut stitch_scratch,
-                )
+                    &mut layer_contours,
+                );
             });
             let cov = stage(Stage::SolidClassifierBuild, || {
                 tessera_slicer::solid_layers::LayerCoverageIndex::build(&layer_contours)
             });
             ring.push_back((layer_contours, cov));
-        }
-        // Drop layers below the lookbehind window.
-        while ring_front + n_bottom < layer_idx as usize && !ring.is_empty() {
-            ring.pop_front();
-            ring_front += 1;
         }
         let cur = layer_idx as usize - ring_front;
         let contours = &ring[cur].0;
