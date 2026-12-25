@@ -302,27 +302,6 @@ impl VirFileWriter {
                 .map_err(|_| "Failed to locate .vir packet payload")?;
             #[inline]
             fn fast_crc32c_update(crc: u32, bytes: &[u8]) -> u32 {
-                #[cfg(target_arch = "x86_64")]
-                {
-                    if std::arch::is_x86_feature_detected!("sse4.2") {
-                        // SAFETY: sse4.2 feature checked above; pointer reads stay within `bytes`.
-                        unsafe {
-                            let mut state = !crc as u64;
-                            let mut chunks = bytes.chunks_exact(8);
-                            for c in &mut chunks {
-                                let v = u64::from_le_bytes([
-                                    c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
-                                ]);
-                                state = core::arch::x86_64::_mm_crc32_u64(state, v);
-                            }
-                            let mut s32 = state as u32;
-                            for &b in chunks.remainder() {
-                                s32 = core::arch::x86_64::_mm_crc32_u8(s32, b);
-                            }
-                            return !s32;
-                        }
-                    }
-                }
                 vectra_core::math::crc32c_update(crc, bytes)
             }
 
@@ -1418,8 +1397,6 @@ impl OutOfCoreVslab {
         }
         drop(sort_buf);
         drop(raw_buf);
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        unsafe { libc::malloc_trim(0); }
 
         Ok(Self {
             file: vslab_file,
@@ -1696,11 +1673,6 @@ where
 
     // Perf log run boundary: clears the stage table and remembers the label for
     // the artifact. No-op (and no cost) in ship builds.
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    unsafe {
-        libc::mallopt(libc::M_MMAP_THRESHOLD, 65536);
-        libc::mallopt(libc::M_TRIM_THRESHOLD, 65536);
-    }
     let mut layer_packets = Vec::with_capacity(21000);
     let mut stitch_scratch = tessera_slicer::mesh_slicer::StitchScratch::default();
     stitch_scratch.prewarm(tri_src.initial_plane_cap());

@@ -3056,6 +3056,7 @@ impl TesseraStreamingPipeline {
                 .map(|(id, _)| *id),
         );
 
+        let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
         for &id in ids.iter() {
             // CLAIM-332: borrow the bead instead of cloning it up front. The
             // old code did `beads.get(&id).cloned()` here, cloned it again
@@ -3978,7 +3979,10 @@ impl TesseraStreamingPipeline {
         let shared_parity = &mut ls.shared_parity;
 
         // Layer-invariant fallback stack for solid classifier when no lookahead is present.
-        let default_above = if cached_classifier.is_none()
+        let default_above = if !is_bottom_layer_hoisted
+            && !is_top_layer_hoisted
+            && self.profile.enable_solid_skin_detection
+            && cached_classifier.is_none()
             && self.next_contours_stack.is_empty()
             && self.next_contours.is_none()
         {
@@ -6898,20 +6902,6 @@ impl TesseraStreamingPipeline {
 
         telemetry
     }
-}
-
-#[inline]
-fn push_retained_bead(dst: &mut Vec<ExtrusionBeadComponent>, bead: &ExtrusionBeadComponent) {
-    dst.push(bead.clone());
-}
-
-#[inline]
-fn push_thin_fallback_perimeter(
-    dst: &mut Vec<PolygonContour2D>,
-    thin: Option<PolygonContour2D>,
-    contour: &PolygonContour2D,
-) {
-    dst.push(thin.unwrap_or_else(|| contour.clone()));
 }
 
 fn collect_outer_skirt_contours(
