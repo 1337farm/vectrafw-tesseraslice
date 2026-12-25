@@ -90,6 +90,10 @@
    * Detect exact contiguous visual flaw regions using 8-connected component labeling
    * on a perceptual luma+chroma error map, with structural CV feature classification.
    */
+  // Fixed 8-neighbor offsets in row-major order (ndy outer, ndx inner)
+  var NEIGHBOR_DX = [-1, 0, 1, -1, 1, -1, 0, 1];
+  var NEIGHBOR_DY = [-1, -1, -1, 0, 0, 1, 1, 1];
+
   function detectFlawRegions(refRgba, testRgba, width, height, opts) {
     opts = opts || {};
     var nPx = width * height;
@@ -112,43 +116,42 @@
     var errArr = new Float32Array(gn);
     var chromaArr = new Float32Array(gn);
 
-    for (var gy = 0; gy < gh; gy++) {
+    for (var gi = 0; gi < gn; gi++) {
+      var gx = gi % gw;
+      var gy = (gi - gx) / gw;
       var y0 = gy * scale;
       var y1 = Math.min(height, y0 + scale);
-      for (var gx = 0; gx < gw; gx++) {
-        var x0 = gx * scale;
-        var x1 = Math.min(width, x0 + scale);
-        var sRefL = 0, sTestL = 0, sDR = 0, sDG = 0, sDB = 0, cnt = 0;
-        for (var y = y0; y < y1; y++) {
-          var rowOff = y * width;
-          for (var x = x0; x < x1; x++) {
-            var idx = rowOff + x;
-            var o = idx * 4;
-            var rr = refRgba[o], rg = refRgba[o + 1], rb = refRgba[o + 2];
-            var tr = testRgba[o], tg = testRgba[o + 1], tb = testRgba[o + 2];
-            sRefL += preRefL ? preRefL[idx] : computeLuma(rr, rg, rb);
-            sTestL += preTestL ? preTestL[idx] : computeLuma(tr, tg, tb);
-            sDR += (tr - rr);
-            sDG += (tg - rg);
-            sDB += (tb - rb);
-            cnt++;
-          }
+      var x0 = gx * scale;
+      var x1 = Math.min(width, x0 + scale);
+      var sRefL = 0, sTestL = 0, sDR = 0, sDG = 0, sDB = 0, cnt = 0;
+      for (var y = y0; y < y1; y++) {
+        var rowOff = y * width;
+        for (var x = x0; x < x1; x++) {
+          var idx = rowOff + x;
+          var o = idx * 4;
+          var rr = refRgba[o], rg = refRgba[o + 1], rb = refRgba[o + 2];
+          var tr = testRgba[o], tg = testRgba[o + 1], tb = testRgba[o + 2];
+          sRefL += preRefL ? preRefL[idx] : computeLuma(rr, rg, rb);
+          sTestL += preTestL ? preTestL[idx] : computeLuma(tr, tg, tb);
+          sDR += (tr - rr);
+          sDG += (tg - rg);
+          sDB += (tb - rb);
+          cnt++;
         }
-        var inv = 1 / cnt;
-        var rl = sRefL * inv;
-        var tl = sTestL * inv;
-        var dl = tl - rl;
-        var dr = sDR * inv - dl;
-        var dg = sDG * inv - dl;
-        var db = sDB * inv - dl;
-        var dChroma = Math.sqrt(dr * dr + dg * dg + db * db);
-        var gi = gy * gw + gx;
-        refL[gi] = rl;
-        testL[gi] = tl;
-        dLArr[gi] = dl;
-        chromaArr[gi] = dChroma;
-        errArr[gi] = Math.max(Math.abs(dl), 0.65 * dChroma);
       }
+      var inv = 1 / cnt;
+      var rl = sRefL * inv;
+      var tl = sTestL * inv;
+      var dl = tl - rl;
+      var dr = sDR * inv - dl;
+      var dg = sDG * inv - dl;
+      var db = sDB * inv - dl;
+      var dChroma = Math.sqrt(dr * dr + dg * dg + db * db);
+      refL[gi] = rl;
+      testL[gi] = tl;
+      dLArr[gi] = dl;
+      chromaArr[gi] = dChroma;
+      errArr[gi] = Math.max(Math.abs(dl), 0.65 * dChroma);
     }
 
     // Binary flaw mask with lightweight speckle suppression when downsampled
@@ -238,22 +241,21 @@
         if (refGrad > 16.0) refEdgeCells++;
 
         var isBoundary = false;
-        for (var ndy = -1; ndy <= 1; ndy++) {
+        for (var nb = 0; nb < 8; nb++) {
+          var ndx = NEIGHBOR_DX[nb];
+          var ndy = NEIGHBOR_DY[nb];
+          var nnx = cx + ndx;
           var nny = cy + ndy;
-          for (var ndx = -1; ndx <= 1; ndx++) {
-            if (ndx === 0 && ndy === 0) continue;
-            var nnx = cx + ndx;
-            if (nnx < 0 || nnx >= gw || nny < 0 || nny >= gh) {
-              isBoundary = true;
-              continue;
-            }
-            var ni = nny * gw + nnx;
-            if (!mask[ni]) {
-              if (ndx === 0 || ndy === 0) isBoundary = true;
-            } else if (!visited[ni]) {
-              visited[ni] = 1;
-              queue[qTail++] = ni;
-            }
+          if (nnx < 0 || nnx >= gw || nny < 0 || nny >= gh) {
+            isBoundary = true;
+            continue;
+          }
+          var ni = nny * gw + nnx;
+          if (!mask[ni]) {
+            if (ndx === 0 || ndy === 0) isBoundary = true;
+          } else if (!visited[ni]) {
+            visited[ni] = 1;
+            queue[qTail++] = ni;
           }
         }
         if (isBoundary) perimCells++;
@@ -459,53 +461,54 @@
     var zones = [];
     var green = 0, yellow = 0, red = 0;
     var zoneAbsSum = 0;
-    for (var gy = 0; gy < gridRows; gy++) {
+    var zoneCount = gridRows * gridCols;
+    for (var zi = 0; zi < zoneCount; zi++) {
+      var gx = zi % gridCols;
+      var gy = (zi - gx) / gridCols;
       var y0 = Math.floor((gy * height) / gridRows);
       var y1 = Math.floor(((gy + 1) * height) / gridRows);
-      for (var gx = 0; gx < gridCols; gx++) {
-        var x0 = Math.floor((gx * width) / gridCols);
-        var x1 = Math.floor(((gx + 1) * width) / gridCols);
-        var cnt = 0;
-        var zRef = 0, zTest = 0, zDR = 0, zDG = 0, zDB = 0;
-        for (var y = y0; y < y1; y++) {
-          var rowOff = y * width;
-          for (var x = x0; x < x1; x++) {
-            var idx = rowOff + x;
-            var o4 = idx * 4;
-            zRef += refLuma[idx];
-            zTest += testLuma[idx];
-            zDR += testRgba[o4] - refRgba[o4];
-            zDG += testRgba[o4 + 1] - refRgba[o4 + 1];
-            zDB += testRgba[o4 + 2] - refRgba[o4 + 2];
-            cnt++;
-          }
+      var x0 = Math.floor((gx * width) / gridCols);
+      var x1 = Math.floor(((gx + 1) * width) / gridCols);
+      var cnt = 0;
+      var zRef = 0, zTest = 0, zDR = 0, zDG = 0, zDB = 0;
+      for (var y = y0; y < y1; y++) {
+        var rowOff = y * width;
+        for (var x = x0; x < x1; x++) {
+          var idx = rowOff + x;
+          var o4 = idx * 4;
+          zRef += refLuma[idx];
+          zTest += testLuma[idx];
+          zDR += testRgba[o4] - refRgba[o4];
+          zDG += testRgba[o4 + 1] - refRgba[o4 + 1];
+          zDB += testRgba[o4 + 2] - refRgba[o4 + 2];
+          cnt++;
         }
-        var inv = cnt > 0 ? 1 / cnt : 0;
-        var rMean = zRef * inv;
-        var tMean = zTest * inv;
-        var zDl = tMean - rMean;
-        var badge = badgeForDelta(Math.abs(zDl));
-        if (badge === 'green') green++;
-        else if (badge === 'yellow') yellow++;
-        else red++;
-        zoneAbsSum += Math.abs(zDl);
-        zones.push({
-          id: 'Z' + (gy * gridCols + gx + 1),
-          row: gy,
-          col: gx,
-          x0: x0,
-          y0: y0,
-          x1: x1,
-          y1: y1,
-          refLuma: rMean,
-          testLuma: tMean,
-          dL: zDl,
-          dR: zDR * inv,
-          dG: zDG * inv,
-          dB: zDB * inv,
-          badge: badge
-        });
       }
+      var inv = cnt > 0 ? 1 / cnt : 0;
+      var rMean = zRef * inv;
+      var tMean = zTest * inv;
+      var zDl = tMean - rMean;
+      var badge = badgeForDelta(Math.abs(zDl));
+      if (badge === 'green') green++;
+      else if (badge === 'yellow') yellow++;
+      else red++;
+      zoneAbsSum += Math.abs(zDl);
+      zones.push({
+        id: 'Z' + (zi + 1),
+        row: gy,
+        col: gx,
+        x0: x0,
+        y0: y0,
+        x1: x1,
+        y1: y1,
+        refLuma: rMean,
+        testLuma: tMean,
+        dL: zDl,
+        dR: zDR * inv,
+        dG: zDG * inv,
+        dB: zDB * inv,
+        badge: badge
+      });
     }
 
     var flawOpts = opts;

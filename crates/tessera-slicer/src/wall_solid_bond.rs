@@ -225,16 +225,17 @@ fn test_l0_l1_all_walls_before_any_solid_in_packets() {
             let codes: Vec<u8> = pkts.iter().map(|p| p.reserved_pad).collect();
             let first_fill = codes.iter().position(|c| is_fill_code(*c));
             let last_wall = codes.iter().rposition(|c| is_wall_code(*c));
-            match (first_fill, last_wall) {
-                (Some(f), Some(w)) => assert!(
+            assert!(
+                first_fill.is_some() && last_wall.is_some(),
+                "layer {layer} travel_opt={travel_opt}: need both walls and fill \
+                 (codes={codes:?})"
+            );
+            if let (Some(f), Some(w)) = (first_fill, last_wall) {
+                assert!(
                     w < f,
                     "layer {layer} travel_opt={travel_opt}: last wall packet @{w} must \
                      precede first solid/infill packet @{f} (codes={codes:?})"
-                ),
-                _ => panic!(
-                    "layer {layer} travel_opt={travel_opt}: need both walls and fill \
-                     (codes={codes:?})"
-                ),
+                );
             }
         }
     }
@@ -556,13 +557,16 @@ fn test_brick_columns_chain_vertically_with_no_pocket() {
             gap
         );
     }
-    let final_top = all_spans.last().unwrap().1;
-    assert!(
-        (final_top - 10.0 * h).abs() < 1e-5,
-        "final span must reach 10.0 * h = {:.4}, got {:.4}",
-        10.0 * h,
-        final_top
-    );
+    let last_span = all_spans.last();
+    assert!(last_span.is_some(), "must find odd-ring spans across 10 layers");
+    if let Some(&(_, final_top)) = last_span {
+        assert!(
+            (final_top - 10.0 * h).abs() < 1e-5,
+            "final span must reach 10.0 * h = {:.4}, got {:.4}",
+            10.0 * h,
+            final_top
+        );
+    }
 }
 
 #[test]
@@ -854,13 +858,16 @@ fn test_lean_formal_invariants_contract() {
                 spans[i].0, spans[i].1, i + 1, spans[i + 1].0, spans[i + 1].1, gap
             );
         }
-        let total_top = spans.last().unwrap().1;
-        assert!(
-            (total_top - (n_layers as f64) * h).abs() < 1e-6,
-            "r={r}: top cap must reach {:.4}, got {:.4}",
-            (n_layers as f64) * h,
-            total_top
-        );
+        let last_span = spans.last();
+        assert!(last_span.is_some(), "r={r}: spans must be non-empty");
+        if let Some(&(_, total_top)) = last_span {
+            assert!(
+                (total_top - (n_layers as f64) * h).abs() < 1e-6,
+                "r={r}: top cap must reach {:.4}, got {:.4}",
+                (n_layers as f64) * h,
+                total_top
+            );
+        }
     }
 
     // 5. GAP-L2: 3-wall (perimeter_count = 3: ring 0, ring 1, ring 2) topological ordering
@@ -932,17 +939,23 @@ fn test_lean_formal_invariants_contract() {
         );
         pass.run_pass(&mut world_l0, 0.2);
         let sorted_l0 = world_l0.topological_sort_entities(&[r0, r1, r2]);
-        let pos_r0 = sorted_l0.iter().position(|&x| x == r0).unwrap();
-        let pos_r1 = sorted_l0.iter().position(|&x| x == r1).unwrap();
-        let pos_r2 = sorted_l0.iter().position(|&x| x == r2).unwrap();
+        let pos_r0 = sorted_l0.iter().position(|&x| x == r0);
+        let pos_r1 = sorted_l0.iter().position(|&x| x == r1);
+        let pos_r2 = sorted_l0.iter().position(|&x| x == r2);
         assert!(
-            pos_r1 < pos_r0,
-            "L0: ring 1 (@{pos_r1}) must print before ring 0 (@{pos_r0})"
+            pos_r0.is_some() && pos_r1.is_some() && pos_r2.is_some(),
+            "L0: sorted_l0 must contain r0, r1, and r2"
         );
-        assert!(
-            pos_r1 < pos_r2,
-            "L0: ring 1 (@{pos_r1}) must print before ring 2 (@{pos_r2})"
-        );
+        if let (Some(pos_r0), Some(pos_r1), Some(pos_r2)) = (pos_r0, pos_r1, pos_r2) {
+            assert!(
+                pos_r1 < pos_r0,
+                "L0: ring 1 (@{pos_r1}) must print before ring 0 (@{pos_r0})"
+            );
+            assert!(
+                pos_r1 < pos_r2,
+                "L0: ring 1 (@{pos_r1}) must print before ring 2 (@{pos_r2})"
+            );
+        }
 
         // Layer 1: ring 2 spawned before ring 1, ring 0 spawned last
         let mut world_l1 = SliceWorld::new();
@@ -1008,17 +1021,25 @@ fn test_lean_formal_invariants_contract() {
         );
         pass.run_pass(&mut world_l1, 0.2);
         let sorted_l1 = world_l1.topological_sort_entities(&[r0_l1, r1_l1, r2_l1]);
-        let pos_r0_l1 = sorted_l1.iter().position(|&x| x == r0_l1).unwrap();
-        let pos_r1_l1 = sorted_l1.iter().position(|&x| x == r1_l1).unwrap();
-        let pos_r2_l1 = sorted_l1.iter().position(|&x| x == r2_l1).unwrap();
+        let pos_r0_l1 = sorted_l1.iter().position(|&x| x == r0_l1);
+        let pos_r1_l1 = sorted_l1.iter().position(|&x| x == r1_l1);
+        let pos_r2_l1 = sorted_l1.iter().position(|&x| x == r2_l1);
         assert!(
-            pos_r0_l1 < pos_r1_l1,
-            "L1: ring 0 (@{pos_r0_l1}) must print before ring 1 (@{pos_r1_l1})"
+            pos_r0_l1.is_some() && pos_r1_l1.is_some() && pos_r2_l1.is_some(),
+            "L1: sorted_l1 must contain r0_l1, r1_l1, and r2_l1"
         );
-        assert!(
-            pos_r2_l1 < pos_r1_l1,
-            "L1: ring 2 (@{pos_r2_l1}) must print before ring 1 (@{pos_r1_l1})"
-        );
+        if let (Some(pos_r0_l1), Some(pos_r1_l1), Some(pos_r2_l1)) =
+            (pos_r0_l1, pos_r1_l1, pos_r2_l1)
+        {
+            assert!(
+                pos_r0_l1 < pos_r1_l1,
+                "L1: ring 0 (@{pos_r0_l1}) must print before ring 1 (@{pos_r1_l1})"
+            );
+            assert!(
+                pos_r2_l1 < pos_r1_l1,
+                "L1: ring 2 (@{pos_r2_l1}) must print before ring 1 (@{pos_r1_l1})"
+            );
+        }
     }
 
     // 6. GAP-L3: Sound segment clipping on hollow region with off-center void
