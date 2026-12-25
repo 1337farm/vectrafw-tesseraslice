@@ -241,6 +241,83 @@ pub const fn crc32c_update(crc: u32, bytes: &[u8]) -> u32 {
     !state
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.2")]
+unsafe fn crc32c_update_sse42(crc: u32, bytes: &[u8]) -> u32 {
+    use core::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
+    let mut state = (!crc) as u64;
+    let mut ptr = bytes.as_ptr();
+    let mut rem = bytes.len();
+    while rem >= 32 {
+        let w0 = core::ptr::read_unaligned(ptr as *const u64);
+        let w1 = core::ptr::read_unaligned(ptr.add(8) as *const u64);
+        let w2 = core::ptr::read_unaligned(ptr.add(16) as *const u64);
+        let w3 = core::ptr::read_unaligned(ptr.add(24) as *const u64);
+        state = _mm_crc32_u64(state, w0);
+        state = _mm_crc32_u64(state, w1);
+        state = _mm_crc32_u64(state, w2);
+        state = _mm_crc32_u64(state, w3);
+        ptr = ptr.add(32);
+        rem -= 32;
+    }
+    while rem >= 8 {
+        let w = core::ptr::read_unaligned(ptr as *const u64);
+        state = _mm_crc32_u64(state, w);
+        ptr = ptr.add(8);
+        rem -= 8;
+    }
+    let mut state32 = state as u32;
+    while rem > 0 {
+        state32 = _mm_crc32_u8(state32, *ptr);
+        ptr = ptr.add(1);
+        rem -= 1;
+    }
+    !state32
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn has_sse42() -> bool {
+    #[cfg(target_feature = "sse4.2")]
+    {
+        true
+    }
+    #[cfg(not(target_feature = "sse4.2"))]
+    {
+        use core::sync::atomic::{AtomicU8, Ordering};
+        static DETECTED: AtomicU8 = AtomicU8::new(0);
+        let v = DETECTED.load(Ordering::Relaxed);
+        if v != 0 {
+            return v == 2;
+        }
+        // Pure no_std CPUID leaf 1 ECX bit 20 = SSE4.2.
+        let supported = unsafe { (core::arch::x86_64::__cpuid(1).ecx & (1 << 20)) != 0 };
+        DETECTED.store(if supported { 2 } else { 1 }, Ordering::Relaxed);
+        supported
+    }
+}
+
+/// Runtime-accelerated Castagnoli CRC-32C update (pure `no_std`).
+/// Uses hardware `SSE4.2` `_mm_crc32_u64` on `x86_64` when available (bit-exact
+/// polynomial `0x82F63B78`), falling back to slicing-by-8 elsewhere.
+#[inline(always)]
+pub fn crc32c_update_fast(crc: u32, bytes: &[u8]) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_sse42() {
+            // SAFETY: `has_sse42()` verified CPUID SSE4.2 support.
+            return unsafe { crc32c_update_sse42(crc, bytes) };
+        }
+    }
+    crc32c_update(crc, bytes)
+}
+
+/// Runtime-accelerated one-shot Castagnoli CRC-32C (pure `no_std`, bit-exact).
+#[inline(always)]
+pub fn crc32c_fast(bytes: &[u8]) -> u32 {
+    crc32c_update_fast(0, bytes)
+}
+
 /// Bitwise absolute value for `f32` in pure `no_std`.
 #[inline(always)]
 pub fn abs_f32(x: f32) -> f32 {

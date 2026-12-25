@@ -6,7 +6,7 @@
 //! Also defines the Split-MCU 4-byte high-priority homing interrupt packet and
 //! the Under-Bed Strain Gauge Sub-MCU U7 (`STS8G1K08A`) serial command protocol.
 
-use crate::math::{crc32c, crc8_tmc2209};
+use crate::math::{crc32c, crc32c_fast, crc8_tmc2209};
 
 /// Magic header bytes (`"VCIR"`) identifying a binary `VectraIR` spline packet.
 pub const VECTRA_IR_MAGIC: [u8; 4] = *b"VCIR";
@@ -153,37 +153,52 @@ impl VectraIrQuinticSplinePacket {
     }
 
     /// Computes the Castagnoli CRC-32C digest over the spline payload bytes.
+    #[inline]
     pub fn compute_crc32c(&self) -> u32 {
-        let mut buf = [0u8; 104];
-        let mut offset = 0;
-        for &v in &self.poly_x {
-            buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
-            offset += 4;
+        #[cfg(target_endian = "little")]
+        {
+            const _: () = {
+                assert!(core::mem::size_of::<VectraIrQuinticSplinePacket>() == 108);
+                assert!(core::mem::offset_of!(VectraIrQuinticSplinePacket, crc32c) == 104);
+            };
+            // SAFETY: `VectraIrQuinticSplinePacket` is `#[repr(C)]` with 104 tightly
+            // packed little-endian payload bytes (zero padding) preceding `crc32c`.
+            let bytes = unsafe { core::slice::from_raw_parts((self as *const Self).cast::<u8>(), 104) };
+            crc32c_fast(bytes)
         }
-        for &v in &self.poly_y {
-            buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+        #[cfg(not(target_endian = "little"))]
+        {
+            let mut buf = [0u8; 104];
+            let mut offset = 0;
+            for &v in &self.poly_x {
+                buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+                offset += 4;
+            }
+            for &v in &self.poly_y {
+                buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+                offset += 4;
+            }
+            for &v in &self.poly_z {
+                buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+                offset += 4;
+            }
+            for &v in &self.area_poly {
+                buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+                offset += 4;
+            }
+            buf[offset..offset + 4].copy_from_slice(&self.duration_ticks.to_le_bytes());
             offset += 4;
-        }
-        for &v in &self.poly_z {
-            buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+            buf[offset..offset + 4].copy_from_slice(&self.target_extruder_mm.to_le_bytes());
             offset += 4;
-        }
-        for &v in &self.area_poly {
-            buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+            buf[offset..offset + 4].copy_from_slice(&self.target_hotend_temp_c.to_le_bytes());
             offset += 4;
+            buf[offset] = self.part_fan_pwm;
+            buf[offset + 1] = self.reserved_pad;
+            offset += 2;
+            buf[offset..offset + 2].copy_from_slice(&self.feedforward_flags.0.to_le_bytes());
+            offset += 2;
+            crc32c(&buf[..offset])
         }
-        buf[offset..offset + 4].copy_from_slice(&self.duration_ticks.to_le_bytes());
-        offset += 4;
-        buf[offset..offset + 4].copy_from_slice(&self.target_extruder_mm.to_le_bytes());
-        offset += 4;
-        buf[offset..offset + 4].copy_from_slice(&self.target_hotend_temp_c.to_le_bytes());
-        offset += 4;
-        buf[offset] = self.part_fan_pwm;
-        buf[offset + 1] = self.reserved_pad;
-        offset += 2;
-        buf[offset..offset + 2].copy_from_slice(&self.feedforward_flags.0.to_le_bytes());
-        offset += 2;
-        crc32c(&buf[..offset])
     }
 
     /// Seals the packet by writing the computed `crc32c` field.

@@ -230,7 +230,7 @@ impl SliceJobReport {
 /// finalized digest, so complementing at this boundary preserves the existing
 /// incremental writer state and final footer bytes exactly.
 fn crc32c_update(crc: u32, bytes: &[u8]) -> u32 {
-    !vectra_core::math::crc32c_update(!crc, bytes)
+    !vectra_core::math::crc32c_update_fast(!crc, bytes)
 }
 
 /// Incremental `.vir` container writer (LEAN RAM, ledger B3/C4): packets stream to
@@ -389,7 +389,7 @@ impl VirFileWriter {
                 .map_err(|_| "Failed to locate .vir packet payload")?;
             #[inline]
             fn fast_crc32c_update(crc: u32, bytes: &[u8]) -> u32 {
-                vectra_core::math::crc32c_update(crc, bytes)
+                vectra_core::math::crc32c_update_fast(crc, bytes)
             }
 
             let mut payload_crc = 0u32;
