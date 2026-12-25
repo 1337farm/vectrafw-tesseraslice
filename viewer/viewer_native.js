@@ -1582,13 +1582,12 @@
       if (!db || (db.objectStoreNames && !db.objectStoreNames.contains(storeName))) return null;
       return new Promise(function (resolve) {
         try {
-          var tx = db.transaction(storeName, 'readwrite');
+          var tx = db.transaction(storeName, 'readonly');
           var st = tx.objectStore(storeName);
           var g = st.get(key);
           g.onsuccess = function () {
             var rec = g.result;
             if (rec && rec.ab) {
-              try { rec.ts = Date.now(); st.put(rec); } catch (_) {}
               var out = { ab: rec.ab };
               out[nameField] = rec[nameField] || defaultName;
               resolve(out);
@@ -1624,8 +1623,9 @@
       } catch (_) {}
     });
   }
-  function idbLruGet(key) { return idbStoreGet(IDB_STORE, key, 'outName', 'slice.vir'); }
-  function idbLruPut(key, outName, ab) { idbStorePut(IDB_STORE, IDB_MAX_ENTRIES, key, 'outName', outName, 'slice.vir', ab); }
+  // Keep IndexedDB strictly for source STL files (idbStlGet/idbStlPut); do not cache large .vir outputs.
+  function idbLruGet() { return Promise.resolve(null); }
+  function idbLruPut() {}
   // Persistent IndexedDB LRU cache of raw STL ArrayBuffers so repeated slicing
   // iterations (e.g. toggling gyroid mode or reloading GitHub Pages) never re-fetch
   // or re-upload the STL geometry.
