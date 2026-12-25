@@ -246,59 +246,64 @@ const VIR_PLANE_TILE_CAP: usize = 24576;
 /// computed starting from state `0` over `len2` bytes (polynomial `0x82F63B78`
 /// reflected). Matches `vectra_core::math::crc32c_update` with `0xFFFF_FFFF`
 /// init / final `!`.
-fn crc32c_combine_raw(mut crc1: u32, crc2: u32, mut len2: u64) -> u32 {
-    if len2 == 0 {
-        return crc1;
-    }
-    #[inline]
-    fn gf2_matrix_times(mat: &[u32; 32], mut vec: u32) -> u32 {
-        let mut sum = 0u32;
-        let mut i = 0usize;
-        while vec != 0 {
-            if vec & 1 != 0 {
-                sum ^= mat[i];
-            }
-            vec >>= 1;
-            i += 1;
+#[inline(always)]
+const fn gf2_matrix_times(mat: &[u32; 32], mut vec: u32) -> u32 {
+    let mut sum = 0u32;
+    let mut i = 0usize;
+    while vec != 0 {
+        if vec & 1 != 0 {
+            sum ^= mat[i];
         }
-        sum
+        vec >>= 1;
+        i += 1;
     }
-    #[inline]
-    fn gf2_matrix_square(square: &mut [u32; 32], mat: &[u32; 32]) {
-        for n in 0..32 {
-            square[n] = gf2_matrix_times(mat, mat[n]);
-        }
-    }
+    sum
+}
 
-    // Odd operator: one zero bit.
-    let mut odd = [0u32; 32];
-    odd[0] = 0x82F6_3B78;
+const fn gf2_matrix_square(mat: &[u32; 32]) -> [u32; 32] {
+    let mut square = [0u32; 32];
+    let mut n = 0usize;
+    while n < 32 {
+        square[n] = gf2_matrix_times(mat, mat[n]);
+        n += 1;
+    }
+    square
+}
+
+/// Precomputed GF(2) 32x32 operator matrices for advancing Castagnoli CRC-32C
+/// (`0x82F63B78` reflected) by `2^k` zero bytes (`4 KiB` rodata, zero runtime
+/// matrix squaring, zero `unsafe`).
+const CRC32C_ZERO_BYTE_MATS: [[u32; 32]; 32] = {
+    let mut mats = [[0u32; 32]; 32];
+    let mut one_bit = [0u32; 32];
+    one_bit[0] = 0x82F6_3B78;
     let mut row = 1u32;
-    for n in 1..32 {
-        odd[n] = row;
+    let mut n = 1usize;
+    while n < 32 {
+        one_bit[n] = row;
         row <<= 1;
+        n += 1;
     }
-    let mut even = [0u32; 32];
-    gf2_matrix_square(&mut even, &odd); // two zero bits
-    gf2_matrix_square(&mut odd, &even); // four zero bits
+    let two_bits = gf2_matrix_square(&one_bit);
+    let four_bits = gf2_matrix_square(&two_bits);
+    let mut cur = gf2_matrix_square(&four_bits); // 8 zero bits = 1 zero byte
+    let mut k = 0usize;
+    while k < 32 {
+        mats[k] = cur;
+        if k + 1 < 32 {
+            cur = gf2_matrix_square(&cur);
+        }
+        k += 1;
+    }
+    mats
+};
 
-    loop {
-        gf2_matrix_square(&mut even, &odd);
-        if len2 & 1 != 0 {
-            crc1 = gf2_matrix_times(&even, crc1);
-        }
-        len2 >>= 1;
-        if len2 == 0 {
-            break;
-        }
-        gf2_matrix_square(&mut odd, &even);
-        if len2 & 1 != 0 {
-            crc1 = gf2_matrix_times(&odd, crc1);
-        }
-        len2 >>= 1;
-        if len2 == 0 {
-            break;
-        }
+#[inline]
+fn crc32c_combine_raw(mut crc1: u32, crc2: u32, mut len2: u64) -> u32 {
+    while len2 != 0 {
+        let k = len2.trailing_zeros() as usize;
+        crc1 = gf2_matrix_times(&CRC32C_ZERO_BYTE_MATS[k], crc1);
+        len2 &= len2 - 1;
     }
     crc1 ^ crc2
 }
