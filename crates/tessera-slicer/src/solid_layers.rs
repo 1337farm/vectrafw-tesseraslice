@@ -1113,26 +1113,39 @@ impl<'a> SolidRegionClassifier<'a> {
                             return;
                         }
                         const_solid_top = true;
+                        if use_mask {
+                            break;
+                        }
                     }
                 } else if use_mask {
                     active_above |= 1u32 << k;
                 }
             }
         }
-        for k in 0..n_bot {
-            let layer = &self.below[k];
-            let before = breakpoints.len();
-            layer.add_segment_intersections(a, b, breakpoints, candidates);
-            if breakpoints.len() == before {
-                if !const_solid_top && !const_solid_bottom && !layer.contains_solid(midpoint) {
-                    if breakpoints.len() == 2 {
-                        intervals.push((0.0, 1.0, InfillRegionKind::SolidBottom));
-                        return;
+        if use_mask && const_solid_top {
+            if (active_above & 1) == 0 {
+                intervals.push((0.0, 1.0, InfillRegionKind::SolidTop));
+                return;
+            }
+        } else {
+            for k in 0..n_bot {
+                let layer = &self.below[k];
+                let before = breakpoints.len();
+                layer.add_segment_intersections(a, b, breakpoints, candidates);
+                if breakpoints.len() == before {
+                    if !const_solid_top && !const_solid_bottom && !layer.contains_solid(midpoint) {
+                        if breakpoints.len() == 2 {
+                            intervals.push((0.0, 1.0, InfillRegionKind::SolidBottom));
+                            return;
+                        }
+                        const_solid_bottom = true;
+                        if use_mask {
+                            break;
+                        }
                     }
-                    const_solid_bottom = true;
+                } else if use_mask {
+                    active_below |= 1u32 << k;
                 }
-            } else if use_mask {
-                active_below |= 1u32 << k;
             }
         }
         if breakpoints.len() == 2 {
