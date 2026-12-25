@@ -228,10 +228,7 @@ static mut TELEM: [f32; 64] = [0.0; 64];
 #[allow(static_mut_refs)]
 fn emu() -> &'static mut Emulator {
     unsafe {
-        if EMU.is_none() {
-            EMU = Some(Emulator::new(1));
-        }
-        EMU.as_mut().unwrap()
+        EMU.get_or_insert_with(|| Emulator::new(1))
     }
 }
 
@@ -292,10 +289,7 @@ static mut BED: hil_ext::BedPlant = hil_ext::BedPlant::new();
 #[allow(static_mut_refs)]
 pub extern "C" fn emu_steps(v: f32, n: u32) {
     unsafe {
-        if RIG.is_none() {
-            RIG = Some(hil_ext::StepRig::new());
-        }
-        let r = RIG.as_mut().unwrap();
+        let r = RIG.get_or_insert_with(hil_ext::StepRig::new);
         let s = r.run_x(v, n);
         TELEM[16] = s as f32;
         TELEM[17] = r.read_mscnt().map(|m| m as f32).unwrap_or(-1.0);
@@ -377,10 +371,7 @@ static mut BEDLOOP: Option<hil_hw::BedLoop> = None;
 #[allow(static_mut_refs)]
 pub extern "C" fn emu_bed_fw(target: f32, secs: u32, open_circuit: u32) {
     unsafe {
-        if BEDLOOP.is_none() {
-            BEDLOOP = Some(hil_hw::BedLoop::new());
-        }
-        let b = BEDLOOP.as_mut().unwrap();
+        let b = BEDLOOP.get_or_insert_with(hil_hw::BedLoop::new);
         b.open_circuit = open_circuit != 0;
         for _ in 0..secs * 10 {
             b.tick(target);
@@ -445,10 +436,7 @@ pub extern "C" fn emu_fault_init(seed: u32, fault_kind: u32) {
 #[allow(static_mut_refs)]
 pub extern "C" fn emu_fault_inject(fault_kind: u32) {
     unsafe {
-        if FAULTSIM.is_none() {
-            FAULTSIM = Some(fault_sim::InteractiveFaultSim::new_prewarmed(1));
-        }
-        let sim = FAULTSIM.as_mut().unwrap();
+        let sim = FAULTSIM.get_or_insert_with(|| fault_sim::InteractiveFaultSim::new_prewarmed(1));
         sim.inject_fault(fault_sim::FaultKind::from_u32(fault_kind));
         sim.fill_telemetry(&mut TELEM);
     }
@@ -459,10 +447,7 @@ pub extern "C" fn emu_fault_inject(fault_kind: u32) {
 #[allow(static_mut_refs)]
 pub extern "C" fn emu_fault_tick(dt_sec: f32, steps: u32) {
     unsafe {
-        if FAULTSIM.is_none() {
-            FAULTSIM = Some(fault_sim::InteractiveFaultSim::new_prewarmed(1));
-        }
-        let sim = FAULTSIM.as_mut().unwrap();
+        let sim = FAULTSIM.get_or_insert_with(|| fault_sim::InteractiveFaultSim::new_prewarmed(1));
         for _ in 0..steps {
             sim.tick(dt_sec);
         }

@@ -18,16 +18,16 @@ const CELL_H: u32 = 14;
 /// descenders extend into rows 11..14.
 const BASELINE_Y: f32 = 11.0;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=fonts/IntelOneMono-Regular.ttf");
     println!("cargo:rerun-if-changed=build.rs");
 
-    let out_dir = env::var("OUT_DIR").unwrap();
+    let out_dir = env::var("OUT_DIR")?;
     let dest_path = Path::new(&out_dir).join("intel_one_mono_atlas.rs");
-    let mut f = File::create(&dest_path).unwrap();
+    let mut f = File::create(&dest_path)?;
 
     let font_data = include_bytes!("fonts/IntelOneMono-Regular.ttf");
-    let font = Font::try_from_bytes(font_data as &[u8]).expect("Error constructing Font");
+    let font = Font::try_from_bytes(font_data as &[u8]).ok_or("Error constructing Font")?;
 
     // Uniform scale for the 14px cell height.
     let scale = Scale { x: 14.0, y: 14.0 };
@@ -69,9 +69,10 @@ fn main() {
 
     assert_eq!(atlas.len(), 95 * 56);
 
-    writeln!(f, "pub const INTEL_ONE_MONO_ATLAS: [u8; {}] = [", 95 * 56).unwrap();
+    writeln!(f, "pub const INTEL_ONE_MONO_ATLAS: [u8; {}] = [", 95 * 56)?;
     for byte in atlas {
-        writeln!(f, "    0x{:02X},", byte).unwrap();
+        writeln!(f, "    0x{:02X},", byte)?;
     }
-    writeln!(f, "];").unwrap();
+    writeln!(f, "];")?;
+    Ok(())
 }

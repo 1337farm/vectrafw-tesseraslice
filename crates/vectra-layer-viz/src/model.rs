@@ -410,20 +410,22 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
         // yet (staging `G0 Z40`, purge approach) adopts its first extrusion's
         // Z instead of forking a layer per staging move.
         const LAYER_SPLIT_EPS: f32 = 0.03;
-        if extrude && !layers.is_empty() {
-            let top_z = layers.last().unwrap().z;
-            if (nz - top_z).abs() > LAYER_SPLIT_EPS {
-                if layers.last().unwrap().segs.iter().all(|s| !s.extrude) {
-                    layers.last_mut().unwrap().z = nz;
-                } else if nz > top_z + LAYER_SPLIT_EPS {
-                    t0 += layers.last().map(|l| l.dur()).unwrap_or(0.0);
-                    layers.push(Layer {
-                        z: nz,
-                        segs: Vec::new(),
-                        t0,
-                    });
+        if extrude {
+            if let Some(last) = layers.last_mut() {
+                let top_z = last.z;
+                if (nz - top_z).abs() > LAYER_SPLIT_EPS {
+                    if last.segs.iter().all(|s| !s.extrude) {
+                        last.z = nz;
+                    } else if nz > top_z + LAYER_SPLIT_EPS {
+                        t0 += last.dur();
+                        layers.push(Layer {
+                            z: nz,
+                            segs: Vec::new(),
+                            t0,
+                        });
+                    }
+                    // Extrusion below the current Z joins it (preview-safe).
                 }
-                // Extrusion below the current Z joins it (preview-safe).
             }
         }
         if dxy_sq > 1e-18 || de.abs() > 1e-9 {
@@ -438,7 +440,9 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
             let speed = (nf / 60.0).max(1.0);
             let dur = (dxy / speed).max(0.02);
             let layer_idx = layers.len().saturating_sub(1);
-            let li = layers.last_mut().unwrap();
+            let Some(li) = layers.last_mut() else {
+                continue;
+            };
             // Heat fields: same bead-physics port as `.vir` (nominal 0.42 x
             // 0.2 bead, 215 °C nozzle, 60 °C bed / 25 °C ambient inside).
             // Fan follows the legacy layer ramp (0 off, full by layer 3).
