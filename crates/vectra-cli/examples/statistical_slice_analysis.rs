@@ -277,7 +277,7 @@ impl SliceAnalyzer {
                         },
                     )
             } else {
-                Vec::new()
+                Default::default()
             };
 
             // Analyze our output
@@ -300,8 +300,8 @@ impl SliceAnalyzer {
                 prusa_coverage: prusa_analysis.as_ref().map(|a| a.coverage),
                 our_roles: our_analysis.roles,
                 prusa_roles: prusa_analysis.map(|a| a.roles),
-                deviations: Vec::new(),
-                improvements: Vec::new(),
+                deviations: Default::default(),
+                improvements: Default::default(),
             };
 
             // Cross-compare against GROUND TRUTH
@@ -632,9 +632,9 @@ impl SliceAnalyzer {
         let mut report = String::new();
 
         report.push_str("# Statistical Slice Analysis Report (vs Ground Truth Mesh)\n\n");
-        report.push_str(&format!("Total layers: {}\n", results.len()));
-        report.push_str(&format!("Layer height: {:.3}mm\n", self.layer_height_mm));
-        report.push_str(&format!(
+        let _ = std::fmt::Write::write_fmt(&mut report, format_args!("Total layers: {}\n", results.len()));
+        let _ = std::fmt::Write::write_fmt(&mut report, format_args!("Layer height: {:.3}mm\n", self.layer_height_mm));
+        let _ = std::fmt::Write::write_fmt(&mut report, format_args!(
             "Z range: {:.3} - {:.3}mm\n\n",
             self.z_min_mm, self.z_max_mm
         ));
@@ -649,12 +649,12 @@ impl SliceAnalyzer {
                 .count()
                 .max(1) as f64;
 
-        report.push_str(&format!(
+        let _ = std::fmt::Write::write_fmt(&mut report, format_args!(
             "Average our coverage: {:.1}%\n",
             avg_our_cov * 100.0
         ));
         if results.iter().any(|l| l.prusa_coverage.is_some()) {
-            report.push_str(&format!(
+            let _ = std::fmt::Write::write_fmt(&mut report, format_args!(
                 "Average Prusa coverage: {:.1}%\n",
                 avg_prusa_cov * 100.0
             ));
@@ -673,7 +673,7 @@ impl SliceAnalyzer {
             .filter(|d| d.severity == Severity::Warning)
             .count();
 
-        report.push_str(&format!(
+        let _ = std::fmt::Write::write_fmt(&mut report, format_args!(
             "\nTotal deviations from ground truth: {} (Critical: {}, Warning: {})\n",
             total_devs, critical_devs, warning_devs
         ));
@@ -683,33 +683,33 @@ impl SliceAnalyzer {
         let mut imp_by_type: BTreeMap<ImprovementType, usize> = BTreeMap::new();
         for layer in results {
             for imp in &layer.improvements {
-                *imp_by_type.entry(imp.improvement_type.clone()).or_default() += 1;
+                *imp_by_type.entry(imp.improvement_type).or_default() += 1;
             }
         }
 
-        report.push_str(&format!(
+        let _ = std::fmt::Write::write_fmt(&mut report, format_args!(
             "\nTotal improvements detected: {}\n",
             total_improvements
         ));
         for (imp_type, count) in imp_by_type {
-            report.push_str(&format!("  {:?}: {} layers\n", imp_type, count));
+            let _ = std::fmt::Write::write_fmt(&mut report, format_args!("  {:?}: {} layers\n", imp_type, count));
         }
 
         // Per-layer detail
         report.push_str("\n## Per-Layer Detail (vs Ground Truth Mesh)\n\n");
         for layer in results {
-            report.push_str(&format!(
+            let _ = std::fmt::Write::write_fmt(&mut report, format_args!(
                 "### Layer {} (z={:.3}mm)\n",
                 layer.layer_idx, layer.z_mm
             ));
-            report.push_str(&format!("- True area: {:.2} mm²\n", layer.true_area_mm2));
-            report.push_str(&format!(
+            let _ = std::fmt::Write::write_fmt(&mut report, format_args!("- True area: {:.2} mm²\n", layer.true_area_mm2));
+            let _ = std::fmt::Write::write_fmt(&mut report, format_args!(
                 "- Our deposited: {:.2} mm² (coverage: {:.1}%)\n",
                 layer.our_deposited_mm2,
                 layer.our_coverage * 100.0
             ));
             if let Some(prusa_dep) = layer.prusa_deposited_mm2 {
-                report.push_str(&format!(
+                let _ = std::fmt::Write::write_fmt(&mut report, format_args!(
                     "- Prusa deposited: {:.2} mm² (coverage: {:.1}%)\n",
                     prusa_dep,
                     layer.prusa_coverage.unwrap_or(0.0) * 100.0
@@ -719,7 +719,7 @@ impl SliceAnalyzer {
             if !layer.deviations.is_empty() {
                 report.push_str("- **Deviations from ground truth**:\n");
                 for dev in &layer.deviations {
-                    report.push_str(&format!(
+                    let _ = std::fmt::Write::write_fmt(&mut report, format_args!(
                         "  - [{:?}] {:?}: {}\n",
                         dev.severity, dev.deviation_type, dev.description
                     ));
@@ -729,7 +729,7 @@ impl SliceAnalyzer {
             if !layer.improvements.is_empty() {
                 report.push_str("- **Improvements over standard slicers**:\n");
                 for imp in &layer.improvements {
-                    report.push_str(&format!(
+                    let _ = std::fmt::Write::write_fmt(&mut report, format_args!(
                         "  - [{:.0}%] {:?}: {}\n",
                         imp.confidence * 100.0,
                         imp.improvement_type,
@@ -856,7 +856,7 @@ impl PrusaSlicerAdapter for GcodeAdapter {
                     }
                     Self::ensure_layer(&mut data.layers, layer_idx, z);
                 } else if let Some(v) = comment.strip_prefix("TYPE:") {
-                    cur_type = v.trim().to_string();
+                    cur_type.clear(); cur_type.push_str(v.trim());
                 } else if let Some(v) = comment.strip_prefix("Z:") {
                     if let Ok(v) = v.trim().parse::<f64>() {
                         z = v;

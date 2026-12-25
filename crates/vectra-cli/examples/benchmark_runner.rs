@@ -272,7 +272,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("FAILED {}: {err}", stl_path.display());
                 if !partial_timeline.is_empty() {
                     eprintln!("  partial timeline up to failure:");
-                    print_timeline_table(&stl_path.display().to_string(), &partial_timeline);
+                    print_timeline_table(&stl_path.to_string_lossy(), &partial_timeline);
                 }
             }
         }
@@ -459,13 +459,13 @@ fn bench_one(
             };
             timeline.push(TimelineRow {
                 seq,
-                stage: format!("  stage: {}", stage.name()),
+                stage: fmt_stage_label(stage.name()),
                 wall_ms: ns as f64 / 1e6,
                 cum_ms: cum,
                 rss_mb,
                 peak_mb,
                 detail: true,
-                notes: format!("{calls} calls (breakdown of slicing_toolpath, not additive)"),
+                notes: fmt_stage_notes(calls),
             });
         }
     }
@@ -889,7 +889,7 @@ fn write_json_summary(
         if i > 0 {
             out.push(',');
         }
-        out.push_str(&format!(
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!(
             "{{\"model\":\"{}\",\"stl_bytes\":{},\"triangles\":{},\"layers\":{},\"packets\":{},\"slice_ms\":{:.3},\"vir_bytes\":{},\"vir_path\":\"{}\",\"overhead_ms\":{:.3},\"peak_mb\":{:.2},\"final_mb\":\"{}\",\"timeline\":[",
             json_escape(&s.model_name), s.stl_size_bytes, s.triangle_count, s.total_layers,
             s.total_packets, s.total_slice_time_ms, r.vir_bytes, json_escape(&r.vir_path),
@@ -898,7 +898,7 @@ fn write_json_summary(
             if j > 0 {
                 out.push(',');
             }
-            out.push_str(&format!(
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!(
                 "{{\"seq\":{},\"stage\":\"{}\",\"detail\":{},\"wall_ms\":{:.3},\"cum_ms\":{:.3},\"rss_mb\":\"{}\",\"peak_mb\":\"{}\",\"notes\":\"{}\"}}",
                 row.seq, json_escape(&row.stage), row.detail, row.wall_ms, row.cum_ms,
                 fmt_mb(row.rss_mb), fmt_mb(row.peak_mb), json_escape(&row.notes)));
@@ -906,7 +906,7 @@ fn write_json_summary(
         out.push_str("]}");
     }
     let context = run_context(total_wall_ms);
-    out.push_str(&format!("],\"context\":\"{}\"}}", json_escape(&context)));
+    let _ = std::fmt::Write::write_fmt(&mut out, format_args!("],\"context\":\"{}\"}}", json_escape(&context)));
     std::fs::write(path, &out)?;
     let bytes = std::fs::metadata(path)?.len();
     Ok((bytes, context))
@@ -1263,4 +1263,12 @@ mod tests {
         assert!(rep.overhead_ms >= 0.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+fn fmt_stage_label(name: &str) -> String {
+    format!("  stage: {}", name)
+}
+
+fn fmt_stage_notes(calls: u64) -> String {
+    format!("{calls} calls (breakdown of slicing_toolpath, not additive)")
 }

@@ -67,7 +67,7 @@ impl WallGrid {
             // coordinates directly), so resetting it here is dead — omit.
         }
         let cell = cell.max(1e-6);
-        let mut buckets = std::collections::HashMap::new();
+        let mut buckets: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
         for (i, (a, b)) in segs.iter().enumerate() {
             let x0 = ((a[0].min(b[0]) - min[0]) / cell).floor() as i64;
             let x1 = ((a[0].max(b[0]) - min[0]) / cell).floor() as i64;
@@ -75,7 +75,7 @@ impl WallGrid {
             let y1 = ((a[1].max(b[1]) - min[1]) / cell).floor() as i64;
             for x in x0..=x1 {
                 for y in y0..=y1 {
-                    buckets.entry((x, y)).or_insert_with(Vec::new).push(i);
+                    buckets.entry((x, y)).or_default().push(i);
                 }
             }
         }
@@ -253,7 +253,7 @@ fn main() {
                 println!("usage: audit_wall_connectivity <file.vir> [--tol MM] [--json] [--max-report N]");
                 exit(0);
             }
-            s if path.is_none() => path = Some(s.to_string()),
+            s if path.is_none() => path = Some(s.to_owned()),
             _ => {
                 eprintln!("error: unexpected argument {:?}", args[i]);
                 exit(2);
@@ -304,7 +304,7 @@ fn main() {
         let mut per_layer = String::new();
         for r in &reports {
             if !r.unconnected.is_empty() {
-                per_layer.push_str(&format!(
+                let _ = std::fmt::Write::write_fmt(&mut per_layer, format_args!(
                     "{{\"layer\":{},\"solid_segments\":{},\"endpoints\":{},\"unconnected\":{}}},",
                     r.layer,
                     r.solid_segments,

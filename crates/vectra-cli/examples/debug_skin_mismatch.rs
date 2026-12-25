@@ -163,17 +163,17 @@ fn main() -> ExitCode {
     for k in 1..=n_top.max(1) {
         let ni = idx + k;
         above_stack.push(if ni < prod_contours.len() {
-            prod_contours[ni].clone()
+            prod_contours[ni].to_vec()
         } else {
-            Vec::new()
+            Default::default()
         });
     }
     let mut below_stack: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(n_bottom);
     for k in 1..=n_bottom.max(1) {
         below_stack.push(if idx >= k {
-            prod_contours[idx - k].clone()
+            prod_contours[idx - k].to_vec()
         } else {
-            Vec::new()
+            Default::default()
         });
     }
     let clf_pipe = solid_pass.build_classifier(&above_stack, &below_stack, target);
@@ -181,16 +181,16 @@ fn main() -> ExitCode {
     // Audit-style stacks (layer_proof_audit.rs:259-277).
     let mut above_planes = prod_contours.clone();
     for _ in 0..n_top {
-        above_planes.push(Vec::new());
+        above_planes.push(Default::default());
     }
     let below_len = total_layers + 2 * n_bottom;
     let mut below_planes: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(below_len);
     for q in 0..below_len {
         let l = (total_layers + n_bottom) as isize - 1 - q as isize;
         below_planes.push(if l >= 0 && (l as usize) < total_layers {
-            prod_contours[l as usize].clone()
+            prod_contours[l as usize].to_vec()
         } else {
-            Vec::new()
+            Default::default()
         });
     }
     let above_audit = &above_planes[idx + 1..idx + 1 + n_top];
@@ -250,11 +250,11 @@ fn main() -> ExitCode {
                     let ux = (b.x - a.x) / len;
                     let uy = (b.y - a.y) / len;
                     let ds = (profile.outer_wall_width_mm as f64 * 0.5).clamp(0.05, 0.20);
-                    let mut line = String::from("  samples@0.20mm: ");
+                    let mut line = String::with_capacity(64); line.push_str("  samples@0.20mm: ");
                     let mut k = 0.0;
                     while k <= len + 1e-9 {
                         let p = [a.x + k * ux, a.y + k * uy];
-                        line.push_str(&format!("{:.2}:{} ", k, kind_str(clf_pipe.kind_at(p))));
+                        let _ = std::fmt::Write::write_fmt(&mut line, format_args!("{:.2}:{} ", k, kind_str(clf_pipe.kind_at(p))));
                         k += ds;
                     }
                     println!("{line}");
@@ -274,23 +274,23 @@ fn main() -> ExitCode {
                         );
                     }
                     // above[k] containment profile at mid
-                    let mut prof = String::from("  above[k] contains_solid at mid: ");
+                    let mut prof = String::with_capacity(64); prof.push_str("  above[k] contains_solid at mid: ");
                     for (k, plane) in above_stack.iter().enumerate() {
                         let depth = plane
                             .iter()
                             .filter(|c| point_in_polygon_vertices(mid[0], mid[1], &c.vertices))
                             .count();
-                        prof.push_str(&format!("k{k}={} ", depth % 2 == 1));
+                        let _ = std::fmt::Write::write_fmt(&mut prof, format_args!("k{k}={} ", depth % 2 == 1));
                     }
                     println!("{prof}");
-                    let mut prof = String::from("  below[k] contains_solid at mid: ");
+                    let mut prof = String::with_capacity(64); prof.push_str("  below[k] contains_solid at mid: ");
                     for (k, plane) in below_stack.iter().enumerate() {
                         let empty = plane.is_empty();
                         let depth = plane
                             .iter()
                             .filter(|c| point_in_polygon_vertices(mid[0], mid[1], &c.vertices))
                             .count();
-                        prof.push_str(&format!(
+                        let _ = std::fmt::Write::write_fmt(&mut prof, format_args!(
                             "k{k}={} ",
                             if empty { false } else { depth % 2 == 1 }
                         ));
@@ -326,14 +326,15 @@ fn main() -> ExitCode {
         if inside_other {
             continue;
         }
-        let eff = if efc_shrink > 1e-4 {
-            c.offset_inward(efc_shrink).unwrap_or_else(|| c.clone())
+        let eff_opt = if efc_shrink > 1e-4 {
+            c.offset_inward(efc_shrink)
         } else {
-            c.clone()
+            None
         };
+        let eff = eff_opt.as_ref().unwrap_or(c);
         let (_perims, infill_boundary) =
             generate_multiwall_perimeters(&eff, profile.perimeter_count as usize, width);
-        let poly = infill_boundary.unwrap_or_else(|| eff.clone());
+        let poly = infill_boundary.as_ref().unwrap_or(eff);
         let skin = solid_pass.generate_classified_infill_multilayer_with(
             &clf_pipe, &poly, z_top, target, h_mm, width,
         );

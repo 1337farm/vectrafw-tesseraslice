@@ -201,29 +201,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             w.3 += 1;
         }
 
-        let role_str: Vec<String> = roles
-            .iter()
-            .map(|(k, v)| format!("{}:{:.0}", k, v))
-            .collect();
+        let mut role_joined = String::new();
+        for (ri, (k, v)) in roles.iter().enumerate() {
+            if ri > 0 {
+                role_joined.push(',');
+            }
+            let _ = std::fmt::Write::write_fmt(&mut role_joined, format_args!("{}:{:.0}", k, v));
+        }
         // Outer-wall invariant: every printable solid top/bottom layer must
         // deposit role-1 (outer wall) length >= 90% of the summed perimeter of
         // all depth-even (material) contours at this z.
         let total = report.vir_layers.len();
         let solid_layer =
             area > 0.0 && (idx < solid_bottom || idx >= total.saturating_sub(solid_top));
-        let ow = if solid_layer {
+        let mut ow = String::new();
+        if solid_layer {
             ow_checked += 1;
             let roles1 = roles.get(&1).copied().unwrap_or(0.0);
             let need = 0.9 * outer_perim_sum;
             if roles1 >= need {
-                "OW=ok".to_string()
+                ow.push_str("OW=ok");
             } else {
                 ow_fail += 1;
-                format!("OW=FAIL(roles1={:.1},need={:.1})", roles1, need)
+                let _ = std::fmt::Write::write_fmt(
+                    &mut ow,
+                    format_args!("OW=FAIL(roles1={:.1},need={:.1})", roles1, need),
+                );
             }
-        } else {
-            String::new()
-        };
+        }
         // Deck-solid (DS) invariant: walls-excluded n3/n4 parsed back from
         // the already-printed `roles(code:len_mm)` strings above.
         // role4_frac = n4/(n3+n4) (0 when denom == 0). speck is a
@@ -236,7 +241,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // unchanged (lengths-only, see above).
         let mut n3 = 0.0f64;
         let mut n4 = 0.0f64;
-        for entry in &role_str {
+        for entry in role_joined.split(',').filter(|e| !e.is_empty()) {
             let mut parts = entry.split(':');
             let code: u8 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(255);
             let len: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
@@ -263,14 +268,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // is cavity-edge skin, not a deck defect, so speck == 1 scopes to
         // DS=n/a instead of FAIL on any layer.
         let ds = if denom < 10.0 || n3 == 0.0 || !solid_layer || speck == 1 {
-            "DS=n/a".to_string()
+            "DS=n/a"
         } else {
             ds_checked += 1;
             if role4_frac < 0.02 {
-                "DS=ok".to_string()
+                "DS=ok"
             } else {
                 ds_fail += 1;
-                "DS=FAIL".to_string()
+                "DS=FAIL"
             }
         };
         println!(
@@ -282,7 +287,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if area > 0.0 { dep / area } else { 0.0 },
             ext,
             trav,
-            role_str.join(","),
+            role_joined,
             ow,
             ds
         );

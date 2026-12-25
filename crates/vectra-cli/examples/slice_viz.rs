@@ -267,9 +267,9 @@ fn main() {
                     half_two += 1;
                 }
             }
-            *per_role.entry(b.role_tag.to_string()).or_default() += 1;
+            *per_role.entry(b.role_tag.to_owned()).or_default() += 1;
             viz.push(VizBead {
-                role: b.role_tag.to_string(),
+                role: b.role_tag.to_owned(),
                 pts,
                 avg_w: wsum / n,
                 avg_h: hsum / n,
@@ -404,7 +404,7 @@ fn main() {
     };
 
     let mut svg = String::new();
-    svg.push_str(&format!(
+    let _ = std::fmt::Write::write_fmt(&mut svg, format_args!(
         "<svg width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-label=\"flat projection layer {}\">\n",
         w_px as u32, h_px as u32, w_px as u32, h_px as u32, want
     ));
@@ -413,13 +413,12 @@ fn main() {
         if c.vertices.len() < 3 {
             continue;
         }
-        let mut s = String::from("<polygon points=\"");
+        svg.push_str("<polygon points=\"");
         for v in &c.vertices {
             let (qx, qy) = px(v[0], v[1]);
-            s.push_str(&format!("{:.1},{:.1} ", qx, qy));
+            let _ = std::fmt::Write::write_fmt(&mut svg, format_args!("{:.1},{:.1} ", qx, qy));
         }
-        s.push_str("\" fill=\"#f0f0f0\" stroke=\"#999999\" stroke-width=\"1\"/>\n");
-        svg.push_str(&s);
+        svg.push_str("\" fill=\"#f0f0f0\" stroke=\"#999999\" stroke-width=\"1\"/>\n");
     }
     for vb in &viz {
         if vb.pts.len() < 2 {
@@ -432,35 +431,36 @@ fn main() {
             ""
         };
         let sw = (vb.avg_w * sc * 0.5).clamp(0.8, 6.0);
-        let mut s = format!(
-            "<polyline points=\"\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{}>",
-            col, sw, dash
-        );
-        // Insert points after the opening tag prefix.
-        let mut pts = String::new();
-        for &(x, y) in &vb.pts {
+        svg.push_str("<polyline points=\"");
+        for (pi, &(x, y)) in vb.pts.iter().enumerate() {
+            if pi > 0 {
+                svg.push(' ');
+            }
             let (qx, qy) = px(x, y);
-            pts.push_str(&format!("{:.1},{:.1} ", qx, qy));
+            let _ = std::fmt::Write::write_fmt(&mut svg, format_args!("{:.1},{:.1}", qx, qy));
         }
-        s = s.replace("points=\"\"", &format!("points=\"{}\"", pts.trim_end()));
-        s.push_str(&format!(
-            "<title>{} (owner {})</title>",
-            html_escape(&vb.role),
-            vb.owner
-        ));
-        s.push_str("</polyline>\n");
-        svg.push_str(&s);
+        let _ = std::fmt::Write::write_fmt(
+            &mut svg,
+            format_args!(
+                "\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{}><title>{} (owner {})</title></polyline>\n",
+                col,
+                sw,
+                dash,
+                html_escape(&vb.role),
+                vb.owner
+            ),
+        );
     }
     for &(x, y) in &void_pts {
         let (qx, qy) = px(x, y);
-        svg.push_str(&format!(
+        let _ = std::fmt::Write::write_fmt(&mut svg, format_args!(
             "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"2.2\" fill=\"#d62728\"><title>in-void midpoint</title></circle>\n",
             qx, qy
         ));
     }
     for &(x, y) in &outside_pts {
         let (qx, qy) = px(x, y);
-        svg.push_str(&format!(
+        let _ = std::fmt::Write::write_fmt(&mut svg, format_args!(
             "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"2.2\" fill=\"none\" stroke=\"#ff7f0e\" stroke-width=\"1.4\"><title>outside-hull midpoint</title></circle>\n",
             qx, qy
         ));
@@ -469,7 +469,7 @@ fn main() {
 
     let mut roles_rows = String::new();
     for (r, c) in &per_role {
-        roles_rows.push_str(&format!(
+        let _ = std::fmt::Write::write_fmt(&mut roles_rows, format_args!(
             "<tr><td>{}</td><td style=\"color:{};\">■</td><td>{}</td></tr>\n",
             html_escape(r),
             role_color(r),

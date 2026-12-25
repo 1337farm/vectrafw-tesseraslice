@@ -100,33 +100,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     if std::env::var_os("DIAG_DUMP_CONTOURS").is_some() {
+        let mut pts_buf = String::new();
         for (i, c) in contours.iter().enumerate() {
-            let pts: Vec<String> = c
-                .vertices
-                .iter()
-                .map(|v| format!("{:.4},{:.4}", v[0], v[1]))
-                .collect();
+            pts_buf.clear();
+            for (vi, v) in c.vertices.iter().enumerate() {
+                if vi > 0 {
+                    pts_buf.push(' ');
+                }
+                let _ = std::fmt::Write::write_fmt(&mut pts_buf, format_args!("{:.4},{:.4}", v[0], v[1]));
+            }
             println!(
                 "{}\tContour::Depth{}\tfalse\t{}\t{}",
                 i,
                 depths[i],
                 c.vertices.len(),
-                pts.join(" ")
+                pts_buf
             );
         }
     }
 
+    let mut overlaps: Vec<usize> = Vec::new();
     for (i, c) in contours.iter().enumerate() {
         if depths[i].is_multiple_of(2) {
             continue;
         }
         // Replicate the pipeline: elephant-foot shift, then the intrusion filters.
-        let eff = if efc > 1e-4 {
-            c.offset_inward(-efc).unwrap_or_else(|| c.clone())
+        let eff_opt = if efc > 1e-4 {
+            c.offset_inward(-efc)
         } else {
-            c.clone()
+            None
         };
-        let (eff_rings, _) = generate_multiwall_perimeters_around_hole(&eff, 5, 0.4);
+        let eff = eff_opt.as_ref().unwrap_or(c);
+        let (eff_rings, _) = generate_multiwall_perimeters_around_hole(eff, 5, 0.4);
         let (mut perimeters, _) = if eff_rings.is_empty() && efc > 1e-4 {
             generate_multiwall_perimeters_around_hole(c, 5, 0.4)
         } else {
@@ -185,7 +190,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             parents[i],
             rings.len()
         );
-        let mut overlaps: Vec<usize> = Vec::new();
         for (k, ring) in rings.iter().enumerate() {
             let bad_self = intrudes(ring, c);
             overlaps.clear();

@@ -278,11 +278,11 @@ fn audit_perf_regression(args: &Args, artifact: &lean_profile::RunArtifact, fail
     let mut actual_stages: BTreeMap<String, u64> = BTreeMap::new();
     let mut measured: Vec<(String, u64)> = Vec::new();
     for row in &artifact.stages {
-        actual_stages.insert(row.stage.name().to_string(), row.ns);
+        actual_stages.insert(row.stage.name().to_owned(), row.ns);
         // Only stages that ran are pinned: a zero-call bucket has no signal, and
         // the perf probe is the meter measuring itself, not slice work.
         if row.calls > 0 && row.stage != lean_profile::Stage::PerfProbe {
-            measured.push((row.stage.name().to_string(), row.ns));
+            measured.push((row.stage.name().to_owned(), row.ns));
         }
     }
 

@@ -323,13 +323,13 @@ fn main() -> ExitCode {
         prod_contours.push(stitch_segments_topological_fixed_point(&segments));
     }
     for _ in prod_contours.len()..total_layers {
-        prod_contours.push(Vec::new());
+        prod_contours.push(Default::default());
     }
     // above_planes[j] = layer j plane for j < layer_count, air past the top of
     // the mesh; above_stack for layer i = above_planes[i+1 .. i+1+n_top].
     let mut above_planes = prod_contours.clone();
     for _ in 0..n_top {
-        above_planes.push(Vec::new());
+        above_planes.push(Default::default());
     }
     // below_planes[q] = layer (total+n_bottom-1-q) plane, empty when out of
     // range; below_stack for layer i = below_planes[total+n_bottom-i .. +n_bottom],
@@ -339,9 +339,9 @@ fn main() -> ExitCode {
     for q in 0..below_len {
         let l = (total_layers + n_bottom) as isize - 1 - q as isize;
         if l >= 0 && (l as usize) < total_layers {
-            below_planes.push(prod_contours[l as usize].clone());
+            push_contour_plane(&mut below_planes, &prod_contours[l as usize]);
         } else {
-            below_planes.push(Vec::new());
+            below_planes.push(Default::default());
         }
     }
     let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(n_top, n_bottom));
@@ -453,7 +453,7 @@ fn main() -> ExitCode {
                 } else {
                     bead_mismatches += 1; // true interior disagreement
                     if mismatch_examples.len() < 8 {
-                        mismatch_examples.push(format!(
+                        push_fmt_string(&mut mismatch_examples, format_args!(
                             "layer {} [{}] seg {} mid=({:.2},{:.2}) region_solid={} boundary_dist={:.3}",
                             layer.layer_index, bead.role_tag, i, mid[0], mid[1], region_solid, d_sq.sqrt()
                         ));
@@ -893,4 +893,17 @@ fn main() -> ExitCode {
         std::process::exit(1);
     }
     ExitCode::SUCCESS
+}
+
+fn push_contour_plane(
+    dst: &mut Vec<Vec<tessera_slicer::mesh_slicer::PolygonContour2D>>,
+    src: &[tessera_slicer::mesh_slicer::PolygonContour2D],
+) {
+    dst.push(src.to_vec());
+}
+
+fn push_fmt_string(dst: &mut Vec<String>, args: std::fmt::Arguments<'_>) {
+    let mut s = String::new();
+    let _ = std::fmt::Write::write_fmt(&mut s, args);
+    dst.push(s);
 }
