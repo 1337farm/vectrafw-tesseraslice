@@ -167,3 +167,7 @@ Our slicer slices at the STL's **own min-Z**; Cura/PrusaSlicer drop the model on
 - The skill is local-only agent tooling and must never be committed: keep
   `.agents/skills/inspect-image/` untracked so the no-remote-URL rule above
   stays intact for everything shipped in this repo.
+
+## WASM / Linear Memory Packing (Cross-Project Standard Invariant #8)
+- Any bare-metal JS-to-WASM linear memory bridge (e.g., `tools/hil/`, `viewer/` custom WASM shims) MUST pack linear memory dynamically via a two-zone bump arena (`PersistentZone` + 64-byte `0xDEADBEEF` canary redzone + `TransientFrameZone`, 16-byte SIMD128 alignment, single upfront `memory.grow()` outside loops, `TypedArray` views materialized strictly after growth, and `finally { frame.end(); }` canary verification; reference: `1337farm/rattle` `plugins/wasm-backend/runtime/arena_packer.mjs`).
+- Never use hardcoded scratch offset gaps (e.g., `scratchBase + 65536`) or raw `scratchBase` reuse. Static RSAB v1 layouts MUST validate pairwise non-overlap and fail closed on out-of-bounds slot indices.
