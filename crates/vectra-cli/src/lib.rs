@@ -1574,11 +1574,11 @@ impl<'a> TriangleSource<'a> {
         }
     }
 
-    fn evict_below(&mut self, keep_from_z_um: u32) {
+    fn evict_below(&mut self, _keep_from_z_um: u32) {
         match self {
             Self::InMemory { .. } => {}
             #[cfg(unix)]
-            Self::OutOfCore { vslab } => vslab.advance_obs_to(keep_from_z_um),
+            Self::OutOfCore { vslab } => vslab.advance_obs_to(_keep_from_z_um),
         }
     }
 }
@@ -2130,12 +2130,14 @@ where
 pub fn run_stl_to_vectra_ir_slice_job_from_path_streaming_to<F>(
     path: &std::path::Path,
     natural_language_intent: &str,
-    mut stage_callback: Option<F>,
+    stage_callback: Option<F>,
     vir_out: Option<&std::path::Path>,
 ) -> Result<SliceJobReport, &'static str>
 where
     F: FnMut(&str),
 {
+    #[cfg(unix)]
+    let mut stage_callback = stage_callback;
     #[cfg(unix)]
     if let Some(out_path) = vir_out {
         let total_len = std::fs::metadata(path)
