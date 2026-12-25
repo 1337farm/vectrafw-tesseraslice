@@ -231,6 +231,7 @@ fn clip_polyline_to_beads(
     active: &mut Vec<[f64; 2]>,
     cands: &mut Vec<u32>,
     vertex_pool: &mut crate::ecs_world::BeadVertexPool,
+    styles: &mut Option<(&mut crate::ecs_world::UniformBeadStyleTable, u32)>,
     out_beads: &mut Vec<ExtrusionBeadComponent>,
 ) {
     if pts.len() < 2 || index.band_count == 0 {
@@ -252,6 +253,21 @@ fn clip_polyline_to_beads(
                 }
             }
             if len > 0.05 {
+                let is_uniform = cfg.bulge_z_weight <= 0.01 && !(cfg.zweave_branch1_arch && branch == 1);
+                if is_uniform {
+                    if let Some((st, sidx)) = styles.as_mut() {
+                        if out_beads.is_empty() {
+                            out_beads.reserve(16);
+                        }
+                        out_beads.push(ExtrusionBeadComponent {
+                            vertices: st.push_span(active, *sidx),
+                            is_closed_loop: false,
+                            role_tag: "Infill::Gyroid",
+                        });
+                        active.clear();
+                        return;
+                    }
+                }
                 let need = active.len();
                 let mut vertices = vertex_pool
                     .pop_fit(need)
@@ -546,6 +562,7 @@ impl GyroidLatticeInfillPass {
             z_mm,
             layer_height_mm,
             width_mm,
+            None,
             &mut out_beads,
             scratch,
         );
@@ -558,6 +575,7 @@ impl GyroidLatticeInfillPass {
         z_mm: f64,
         layer_height_mm: f64,
         width_mm: f64,
+        mut styles: Option<(&mut crate::ecs_world::UniformBeadStyleTable, u32)>,
         out_beads: &mut Vec<ExtrusionBeadComponent>,
         scratch: &mut GyroidScratch,
     ) {
@@ -730,6 +748,7 @@ impl GyroidLatticeInfillPass {
                                     active_buf,
                                     cands_buf,
                                     vertex_pool,
+                                    &mut styles,
                                     out_beads,
                                 );
                             }
@@ -837,6 +856,7 @@ impl GyroidLatticeInfillPass {
                                     active_buf,
                                     cands_buf,
                                     vertex_pool,
+                                    &mut styles,
                                     out_beads,
                                 );
                             }

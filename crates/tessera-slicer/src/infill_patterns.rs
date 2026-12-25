@@ -1347,6 +1347,7 @@ impl MultiPatternInfillGenerator {
                 z_mm,
                 layer_height_mm,
                 width_mm,
+                styles,
                 out_beads,
                 gyroid_scratch,
             );
@@ -1414,6 +1415,7 @@ impl MultiPatternInfillGenerator {
                 z_mm,
                 layer_height_mm,
                 width_mm,
+                None,
                 out_beads,
                 gyroid_scratch,
             );

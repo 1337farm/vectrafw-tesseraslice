@@ -1070,25 +1070,23 @@ fn coalesce_bead_knots_adaptive_into(
         sqrt_f32(dx * dx + dy * dy + dz * dz)
     };
 
-    let uniform_z_f32 = match &bead.vertices {
-        crate::ecs_world::BeadVertices::Span { style_idx, .. }
-        | crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
-            Some(styles.get(*style_idx).z as f32)
+    let uniform_slice: Option<(&[[f64; 2]], f32)> = match &bead.vertices {
+        crate::ecs_world::BeadVertices::Span { start, len, style_idx } => {
+            Some((styles.span_slice(*start, *len), styles.get(*style_idx).z as f32))
+        }
+        crate::ecs_world::BeadVertices::Uniform { xy, style_idx } => {
+            Some((xy.as_slice(), styles.get(*style_idx).z as f32))
         }
         crate::ecs_world::BeadVertices::Varied(_) => None,
     };
     let pt3 = |i: usize| -> [f32; 3] {
-        match &bead.vertices {
-            crate::ecs_world::BeadVertices::Span { start, len, .. } => {
-                let p = styles.span_slice(*start, *len)[i];
-                [p[0] as f32, p[1] as f32, uniform_z_f32.unwrap()]
-            }
-            crate::ecs_world::BeadVertices::Uniform { xy, .. } => {
-                [xy[i][0] as f32, xy[i][1] as f32, uniform_z_f32.unwrap()]
-            }
-            crate::ecs_world::BeadVertices::Varied(v) => {
-                [v[i].x as f32, v[i].y as f32, v[i].z as f32]
-            }
+        if let Some((xy, z)) = uniform_slice {
+            let p = xy[i];
+            [p[0] as f32, p[1] as f32, z]
+        } else if let crate::ecs_world::BeadVertices::Varied(v) = &bead.vertices {
+            [v[i].x as f32, v[i].y as f32, v[i].z as f32]
+        } else {
+            unreachable!()
         }
     };
     let get_tangent = |idx: usize| -> [f32; 3] {
@@ -1457,25 +1455,23 @@ pub fn encode_bead_to_c4_multiphysics_splines(
             let mut knot_tangents = alloc::vec![[0.0f32; 3]; num_knots];
             let mut knot_curvatures = alloc::vec![[0.0f32; 3]; num_knots];
 
-            let uniform_z_f32 = match &bead.vertices {
-                crate::ecs_world::BeadVertices::Span { style_idx, .. }
-                | crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
-                    Some(styles.get(*style_idx).z as f32)
+            let uniform_slice: Option<(&[[f64; 2]], f32)> = match &bead.vertices {
+                crate::ecs_world::BeadVertices::Span { start, len, style_idx } => {
+                    Some((styles.span_slice(*start, *len), styles.get(*style_idx).z as f32))
+                }
+                crate::ecs_world::BeadVertices::Uniform { xy, style_idx } => {
+                    Some((xy.as_slice(), styles.get(*style_idx).z as f32))
                 }
                 crate::ecs_world::BeadVertices::Varied(_) => None,
             };
             let pt3_k = |i: usize| -> [f32; 3] {
-                match &bead.vertices {
-                    crate::ecs_world::BeadVertices::Span { start, len, .. } => {
-                        let p = styles.span_slice(*start, *len)[i];
-                        [p[0] as f32, p[1] as f32, uniform_z_f32.unwrap()]
-                    }
-                    crate::ecs_world::BeadVertices::Uniform { xy, .. } => {
-                        [xy[i][0] as f32, xy[i][1] as f32, uniform_z_f32.unwrap()]
-                    }
-                    crate::ecs_world::BeadVertices::Varied(v) => {
-                        [v[i].x as f32, v[i].y as f32, v[i].z as f32]
-                    }
+                if let Some((xy, z)) = uniform_slice {
+                    let p = xy[i];
+                    [p[0] as f32, p[1] as f32, z]
+                } else if let crate::ecs_world::BeadVertices::Varied(v) = &bead.vertices {
+                    [v[i].x as f32, v[i].y as f32, v[i].z as f32]
+                } else {
+                    unreachable!()
                 }
             };
             for (ki, &idx) in knots.iter().enumerate() {
@@ -2127,25 +2123,23 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             knot_curvatures.clear();
             knot_curvatures.resize(num_knots, [0.0f32; 3]);
 
-            let uniform_z_f32 = match &bead.vertices {
-                crate::ecs_world::BeadVertices::Span { style_idx, .. }
-                | crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
-                    Some(styles.get(*style_idx).z as f32)
+            let uniform_slice: Option<(&[[f64; 2]], f32)> = match &bead.vertices {
+                crate::ecs_world::BeadVertices::Span { start, len, style_idx } => {
+                    Some((styles.span_slice(*start, *len), styles.get(*style_idx).z as f32))
+                }
+                crate::ecs_world::BeadVertices::Uniform { xy, style_idx } => {
+                    Some((xy.as_slice(), styles.get(*style_idx).z as f32))
                 }
                 crate::ecs_world::BeadVertices::Varied(_) => None,
             };
             let pt3_k = |i: usize| -> [f32; 3] {
-                match &bead.vertices {
-                    crate::ecs_world::BeadVertices::Span { start, len, .. } => {
-                        let p = styles.span_slice(*start, *len)[i];
-                        [p[0] as f32, p[1] as f32, uniform_z_f32.unwrap()]
-                    }
-                    crate::ecs_world::BeadVertices::Uniform { xy, .. } => {
-                        [xy[i][0] as f32, xy[i][1] as f32, uniform_z_f32.unwrap()]
-                    }
-                    crate::ecs_world::BeadVertices::Varied(v) => {
-                        [v[i].x as f32, v[i].y as f32, v[i].z as f32]
-                    }
+                if let Some((xy, z)) = uniform_slice {
+                    let p = xy[i];
+                    [p[0] as f32, p[1] as f32, z]
+                } else if let crate::ecs_world::BeadVertices::Varied(v) = &bead.vertices {
+                    [v[i].x as f32, v[i].y as f32, v[i].z as f32]
+                } else {
+                    unreachable!()
                 }
             };
             for (ki, &idx) in knots.iter().enumerate() {
