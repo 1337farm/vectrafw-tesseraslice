@@ -24,7 +24,7 @@ pub fn sha256_file(path: &Path) -> CmdResult<String> {
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
-        s.push_str(&format!("{:02x}", b));
+        let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{:02x}", b));
     }
     s
 }

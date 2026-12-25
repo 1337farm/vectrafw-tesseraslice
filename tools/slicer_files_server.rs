@@ -49,14 +49,17 @@ button:hover{background:#243456}
 "#);
     for (i, (name, content)) in files.iter().enumerate() {
         let escaped = html_escape(content);
-        html.push_str(&format!(
-            r#"<section>
+        let _ = std::fmt::Write::write_fmt(
+            &mut html,
+            format_args!(
+                r#"<section>
 <header><strong>{}</strong><button onclick="copyText('c{}')">Copy</button></header>
 <pre id="c{}"><code>{}</code></pre>
 </section>
 "#,
-            name, i, i, escaped
-        ));
+                name, i, i, escaped
+            ),
+        );
     }
     html.push_str(
         r#"<script>

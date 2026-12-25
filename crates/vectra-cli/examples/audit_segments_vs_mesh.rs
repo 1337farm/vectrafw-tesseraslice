@@ -555,8 +555,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .find(|l| l.layer_index == *layer)
                 .map(|l| l.z_mm)
                 .unwrap_or(f64::NAN);
-            let parts: Vec<String> = roles.iter().map(|(r, c)| format!("{}={}", r, c)).collect();
-            println!("  layer {} (z={:.3}): {}", layer, z, parts.join(", "));
+            print!("  layer {} (z={:.3}): ", layer, z);
+            for (idx, (r, c)) in roles.iter().enumerate() {
+                if idx > 0 {
+                    print!(", ");
+                }
+                print!("{}={}", r, c);
+            }
+            println!();
         }
     }
     println!("total violating segments: {}", v);

@@ -115,8 +115,7 @@ impl ClaimsLedger {
         for line in reader.lines() {
             let line = line?;
             if line.starts_with("### CLAIM-") && !current.is_empty() {
-                claims.push(current.clone());
-                current = line;
+                claims.push(std::mem::replace(&mut current, line));
             } else {
                 if !current.is_empty() {
                     current.push('\n');

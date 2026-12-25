@@ -600,8 +600,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if lines.is_empty() {
         let stdin = std::io::stdin();
         for line in stdin.lock().lines() {
-            let line = line?;
-            let line = line.trim().to_string();
+            let mut line = line?;
+            let trimmed_start = line.len() - line.trim_start().len();
+            if trimmed_start > 0 {
+                line.drain(..trimmed_start);
+            }
+            let trimmed_len = line.trim_end().len();
+            line.truncate(trimmed_len);
             if !line.is_empty() && !line.starts_with('#') {
                 lines.push(line);
             }
