@@ -86,24 +86,24 @@ fn main() {
             global_min = global_min.min(*a);
             global_max = global_max.max(*a);
         }
-        let areas_str = if void_areas.is_empty() {
-            "-".to_string()
-        } else {
-            void_areas
-                .iter()
-                .map(|a| format!("{:.3}", a))
-                .collect::<Vec<_>>()
-                .join(",")
-        };
-        println!(
-            "layer {} z={:.3} contours={} voids={} areas_mm2=[{}] total_void_mm2={:.3}",
+        print!(
+            "layer {} z={:.3} contours={} voids={} areas_mm2=[",
             i,
             z,
             contours.len(),
-            void_areas.len(),
-            areas_str,
-            total
+            void_areas.len()
         );
+        if void_areas.is_empty() {
+            print!("-");
+        } else {
+            for (ai, a) in void_areas.iter().enumerate() {
+                if ai > 0 {
+                    print!(",");
+                }
+                print!("{:.3}", a);
+            }
+        }
+        println!("] total_void_mm2={:.3}", total);
     }
     if global_count == 0 {
         println!(
