@@ -46,7 +46,7 @@ fn resolve_bin(name: &str) -> String {
         for dir in env::split_paths(&path) {
             let candidate = dir.join(name);
             if candidate.is_file() {
-                return candidate.to_string_lossy().to_string();
+                return candidate.to_string_lossy().into_owned();
             }
         }
     }
@@ -420,23 +420,36 @@ fn main() {
 
             let mut viewer_dur = 0.0;
             let total_viewer_tests = js_tests.len();
+            let mut cmd_buf = String::new();
+            let mut label_buf = String::new();
+            let mut err_buf = String::new();
             for test_path in &js_tests {
-                let test_name = test_path.to_string_lossy().to_string();
-                let res = run_command("node", &[&test_name], &log, &format!("node {}", test_name));
+                let test_name = test_path.to_string_lossy();
+                cmd_buf.clear();
+                let _ = std::fmt::Write::write_fmt(&mut cmd_buf, format_args!("node {}", test_name));
+                let res = run_command("node", &[test_name.as_ref()], &log, &cmd_buf);
                 match res {
                     Ok(out) if out.success => {
                         viewer_dur += out.duration;
                     }
-                    Ok(out) => handle_failure(
-                        &format!("viewer_unit_test: {}", test_name),
-                        &out.stdout,
-                        &out.stderr,
-                    ),
-                    Err(e) => handle_failure(
-                        &format!("viewer_unit_test: {}", test_name),
-                        "",
-                        &e.to_string(),
-                    ),
+                    Ok(out) => {
+                        label_buf.clear();
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut label_buf,
+                            format_args!("viewer_unit_test: {}", test_name),
+                        );
+                        handle_failure(&label_buf, &out.stdout, &out.stderr);
+                    }
+                    Err(e) => {
+                        label_buf.clear();
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut label_buf,
+                            format_args!("viewer_unit_test: {}", test_name),
+                        );
+                        err_buf.clear();
+                        let _ = std::fmt::Write::write_fmt(&mut err_buf, format_args!("{}", e));
+                        handle_failure(&label_buf, "", &err_buf);
+                    }
                 }
             }
             let label = format!(

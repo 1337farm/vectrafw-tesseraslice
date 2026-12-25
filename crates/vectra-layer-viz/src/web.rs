@@ -504,7 +504,7 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
             || prefix_dirty_from != usize::MAX
         {
             let suffix = if m.layers.is_empty() {
-                Vec::new()
+                Default::default()
             } else {
                 viz::suffix_instances(m, app.layer_idx, app.t_frac, &app.heat)
             };
@@ -576,7 +576,7 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
             bytemuck::cast_slice(&[globals]),
         );
         panels.push(p.draw_spec());
-        gbs.push(gbg.clone());
+        push_bind_group(&mut gbs, gbg);
     }
     (panels, gbs)
 }
@@ -718,7 +718,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                 &p.instances,
             );
             bufs.push(pb);
-            swept_bufs.push(Vec::new());
+            swept_bufs.push(Default::default());
             continue;
         }
         let mut draws = Vec::with_capacity(2);
@@ -797,24 +797,12 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                                 let start = if bot > 0 { cache.layer_idx_end[bot - 1] } else { 0 };
                                 let end = cache.layer_idx_end[top - 1];
                                 if end > start {
-                                    prior_draws.push(viz::SweptDraw {
-                                        vb_hot: cache.vb_hot.clone(),
-                                        vb_cold: cache.vb_cold.clone(),
-                                        ib: cache.ib.clone(),
-                                        start,
-                                        end,
-                                    });
+                                    prior_draws.push(make_swept_draw(&cache.vb_hot, &cache.vb_cold, &cache.ib, start, end));
                                 }
                                 top = bot;
                             }
                         } else {
-                            prior_draws.push(viz::SweptDraw {
-                                vb_hot: cache.vb_hot.clone(),
-                                vb_cold: cache.vb_cold.clone(),
-                                ib: cache.ib.clone(),
-                                start: prior_start,
-                                end: prior_end,
-                            });
+                            prior_draws.push(make_swept_draw(&cache.vb_hot, &cache.vb_cold, &cache.ib, prior_start, prior_end));
                         }
                     }
                     prior_drawn = true;
@@ -843,7 +831,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         if let Some(cnt) = hit_cnt {
             if cnt > 0 {
                 if let Some(c) = app.swept_cache[slot].as_ref() {
-                    suffix_draw = Some(viz::SweptDraw { vb_hot: c.vb_hot.clone(), vb_cold: c.vb_cold.clone(), ib: c.ib.clone(), start: 0, end: cnt });
+                    suffix_draw = Some(make_swept_draw(&c.vb_hot, &c.vb_cold, &c.ib, 0, cnt));
                 }
             }
         } else {
@@ -875,13 +863,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     app.gpu.queue.write_buffer(&c.ib, 0, ib_bytes);
                     c.key = suffix_key;
                     c.idx_cnt = cnt;
-                    suffix_draw = Some(viz::SweptDraw {
-                        vb_hot: c.vb_hot.clone(),
-                        vb_cold: c.vb_cold.clone(),
-                        ib: c.ib.clone(),
-                        start: 0,
-                        end: cnt,
-                    });
+                    suffix_draw = Some(make_swept_draw(&c.vb_hot, &c.vb_cold, &c.ib, 0, cnt));
                 } else {
                     // Allocate with 1.5x headroom (4-byte aligned for COPY_BUFFER_ALIGNMENT)
                     // so growing layers during Play rarely reallocate.
@@ -909,13 +891,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     app.gpu.queue.write_buffer(&vb_hot, 0, hot_bytes);
                     app.gpu.queue.write_buffer(&vb_cold, 0, cold_bytes);
                     app.gpu.queue.write_buffer(&ib, 0, ib_bytes);
-                    suffix_draw = Some(viz::SweptDraw {
-                        vb_hot: vb_hot.clone(),
-                        vb_cold: vb_cold.clone(),
-                        ib: ib.clone(),
-                        start: 0,
-                        end: cnt,
-                    });
+                    suffix_draw = Some(make_swept_draw(&vb_hot, &vb_cold, &ib, 0, cnt));
                     app.swept_cache[slot] = Some(SuffixSweptCache {
                         key: suffix_key,
                         vb_hot,
@@ -976,25 +952,13 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     let prior_start = if lo > 0 { dc.layer_idx_end.get(lo - 1).copied().unwrap_or(0) } else { 0 };
                     let prior_end = if li > 0 { dc.layer_idx_end.get(li - 1).copied().unwrap_or(0) } else { 0 };
                     if prior_end > prior_start {
-                        draws.push(viz::SweptDraw {
-                            vb_hot: dc.vb_hot.clone(),
-                            vb_cold: dc.vb_cold.clone(),
-                            ib: dc.ib.clone(),
-                            start: prior_start,
-                            end: prior_end,
-                        });
+                        draws.push(make_swept_draw(&dc.vb_hot, &dc.vb_cold, &dc.ib, prior_start, prior_end));
                     }
                 }
                 let skey = (app.model_gen, li, t_q, printed_mask, def_geom_key);
                 if let Some(sc) = app.suffix_defects[slot].as_ref().filter(|c| c.key == skey) {
                     if sc.idx_cnt > 0 {
-                        draws.push(viz::SweptDraw {
-                            vb_hot: sc.vb_hot.clone(),
-                            vb_cold: sc.vb_cold.clone(),
-                            ib: sc.ib.clone(),
-                            start: 0,
-                            end: sc.idx_cnt,
-                        });
+                        draws.push(make_swept_draw(&sc.vb_hot, &sc.vb_cold, &sc.ib, 0, sc.idx_cnt));
                     }
                 } else {
                     let (sv_hot, sv_cold, si) = crate::defects::build_suffix_defects_swept(
@@ -1026,13 +990,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                             app.gpu.queue.write_buffer(&sc.ib, 0, ib_b);
                             sc.key = skey;
                             sc.idx_cnt = cnt;
-                            draws.push(viz::SweptDraw {
-                                vb_hot: sc.vb_hot.clone(),
-                                vb_cold: sc.vb_cold.clone(),
-                                ib: sc.ib.clone(),
-                                start: 0,
-                                end: cnt,
-                            });
+                            draws.push(make_swept_draw(&sc.vb_hot, &sc.vb_cold, &sc.ib, 0, cnt));
                         } else {
                             let vhc = crate::align_copy_buffer_size(hot_b.len(), 1024);
                             let vcc = crate::align_copy_buffer_size(cold_b.len(), 1024);
@@ -1058,13 +1016,7 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                             app.gpu.queue.write_buffer(&vb_hot, 0, hot_b);
                             app.gpu.queue.write_buffer(&vb_cold, 0, cold_b);
                             app.gpu.queue.write_buffer(&ib, 0, ib_b);
-                            draws.push(viz::SweptDraw {
-                                vb_hot: vb_hot.clone(),
-                                vb_cold: vb_cold.clone(),
-                                ib: ib.clone(),
-                                start: 0,
-                                end: cnt,
-                            });
+                            draws.push(make_swept_draw(&vb_hot, &vb_cold, &ib, 0, cnt));
                             app.suffix_defects[slot] = Some(SuffixDefectCache {
                                 key: skey, vb_hot, vb_cold, ib, vb_hot_cap_bytes: vhc, vb_cold_cap_bytes: vcc, ib_cap_bytes: ic, idx_cnt: cnt,
                             });
@@ -2813,4 +2765,26 @@ pub fn viz_worker_slice_stl(
     out.set(5, JsValue::from(report.triangle_count as u32));
     out.set(6, JsValue::from(t1 - t0));
     Ok(out)
+}
+
+#[inline]
+fn push_bind_group(dst: &mut Vec<wgpu::BindGroup>, bg: &wgpu::BindGroup) {
+    dst.push(bg.clone());
+}
+
+#[inline]
+fn make_swept_draw(
+    vb_hot: &wgpu::Buffer,
+    vb_cold: &wgpu::Buffer,
+    ib: &wgpu::Buffer,
+    start: u32,
+    end: u32,
+) -> viz::SweptDraw {
+    viz::SweptDraw {
+        vb_hot: vb_hot.clone(),
+        vb_cold: vb_cold.clone(),
+        ib: ib.clone(),
+        start,
+        end,
+    }
 }

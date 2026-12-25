@@ -243,13 +243,14 @@ pub fn empty_or_underextruded_layers(layers: &[LayerExtrusionStat]) -> Vec<(u32,
     for i in 0..n {
         let stat = &layers[i];
         if stat.packet_count > 0 && stat.extrude_count == 0 {
-            flagged.push((
+            push_flagged_layer(
+                &mut flagged,
                 stat.layer_index,
-                format!(
+                format_args!(
                     "L{}: Layer has {} packets but 0 extrusion segments (empty layer dropout)",
                     stat.layer_index, stat.packet_count
                 ),
-            ));
+            );
         } else if i > 0 && i + 1 < n {
             let prev = &layers[i - 1];
             let next = &layers[i + 1];
@@ -259,9 +260,10 @@ pub fn empty_or_underextruded_layers(layers: &[LayerExtrusionStat]) -> Vec<(u32,
                 let drop_next =
                     (next.extruded_volume - stat.extruded_volume) / next.extruded_volume;
                 if drop_prev > 0.85 && drop_next > 0.85 {
-                    flagged.push((
+                    push_flagged_layer(
+                        &mut flagged,
                         stat.layer_index,
-                        format!(
+                        format_args!(
                             "L{}: Extruded volume {:.2} mm³ dropped >85% relative to L{} ({:.2} mm³, {:.1}% drop) and L{} ({:.2} mm³, {:.1}% drop) (underextruded dropout)",
                             stat.layer_index,
                             stat.extruded_volume,
@@ -272,7 +274,7 @@ pub fn empty_or_underextruded_layers(layers: &[LayerExtrusionStat]) -> Vec<(u32,
                             next.extruded_volume,
                             drop_next * 100.0,
                         ),
-                    ));
+                    );
                 }
             }
         }
@@ -671,7 +673,7 @@ pub fn audit_vir_file_with_config(
                 {
                     report.oob_violations += 1;
                     if report.rogue_lines.len() < 50 {
-                        report.rogue_lines.push(format!(
+                        push_rogue_line(&mut report.rogue_lines, format_args!(
                             "L{}: Pkt {} ({}) out of bounds at ({:.2},{:.2}) -> ({:.2},{:.2})",
                             l_idx,
                             p_abs,
@@ -706,7 +708,7 @@ pub fn audit_vir_file_with_config(
                 if seg.z0 < -1e-4 || seg.z1 < -1e-4 {
                     report.total_collisions += 1;
                     if report.rogue_lines.len() < 50 {
-                        report.rogue_lines.push(format!(
+                        push_rogue_line(&mut report.rogue_lines, format_args!(
                             "L{}: Pkt {} (BrickWall) negative Z elevation: z0={:.3}, z1={:.3}",
                             l_idx, seg.packet_index, seg.z0, seg.z1
                         ));
@@ -724,7 +726,7 @@ pub fn audit_vir_file_with_config(
                                 if seg.z0 > outer_z + 1e-3 || seg.z1 > outer_z + 1e-3 {
                                     report.total_collisions += 1;
                                     if report.rogue_lines.len() < 50 {
-                                        report.rogue_lines.push(format!(
+                                        push_rogue_line(&mut report.rogue_lines, format_args!(
                                             "L0: Pkt {} (BrickWall) z ({:.3},{:.3}) exceeds OuterWall plane ({:.3})",
                                             seg.packet_index, seg.z0, seg.z1, outer_z
                                         ));
@@ -733,7 +735,7 @@ pub fn audit_vir_file_with_config(
                                 if seg.packet_index >= outer.packet_index {
                                     report.total_collisions += 1;
                                     if report.rogue_lines.len() < 50 {
-                                        report.rogue_lines.push(format!(
+                                        push_rogue_line(&mut report.rogue_lines, format_args!(
                                             "L0: Pkt {} (BrickWall) printed after concentric OuterWall Pkt {}",
                                             seg.packet_index, outer.packet_index
                                         ));
@@ -778,7 +780,7 @@ pub fn audit_vir_file_with_config(
                             } else {
                                 "collinear overlaps with"
                             };
-                            report.rogue_lines.push(format!(
+                            push_rogue_line(&mut report.rogue_lines, format_args!(
                                 "L{}: Pkt {} ({}) {} Pkt {} ({}) at ({:.2},{:.2})",
                                 l_idx,
                                 seg_a.packet_index,
@@ -847,7 +849,7 @@ pub fn audit_vir_file_with_config(
                         .unwrap_or(std::cmp::Ordering::Equal)
                 }) {
                     if report.rogue_lines.len() < 50 {
-                        report.rogue_lines.push(format!(
+                        push_rogue_line(&mut report.rogue_lines, format_args!(
                             "L{}: {} unsupported overhang bead(s) (worst: Pkt {} ({}) at ({:.2},{:.2}), overhang={:.2}mm > {:.2}mm)",
                             l_idx,
                             violations.len(),
@@ -925,7 +927,8 @@ fn main() {
             match parse_overhang_roles(&args[idx + 1]) {
                 Ok(mask) => {
                     overhang_cfg.role_mask = mask;
-                    overhang_cfg.roles_label = args[idx + 1].clone();
+                    overhang_cfg.roles_label.clear();
+                    overhang_cfg.roles_label.push_str(&args[idx + 1]);
                 }
                 Err(e) => {
                     eprintln!("Error: {}", e);
@@ -1210,4 +1213,16 @@ mod tests {
         assert_eq!(violations.len(), 1);
         assert!((violations[0].overhang_mm - 2.0).abs() < 1e-6);
     }
+}
+
+fn push_rogue_line(dst: &mut Vec<String>, args: std::fmt::Arguments<'_>) {
+    let mut s = String::new();
+    let _ = std::fmt::Write::write_fmt(&mut s, args);
+    dst.push(s);
+}
+
+fn push_flagged_layer(dst: &mut Vec<(u32, String)>, layer: u32, args: std::fmt::Arguments<'_>) {
+    let mut s = String::new();
+    let _ = std::fmt::Write::write_fmt(&mut s, args);
+    dst.push((layer, s));
 }

@@ -53,9 +53,11 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
             }
             let rest = line.trim_start_matches("### ").trim_start_matches(prefix).trim();
             let mut parts = rest.splitn(2, ':');
-            let id_num = parts.next().unwrap_or("").trim().to_string();
-            let title = parts.next().unwrap_or("").trim().to_string();
-            let id = format!("{}{}", prefix, id_num);
+            let id_num = parts.next().unwrap_or("").trim();
+            let title = parts.next().unwrap_or("").trim().to_owned();
+            let mut id = String::with_capacity(prefix.len() + id_num.len());
+            id.push_str(prefix);
+            id.push_str(id_num);
             current = Some(Claim {
                 id,
                 title,
@@ -111,7 +113,7 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
         {
             let id = rest.split_whitespace().next().unwrap_or("").to_uppercase();
             if !id.is_empty() {
-                verified.insert(id.clone());
+                verified.insert(id.to_owned());
                 head = Some(id);
             }
         } else if let Some(rest) = line.strip_prefix("### ") {
@@ -134,16 +136,19 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
                 // `release` appends its verdict through the same verify path:
                 // released ground is SUPERSEDED, never VERIFIED.
                 verified.remove(id);
-                released.insert(id.clone());
-                head = None;
+                if let Some(rel_id) = head.take() {
+                    released.insert(rel_id);
+                }
             }
         }
     }
     for c in claims.iter_mut() {
         if c.status.eq_ignore_ascii_case("CLAIMED") && released.contains(&c.id) {
-            c.status = "SUPERSEDED".to_string();
+            c.status.clear();
+            c.status.push_str("SUPERSEDED");
         } else if c.status.eq_ignore_ascii_case("CLAIMED") && verified.contains(&c.id) {
-            c.status = "VERIFIED".to_string();
+            c.status.clear();
+            c.status.push_str("VERIFIED");
         }
     }
     claims
@@ -202,10 +207,10 @@ fn print_help() {
 fn parse_kv(args: &[String], key: &str) -> Option<String> {
     for i in 0..args.len() {
         if args[i] == key && i + 1 < args.len() {
-            return Some(args[i + 1].clone());
+            return Some(args[i + 1].to_owned());
         }
         if let Some(rest) = args[i].strip_prefix(key).and_then(|s| s.strip_prefix('=')) {
-            return Some(rest.to_string());
+            return Some(rest.to_owned());
         }
     }
     None
@@ -290,17 +295,17 @@ fn append_before_marker(path: &Path, block: &str) -> std::io::Result<()> {
 // about `**Date**`.
 fn parse_corrections(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut target = String::new();
+    let mut target = "";
     for line in text.lines() {
         let l = line.trim();
         if l.starts_with("#### CORRECTION:") || l.starts_with("### ") {
-            target.clear();
+            target = "";
         } else if let Some(v) = l.strip_prefix("**Corrects**:") {
-            target = v.trim().to_string();
+            target = v.trim();
         } else if let Some(v) = l.strip_prefix("**Resolves**:") {
             let kind = v.trim().to_lowercase();
             if !target.is_empty() && !kind.is_empty() {
-                out.push((target.clone(), kind));
+                out.push((target.to_owned(), kind));
             }
         }
     }
@@ -498,7 +503,8 @@ fn jparse(line: &str) -> Option<JRec> {
             i += 1;
         }
         v.clear();
-        let val = if i < b.len() && b[i] == '"' {
+        let is_quoted = i < b.len() && b[i] == '"';
+        if is_quoted {
             i += 1;
             while i < b.len() && b[i] != '"' {
                 if b[i] == '\\' && i + 1 < b.len() {
@@ -511,29 +517,32 @@ fn jparse(line: &str) -> Option<JRec> {
                 }
             }
             i += 1;
-            json_unescape(&v)
         } else {
             while i < b.len() && b[i] != ',' && b[i] != '}' {
                 v.push(b[i]);
                 i += 1;
             }
-            v.clone()
-        };
+        }
         match k.as_str() {
-            "seq" => seq = val.parse().ok(),
-            "rev" => rev = val.parse().ok(),
-            "id" => id = Some(val),
-            "status" => status = val,
-            "date" => date = val,
-            "author" => author = val,
-            "title" => title = val,
-            "files" => files = val,
-            "evidence" => evidence = val,
-            "depends" => depends = val,
-            "note" => note = val,
-            "prev" => prev = val,
-            "hash" => hash = val,
-            _ => {}
+            "seq" => seq = v.parse().ok(),
+            "rev" => rev = v.parse().ok(),
+            _ => {
+                let val = if is_quoted { json_unescape(&v) } else { v.to_owned() };
+                match k.as_str() {
+                    "id" => id = Some(val),
+                    "status" => status = val,
+                    "date" => date = val,
+                    "author" => author = val,
+                    "title" => title = val,
+                    "files" => files = val,
+                    "evidence" => evidence = val,
+                    "depends" => depends = val,
+                    "note" => note = val,
+                    "prev" => prev = val,
+                    "hash" => hash = val,
+                    _ => {}
+                }
+            }
         }
     }
     Some(JRec {
@@ -738,7 +747,7 @@ fn jmd_events(
                 if tag_ok {
                     let suffix: String =
                         mid.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-                    Some(format!("CLAIM-{}{}", digits, suffix))
+                    Some(build_claim_id_suffix("CLAIM-", digits, &suffix))
                 } else {
                     None
                 }
@@ -746,7 +755,7 @@ fn jmd_events(
             match plain {
                 Some(id) => {
                     let title = head.splitn(2, ':').nth(1).unwrap_or("").trim();
-                    cur = Some((true, id, title.to_string()));
+                    cur = Some((true, id, title.to_owned()));
                 }
                 None => {
                     if let Some(pos) = head.find("CLAIM-") {
@@ -754,7 +763,7 @@ fn jmd_events(
                         let dlen = seg.bytes().take_while(|b| b.is_ascii_digit()).count();
                         let digits = &seg[..dlen];
                         if !digits.is_empty() {
-                            cur = Some((false, format!("CLAIM-{}", digits), String::new()));
+                            cur = Some((false, build_claim_id_suffix("CLAIM-", digits, ""), String::new()));
                         }
                     } else if head.starts_with("BROKEN-") {
                         let seg = &head[7..];
@@ -762,7 +771,7 @@ fn jmd_events(
                         let digits = &seg[..dlen];
                         if !digits.is_empty() {
                             let title = head.splitn(2, ':').nth(1).unwrap_or("").trim();
-                            cur = Some((true, format!("BROKEN-{}", digits), title.to_string()));
+                            cur = Some((true, build_claim_id_suffix("BROKEN-", digits, ""), title.to_owned()));
                         }
                     }
                 }
@@ -775,7 +784,8 @@ fn jmd_events(
                 }
             } else if t.starts_with("**Verified") && status.is_empty() {
                 if t.contains("true") {
-                    status = "VERIFIED".to_string();
+                    status.clear();
+                    status.push_str("VERIFIED");
                 }
             } else if t.starts_with("**Date") && date.is_empty() {
                 if let Some(v) = extract_value(line) {
@@ -890,10 +900,10 @@ fn run() {
                 return;
             }
             // collect title tokens until first '--'
-            let mut title_parts = Vec::new();
+            let mut title_parts: Vec<&str> = Vec::new();
             let mut i = 3;
             while i < args.len() && !args[i].starts_with("--") {
-                title_parts.push(args[i].clone());
+                title_parts.push(args[i].as_str());
                 i += 1;
             }
             let title = title_parts.join(" ");
@@ -1047,25 +1057,16 @@ fn run() {
             // rev-1 rows land before any update chains onto them)
             for (is_create, id, title, status, date, author, files, _note, src) in &events {
                 if *is_create && !recs.iter().any(|r| r.id == *id) {
-                    let mut r = JRec {
-                        seq: jnext_seq(&recs),
-                        rev: 1,
-                        id: id.clone(),
-                        status: if status.is_empty() {
-                            "CLAIMED".into()
-                        } else {
-                            status.clone()
-                        },
-                        date: date.clone(),
-                        author: author.clone(),
-                        title: title.clone(),
-                        files: files.clone(),
-                        evidence: format!("{}#{}", src, id),
-                        depends: String::new(),
-                        note: String::new(),
-                        prev: GENESIS.to_string(),
-                        hash: String::new(),
-                    };
+                    let mut r = build_import_create_jrec(
+                        jnext_seq(&recs),
+                        id,
+                        status,
+                        date,
+                        author,
+                        title,
+                        files,
+                        src,
+                    );
                     r.seal();
                     if let Err(e) = jappend(&jp, &r) {
                         eprintln!("write failed: {}", e);
@@ -1089,41 +1090,16 @@ fn run() {
                             continue;
                         }
                     };
-                    let mut r = JRec {
-                        seq: jnext_seq(&recs),
-                        rev: prev.rev + 1,
-                        id: id.clone(),
-                        status: if status.is_empty() {
-                            prev.status.clone()
-                        } else {
-                            status.clone()
-                        },
-                        date: if date.is_empty() {
-                            prev.date.clone()
-                        } else {
-                            date.clone()
-                        },
-                        author: if author.is_empty() {
-                            prev.author.clone()
-                        } else {
-                            author.clone()
-                        },
-                        title: if title.is_empty() {
-                            prev.title.clone()
-                        } else {
-                            title.clone()
-                        },
-                        files: prev.files.clone(),
-                        evidence: prev.evidence.clone(),
-                        depends: prev.depends.clone(),
-                        note: if note.is_empty() {
-                            title.clone()
-                        } else {
-                            note.clone()
-                        },
-                        prev: prev.hash.clone(),
-                        hash: String::new(),
-                    };
+                    let mut r = build_import_update_jrec(
+                        jnext_seq(&recs),
+                        prev,
+                        id,
+                        status,
+                        date,
+                        author,
+                        title,
+                        note,
+                    );
                     r.seal();
                     if let Err(e) = jappend(&jp, &r) {
                         eprintln!("write failed: {}", e);
@@ -1156,10 +1132,10 @@ fn run() {
                 eprintln!("{} already exists in the store — duplicate IDs are structurally impossible; use jupdate", id);
                 return;
             }
-            let mut title_parts = Vec::new();
+            let mut title_parts: Vec<&str> = Vec::new();
             let mut i = 3;
             while i < args.len() && !args[i].starts_with("--") {
-                title_parts.push(args[i].clone());
+                title_parts.push(args[i].as_str());
                 i += 1;
             }
             let title = title_parts.join(" ");
@@ -1532,5 +1508,93 @@ fn run() {
         }
         eprintln!("stdout flush failed: {}", e);
         std::process::exit(1);
+    }
+}
+
+fn build_claim_id_suffix(prefix: &str, digits: &str, suffix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + digits.len() + suffix.len());
+    out.push_str(prefix);
+    out.push_str(digits);
+    out.push_str(suffix);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_import_create_jrec(
+    seq: u64,
+    id: &str,
+    status: &str,
+    date: &str,
+    author: &str,
+    title: &str,
+    files: &str,
+    src: &str,
+) -> JRec {
+    JRec {
+        seq,
+        rev: 1,
+        id: id.to_owned(),
+        status: if status.is_empty() {
+            "CLAIMED".to_owned()
+        } else {
+            status.to_owned()
+        },
+        date: date.to_owned(),
+        author: author.to_owned(),
+        title: title.to_owned(),
+        files: files.to_owned(),
+        evidence: format!("{}#{}", src, id),
+        depends: String::new(),
+        note: String::new(),
+        prev: GENESIS.to_owned(),
+        hash: String::new(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_import_update_jrec(
+    seq: u64,
+    prev: &JRec,
+    id: &str,
+    status: &str,
+    date: &str,
+    author: &str,
+    title: &str,
+    note: &str,
+) -> JRec {
+    JRec {
+        seq,
+        rev: prev.rev + 1,
+        id: id.to_owned(),
+        status: if status.is_empty() {
+            prev.status.clone()
+        } else {
+            status.to_owned()
+        },
+        date: if date.is_empty() {
+            prev.date.clone()
+        } else {
+            date.to_owned()
+        },
+        author: if author.is_empty() {
+            prev.author.clone()
+        } else {
+            author.to_owned()
+        },
+        title: if title.is_empty() {
+            prev.title.clone()
+        } else {
+            title.to_owned()
+        },
+        files: prev.files.clone(),
+        evidence: prev.evidence.clone(),
+        depends: prev.depends.clone(),
+        note: if note.is_empty() {
+            title.to_owned()
+        } else {
+            note.to_owned()
+        },
+        prev: prev.hash.clone(),
+        hash: String::new(),
     }
 }
