@@ -31,42 +31,57 @@ impl ClaimsLedger {
     }
 
     /// Append a new claim to the ledger
+    #[allow(dead_code)]
     pub async fn append_claim(&self, claim: DecomposedClaim) -> anyhow::Result<()> {
-        let claim_id = self.generate_claim_id().await?;
-        let _now = chrono::Utc::now();
+        self.append_claims(&[claim]).await
+    }
 
-        let claim_text = format!(
-            r#"### CLAIM-{}: {}
-**Status**: CLAIMED  // SECURITY (WEB-14): LLM output is never pre-verified; VERIFIED requires gate evidence
-**Date**: {}
-**Author**: AUTO
-**Files**: {}
-**Evidence**: 
-{}
-**Depends**: {}
-
-"#,
-            claim_id,
-            claim.title,
-            chrono::Utc::now().format("%Y-%m-%d"),
-            claim.files.join(", "),
-            claim
-                .evidence
-                .iter()
-                .map(|e| format!("- {}", e))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            if claim.depends_on.is_empty() {
-                "None".to_string()
-            } else {
-                claim.depends_on.join(", ")
-            }
-        );
-
+    /// Append a batch of claims to the ledger under a single lock acquisition and flush.
+    pub async fn append_claims(&self, claims: &[DecomposedClaim]) -> anyhow::Result<()> {
+        if claims.is_empty() {
+            return Ok(());
+        }
         let mut writer = self.writer.lock().await;
-        writer.write_all(claim_text.as_bytes())?;
+        let mut next_id = self.generate_claim_id().await?;
+        let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let mut batch = String::new();
+        for claim in claims {
+            use std::fmt::Write as _;
+            let _ = write!(
+                batch,
+                "### CLAIM-{}: {}\n**Status**: CLAIMED  // SECURITY (WEB-14): LLM output is never pre-verified; VERIFIED requires gate evidence\n**Date**: {}\n**Author**: AUTO\n**Files**: ",
+                next_id, claim.title, date
+            );
+            for (idx, file) in claim.files.iter().enumerate() {
+                if idx > 0 {
+                    batch.push_str(", ");
+                }
+                batch.push_str(file);
+            }
+            batch.push_str("\n**Evidence**: \n");
+            for (idx, ev) in claim.evidence.iter().enumerate() {
+                if idx > 0 {
+                    batch.push('\n');
+                }
+                batch.push_str("- ");
+                batch.push_str(ev);
+            }
+            batch.push_str("\n**Depends**: ");
+            if claim.depends_on.is_empty() {
+                batch.push_str("None");
+            } else {
+                for (idx, dep) in claim.depends_on.iter().enumerate() {
+                    if idx > 0 {
+                        batch.push_str(", ");
+                    }
+                    batch.push_str(dep);
+                }
+            }
+            batch.push_str("\n\n");
+            next_id += 1;
+        }
+        writer.write_all(batch.as_bytes())?;
         writer.flush()?;
-
         Ok(())
     }
 

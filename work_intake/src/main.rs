@@ -178,39 +178,55 @@ async fn shutdown_signal() {
 }
 
 async fn process_queue(
-    queue: &WorkQueue,
-    ledger: &ClaimsLedger,
-    llm: &LLMAgent,
+    queue: &Arc<WorkQueue>,
+    ledger: &Arc<ClaimsLedger>,
+    llm: &Arc<LLMAgent>,
 ) -> anyhow::Result<()> {
-    // Get pending work items
+    // Get pending work items and dispatch them concurrently via JoinSet.
     let items = queue.get_pending().await?;
-    let mut err_buf = String::new();
-
+    let mut set = tokio::task::JoinSet::new();
     for item in items {
-        info!("Processing work item: {} - {}", item.id, item.title);
+        set.spawn(process_one_item(
+            Arc::clone(queue),
+            Arc::clone(ledger),
+            Arc::clone(llm),
+            item,
+        ));
+    }
+    let outcomes = set.join_all().await;
+    for outcome in outcomes {
+        outcome?;
+    }
+    Ok(())
+}
 
-        // Mark as processing
-        queue.mark_processing(&item.id).await?;
-        check_in_tasks(queue, "mark_processing", &item.id).await;
+async fn process_one_item(
+    queue: Arc<WorkQueue>,
+    ledger: Arc<ClaimsLedger>,
+    llm: Arc<LLMAgent>,
+    item: crate::models::WorkItem,
+) -> anyhow::Result<()> {
+    info!("Processing work item: {} - {}", item.id, item.title);
 
-        // Decompose with LLM
-        match llm.decompose(&item).await {
-            Ok(claims) => {
-                // Write claims to ledger
-                for claim in claims {
-                    ledger.append_claim(claim).await?;
-                }
-                queue.mark_completed(&item.id).await?;
-                check_in_tasks(queue, "mark_completed", &item.id).await;
-                info!("Successfully decomposed work item: {}", item.id);
-            }
-            Err(e) => {
-                error!("Failed to decompose {}: {}", item.id, e);
-                err_buf.clear();
-                let _ = std::fmt::Write::write_fmt(&mut err_buf, format_args!("{}", e));
-                queue.mark_failed(&item.id, &err_buf).await?;
-                check_in_tasks(queue, "mark_failed", &item.id).await;
-            }
+    // Mark as processing
+    queue.mark_processing(&item.id).await?;
+    check_in_tasks(&queue, "mark_processing", &item.id).await;
+
+    // Decompose with LLM
+    match llm.decompose(&item).await {
+        Ok(claims) => {
+            // Write all decomposed claims to ledger in one batched lock + flush.
+            ledger.append_claims(&claims).await?;
+            queue.mark_completed(&item.id).await?;
+            check_in_tasks(&queue, "mark_completed", &item.id).await;
+            info!("Successfully decomposed work item: {}", item.id);
+        }
+        Err(e) => {
+            error!("Failed to decompose {}: {}", item.id, e);
+            let mut err_buf = String::new();
+            let _ = std::fmt::Write::write_fmt(&mut err_buf, format_args!("{}", e));
+            queue.mark_failed(&item.id, &err_buf).await?;
+            check_in_tasks(&queue, "mark_failed", &item.id).await;
         }
     }
     Ok(())

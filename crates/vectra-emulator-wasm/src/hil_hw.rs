@@ -165,6 +165,7 @@ pub fn home_axis_realtime(axis: usize, start_mm: f32, v_mms: f32, latency_us: u3
     let q = (-v_mms.abs() * STEPS_PER_MM * 250.0e-6 * 65536.0) as i32;
     let mut v = [0i32; 4];
     v[axis] = q;
+    let mut sub_ticks: u32 = 0;
     let mut sub_us: u32 = 0;
     let mut trigger_us: Option<u32> = None;
     let mut id = 0u8;
@@ -181,8 +182,9 @@ pub fn home_axis_realtime(axis: usize, start_mm: f32, v_mms: f32, latency_us: u3
             let before = dec.edges[axis];
             dec.feed_subtick(f.gpioa[t], f.gpioc[t]);
             pos += dec.edges[axis] - before;
+            sub_ticks += 1;
             sub_us += 25;
-            if sub_us.is_multiple_of(100) {
+            if (sub_ticks & 3) == 0 {
                 let low = pos <= 0;
                 if low && switch_pos == i32::MIN {
                     switch_pos = pos;
