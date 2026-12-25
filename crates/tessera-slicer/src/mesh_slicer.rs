@@ -2106,16 +2106,24 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             let spans = &mut scratch.spans;
             spans.clear();
             let vfa_cfg = crate::tessera_vfa_and_brick::CoreXyNotchConfig::ad5m_default();
-            match &bead.vertices {
-                crate::ecs_world::BeadVertices::Uniform { xy, style_idx }
+            let fast_uniform_slice: Option<(&[[f64; 2]], u32)> = match &bead.vertices {
+                crate::ecs_world::BeadVertices::Uniform { xy, style_idx } => Some((xy.as_slice(), *style_idx)),
+                crate::ecs_world::BeadVertices::Span { start, len, style_idx } => {
+                    Some((styles.span_slice(*start, *len), *style_idx))
+                }
+                crate::ecs_world::BeadVertices::Varied(_) => None,
+            };
+            match fast_uniform_slice {
+                Some((xy, style_idx))
                     if {
-                        let st = styles.get(*style_idx);
-                        st.odd_width_mm == 0.0
+                        let st = styles.get(style_idx);
+                        !st.reversed
+                            && st.odd_width_mm == 0.0
                             && st.last_width_mul == 1.0
                             && st.prev_width_mul == 1.0
                     } =>
                 {
-                    let st = styles.get(*style_idx);
+                    let st = styles.get(style_idx);
                     let const_area = (st.width_mm * st.height_mm) as f32;
                     let avg_area_const = 0.5 * (const_area + const_area);
                     for j in 0..(num_knots - 1) {
