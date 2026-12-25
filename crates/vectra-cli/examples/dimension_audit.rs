@@ -79,7 +79,7 @@ fn main() {
     // 0.25h for half beads). Full bead-mid exactness comes from per-bead plane
     // in the cert stage; this audit is the fast gate.
     let mut offsets: Vec<f64> = Vec::new();
-    let mut per_role: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+    let mut per_role: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
     let mut horizon = ActiveSweepPlaneHorizon::new();
     // Horizon must advance monotonically; layers are already in z order.
     for lb in &report.layer_beads {
@@ -107,7 +107,7 @@ fn main() {
                 let s = signed_distance(v.x, v.y, &contours);
                 let off = s + 0.5 * v.width_mm;
                 offsets.push(off);
-                let e = per_role.entry(b.role_tag.to_string()).or_insert((0, 0.0));
+                let e = per_role.entry(b.role_tag).or_insert((0, 0.0));
                 e.0 += 1;
                 e.1 += off;
             }

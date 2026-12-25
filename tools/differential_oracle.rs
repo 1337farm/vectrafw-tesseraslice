@@ -175,7 +175,7 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
             }
         }
         if l.starts_with(";TYPE:") {
-            cur_type = l.trim_start_matches(";TYPE:").to_string();
+            cur_type.clear(); cur_type.push_str(l.trim_start_matches(";TYPE:"));
         }
         if l.starts_with("G1 ") {
             let mut has_e = false;

@@ -834,13 +834,13 @@ fn main() {
                 match args[i].as_str() {
                     "--mainboard" => {
                         if i + 1 < args.len() {
-                            config.mainboard_port = args[i + 1].clone();
+                            config.mainboard_port.clone_from(&args[i + 1]);
                             i += 1;
                         }
                     }
                     "--toolhead" => {
                         if i + 1 < args.len() {
-                            config.toolhead_port = args[i + 1].clone();
+                            config.toolhead_port.clone_from(&args[i + 1]);
                             i += 1;
                         }
                     }

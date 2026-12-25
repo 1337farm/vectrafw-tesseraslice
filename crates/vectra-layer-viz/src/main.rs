@@ -724,7 +724,8 @@ fn run() -> i32 {
                 });
                 (dir.clone(), padded, b)
             });
-            for s in 0..pt_spp {
+            let mut frame_path = String::new();
+        for s in 0..pt_spp {
                 let mut pt_enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("pt-sample"),
                 });
@@ -763,7 +764,8 @@ fn run() -> i32 {
                         if let Ok(data) = slice.get_mapped_range() {
                             let ppm = encode_rgba_to_ppm(&data, w, h, padded);
                             drop(data);
-                            let frame_path = format!("{dir}/pt_{:04}.ppm", s + 1);
+                            frame_path.clear();
+            let _ = std::fmt::Write::write_fmt(&mut frame_path, format_args!("{dir}/pt_{:04}.ppm", s + 1));
                             let _ = std::fs::write(frame_path, ppm);
                         }
                         rb.unmap();
