@@ -491,7 +491,6 @@ fn is_valid_offset_contour(
 /// per Y band, reusable across every concentric wall ring of the same base contour.
 #[derive(Default)]
 struct PolygonEdgeBands {
-    edges: Vec<([f64; 2], [f64; 2])>,
     band_min_y: f64,
     inv_band_h: f64,
     band_count: usize,
@@ -554,28 +553,33 @@ impl PolygonEdgeBands {
     }
 
     fn rebuild(&mut self, pts: &[[f64; 2]]) {
-        self.edges.clear();
         let n = pts.len();
         if n >= 3 {
             let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+            let mut has_edge = false;
             for i in 0..n {
                 let a = pts[i];
                 let b = pts[if i == 0 { n - 1 } else { i - 1 }];
                 if a[0] == b[0] && a[1] == b[1] {
                     continue;
                 }
+                has_edge = true;
                 min_y = min_y.min(a[1]).min(b[1]);
                 max_y = max_y.max(a[1]).max(b[1]);
-                self.edges.push((a, b));
             }
-            if !self.edges.is_empty() {
+            if has_edge {
                 let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
                 let inv_band_h = 1.0 / band_h;
                 let band_count = (((max_y - min_y) * inv_band_h) as usize).saturating_add(2);
                 let last_band = band_count - 1;
                 self.band_off.clear();
                 self.band_off.resize(band_count + 1, 0);
-                for &(a, b) in &self.edges {
+                for i in 0..n {
+                    let a = pts[i];
+                    let b = pts[if i == 0 { n - 1 } else { i - 1 }];
+                    if a[0] == b[0] && a[1] == b[1] {
+                        continue;
+                    }
                     let lo = (((a[1].min(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize;
                     let hi = ((((a[1].max(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize)
                         .min(last_band);
@@ -592,7 +596,12 @@ impl PolygonEdgeBands {
                 self.band_off[band_count] = total;
                 self.band_edges.clear();
                 self.band_edges.resize(total as usize, 0);
-                for (i, &(a, b)) in self.edges.iter().enumerate() {
+                for i in 0..n {
+                    let a = pts[i];
+                    let b = pts[if i == 0 { n - 1 } else { i - 1 }];
+                    if a[0] == b[0] && a[1] == b[1] {
+                        continue;
+                    }
                     let lo = (((a[1].min(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize;
                     let hi = ((((a[1].max(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize)
                         .min(last_band);
@@ -621,7 +630,7 @@ impl PolygonEdgeBands {
     }
 
     #[inline]
-    fn contains(&self, px: f64, py: f64) -> bool {
+    fn contains(&self, pts: &[[f64; 2]], px: f64, py: f64) -> bool {
         if self.band_count == 0 {
             return false;
         }
@@ -629,16 +638,24 @@ impl PolygonEdgeBands {
         if band < 0 || band as usize >= self.band_count {
             return false;
         }
+        let n = pts.len();
         let b_idx = band as usize;
         let start = self.band_off[b_idx] as usize;
         let end = self.band_off[b_idx + 1] as usize;
         let mut crossings = 0usize;
         for &idx in &self.band_edges[start..end] {
-            let (a, b) = self.edges[idx as usize];
+            let i = idx as usize;
+            let a = pts[i];
+            let b = pts[if i == 0 { n - 1 } else { i - 1 }];
             let (xi, yi) = (a[0], a[1]);
             let (xj, yj) = (b[0], b[1]);
-            if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi) {
-                crossings += 1;
+            if (yi > py) != (yj > py) {
+                if px >= xi.max(xj) {
+                    continue;
+                }
+                if px < xi.min(xj) || px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi {
+                    crossings += 1;
+                }
             }
         }
         (crossings & 1) != 0
@@ -648,7 +665,7 @@ impl PolygonEdgeBands {
     /// edge in `self` (where `eps = sqrt(eps_sq)`). Only inspects bands whose
     /// Y range overlaps `[py - eps, py + eps]`, avoiding an O(N) full scan.
     #[inline]
-    fn is_within_eps(&self, px: f64, py: f64, eps: f64, eps_sq: f64) -> bool {
+    fn is_within_eps(&self, pts: &[[f64; 2]], px: f64, py: f64, eps: f64, eps_sq: f64) -> bool {
         if self.band_count == 0 {
             return false;
         }
@@ -660,12 +677,15 @@ impl PolygonEdgeBands {
         if hi_raw < 0 {
             return false;
         }
+        let n = pts.len();
         let hi = (hi_raw as usize).min(self.band_count - 1);
         for b_idx in lo..=hi {
             let start = self.band_off[b_idx] as usize;
             let end = self.band_off[b_idx + 1] as usize;
             for &idx in &self.band_edges[start..end] {
-                let (a, b) = self.edges[idx as usize];
+                let i = idx as usize;
+                let a = pts[i];
+                let b = pts[if i == 0 { n - 1 } else { i - 1 }];
                 let min_x = a[0].min(b[0]) - eps;
                 let max_x = a[0].max(b[0]) + eps;
                 if px < min_x || px > max_x {
@@ -693,6 +713,7 @@ impl PolygonEdgeBands {
 
 fn contain_ring_vertices_indexed_in_place(
     poly: &mut PolygonContour2D,
+    base_pts: &[[f64; 2]],
     base_bands: &PolygonEdgeBands,
     bb: Option<[f64; 4]>,
     want_inside: bool,
@@ -706,11 +727,11 @@ fn contain_ring_vertices_indexed_in_place(
                 return !want_inside;
             }
         }
-        let inside = base_bands.contains(v[0], v[1]);
+        let inside = base_bands.contains(base_pts, v[0], v[1]);
         if inside == want_inside {
             return true;
         }
-        base_bands.is_within_eps(v[0], v[1], EPS, EPS_SQ)
+        base_bands.is_within_eps(base_pts, v[0], v[1], EPS, EPS_SQ)
     });
     if poly.vertices.len() < 3 {
         return false;
@@ -722,11 +743,12 @@ fn contain_ring_vertices_indexed_in_place(
 #[cfg(test)]
 fn contain_ring_vertices_indexed(
     mut poly: PolygonContour2D,
+    base_pts: &[[f64; 2]],
     base_bands: &PolygonEdgeBands,
     bb: Option<[f64; 4]>,
     want_inside: bool,
 ) -> Option<PolygonContour2D> {
-    if contain_ring_vertices_indexed_in_place(&mut poly, base_bands, bb, want_inside) {
+    if contain_ring_vertices_indexed_in_place(&mut poly, base_pts, base_bands, bb, want_inside) {
         Some(poly)
     } else {
         None
@@ -741,7 +763,7 @@ fn contain_ring_vertices(
 ) -> Option<PolygonContour2D> {
     let bb = contour_bbox_mm(base);
     let base_bands = PolygonEdgeBands::new(&base.vertices);
-    contain_ring_vertices_indexed(poly.clone(), &base_bands, bb, want_inside)
+    contain_ring_vertices_indexed(poly.clone(), &base.vertices, &base_bands, bb, want_inside)
 }
 
 /// Removes sub-resolution hairpin reversals from a closed contour: vertex B is
@@ -962,7 +984,7 @@ pub(crate) fn generate_multiwall_perimeters_into(
             }
         }
         if let Some(mut poly) = attempt {
-            if contain_ring_vertices_indexed_in_place(&mut poly, &scratch.bands, base_bb, true) {
+            if contain_ring_vertices_indexed_in_place(&mut poly, &base_contour.vertices, &scratch.bands, base_bb, true) {
                 perimeters.push(poly);
             } else {
                 scratch.recycle_pts(poly.vertices);
@@ -976,7 +998,7 @@ pub(crate) fn generate_multiwall_perimeters_into(
     let infill_offset = -(wall_count as f64) * wall_width_mm;
     let infill_boundary = match try_valid(infill_offset, &mut scratch.vertex_pool) {
         Some(mut b) => {
-            if contain_ring_vertices_indexed_in_place(&mut b, &scratch.bands, base_bb, true) {
+            if contain_ring_vertices_indexed_in_place(&mut b, &base_contour.vertices, &scratch.bands, base_bb, true) {
                 Some(b)
             } else {
                 scratch.recycle_pts(b.vertices);
@@ -1112,7 +1134,7 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
                 break;
             }
             let mut poly = poly;
-            if !contain_ring_vertices_indexed_in_place(&mut poly, &scratch.bands, base_bb, false) {
+            if !contain_ring_vertices_indexed_in_place(&mut poly, &base_contour.vertices, &scratch.bands, base_bb, false) {
                 scratch.recycle_pts(poly.vertices);
                 break;
             }
@@ -1757,7 +1779,7 @@ mod tests {
                 let px = -22.0 + ix as f64 * 0.11;
                 let py = -22.0 + iy as f64 * 0.11;
                 let expect = point_in_polygon_vertices(px, py, &pts);
-                assert_eq!(bands.contains(px, py), expect, "mismatch at ({px}, {py})");
+                assert_eq!(bands.contains(&pts, px, py), expect, "mismatch at ({px}, {py})");
                 if expect {
                     inside += 1;
                 } else {
@@ -1771,8 +1793,9 @@ mod tests {
         );
 
         // Degenerate inputs contain nothing, matching the brute-force early return.
-        assert!(!PolygonEdgeBands::new(&[[0.0, 0.0], [1.0, 1.0]]).contains(0.5, 0.5));
-        assert!(!PolygonEdgeBands::new(&[]).contains(0.0, 0.0));
+        let d2 = [[0.0, 0.0], [1.0, 1.0]];
+        assert!(!PolygonEdgeBands::new(&d2).contains(&d2, 0.5, 0.5));
+        assert!(!PolygonEdgeBands::new(&[]).contains(&[], 0.0, 0.0));
     }
 
     use super::*;
