@@ -412,10 +412,71 @@ fn synthetic_unsupported_angled_overhang_is_detected_across_all_roles() {
     assert!(stats.failures[0].contains("overhang=4.00mm"));
 }
 
+fn ensure_benchy_vir(repo_root: &Path) -> std::path::PathBuf {
+    static SLICE_ONCE: std::sync::Once = std::sync::Once::new();
+    let vir_path = repo_root.join("target/benchy.vir");
+    if !vir_path.exists() {
+        let root_owned = repo_root.to_path_buf();
+        let vir_owned = vir_path.clone();
+        SLICE_ONCE.call_once(move || {
+            if vir_owned.exists() {
+                return;
+            }
+            if let Some(parent) = vir_owned.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let stl_path = root_owned.join("tests/fixtures/3d_benchy.stl");
+            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| root_owned.join("target"));
+            let mut cli_bin = target_dir.join("debug/vectra-cli");
+            if !cli_bin.exists() {
+                cli_bin = target_dir.join("release/vectra-cli");
+            }
+            let status = if cli_bin.exists() {
+                std::process::Command::new(&cli_bin)
+                    .current_dir(&root_owned)
+                    .args([
+                        "slice",
+                        stl_path.to_str().expect("valid UTF-8 stl path"),
+                        vir_owned.to_str().expect("valid UTF-8 vir path"),
+                        "supportless, fast prototype, structural",
+                    ])
+                    .status()
+                    .expect("failed to execute vectra-cli to slice benchy.vir")
+            } else {
+                let cargo = std::env::var_os("CARGO")
+                    .unwrap_or_else(|| std::ffi::OsString::from("cargo"));
+                std::process::Command::new(cargo)
+                    .current_dir(&root_owned)
+                    .args([
+                        "run",
+                        "-p",
+                        "vectra-cli",
+                        "--",
+                        "slice",
+                        stl_path.to_str().expect("valid UTF-8 stl path"),
+                        vir_owned.to_str().expect("valid UTF-8 vir path"),
+                        "supportless, fast prototype, structural",
+                    ])
+                    .status()
+                    .expect("failed to run cargo run -p vectra-cli to slice benchy.vir")
+            };
+            assert!(
+                status.success(),
+                "auto-slicing {} failed with status {:?}",
+                vir_owned.display(),
+                status
+            );
+        });
+    }
+    vir_path
+}
+
 #[test]
 fn benchy_every_infill_layer_has_supporting_layer_below() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let vir_path = repo_root.join("target/benchy.vir");
+    let vir_path = ensure_benchy_vir(&repo_root);
     assert!(
         vir_path.exists(),
         "expected sliced benchy at {} (run validate.sh or vectra-cli first)",
@@ -429,7 +490,7 @@ fn env_flagged_overhang_audit_any_geometry() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let vir_path = match std::env::var("OVERHANG_AUDIT_VIR") {
         Ok(p) if !p.trim().is_empty() => std::path::PathBuf::from(p),
-        _ => repo_root.join("target/benchy.vir"),
+        _ => ensure_benchy_vir(&repo_root),
     };
     let role_spec =
         std::env::var("OVERHANG_AUDIT_ROLES").unwrap_or_else(|_| "infill".to_string());

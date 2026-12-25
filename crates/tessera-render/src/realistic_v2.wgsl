@@ -1094,13 +1094,12 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     // roof edge) have BOTH upward geo_n.z > 0.72 AND upward macro depth_n_raw.z > 0.52.
     // Exempt them from dn_z_damp = 0.16 so top rims recover full overhead studio light
     // while vertical walls & the port-hole collar (depth_n_raw.z < 0.45) stay damped.
-    let is_top_cap = !is_horiz_role && geo_n.z > 0.80 && depth_n_raw.z > 0.68;
-    let dn_z_damp = select(0.16, 1.0, is_horiz_role || is_top_cap);
+    let top_cap_blend = smoothstep(0.80, 0.94, geo_n.z) * smoothstep(0.68, 0.84, depth_n_raw.z);
+    let dn_z_damp = select(mix(0.16, 1.0, top_cap_blend), 1.0, is_horiz_role);
     let depth_n_damped = vec3<f32>(depth_n_raw.x, depth_n_raw.y, depth_n_raw.z * dn_z_damp);
     let depth_n_len = length(depth_n_damped);
     let depth_n = select(wall_n, depth_n_damped / max(depth_n_len, 1e-6), depth_n_len > 0.15);
     let wall_macro_n = mix(depth_n, wall_n, bead_resolve);
-    let top_cap_blend = smoothstep(0.80, 0.94, geo_n.z) * smoothstep(0.68, 0.84, depth_n_raw.z);
     let is_flat_cap = select(
         max(smoothstep(0.92, 0.98, geo_n.z) * bead_resolve, top_cap_blend * 0.62),
         smoothstep(0.55, 0.85, geo_n.z),
@@ -1369,7 +1368,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
         k_sss = sss_tint * exp(-max(thickness_mm * 0.40, 0.55) / max(sss_rad, vec3<f32>(0.1))) * k_res.z * (0.068 * sss_boost);
     }
     let softbox_ao = mix(0.76, 1.0, smoothstep(0.18, 0.84, ao));
-    let sh_floor = 0.16 * mix(0.60, 1.0, ao);
+    let sh_floor = 0.22 * mix(0.64, 1.0, ao);
     let key_vis = mix(sh_floor, softbox_ao, sh) * roof_tone;
     let k_spec = spec_fs1 * k_res.x + spec_fs2 * k_spec_b;
     col += u_real.lights[0].emission.xyz * ((kd * albedo * (k_res.y * 1.44) + k_spec) * key_vis + k_sss * mix(0.25, 1.0, ao));
@@ -1396,7 +1395,7 @@ fn fs_swept(in: SweptOut) -> @location(0) vec4<f32> {
     let pei_up_bounce = down_face * smoothstep(0.8, 4.5, z_above_bed) * (1.0 - smoothstep(16.0, 28.0, z_above_bed)) * mix(0.42, 1.0, ao);
     col += top_sss
         + (albedo * vec3<f32>(0.28, 0.28, 0.28) + vec3<f32>(0.020, 0.012, 0.010)) * cavity_gi
-        + kd * albedo * (vec3<f32>(0.18, 0.14, 0.12) * hull_recess_gi + vec3<f32>(0.17, 0.15, 0.14) * pei_up_bounce);
+        + kd * albedo * (vec3<f32>(0.30, 0.22, 0.18) * hull_recess_gi + vec3<f32>(0.17, 0.15, 0.14) * pei_up_bounce);
 
     // Passive Studio Bounce Cards (reflected radiance ~9% of card albedo).
     let overhang_env = mix(1.0, 0.72, down_t);

@@ -255,13 +255,30 @@ fn fxaa_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>, c_m: vec3<f32>)
     let closer_end = select(end_n_luma, end_p_luma, closest_is_p);
     let good_span = (closer_end < 0.0) != is_center_smaller;
     let span_len = max(dist_p + dist_n, 1.0);
-    let edge_blend = select(0.0, clamp(0.5 - closer_d / span_len, 0.0, 0.5), good_span) * 0.82;
+    let edge_blend = select(0.0, clamp(0.5 - closer_d / span_len, 0.0, 0.5), good_span);
 
     let l_avg = (2.0 * (ln + ls + lw + le) + (lnw + lne + lsw + lse)) / 12.0;
     let subpix = clamp(abs(l_avg - lm) / max(range, 1e-4), 0.0, 1.0);
-    let subpix_blend = subpix * subpix * (3.0 - 2.0 * subpix) * 0.34;
+    let subpix_s = subpix * subpix * (3.0 - 2.0 * subpix);
+    // Steep 1-px curved rims (e.g. circular port hole on 1x HDR) turn every 1-2 px so
+    // linear span search yields edge_blend ~= 0; blend symmetrically in perceptual space.
+    let subpix_blend = subpix_s * 0.42;
     let blend = max(subpix_blend, edge_blend);
-    return mix(c_m, edge_nb, blend);
+    let pm = sqrt(max(c_m, vec3<f32>(0.0)));
+    let pnb = sqrt(max(edge_nb, vec3<f32>(0.0)));
+    var p_out = mix(pm, pnb, blend);
+    // Symmetric perceptual 3x3 edge-resolve for steep 1x HDR rims (high contrast
+    // range > 0.12): emulates 4x MSAA subpixel coverage on circular port-hole rims
+    // without touching smooth hull shading (where range < 0.08).
+    let steep_edge = smoothstep(0.10, 0.28, range);
+    if (steep_edge > 0.0) {
+        let p_avg = (2.0 * (sqrt(max(c_n, vec3<f32>(0.0))) + sqrt(max(c_s, vec3<f32>(0.0)))
+                          + sqrt(max(c_w, vec3<f32>(0.0))) + sqrt(max(c_e, vec3<f32>(0.0))))
+                   + sqrt(max(c_nw, vec3<f32>(0.0))) + sqrt(max(c_ne, vec3<f32>(0.0)))
+                   + sqrt(max(c_sw, vec3<f32>(0.0))) + sqrt(max(c_se, vec3<f32>(0.0)))) / 12.0;
+        p_out = mix(p_out, p_avg, steep_edge * 0.78);
+    }
+    return p_out * p_out;
 }
 
 // Full-resolution 2-px depth curvature edge definition for Tier 2A (Fast Photo):
@@ -295,8 +312,8 @@ fn depth_rim_definition(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> 
             max_conv = max(max_conv, avg_z - cz);
         }
     }
-    let crease = smoothstep(0.14, 0.42, max_conc) * 0.28;
-    let crest = smoothstep(0.16, 0.46, max_conv) * 0.12;
+    let crease = smoothstep(0.14, 0.42, max_conc) * 0.16;
+    let crest = smoothstep(0.16, 0.46, max_conv) * 0.07;
     return clamp(1.0 - crease + crest, 0.68, 1.14);
 }
 

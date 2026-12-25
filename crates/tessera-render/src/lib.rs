@@ -1033,8 +1033,9 @@ mod tests {
         // and hawseholes. Pin the multi-radius k=1..5 edge-stopped plane fit
         // and 11-tap (r=1..5) separable cross-bilateral denoiser.
         assert!(
-            v2::GTAO_V2_WGSL.contains("for (var k = 1; k <= 3; k++)"),
-            "gtao_v2.wgsl must use multi-radius k=1..3 edge-stopped plane fit"
+            v2::GTAO_V2_WGSL.contains("let card_max = select(7, 3, fast_mode);")
+                && v2::GTAO_V2_WGSL.contains("for (var k = 1; k <= 7; k++)"),
+            "gtao_v2.wgsl must use symmetric multi-radius edge-stopped plane fit (up to k=7 cardinal / k=5 diagonal)"
         );
         assert!(
             v2::GTAO_BLUR_V2_WGSL.contains("var<workgroup> tile_ao")

@@ -393,8 +393,28 @@ fn prusa_bin_resolution_defaults_to_repo_local_wrapper() {
         eprintln!("SKIP: PRUSA_BIN is set; default-resolution assertion not applicable");
         return;
     }
-    let bin = common::prusa_slicer_bin()
-        .expect("a PrusaSlicer binary must resolve on a provisioned host");
+    let root = common::workspace_root();
+    let candidates = common::prusa_slicer_candidates(&root, None);
+    assert!(
+        !candidates.is_empty(),
+        "prusa_slicer_candidates must return at least one candidate"
+    );
+    assert_eq!(
+        candidates[0],
+        root.join("tools/prusaslicer/prusa-slicer"),
+        "default candidate must be the repo-local wrapper"
+    );
+    for cand in &candidates {
+        assert!(
+            cand.is_absolute(),
+            "candidate path must be absolute, got {}",
+            cand.display()
+        );
+    }
+    let Some(bin) = common::prusa_slicer_bin() else {
+        eprintln!("SKIP: no host PrusaSlicer binary installed; candidate ordering verified");
+        return;
+    };
     assert!(
         bin.is_absolute(),
         "resolved path must be absolute, got {}",

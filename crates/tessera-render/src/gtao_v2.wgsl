@@ -342,60 +342,109 @@ fn cs_dual_gtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         var syy = 0.0;
         var sxz = 0.0;
         var syz = 0.0;
-        let dirs = array<vec2<i32>, 8>(
-            vec2<i32>( 1,  0), vec2<i32>(-1,  0),
-            vec2<i32>( 0,  1), vec2<i32>( 0, -1),
-            vec2<i32>( 1,  1), vec2<i32>(-1, -1),
-            vec2<i32>( 1, -1), vec2<i32>(-1,  1),
+        // March 4 opposite-direction axis pairs so extended taps (k > 3) only
+        // accumulate when both sides stay on a continuous surface. This spans a
+        // full curved-bow bead period without creating one-sided normal cliffs
+        // at silhouette/port-hole rims.
+        let axes = array<vec2<i32>, 4>(
+            vec2<i32>(1, 0),
+            vec2<i32>(0, 1),
+            vec2<i32>(1, 1),
+            vec2<i32>(1, -1),
         );
-        let w_rad = array<f32, 3>(0.93, 0.68, 0.36);
-        let card_max = select(3, 2, fast_mode);
+        let w_rad = array<f32, 7>(0.98, 0.92, 0.83, 0.72, 0.60, 0.46, 0.32);
+        let card_max = select(7, 3, fast_mode);
+        let diag_max = select(5, 2, fast_mode);
 
-        for (var d_i = 0; d_i < 8; d_i++) {
-            let dir = dirs[d_i];
-            let is_diag = (dir.x != 0) && (dir.y != 0);
-            let k_max = select(card_max, 2, is_diag);
-            var ray_alive = true;
-            var prev_z = origin_vs.z;
-            for (var k = 1; k <= 3; k++) {
-                if (!ray_alive || k > k_max) {
-                    continue;
+        for (var a_i = 0; a_i < 4; a_i++) {
+            let axis = axes[a_i];
+            let is_diag = (axis.x != 0) && (axis.y != 0);
+            let k_max = select(card_max, diag_max, is_diag);
+            let base_lim = select(3, 2, is_diag);
+            var pos_alive = true;
+            var neg_alive = true;
+            var pos_prev_z = origin_vs.z;
+            var neg_prev_z = origin_vs.z;
+            for (var k = 1; k <= 7; k++) {
+                if (k > k_max) {
+                    break;
                 }
-                let spx = clamp(px + dir * k, vp_min, vp_max);
-                let sd = textureLoad(depth_tex, spx, 0);
-                if (sd <= 0.0) {
-                    ray_alive = false;
-                    continue;
+                if (k > base_lim && (!pos_alive || !neg_alive)) {
+                    break;
                 }
-                let sn = textureLoad(world_normal_tex, spx, 0);
-                if (sn.w < 0.5 || (sn.z > 0.65) != center_is_cap) {
-                    ray_alive = false;
-                    continue;
-                }
-                let sp_vs = reconstruct_vs_fast(
-                    vec2<f32>(spx) + half_minus_orig,
-                    max(sd, 1e-6),
-                    near,
-                    far,
-                    near_far,
-                    far_minus_near,
-                    xy_scale,
-                    xy_base,
-                    is_ortho,
-                );
-                let step_z = abs(sp_vs.z - prev_z);
-                if (step_z > step_lim || abs(sp_vs.z - origin_vs.z) > dz_max) {
-                    ray_alive = false;
-                    continue;
-                }
-                prev_z = sp_vs.z;
                 let w = w_rad[k - 1] * select(1.0, 0.72, is_diag);
-                let dv = sp_vs - origin_vs;
-                sxx += w * dv.x * dv.x;
-                sxy += w * dv.x * dv.y;
-                syy += w * dv.y * dv.y;
-                sxz += w * dv.x * dv.z;
-                syz += w * dv.y * dv.z;
+                if (pos_alive) {
+                    let spx = clamp(px + axis * k, vp_min, vp_max);
+                    let sd = textureLoad(depth_tex, spx, 0);
+                    if (sd <= 0.0) {
+                        pos_alive = false;
+                    } else {
+                        let sn = textureLoad(world_normal_tex, spx, 0);
+                        if (sn.w < 0.5 || (sn.z > 0.65) != center_is_cap) {
+                            pos_alive = false;
+                        } else {
+                            let sp_vs = reconstruct_vs_fast(
+                                vec2<f32>(spx) + half_minus_orig,
+                                max(sd, 1e-6),
+                                near,
+                                far,
+                                near_far,
+                                far_minus_near,
+                                xy_scale,
+                                xy_base,
+                                is_ortho,
+                            );
+                            let step_z = abs(sp_vs.z - pos_prev_z);
+                            if (step_z > step_lim || abs(sp_vs.z - origin_vs.z) > dz_max) {
+                                pos_alive = false;
+                            } else {
+                                pos_prev_z = sp_vs.z;
+                                let dv = sp_vs - origin_vs;
+                                sxx += w * dv.x * dv.x;
+                                sxy += w * dv.x * dv.y;
+                                syy += w * dv.y * dv.y;
+                                sxz += w * dv.x * dv.z;
+                                syz += w * dv.y * dv.z;
+                            }
+                        }
+                    }
+                }
+                if (neg_alive) {
+                    let spx = clamp(px - axis * k, vp_min, vp_max);
+                    let sd = textureLoad(depth_tex, spx, 0);
+                    if (sd <= 0.0) {
+                        neg_alive = false;
+                    } else {
+                        let sn = textureLoad(world_normal_tex, spx, 0);
+                        if (sn.w < 0.5 || (sn.z > 0.65) != center_is_cap) {
+                            neg_alive = false;
+                        } else {
+                            let sp_vs = reconstruct_vs_fast(
+                                vec2<f32>(spx) + half_minus_orig,
+                                max(sd, 1e-6),
+                                near,
+                                far,
+                                near_far,
+                                far_minus_near,
+                                xy_scale,
+                                xy_base,
+                                is_ortho,
+                            );
+                            let step_z = abs(sp_vs.z - neg_prev_z);
+                            if (step_z > step_lim || abs(sp_vs.z - origin_vs.z) > dz_max) {
+                                neg_alive = false;
+                            } else {
+                                neg_prev_z = sp_vs.z;
+                                let dv = sp_vs - origin_vs;
+                                sxx += w * dv.x * dv.x;
+                                sxy += w * dv.x * dv.y;
+                                syy += w * dv.y * dv.y;
+                                sxz += w * dv.x * dv.z;
+                                syz += w * dv.y * dv.z;
+                            }
+                        }
+                    }
+                }
             }
         }
 
