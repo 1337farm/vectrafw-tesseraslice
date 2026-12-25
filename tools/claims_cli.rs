@@ -249,12 +249,12 @@ fn today_days() -> i64 {
 // byte-for-byte append shape.
 fn append_before_marker(path: &Path, block: &str) -> std::io::Result<()> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
-    let mut marker: Option<String> = None;
+    let mut marker: Option<&str> = None;
     let mut kept: Vec<&str> = Vec::new();
     for line in text.lines() {
         if line.trim_start().starts_with("*End of Claims Ledger") {
             if marker.is_none() {
-                marker = Some(line.to_string());
+                marker = Some(line);
             }
             continue;
         }
@@ -462,7 +462,21 @@ impl JRec {
 
 fn jparse(line: &str) -> Option<JRec> {
     let b: Vec<char> = line.chars().collect();
-    let mut fields = std::collections::HashMap::new();
+    let mut seq: Option<u64> = None;
+    let mut rev: Option<u64> = None;
+    let mut id: Option<String> = None;
+    let mut status = String::new();
+    let mut date = String::new();
+    let mut author = String::new();
+    let mut title = String::new();
+    let mut files = String::new();
+    let mut evidence = String::new();
+    let mut depends = String::new();
+    let mut note = String::new();
+    let mut prev = String::new();
+    let mut hash = String::new();
+    let mut k = String::new();
+    let mut v = String::new();
     let mut i = 0;
     while i < b.len() {
         if b[i] != '"' {
@@ -470,7 +484,7 @@ fn jparse(line: &str) -> Option<JRec> {
             continue;
         }
         i += 1;
-        let mut k = String::new();
+        k.clear();
         while i < b.len() && b[i] != '"' {
             k.push(b[i]);
             i += 1;
@@ -483,9 +497,9 @@ fn jparse(line: &str) -> Option<JRec> {
         while i < b.len() && b[i] == ' ' {
             i += 1;
         }
-        if i < b.len() && b[i] == '"' {
+        v.clear();
+        let val = if i < b.len() && b[i] == '"' {
             i += 1;
-            let mut v = String::new();
             while i < b.len() && b[i] != '"' {
                 if b[i] == '\\' && i + 1 < b.len() {
                     v.push(b[i]);
@@ -497,30 +511,45 @@ fn jparse(line: &str) -> Option<JRec> {
                 }
             }
             i += 1;
-            fields.insert(k, json_unescape(&v));
+            json_unescape(&v)
         } else {
-            let mut v = String::new();
             while i < b.len() && b[i] != ',' && b[i] != '}' {
                 v.push(b[i]);
                 i += 1;
             }
-            fields.insert(k, v);
+            v.clone()
+        };
+        match k.as_str() {
+            "seq" => seq = val.parse().ok(),
+            "rev" => rev = val.parse().ok(),
+            "id" => id = Some(val),
+            "status" => status = val,
+            "date" => date = val,
+            "author" => author = val,
+            "title" => title = val,
+            "files" => files = val,
+            "evidence" => evidence = val,
+            "depends" => depends = val,
+            "note" => note = val,
+            "prev" => prev = val,
+            "hash" => hash = val,
+            _ => {}
         }
     }
     Some(JRec {
-        seq: fields.get("seq")?.parse().ok()?,
-        rev: fields.get("rev")?.parse().ok()?,
-        id: fields.get("id")?.clone(),
-        status: fields.get("status").cloned().unwrap_or_default(),
-        date: fields.get("date").cloned().unwrap_or_default(),
-        author: fields.get("author").cloned().unwrap_or_default(),
-        title: fields.get("title").cloned().unwrap_or_default(),
-        files: fields.get("files").cloned().unwrap_or_default(),
-        evidence: fields.get("evidence").cloned().unwrap_or_default(),
-        depends: fields.get("depends").cloned().unwrap_or_default(),
-        note: fields.get("note").cloned().unwrap_or_default(),
-        prev: fields.get("prev").cloned().unwrap_or_default(),
-        hash: fields.get("hash").cloned().unwrap_or_default(),
+        seq: seq?,
+        rev: rev?,
+        id: id?,
+        status,
+        date,
+        author,
+        title,
+        files,
+        evidence,
+        depends,
+        note,
+        prev,
+        hash,
     })
 }
 
@@ -603,9 +632,9 @@ fn jcheck_cmd(path: &Path) -> bool {
     match jverify_chain(&recs) {
         Ok(n) => {
             println!("JSONL chain OK: {} records, {} claim rows", n, {
-                let mut s = std::collections::HashSet::new();
+                let mut s: std::collections::HashSet<&str> = std::collections::HashSet::new();
                 recs.iter().for_each(|r| {
-                    s.insert(r.id.clone());
+                    s.insert(r.id.as_str());
                 });
                 s.len()
             });
@@ -1242,10 +1271,10 @@ fn run() {
             }
         }
         "jlist" => {
-            let mut status_filter: Option<String> = None;
+            let mut status_filter: Option<&str> = None;
             for a in args.iter().skip(2) {
                 if let Some(s) = a.strip_prefix("--status=") {
-                    status_filter = Some(s.to_string());
+                    status_filter = Some(s);
                 } else if a == "--status" {
                     eprintln!("Usage: claims jlist [--status=PREFIX]");
                     std::process::exit(1);
@@ -1268,8 +1297,8 @@ fn run() {
             let mut rows: Vec<&&JRec> = cur.values().collect();
             rows.sort_by_key(|r| std::cmp::Reverse(r.seq));
             for r in rows {
-                if let Some(ref s) = status_filter {
-                    if !r.status.starts_with(s.as_str()) {
+                if let Some(s) = status_filter {
+                    if !r.status.starts_with(s) {
                         continue;
                     }
                 }
@@ -1299,24 +1328,24 @@ fn run() {
             let claims = parse_ledger(&ledger_path);
             match cmd {
                 "list" => {
-                    let mut status_filter: Option<String> = None;
-                    let mut since_filter: Option<String> = None;
+                    let mut status_filter: Option<&str> = None;
+                    let mut since_filter: Option<&str> = None;
                     for a in args.iter().skip(2) {
-                        if a.starts_with("--status=") {
-                            status_filter = Some(a["--status=".len()..].to_string());
+                        if let Some(s) = a.strip_prefix("--status=") {
+                            status_filter = Some(s);
                         }
-                        if a.starts_with("--since=") {
-                            since_filter = Some(a["--since=".len()..].to_string());
+                        if let Some(s) = a.strip_prefix("--since=") {
+                            since_filter = Some(s);
                         }
                     }
                     for c in &claims {
-                        if let Some(ref s) = status_filter {
+                        if let Some(s) = status_filter {
                             if !c.status.eq_ignore_ascii_case(s) {
                                 continue;
                             }
                         }
-                        if let Some(ref since) = since_filter {
-                            if c.date.as_str() < since.as_str() {
+                        if let Some(since) = since_filter {
+                            if c.date.as_str() < since {
                                 continue;
                             }
                         }
@@ -1373,8 +1402,8 @@ fn run() {
                     // `#### CORRECTION:` block names the defect it resolves and
                     // check accepts exactly what is named. Unresolved defects
                     // still fail, so the tolerance cannot go stale silently.
-                    let mut bad_dates: Vec<(String, String)> = Vec::new();
-                    let mut dupes: Vec<String> = Vec::new();
+                    let mut bad_dates: Vec<(&str, &str)> = Vec::new();
+                    let mut dupes: Vec<&str> = Vec::new();
                     let mut ok = true;
                     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
                     for c in &claims {
@@ -1387,10 +1416,10 @@ fn run() {
                             ok = false;
                         }
                         if c.date.len() != 10 || !c.date.contains('-') {
-                            bad_dates.push((c.id.clone(), c.date.clone()));
+                            bad_dates.push((c.id.as_str(), c.date.as_str()));
                         }
                         if !seen.insert(c.id.as_str()) {
-                            dupes.push(c.id.clone());
+                            dupes.push(c.id.as_str());
                         }
                     }
                     let raw = std::fs::read_to_string(&ledger_path).unwrap_or_default();

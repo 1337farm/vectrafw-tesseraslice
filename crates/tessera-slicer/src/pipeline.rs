@@ -3959,8 +3959,18 @@ impl TesseraStreamingPipeline {
                                 .or_else(|| Some(contour.clone()));
 
                             if let Some(fb_poly) = fallback_poly_opt {
-                                let mut fb_verts: Vec<BeadVertex> =
-                                    Vec::with_capacity(fb_poly.vertices.len() + 1);
+                                let fb_need = fb_poly.vertices.len() + 1;
+                                let fb_fit = wall_vertex_pool
+                                    .iter()
+                                    .rposition(|b| b.capacity() >= fb_need);
+                                let mut fb_verts: Vec<BeadVertex> = match fb_fit {
+                                    Some(idx) => {
+                                        let mut v = wall_vertex_pool.swap_remove(idx);
+                                        v.clear();
+                                        v
+                                    }
+                                    None => Vec::with_capacity(fb_need.max(32).next_power_of_two()),
+                                };
                                 for p in &fb_poly.vertices {
                                     fb_verts.push(BeadVertex {
                                         x: p[0],
@@ -4020,8 +4030,13 @@ impl TesseraStreamingPipeline {
                                     }
                                 }
                                 if !fb_collides {
-                                    bead.vertices = fb_verts;
+                                    let prev_verts = core::mem::replace(&mut bead.vertices, fb_verts);
+                                    if prev_verts.capacity() > 0 && wall_vertex_pool.len() < 4096 {
+                                        wall_vertex_pool.push(prev_verts);
+                                    }
                                     collides_with_prior_hole = false;
+                                } else if fb_verts.capacity() > 0 && wall_vertex_pool.len() < 4096 {
+                                    wall_vertex_pool.push(fb_verts);
                                 }
                             }
                         }
@@ -4330,8 +4345,20 @@ impl TesseraStreamingPipeline {
                                         self.seam_policy,
                                         self.last_seam_xy,
                                     );
-                                    let mut vertices: Vec<BeadVertex> =
-                                        Vec::with_capacity(skin_poly.vertices.len() + 1);
+                                    let skin_need = skin_poly.vertices.len() + 1;
+                                    let skin_fit = wall_vertex_pool
+                                        .iter()
+                                        .rposition(|b| b.capacity() >= skin_need);
+                                    let mut vertices: Vec<BeadVertex> = match skin_fit {
+                                        Some(idx) => {
+                                            let mut v = wall_vertex_pool.swap_remove(idx);
+                                            v.clear();
+                                            v
+                                        }
+                                        None => {
+                                            Vec::with_capacity(skin_need.max(32).next_power_of_two())
+                                        }
+                                    };
                                     for p in skin_poly.vertices[seam_idx..]
                                         .iter()
                                         .chain(&skin_poly.vertices[..seam_idx])
