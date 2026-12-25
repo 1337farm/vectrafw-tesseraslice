@@ -393,7 +393,9 @@
       '.ts-sl-overlay,.ts-sl-overlay *{box-sizing:border-box}',
       '.ts-sl-overlay{position:fixed;inset:0;width:100%;height:100%;max-width:100vw;max-height:100vh;max-height:100dvh;z-index:99999;background:rgba(2,6,23,.86);display:flex;align-items:center;justify-content:center;padding:12px;overflow:hidden;font-family:system-ui,-apple-system,sans-serif;color:#e6edf3}',
       '.ts-sl-card{background:#10141c;border:1px solid #2b3547;border-radius:10px;width:100%;max-width:1180px;height:100%;max-height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.65)}',
-      '.ts-sl-head{flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:#161c28;border-bottom:1px solid #2b3547}',
+      '.ts-sl-head{flex:0 0 auto;display:flex;flex-wrap:nowrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;background:#161c28;border-bottom:1px solid #2b3547;min-width:0}',
+      '.ts-sl-title{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13.5px;line-height:1.2}',
+      '.ts-sl-head .ts-sl-row{flex:0 0 auto;flex-wrap:nowrap}',
       '.ts-sl-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}',
       '.ts-sl-btn{background:rgba(139,233,253,.08);color:#cdd6f4;border:1px solid #334155;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}',
       '.ts-sl-btn:hover{background:rgba(139,233,253,.18);border-color:rgba(139,233,253,.45);color:#fff}',
@@ -404,9 +406,10 @@
       '.ts-sl-btn.danger:hover{background:#991b1b;color:#fff}',
       '.ts-sl-swatch{width:18px;height:18px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0}',
       '.ts-sl-swatch.active{border-color:#fff;transform:scale(1.12)}',
-      '.ts-sl-grid{flex:1 1 0%;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;align-content:start;padding:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}',
+      '.ts-sl-scroll{flex:1 1 0%;height:0;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;padding:12px}',
+      '.ts-sl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;align-content:start}',
       '.ts-sl-item{background:#161c28;border:1px solid #2b3547;border-radius:8px;overflow:hidden;display:flex;flex-direction:column;min-width:0}',
-      '.ts-sl-item img{width:100%;height:150px;object-fit:cover;background:#090d14;cursor:pointer;display:block}',
+      '.ts-sl-item img{width:100%;height:230px;object-fit:cover;background:#090d14;cursor:pointer;display:block}',
       '.ts-sl-item-body{padding:9px;display:flex;flex-direction:column;gap:6px;font-size:11.5px}',
       '.ts-sl-sub{color:#94a3b8;font-size:10.5px}',
       '.ts-sl-vbody{flex:1 1 0%;min-height:0;min-width:0;display:grid;grid-template-columns:1fr 300px;overflow:hidden}',
@@ -416,7 +419,7 @@
       '.ts-sl-side textarea{width:100%;background:#0f172a;color:#f1f5f9;border:1px solid #334155;border-radius:6px;padding:7px;font-size:12px;resize:vertical;font-family:inherit}',
       '.ts-sl-ann{display:flex;justify-content:space-between;align-items:center;gap:6px;background:#0f172a;border:1px solid #2b3547;border-radius:4px;padding:5px 7px;font-size:11px}',
       '.ts-sl-empty{padding:28px;text-align:center;color:#94a3b8;font-size:13px;grid-column:1/-1}',
-      '@media(max-width:820px){.ts-sl-overlay{padding:6px}.ts-sl-vbody{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) auto}.ts-sl-side{border-left:0;border-top:1px solid #2b3547;max-height:42dvh}}'
+      '@media(max-width:820px){.ts-sl-overlay{padding:6px}.ts-sl-scroll{padding:8px}.ts-sl-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ts-sl-item img{height:200px}.ts-sl-item-body{padding:7px;gap:5px}.ts-sl-item-body .ts-sl-btn{padding:4px 7px;font-size:11px}.ts-sl-vbody{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) auto}.ts-sl-side{border-left:0;border-top:1px solid #2b3547;max-height:42dvh}}'
     ].join('');
     document.head.appendChild(st);
   }
@@ -459,12 +462,12 @@
 
       card.innerHTML =
         '<div class="ts-sl-head">' +
-        '<div><strong>Local Shots Gallery</strong> <span class="ts-sl-sub">(GitHub Pages / localStorage &middot; ' + items.length + ' saved)</span></div>' +
+        '<div class="ts-sl-title"><strong>Shots</strong> <span class="ts-sl-sub">(' + items.length + ')</span></div>' +
         '<div class="ts-sl-row">' +
-        '<button type="button" class="ts-sl-btn danger" data-top="clear">Clear All</button>' +
+        '<button type="button" class="ts-sl-btn danger" data-top="clear">Clear</button>' +
         '<button type="button" class="ts-sl-btn" data-top="close">Close</button>' +
         '</div></div>' +
-        '<div class="ts-sl-grid">' + gridHtml + '</div>';
+        '<div class="ts-sl-scroll"><div class="ts-sl-grid">' + gridHtml + '</div></div>';
 
       card.querySelector('[data-top="close"]').addEventListener('click', closeOverlays);
       card.querySelector('[data-top="clear"]').addEventListener('click', function () {
