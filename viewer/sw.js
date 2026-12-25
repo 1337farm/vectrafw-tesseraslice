@@ -77,6 +77,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Network-first for HTML navigation requests so new GitHub Pages deploys
+  // pick up updated index.html and cache-busted script URLs on the very first reload
+  // instead of serving a stale shell cache (e.g. old IndexedDB .vir reader code).
+  if (req.mode === 'navigate' || url.pathname.endsWith('/') || url.pathname.endsWith('/index.html')) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then((cache) =>
+        fetch(req, { cache: 'no-cache' })
+          .then((resp) => {
+            if (resp && resp.ok) {
+              cache.put(req, resp.clone()).catch(() => {});
+            }
+            return resp;
+          })
+          .catch(() => cache.match(req).then((c) => c || caches.match(req)))
+      )
+    );
+    return;
+  }
+
   // Cache-first for STL / 3MF / VIR model assets so repeated slicing & reloads stream
   // locally from the client-side Service Worker cache (0 network bytes).
   // Normalize cache key by basename so /target/benchy.vir, ./benchy.vir, and /benchy.vir

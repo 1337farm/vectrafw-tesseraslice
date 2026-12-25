@@ -722,8 +722,14 @@
       flushGestureFrame(now, false);
     } else if (delay > 0 && typeof setTimeout === 'function') {
       gestureTimer = setTimeout(onGestureTimer, delay);
-    } else if (delay === -1 && typeof setTimeout === 'function') {
-      gestureTimer = setTimeout(onGestureTimer, Math.max(1, Math.round(1000 / (detectedHz || 60))));
+    } else if (delay === -1) {
+      // Zero-rAF mode never refreshes viz_anchor_vsync, so WAIT_RAF (-1) must
+      // flush immediately when the GPU is idle instead of looping on setTimeout.
+      if (!isGpuBusy(now)) {
+        flushGestureFrame(now, false);
+      } else if (typeof setTimeout === 'function') {
+        gestureTimer = setTimeout(function () { gestureTimer = 0; if (gestureDirty && !playing && W && ready) flushGestureFrame(performance.now(), false); }, 120);
+      }
     } else if (delay === -2 && typeof setTimeout === 'function') {
       gestureTimer = setTimeout(function () { gestureTimer = 0; if (gestureDirty && !playing && W && ready) flushGestureFrame(performance.now(), false); }, 120);
     }
@@ -765,7 +771,13 @@
     } else if (delay > 0) {
       gestureTimer = setTimeout(onGestureTimer, delay);
     } else if (delay === -1) {
-      gestureTimer = setTimeout(onGestureTimer, Math.max(1, Math.round(1000 / (detectedHz || 60))));
+      // Zero-rAF mode never refreshes viz_anchor_vsync, so WAIT_RAF (-1) must
+      // flush immediately when the GPU is idle instead of looping forever.
+      if (!isGpuBusy(now)) {
+        flushGestureFrame(now, false);
+      } else {
+        gestureTimer = setTimeout(function () { gestureTimer = 0; if (gestureDirty && !playing && W && ready) flushGestureFrame(performance.now(), false); }, 120);
+      }
     } else if (delay === -2) {
       // Safety-net watchdog: onGpuDone normally wakes sooner, but if the browser
       // delays/drops on_submitted_work_done, touch & drag must never freeze dead.
