@@ -151,12 +151,19 @@ impl FirstLayerRheologyPass {
                 };
                 match &mut bead.vertices {
                     crate::ecs_world::BeadVertices::Span { start, len, style_idx } => {
-                        let mut xy = world.bead_styles.span_slice(*start, *len).to_vec();
-                        xy.push([wx, wy]);
-                        let mut s = world.bead_styles.get(*style_idx);
-                        s.last_width_mul = 0.0;
-                        let new_idx = world.bead_styles.intern(s);
-                        bead.vertices = crate::ecs_world::BeadVertices::Uniform { xy, style_idx: new_idx };
+                        if world.bead_styles.try_append_span_wipe(*start, *len, [wx, wy]) {
+                            *len += 1;
+                            let mut s = world.bead_styles.get(*style_idx);
+                            s.last_width_mul = 0.0;
+                            *style_idx = world.bead_styles.intern(s);
+                        } else {
+                            let mut xy = world.bead_styles.span_slice(*start, *len).to_vec();
+                            xy.push([wx, wy]);
+                            let mut s = world.bead_styles.get(*style_idx);
+                            s.last_width_mul = 0.0;
+                            let new_idx = world.bead_styles.intern(s);
+                            bead.vertices = crate::ecs_world::BeadVertices::Uniform { xy, style_idx: new_idx };
+                        }
                     }
                     crate::ecs_world::BeadVertices::Uniform { xy, style_idx } => {
                         xy.push([wx, wy]);

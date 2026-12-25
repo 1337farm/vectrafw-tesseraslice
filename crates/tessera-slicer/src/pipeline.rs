@@ -4252,19 +4252,12 @@ impl TesseraStreamingPipeline {
                         let style_idx = self.world.bead_styles.intern(
                             crate::ecs_world::UniformBeadStyle::plain(z_perim, wall_w, h_perim),
                         );
-                        let mut xy = wall_clip_scratch
-                            .uniform_vertex_pool
-                            .pop_fit_or_alloc_pow2(need);
-                        for &p in poly.vertices[seam_idx..]
-                            .iter()
-                            .chain(&poly.vertices[..seam_idx])
-                        {
-                            xy.push(p);
-                        }
-                        if let Some(&first) = xy.first() {
-                            xy.push(first);
-                        }
-                        crate::ecs_world::BeadVertices::Uniform { xy, style_idx }
+                        self.world.bead_styles.push_wall_loop_with_wipe_slot(
+                            &poly.vertices[seam_idx..],
+                            &poly.vertices[..seam_idx],
+                            layer_index >= 1,
+                            style_idx,
+                        )
                     };
 
                     let mut bead = ExtrusionBeadComponent {

@@ -98,13 +98,22 @@ impl UniformBeadStyle {
 pub struct UniformBeadStyleTable {
     styles: Vec<UniformBeadStyle>,
     xy_arena: Vec<[f64; 2]>,
+    wall_chunks: Vec<Vec<[f64; 2]>>,
+    wall_chunk_cur: usize,
 }
 
 impl UniformBeadStyleTable {
+    const WALL_ARENA_BIT: u32 = 1u32 << 31;
+    const WALL_CHUNK_CAP: usize = 1024;
+
     #[inline]
     pub fn clear(&mut self) {
         self.styles.clear();
         self.xy_arena.clear();
+        for c in &mut self.wall_chunks {
+            c.clear();
+        }
+        self.wall_chunk_cur = 0;
     }
 
     #[inline]
@@ -132,15 +141,91 @@ impl UniformBeadStyleTable {
     }
 
     #[inline]
+    pub fn push_wall_loop_with_wipe_slot(
+        &mut self,
+        tail: &[[f64; 2]],
+        head: &[[f64; 2]],
+        reserve_wipe: bool,
+        style_idx: u32,
+    ) -> BeadVertices {
+        let total = tail.len() + head.len();
+        let closed_len = if total > 0 { total + 1 } else { 0 };
+        let need = closed_len + usize::from(reserve_wipe);
+        if need > 0xFFFF || self.wall_chunks.len() >= 0x7FFE {
+            let mut xy = Vec::with_capacity(need);
+            xy.extend_from_slice(tail);
+            xy.extend_from_slice(head);
+            if let Some(&first) = tail.first().or_else(|| head.first()) {
+                xy.push(first);
+            }
+            return BeadVertices::Uniform { xy, style_idx };
+        }
+        // Advance through warm chunks until one has enough free capacity without reallocating.
+        while self.wall_chunk_cur < self.wall_chunks.len() {
+            let c = &self.wall_chunks[self.wall_chunk_cur];
+            if c.len() + need <= c.capacity() && c.len() + need <= 0xFFFF {
+                break;
+            }
+            self.wall_chunk_cur += 1;
+        }
+        if self.wall_chunk_cur == self.wall_chunks.len() {
+            self.wall_chunks.push(Vec::with_capacity(need.max(Self::WALL_CHUNK_CAP)));
+        }
+        let chunk_idx = self.wall_chunk_cur;
+        let chunk = &mut self.wall_chunks[chunk_idx];
+        let off = chunk.len();
+        chunk.extend_from_slice(tail);
+        chunk.extend_from_slice(head);
+        if let Some(&first) = tail.first().or_else(|| head.first()) {
+            chunk.push(first);
+        }
+        if reserve_wipe {
+            chunk.push([f64::NAN, f64::NAN]);
+        }
+        let start = Self::WALL_ARENA_BIT | ((chunk_idx as u32) << 16) | (off as u32);
+        BeadVertices::Span {
+            start,
+            len: closed_len as u32,
+            style_idx,
+        }
+    }
+
+    #[inline]
+    pub fn try_append_span_wipe(&mut self, start: u32, len: u32, pt: [f64; 2]) -> bool {
+        if start & Self::WALL_ARENA_BIT != 0 {
+            let chunk_idx = ((start & !Self::WALL_ARENA_BIT) >> 16) as usize;
+            let idx = ((start & 0xFFFF) as usize) + (len as usize);
+            let chunk = &mut self.wall_chunks[chunk_idx];
+            if idx < chunk.len() && chunk[idx][0].is_nan() {
+                chunk[idx] = pt;
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
     pub fn span_slice(&self, start: u32, len: u32) -> &[[f64; 2]] {
-        let s = start as usize;
-        &self.xy_arena[s..s + len as usize]
+        if start & Self::WALL_ARENA_BIT != 0 {
+            let chunk_idx = ((start & !Self::WALL_ARENA_BIT) >> 16) as usize;
+            let s = (start & 0xFFFF) as usize;
+            &self.wall_chunks[chunk_idx][s..s + len as usize]
+        } else {
+            let s = start as usize;
+            &self.xy_arena[s..s + len as usize]
+        }
     }
 
     #[inline]
     pub fn span_slice_mut(&mut self, start: u32, len: u32) -> &mut [[f64; 2]] {
-        let s = start as usize;
-        &mut self.xy_arena[s..s + len as usize]
+        if start & Self::WALL_ARENA_BIT != 0 {
+            let chunk_idx = ((start & !Self::WALL_ARENA_BIT) >> 16) as usize;
+            let s = (start & 0xFFFF) as usize;
+            &mut self.wall_chunks[chunk_idx][s..s + len as usize]
+        } else {
+            let s = start as usize;
+            &mut self.xy_arena[s..s + len as usize]
+        }
     }
 
     #[inline]
