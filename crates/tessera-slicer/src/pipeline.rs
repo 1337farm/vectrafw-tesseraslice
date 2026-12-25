@@ -1536,12 +1536,235 @@ impl CentroidGrid {
 /// the dominant slicing cost. Bounds now reject most contours up front, and the
 /// boundary band is only evaluated for points the even-odd test already placed
 /// outside the solid.
+const CELL_ORACLE_DIM: usize = 128;
+const CELL_ORACLE_WORDS_PER_ROW: usize = CELL_ORACLE_DIM / 32; // 4 u64s/row = 128 2-bit cells
+const CELL_ORACLE_EMPTY: u8 = 0;
+const CELL_ORACLE_SOLID: u8 = 1;
+const CELL_ORACLE_BOUNDARY: u8 = 2;
+
+/// Exact 2-bit conservative spatial cell oracle (`4 KiB` inline, zero heap allocs).
+/// Every cell within `pad + 1e-3` of any contour edge is tagged `BOUNDARY` and
+/// falls back to exact `ParityIndex`; non-boundary cells are provably constant
+/// (`ALL_SOLID` or `ALL_EMPTY`) by the Jordan Curve Theorem.
+struct SolidCellOracle {
+    bits: [u64; CELL_ORACLE_DIM * CELL_ORACLE_WORDS_PER_ROW],
+    gx_min: f64,
+    gy_min: f64,
+    gx_max: f64,
+    gy_max: f64,
+    inv_cell: f64,
+    valid: bool,
+}
+
+impl Default for SolidCellOracle {
+    fn default() -> Self {
+        Self {
+            bits: [0u64; CELL_ORACLE_DIM * CELL_ORACLE_WORDS_PER_ROW],
+            gx_min: 0.0,
+            gy_min: 0.0,
+            gx_max: 0.0,
+            gy_max: 0.0,
+            inv_cell: 0.0,
+            valid: false,
+        }
+    }
+}
+
+impl SolidCellOracle {
+    #[inline(always)]
+    fn get(&self, cx: usize, cy: usize) -> u8 {
+        let w = cy * CELL_ORACLE_WORDS_PER_ROW + (cx >> 5);
+        let sh = (cx & 31) << 1;
+        ((self.bits[w] >> sh) & 3) as u8
+    }
+
+    #[inline(always)]
+    fn set(&mut self, cx: usize, cy: usize, val: u8) {
+        let w = cy * CELL_ORACLE_WORDS_PER_ROW + (cx >> 5);
+        let sh = (cx & 31) << 1;
+        self.bits[w] = (self.bits[w] & !(3u64 << sh)) | ((val as u64) << sh);
+    }
+
+    fn rebuild(&mut self, parity: &ParityIndex) {
+        self.bits.fill(0);
+        if parity.bounds.is_empty() || parity.verts.is_empty() {
+            self.valid = false;
+            return;
+        }
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for b in &parity.bounds {
+            if b.min_x <= b.max_x && b.min_y <= b.max_y {
+                min_x = min_x.min(b.min_x);
+                max_x = max_x.max(b.max_x);
+                min_y = min_y.min(b.min_y);
+                max_y = max_y.max(b.max_y);
+            }
+        }
+        if !min_x.is_finite() || !max_x.is_finite() || !min_y.is_finite() || !max_y.is_finite() {
+            self.valid = false;
+            return;
+        }
+        let margin = parity.pad + 1e-3;
+        let gx_min = min_x - (margin + 0.05);
+        let gy_min = min_y - (margin + 0.05);
+        let span_x = (max_x + (margin + 0.05)) - gx_min;
+        let span_y = (max_y + (margin + 0.05)) - gy_min;
+        let cell = (span_x.max(span_y) / (CELL_ORACLE_DIM as f64)).max(0.25);
+        let inv_cell = 1.0 / cell;
+        self.gx_min = gx_min;
+        self.gy_min = gy_min;
+        self.gx_max = gx_min + cell * (CELL_ORACLE_DIM as f64);
+        self.gy_max = gy_min + cell * (CELL_ORACLE_DIM as f64);
+        self.inv_cell = inv_cell;
+        self.valid = true;
+
+        // Pass 1: conservatively mark every cell overlapping any edge bbox +/- margin.
+        let max_idx = (CELL_ORACLE_DIM - 1) as isize;
+        for k in 0..parity.verts.len() {
+            if parity.ci_counted[k] == u32::MAX {
+                continue;
+            }
+            let [xi, yi, xj, yj] = parity.edge_at(k);
+            let cx0 = floor_to_isize((xi.min(xj) - margin - gx_min) * inv_cell).clamp(0, max_idx) as usize;
+            let cx1 = floor_to_isize((xi.max(xj) + margin - gx_min) * inv_cell).clamp(0, max_idx) as usize;
+            let cy0 = floor_to_isize((yi.min(yj) - margin - gy_min) * inv_cell).clamp(0, max_idx) as usize;
+            let cy1 = floor_to_isize((yi.max(yj) + margin - gy_min) * inv_cell).clamp(0, max_idx) as usize;
+            for cy in cy0..=cy1 {
+                let row_base = cy * CELL_ORACLE_WORDS_PER_ROW;
+                let w0 = cx0 >> 5;
+                let w1 = cx1 >> 5;
+                if w0 == w1 {
+                    let count = cx1 - cx0 + 1;
+                    let mask = if count == 32 {
+                        0xAAAA_AAAA_AAAA_AAAAu64
+                    } else {
+                        (((1u64 << (count << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64) << ((cx0 & 31) << 1)
+                    };
+                    self.bits[row_base + w0] |= mask;
+                } else {
+                    let lo_sh = (cx0 & 31) << 1;
+                    self.bits[row_base + w0] |= 0xAAAA_AAAA_AAAA_AAAAu64 << lo_sh;
+                    for w in (w0 + 1)..w1 {
+                        self.bits[row_base + w] |= 0xAAAA_AAAA_AAAA_AAAAu64;
+                    }
+                    let hi_cnt = (cx1 & 31) + 1;
+                    let hi_mask = if hi_cnt == 32 {
+                        0xAAAA_AAAA_AAAA_AAAAu64
+                    } else {
+                        ((1u64 << (hi_cnt << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64
+                    };
+                    self.bits[row_base + w1] |= hi_mask;
+                }
+            }
+        }
+
+        // Pass 2: classify contiguous non-boundary runs per row (1 parity query per run).
+        for cy in 0..CELL_ORACLE_DIM {
+            let y_mid = gy_min + (cy as f64 + 0.5) * cell;
+            let mut run_known = false;
+            let mut run_solid = false;
+            for cx in 0..CELL_ORACLE_DIM {
+                if self.get(cx, cy) == CELL_ORACLE_BOUNDARY {
+                    run_known = false;
+                    continue;
+                }
+                if !run_known {
+                    let x_mid = gx_min + (cx as f64 + 0.5) * cell;
+                    run_solid = parity.inside_exact([x_mid, y_mid]);
+                    run_known = true;
+                }
+                if run_solid {
+                    self.set(cx, cy, CELL_ORACLE_SOLID);
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn classify_point(&self, p: [f64; 2]) -> u8 {
+        if !self.valid {
+            return CELL_ORACLE_BOUNDARY;
+        }
+        if p[0] < self.gx_min || p[0] >= self.gx_max || p[1] < self.gy_min || p[1] >= self.gy_max {
+            return CELL_ORACLE_EMPTY;
+        }
+        let cx = (((p[0] - self.gx_min) * self.inv_cell) as usize).min(CELL_ORACLE_DIM - 1);
+        let cy = (((p[1] - self.gy_min) * self.inv_cell) as usize).min(CELL_ORACLE_DIM - 1);
+        self.get(cx, cy)
+    }
+
+    /// True iff no cell overlapping segment `[a, b]`'s bounding box is `BOUNDARY`.
+    /// When true, `[a, b]` is guaranteed to stay > `pad + 1e-3` from every contour
+    /// edge (zero crossings, zero endpoint touches, zero collinearity).
+    #[inline]
+    fn segment_clear_of_boundary(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        if !self.valid {
+            return false;
+        }
+        let ax0 = a[0].min(b[0]);
+        let ax1 = a[0].max(b[0]);
+        let ay0 = a[1].min(b[1]);
+        let ay1 = a[1].max(b[1]);
+        if ax1 < self.gx_min || ax0 >= self.gx_max || ay1 < self.gy_min || ay0 >= self.gy_max {
+            return true;
+        }
+        let max_idx = (CELL_ORACLE_DIM - 1) as isize;
+        let cx0 = floor_to_isize((ax0 - self.gx_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let cx1 = floor_to_isize((ax1 - self.gx_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let cy0 = floor_to_isize((ay0 - self.gy_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let cy1 = floor_to_isize((ay1 - self.gy_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let w0 = cx0 >> 5;
+        let w1 = cx1 >> 5;
+        if w0 == w1 {
+            let count = cx1 - cx0 + 1;
+            let mask = if count == 32 {
+                0xAAAA_AAAA_AAAA_AAAAu64
+            } else {
+                (((1u64 << (count << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64) << ((cx0 & 31) << 1)
+            };
+            for cy in cy0..=cy1 {
+                if (self.bits[cy * CELL_ORACLE_WORDS_PER_ROW + w0] & mask) != 0 {
+                    return false;
+                }
+            }
+            true
+        } else {
+            let lo_mask = 0xAAAA_AAAA_AAAA_AAAAu64 << ((cx0 & 31) << 1);
+            let hi_cnt = (cx1 & 31) + 1;
+            let hi_mask = if hi_cnt == 32 {
+                0xAAAA_AAAA_AAAA_AAAAu64
+            } else {
+                ((1u64 << (hi_cnt << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64
+            };
+            for cy in cy0..=cy1 {
+                let row_base = cy * CELL_ORACLE_WORDS_PER_ROW;
+                if (self.bits[row_base + w0] & lo_mask) != 0
+                    || (self.bits[row_base + w1] & hi_mask) != 0
+                {
+                    return false;
+                }
+                for w in (w0 + 1)..w1 {
+                    if (self.bits[row_base + w] & 0xAAAA_AAAA_AAAA_AAAAu64) != 0 {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SolidRegion {
     bounds: Vec<ContourBounds>,
     /// Y-banded parity/boundary-distance index for the BROKEN-005 whole-bead
     /// veto (CLAIM-319); built once per region.
     parity: ParityIndex,
+    /// Exact 2-bit conservative cell oracle for O(1) interior/exterior fast paths.
+    cell_oracle: SolidCellOracle,
     /// Contours whose boundary band must be honoured (the voids).
     /// When `use_band` is false, the nesting depth is unknown so every contour is considered.
     band: Vec<usize>,
@@ -1594,6 +1817,7 @@ impl SolidRegion {
             self.bounds.push(ContourBounds::of(c));
         }
         self.parity.rebuild(contours, GENERATING_PASS_CLEARANCE_MM);
+        self.cell_oracle.rebuild(&self.parity);
         self.band.clear();
         self.use_band = false;
     }
@@ -1612,6 +1836,7 @@ impl SolidRegion {
         }
         self.use_band = true;
         self.parity.rebuild(contours, GENERATING_PASS_CLEARANCE_MM);
+        self.cell_oracle.rebuild(&self.parity);
     }
 
     /// Whole-bead veto on the banded index (CLAIM-319). Bit-identical to the
@@ -1652,13 +1877,17 @@ impl SolidRegion {
             if (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9 {
                 continue;
             }
-            let a_bad = last_checked != Some(i)
-                && self.parity.clearly_outside_solid(a, clearance_mm);
+            let check_out = |pt: [f64; 2]| -> bool {
+                match self.cell_oracle.classify_point(pt) {
+                    CELL_ORACLE_SOLID => false,
+                    CELL_ORACLE_EMPTY => true,
+                    _ => self.parity.clearly_outside_solid(pt, clearance_mm),
+                }
+            };
+            let a_bad = last_checked != Some(i) && check_out(a);
             if a_bad
-                || self.parity.clearly_outside_solid(b, clearance_mm)
-                || self
-                    .parity
-                    .clearly_outside_solid([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])], clearance_mm)
+                || check_out(b)
+                || check_out([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])])
             {
                 return false;
             }
@@ -1669,6 +1898,11 @@ impl SolidRegion {
 
     /// Even-odd cross-section test: odd containment depth is solid, even is void.
     fn contains(&self, p: [f64; 2], honour_band: bool) -> bool {
+        match self.cell_oracle.classify_point(p) {
+            CELL_ORACLE_SOLID => return true,
+            CELL_ORACLE_EMPTY => return false,
+            _ => {}
+        }
         if self.parity.inside_exact(p) {
             return true;
         }
@@ -1692,10 +1926,18 @@ impl SolidRegion {
     /// Parameters in `0..1` where segment `a`–`b` crosses a contour edge,
     /// written into caller-owned `ts` to avoid per-segment heap allocations.
     fn boundary_parameters_into(&self, a: [f64; 2], b: [f64; 2], ts: &mut Vec<f64>) {
+        if self.cell_oracle.segment_clear_of_boundary(a, b) {
+            ts.clear();
+            return;
+        }
         self.parity.boundary_parameters_into(a, b, ts);
     }
 
     fn boundary_parameters_into_checked(&self, a: [f64; 2], b: [f64; 2], ts: &mut Vec<f64>) -> bool {
+        if self.cell_oracle.segment_clear_of_boundary(a, b) {
+            ts.clear();
+            return true;
+        }
         self.parity.boundary_parameters_into_checked(a, b, ts)
     }
 }
