@@ -867,35 +867,41 @@ impl ParityIndex {
         let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
         let limit_sq = clearance_mm * clearance_mm;
         let mut crossings = 0usize;
-        let mut near_boundary = false;
         let band_slice =
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
+        let mut last_ci = u32::MAX;
+        let mut last_ci_ok = false;
         for &idx in band_slice {
             let k = idx as usize;
             let [xi, yi, xj, yj] = self.edge_at(k);
             let cc = self.ci_counted[k];
-            let b = &self.bounds[(cc >> 1) as usize];
-            if (cc & 1 != 0) && ((yi > py) != (yj > py)) && b.contains(p, 0.0) {
-                let dy_e = yj - yi;
-                let intersect = if dy_e.abs() > 1e-5 {
-                    let x_lo = xi.min(xj);
-                    let x_hi = xi.max(xj);
-                    if px >= x_hi + 1e-6 {
-                        false
-                    } else if px < x_lo - 1e-6 {
-                        true
+            if (cc & 1 != 0) && ((yi > py) != (yj > py)) {
+                let ci = cc >> 1;
+                if ci != last_ci {
+                    last_ci = ci;
+                    last_ci_ok = self.bounds[ci as usize].contains(p, 0.0);
+                }
+                if last_ci_ok {
+                    let dy_e = yj - yi;
+                    let intersect = if dy_e.abs() > 1e-5 {
+                        let x_lo = xi.min(xj);
+                        let x_hi = xi.max(xj);
+                        if px >= x_hi + 1e-6 {
+                            false
+                        } else if px < x_lo - 1e-6 {
+                            true
+                        } else {
+                            px < (xj - xi) * (py - yi) / (dy_e + 1e-12) + xi
+                        }
                     } else {
                         px < (xj - xi) * (py - yi) / (dy_e + 1e-12) + xi
+                    };
+                    if intersect {
+                        crossings += 1;
                     }
-                } else {
-                    px < (xj - xi) * (py - yi) / (dy_e + 1e-12) + xi
-                };
-                if intersect {
-                    crossings += 1;
                 }
             }
-            if !near_boundary
-                && px >= xj.min(xi) - clearance_mm
+            if px >= xj.min(xi) - clearance_mm
                 && px <= xj.max(xi) + clearance_mm
                 && py >= yj.min(yi) - clearance_mm
                 && py <= yj.max(yi) + clearance_mm
@@ -914,14 +920,11 @@ impl ParityIndex {
                     (px - qx) * (px - qx) + (py - qy) * (py - qy)
                 };
                 if d2 < limit_sq {
-                    near_boundary = true;
+                    return false;
                 }
             }
         }
-        if crossings % 2 == 1 {
-            return false;
-        }
-        !near_boundary
+        crossings % 2 == 0
     }
 
     /// Bit-identical even-odd containment matching `EdgeGrid::inside` (uses the

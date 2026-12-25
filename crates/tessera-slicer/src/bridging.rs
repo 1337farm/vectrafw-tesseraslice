@@ -1218,7 +1218,7 @@ impl BridgingPass {
                 s_hits.truncate(w);
             }
 
-            if s_hits.len() % 2 != 0 {
+            if s_hits.len() < 2 || s_hits.len() % 2 != 0 {
                 c += spacing_mm;
                 continue;
             }
@@ -1235,9 +1235,13 @@ impl BridgingPass {
                     if h_verts < 3 {
                         continue;
                     }
+                    let h_start = h_bands.0[band] as usize;
+                    let h_end = h_bands.0[band + 1] as usize;
+                    if h_start == h_end {
+                        continue;
+                    }
                     hole_s_hits.clear();
-                    let hband = band;
-                    for &ei in &h_bands.1[h_bands.0[hband] as usize..h_bands.0[hband + 1] as usize] {
+                    for &ei in &h_bands.1[h_start..h_end] {
                         let i = ei as usize;
                         let j = if i + 1 == h_verts { 0 } else { i + 1 };
                         let hp0 = hole.vertices[i];
@@ -1258,6 +1262,9 @@ impl BridgingPass {
                             }
                         }
                     }
+                    if hole_s_hits.len() < 2 {
+                        continue;
+                    }
                     sort_f64_small(hole_s_hits);
                     {
                         let mut w = 0usize;
@@ -1271,17 +1278,31 @@ impl BridgingPass {
                         }
                         hole_s_hits.truncate(w);
                     }
-                    if hole_s_hits.len() % 2 != 0 {
+                    if hole_s_hits.len() < 2 || hole_s_hits.len() % 2 != 0 {
+                        continue;
+                    }
+                    let hole_lo = hole_s_hits[0];
+                    let hole_hi = hole_s_hits[hole_s_hits.len() - 1];
+                    let base_lo = base_intervals[0].0;
+                    let base_hi = base_intervals[base_intervals.len() - 1].1;
+                    if hole_hi <= base_lo || hole_lo >= base_hi {
                         continue;
                     }
 
                     next_intervals.clear();
                     for &(int_s0, int_s1) in base_intervals.iter() {
+                        if hole_hi <= int_s0 || hole_lo >= int_s1 {
+                            next_intervals.push((int_s0, int_s1));
+                            continue;
+                        }
                         current_sub.clear();
                         current_sub.push((int_s0, int_s1));
                         for h_pair in hole_s_hits.as_chunks::<2>().0 {
                             let hs0 = h_pair[0];
                             let hs1 = h_pair[1];
+                            if hs1 <= int_s0 || hs0 >= int_s1 {
+                                continue;
+                            }
                             split.clear();
                             for &(cs0, cs1) in current_sub.iter() {
                                 if hs1 <= cs0 || hs0 >= cs1 {
