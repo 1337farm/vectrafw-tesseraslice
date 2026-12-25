@@ -734,7 +734,25 @@
       gestureTimer = setTimeout(function () { gestureTimer = 0; if (gestureDirty && !playing && W && ready) flushGestureFrame(performance.now(), false); }, 120);
     }
   }
+  var gpuDoneQueued = 0;
   function onGpuDone(seq) {
+    if (!W || !ready || !W.viz_on_gpu_done) return;
+    var s = seq >>> 0;
+    // Defer out of the WebGPU/WASM callback stack so calling viz_on_gpu_done or
+    // scheduleGestureRender can never re-enter APP.borrow_mut() (`RefCell already borrowed`).
+    if (typeof setTimeout === 'function') {
+      if (gpuDoneQueued) { gpuDoneQueued = s; return; }
+      gpuDoneQueued = s;
+      setTimeout(function () {
+        var runSeq = gpuDoneQueued;
+        gpuDoneQueued = 0;
+        handleGpuDone(runSeq);
+      }, 0);
+      return;
+    }
+    handleGpuDone(s);
+  }
+  function handleGpuDone(seq) {
     if (!W || !ready || !W.viz_on_gpu_done) return;
     try {
       var now = performance.now();
