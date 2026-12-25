@@ -4326,6 +4326,25 @@ impl TesseraStreamingPipeline {
                                 // / supported / above-threshold paths (identical f64,
                                 // computed later).
 
+                                // Fast early-exit: both outputs (max_overhang_tier capped at 3
+                                // and qualifying-overhang boolean) are already saturated.
+                                if max_overhang_tier == 3
+                                    && (layer_has_qualifying_overhang
+                                        || max_consecutive_len >= cfg.min_overhang_segment_length_mm)
+                                {
+                                    break;
+                                }
+
+                                // Supported by support pillar/tree is not treated as overhang.
+                                // Checking the O(1) grid before parity + distance queries is
+                                // equivalent because both branches reset consecutive_len.
+                                if let Some(g) = centroid_grid {
+                                    if g.any_near(mx, my) {
+                                        consecutive_len = 0.0;
+                                        continue;
+                                    }
+                                }
+
                                 let inside_prev = prev_index.any_contains([mx, my]);
                                 if inside_prev {
                                     consecutive_len = 0.0;
@@ -4342,18 +4361,6 @@ impl TesseraStreamingPipeline {
                                     continue;
                                 }
                                 let cantilever_d = sqrt_f64(cantilever_d_sq);
-
-                                // Supported by support pillar/tree is not treated as overhang.
-                                // CLAIM-330: grid-bucketed query, bit-identical to the
-                                // full `cents.iter().any(...)` scan.
-                                let is_supported = match centroid_grid {
-                                    Some(g) => g.any_near(mx, my),
-                                    None => false,
-                                };
-                                if is_supported {
-                                    consecutive_len = 0.0;
-                                    continue;
-                                }
 
                                 // Overhang angle relative to horizontal
                                 let theta_deg = atan2_f32(h_mm as f32, cantilever_d as f32)
