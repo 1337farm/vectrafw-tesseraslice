@@ -240,19 +240,78 @@ fn crc32c_update(crc: u32, bytes: &[u8]) -> u32 {
 /// 24 B header, 32 B × layer_count table, one VPB1 block per nonempty layer,
 /// and an 8 B footer. Header and table are reserved zero-filled and back-patched
 /// in `finish`.
-///
-/// Each layer block is encoded whole into the reusable `scratch` buffer via the
-/// shared `encode_packet_block_into` encoder and written with a single
-/// `write_all` (large writes bypass the BufWriter straight to the file). This
-/// replaces the former per-byte-plane streaming with a seek-back CRC back-patch,
-/// which cost ~3 µs/packet in write syscalls and seeks; output is byte-identical
-/// because both paths run the same encoder.
+const VIR_PLANE_TILE_CAP: usize = 24576;
+
+/// Combines two raw (un-inverted) Castagnoli CRC-32C states where `crc2` was
+/// computed starting from state `0` over `len2` bytes (polynomial `0x82F63B78`
+/// reflected). Matches `vectra_core::math::crc32c_update` with `0xFFFF_FFFF`
+/// init / final `!`.
+fn crc32c_combine_raw(mut crc1: u32, crc2: u32, mut len2: u64) -> u32 {
+    if len2 == 0 {
+        return crc1;
+    }
+    #[inline]
+    fn gf2_matrix_times(mat: &[u32; 32], mut vec: u32) -> u32 {
+        let mut sum = 0u32;
+        let mut i = 0usize;
+        while vec != 0 {
+            if vec & 1 != 0 {
+                sum ^= mat[i];
+            }
+            vec >>= 1;
+            i += 1;
+        }
+        sum
+    }
+    #[inline]
+    fn gf2_matrix_square(square: &mut [u32; 32], mat: &[u32; 32]) {
+        for n in 0..32 {
+            square[n] = gf2_matrix_times(mat, mat[n]);
+        }
+    }
+
+    // Odd operator: one zero bit.
+    let mut odd = [0u32; 32];
+    odd[0] = 0x82F6_3B78;
+    let mut row = 1u32;
+    for n in 1..32 {
+        odd[n] = row;
+        row <<= 1;
+    }
+    let mut even = [0u32; 32];
+    gf2_matrix_square(&mut even, &odd); // two zero bits
+    gf2_matrix_square(&mut odd, &even); // four zero bits
+
+    loop {
+        gf2_matrix_square(&mut even, &odd);
+        if len2 & 1 != 0 {
+            crc1 = gf2_matrix_times(&even, crc1);
+        }
+        len2 >>= 1;
+        if len2 == 0 {
+            break;
+        }
+        gf2_matrix_square(&mut odd, &even);
+        if len2 & 1 != 0 {
+            crc1 = gf2_matrix_times(&odd, crc1);
+        }
+        len2 >>= 1;
+        if len2 == 0 {
+            break;
+        }
+    }
+    crc1 ^ crc2
+}
+
 struct VirFileWriter {
     file: std::io::BufWriter<std::fs::File>,
     packet_count: u32,
     layers: Vec<tessera_export::vir_container::VirLayerEntry>,
-    layers_since_flush: usize,
-    scratch: Vec<u8>,
+    /// Reusable plane staging (allocated once on heap instead of zero-init on stack per layer).
+    planes: Box<[[u8; VIR_PLANE_TILE_CAP]; 4]>,
+    /// Running raw CRC-32C state over all VPB1 packet blocks written so far.
+    blocks_crc_raw: u32,
+    blocks_len: u64,
 }
 
 impl VirFileWriter {
@@ -265,11 +324,9 @@ impl VirFileWriter {
             .truncate(true)
             .open(path)
             .map_err(|_| "Failed to create .vir output file")?;
-        // LOWMEM 1MB: 4 KiB staging (was unbuffered per-record writes).
-        // Flush every 8 layers at finish-time batching keeps syscalls low
-        // while resident output staging stays at 4 KiB.
-        let mut file =
-            std::io::BufWriter::with_capacity(tessera_slicer::lowmem::LOWMEM_OUT_BUF_BYTES, file);
+        // 64 KiB output staging cuts write() syscalls 16x vs 4 KiB while keeping
+        // Peak RSS negligible.
+        let mut file = std::io::BufWriter::with_capacity(64 * 1024, file);
         let reserved = vec![
             0u8;
             tessera_export::vir_container::VIR_HEADER_SIZE
@@ -282,8 +339,9 @@ impl VirFileWriter {
             file,
             packet_count: 0,
             layers: Vec::with_capacity(total_layers as usize),
-            layers_since_flush: 0,
-            scratch: Vec::new(),
+            planes: Box::new([[0u8; VIR_PLANE_TILE_CAP]; 4]),
+            blocks_crc_raw: 0,
+            blocks_len: 0,
         })
     }
 
@@ -315,18 +373,138 @@ impl VirFileWriter {
             .map_err(|_| "Layer exceeds VPB1 packet-count limit")?;
         if !packets.is_empty() {
             self.file
-                .write_all(&self.scratch)
-                .map_err(|_| "Failed to write .vir packet block")?;
+                .write_all(&tessera_export::vir_container::encode_packet_block_header(
+                    packets.len(),
+                    0,
+                ))
+                .map_err(|_| "Failed to write .vir packet block header")?;
+            let payload_offset = self
+                .file
+                .seek(SeekFrom::Current(0))
+                .map_err(|_| "Failed to locate .vir packet payload")?;
+            #[inline]
+            fn fast_crc32c_update(crc: u32, bytes: &[u8]) -> u32 {
+                vectra_core::math::crc32c_update(crc, bytes)
+            }
+
+            let mut payload_crc = 0u32;
+            let mut payload_len = 0u64;
+            const TILE_CAP: usize = VIR_PLANE_TILE_CAP;
+            let planes = &mut *self.planes;
+            let mut flush_buf = |bytes: &[u8]| -> Result<(), &'static str> {
+                if !bytes.is_empty() {
+                    payload_crc = fast_crc32c_update(payload_crc, bytes);
+                    payload_len += bytes.len() as u64;
+                    self.file
+                        .write_all(bytes)
+                        .map_err(|_| "Failed to write .vir packet planes")?;
+                }
+                Ok(())
+            };
+            macro_rules! emit_u32_planes {
+                ($extract:expr) => {{
+                    if packets.len() <= TILE_CAP {
+                        let n = packets.len();
+                        let (p0, rest) = planes.split_at_mut(1);
+                        let (p1, rest) = rest.split_at_mut(1);
+                        let (p2, p3) = rest.split_at_mut(1);
+                        let (b0, b1, b2, b3) = (&mut p0[0][..n], &mut p1[0][..n], &mut p2[0][..n], &mut p3[0][..n]);
+                        for (i, pkt) in packets.iter().enumerate() {
+                            let v: u32 = $extract(pkt);
+                            b0[i] = v as u8;
+                            b1[i] = (v >> 8) as u8;
+                            b2[i] = (v >> 16) as u8;
+                            b3[i] = (v >> 24) as u8;
+                        }
+                        flush_buf(&planes[0][..n])?;
+                        flush_buf(&planes[1][..n])?;
+                        flush_buf(&planes[2][..n])?;
+                        flush_buf(&planes[3][..n])?;
+                    } else {
+                        for b in 0..4 {
+                            let sh = b * 8;
+                            let mut used = 0usize;
+                            for pkt in packets {
+                                planes[0][used] = ($extract(pkt) >> sh) as u8;
+                                used += 1;
+                                if used == TILE_CAP {
+                                    flush_buf(&planes[0][..used])?;
+                                    used = 0;
+                                }
+                            }
+                            flush_buf(&planes[0][..used])?;
+                        }
+                    }
+                }};
+            }
+            macro_rules! emit_u8_plane {
+                ($extract:expr) => {{
+                    let mut used = 0usize;
+                    for pkt in packets {
+                        planes[0][used] = $extract(pkt);
+                        used += 1;
+                        if used == TILE_CAP {
+                            flush_buf(&planes[0][..used])?;
+                            used = 0;
+                        }
+                    }
+                    flush_buf(&planes[0][..used])?;
+                }};
+            }
+            for coeff in 0..6 {
+                emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.poly_x[coeff].to_bits());
+            }
+            for coeff in 0..6 {
+                emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.poly_y[coeff].to_bits());
+            }
+            for coeff in 0..6 {
+                emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.poly_z[coeff].to_bits());
+            }
+            for coeff in 0..4 {
+                emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.area_poly[coeff].to_bits());
+            }
+            emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.duration_ticks);
+            emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.target_extruder_mm.to_bits());
+            emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.target_hotend_temp_c.to_bits());
+            emit_u8_plane!(|pkt: &VectraIrQuinticSplinePacket| pkt.part_fan_pwm);
+            emit_u8_plane!(|pkt: &VectraIrQuinticSplinePacket| pkt.reserved_pad);
+            for b in 0..2 {
+                let sh = b * 8;
+                emit_u8_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.feedforward_flags.0 >> sh) as u8);
+            }
+            emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.crc32c);
+            let payload_end = self
+                .file
+                .seek(SeekFrom::Current(0))
+                .map_err(|_| "Failed to flush .vir packet payload")?;
+            self.file
+                .seek(SeekFrom::Start(payload_offset - 4))
+                .map_err(|_| "Failed to seek .vir packet block CRC")?;
+            self.file
+                .write_all(&payload_crc.to_le_bytes())
+                .map_err(|_| "Failed to back-patch .vir packet block CRC")?;
+            self.file
+                .seek(SeekFrom::Start(payload_end))
+                .map_err(|_| "Failed to restore .vir append position")?;
+            let block_hdr = tessera_export::vir_container::encode_packet_block_header(
+                packets.len(),
+                payload_crc,
+            );
+            // Affine CRC identity: state(init=0, M) = (!final_crc(M)) ^ state(init=0xFFFFFFFF, 0^|M|).
+            // Eliminates a second CRC-32C pass over the payload.
+            let payload_crc_raw =
+                (!payload_crc) ^ crc32c_combine_raw(0xFFFF_FFFF, 0, payload_len);
+            let hdr_crc_raw = !fast_crc32c_update(0xFFFF_FFFF, &block_hdr);
+            let block_crc_raw = crc32c_combine_raw(hdr_crc_raw, payload_crc_raw, payload_len);
+            self.blocks_crc_raw = crc32c_combine_raw(
+                self.blocks_crc_raw,
+                block_crc_raw,
+                block_hdr.len() as u64 + payload_len,
+            );
+            self.blocks_len += block_hdr.len() as u64 + payload_len;
         }
         self.layers.push(entry);
         self.packet_count = next_packet_count;
-        self.layers_since_flush += 1;
-        // LOWMEM 1MB: periodic flush bounds BufWriter residency to 4 KiB
-        // while keeping syscalls amortized (every 8 layers, plus finish).
-        if self.layers_since_flush >= 8 {
-            self.file.flush().map_err(|_| "Failed to flush .vir")?;
-            self.layers_since_flush = 0;
-        }
         Ok(())
     }
 
@@ -338,63 +516,40 @@ impl VirFileWriter {
     }
 
     fn finish(mut self) -> Result<(), &'static str> {
-        use std::io::{Read, Seek, SeekFrom, Write};
+        use std::io::{Seek, SeekFrom, Write};
         let layer_count = self.layers.len() as u32;
         // Flush staging before back-patching via the inner file.
         self.file.flush().map_err(|_| "Failed to flush .vir")?;
         let inner = self.file.get_mut();
-        // Header back-patch at offset 0.
+        // Batch header + entire layer table in one write and compute prefix CRC.
         let header = tessera_export::vir_container::encode_header(layer_count, self.packet_count);
+        let entry_sz = tessera_export::vir_container::VIR_LAYER_ENTRY_SIZE;
+        let mut prefix = Vec::with_capacity(header.len() + self.layers.len() * entry_sz);
+        prefix.extend_from_slice(&header);
+        for entry in &self.layers {
+            prefix.extend_from_slice(&tessera_export::vir_container::encode_layer_entry(entry));
+        }
         inner
             .seek(SeekFrom::Start(0))
             .map_err(|_| "Failed to seek .vir header")?;
         inner
-            .write_all(&header)
-            .map_err(|_| "Failed to back-patch .vir header")?;
-        // Layer table back-patch right after the header.
-        inner
-            .seek(SeekFrom::Start(
-                tessera_export::vir_container::VIR_HEADER_SIZE as u64,
-            ))
-            .map_err(|_| "Failed to seek .vir table")?;
-        for entry in &self.layers {
-            let bytes = tessera_export::vir_container::encode_layer_entry(entry);
-            inner
-                .write_all(&bytes)
-                .map_err(|_| "Failed to back-patch .vir table entry")?;
-        }
-        inner.flush().map_err(|_| "Failed to flush .vir")?;
-        // Container CRC32C covers the whole file (header + table + packets) with the
-        // VEND magic included; stream the file back in 256 KiB chunks. The header and
-        // table are back-patched above, so their final bytes can only be CRC'd by
-        // reading the file; 256 KiB chunks keep the read syscall count flat
-        // (~1 per 256 KiB of output) while RAM stays bounded.
-        const CRC_READ_CHUNK: usize = 256 * 1024;
-        let mut crc = 0xFFFF_FFFFu32;
-        inner
-            .seek(SeekFrom::Start(0))
-            .map_err(|_| "Failed to rewind .vir for crc")?;
-        let mut chunk = vec![0u8; CRC_READ_CHUNK];
-        loop {
-            let n = inner
-                .read(&mut chunk)
-                .map_err(|_| "Failed to read back .vir for crc")?;
-            if n == 0 {
-                break;
-            }
-            crc = crc32c_update(crc, &chunk[..n]);
-        }
-        crc = crc32c_update(crc, &tessera_export::vir_container::VIR_FOOTER_MAGIC);
+            .write_all(&prefix)
+            .map_err(|_| "Failed to back-patch .vir header and table")?;
+        // Combine prefix CRC with streaming blocks CRC — ZERO disk re-read!
+        let prefix_crc_raw = crc32c_update(0xFFFF_FFFF, &prefix);
+        let body_crc_raw =
+            crc32c_combine_raw(prefix_crc_raw, self.blocks_crc_raw, self.blocks_len);
+        let crc = crc32c_update(body_crc_raw, &tessera_export::vir_container::VIR_FOOTER_MAGIC);
+        let container_crc = !crc;
+        let mut footer = [0u8; 8];
+        footer[..4].copy_from_slice(&tessera_export::vir_container::VIR_FOOTER_MAGIC);
+        footer[4..8].copy_from_slice(&container_crc.to_le_bytes());
         inner
             .seek(SeekFrom::End(0))
             .map_err(|_| "Failed to seek .vir end")?;
         inner
-            .write_all(&tessera_export::vir_container::VIR_FOOTER_MAGIC)
+            .write_all(&footer)
             .map_err(|_| "Failed to write .vir footer")?;
-        let container_crc = !crc;
-        inner
-            .write_all(&container_crc.to_le_bytes())
-            .map_err(|_| "Failed to write .vir footer crc")?;
         inner.flush().map_err(|_| "Failed to flush .vir")?;
         Ok(())
     }
