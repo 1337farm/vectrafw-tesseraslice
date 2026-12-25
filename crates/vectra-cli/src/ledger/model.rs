@@ -208,9 +208,9 @@ fn find_id(text: &str) -> Option<String> {
     for (prefix, kind) in [("CLAIM-", 'C'), ("BROKEN-", 'B')] {
         if let Some(pos) = upper.find(prefix) {
             let rest = &text[pos + prefix.len()..];
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if !digits.is_empty() {
-                return Some(format!("{}{}", if kind == 'C' { "CLAIM-" } else { "BROKEN-" }, digits));
+            let dlen = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if dlen > 0 {
+                return Some(build_prefixed_id(kind, &rest[..dlen]));
             }
         }
     }
@@ -270,7 +270,7 @@ pub fn scan(data: &[u8]) -> Vec<Section> {
             lines[li].end
         };
 
-        let heading = lines[li].text(data).trim().to_string();
+        let heading = own_str(lines[li].text(data).trim());
         let head = heading.strip_prefix("### ").unwrap_or(&heading);
         let (kind, id, is_create, title) = classify_heading(head);
 
@@ -416,9 +416,27 @@ pub fn load_jsonl(path: &Path) -> Result<JsonlStore, String> {
     }
     let mut current = BTreeMap::new();
     for r in &records {
-        current.insert(r.id.clone(), r.clone());
+        insert_current_jrec(&mut current, r);
     }
     Ok(JsonlStore { records, current })
+}
+
+fn build_prefixed_id(kind: char, digits: &str) -> String {
+    let prefix = if kind == 'C' { "CLAIM-" } else { "BROKEN-" };
+    let mut out = String::with_capacity(prefix.len() + digits.len());
+    out.push_str(prefix);
+    out.push_str(digits);
+    out
+}
+
+#[inline]
+fn own_str(s: &str) -> String {
+    s.to_owned()
+}
+
+#[inline]
+fn insert_current_jrec(current: &mut BTreeMap<String, JRec>, r: &JRec) {
+    current.insert(r.id.clone(), r.clone());
 }
 
 /// Replay the chain exactly like `claims_cli jcheck`.

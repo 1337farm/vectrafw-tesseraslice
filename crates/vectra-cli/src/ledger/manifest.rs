@@ -200,15 +200,20 @@ pub fn verify(path: &Path, ledger_path: &Path) -> CmdResult<ManifestReport> {
     for (i, line) in lines.iter().enumerate() {
         let n = i + 1;
         if line.prev != last_hash {
-            report.errors.push(format!(
-                "line {}: prev {} does not match previous hash {}",
-                n, line.prev, last_hash
-            ));
+            push_manifest_err(
+                &mut report.errors,
+                format_args!(
+                    "line {}: prev {} does not match previous hash {}",
+                    n, line.prev, last_hash
+                ),
+            );
         }
         let computed = canonical_hash(&line.run);
         if computed != line.hash {
-            report.errors
-                .push(format!("line {}: run hash mismatch (tampered)", n));
+            push_manifest_err(
+                &mut report.errors,
+                format_args!("line {}: run hash mismatch (tampered)", n),
+            );
         }
         if let Some(revert) = &line.revert_of {
             reverted.push(revert.as_str());
@@ -228,53 +233,60 @@ pub fn verify(path: &Path, ledger_path: &Path) -> CmdResult<ManifestReport> {
         let data = match fs::read(&archive) {
             Ok(d) => d,
             Err(e) => {
-                report.errors.push(format!(
-                    "run {}: cannot read archive {}: {}",
-                    line.run.run,
-                    archive.display(),
-                    e
-                ));
+                push_manifest_err(
+                    &mut report.errors,
+                    format_args!(
+                        "run {}: cannot read archive {}: {}",
+                        line.run.run,
+                        archive.display(),
+                        e
+                    ),
+                );
                 continue;
             }
         };
         let actual = sha256_bytes(&data);
         if actual != line.run.archive.sha256 {
-            report
-                .errors
-                .push(format!("run {}: archive hash mismatch", line.run.run));
+            push_manifest_err(
+                &mut report.errors,
+                format_args!("run {}: archive hash mismatch", line.run.run),
+            );
         }
         for m in &line.run.moves {
             let range = m.to_start..m.to_end;
             if range.end > data.len() {
-                report.errors.push(format!(
-                    "run {}: {} archive range {}..{} out of bounds",
-                    line.run.run, m.id, m.to_start, m.to_end
-                ));
+                push_manifest_err(
+                    &mut report.errors,
+                    format_args!(
+                        "run {}: {} archive range {}..{} out of bounds",
+                        line.run.run, m.id, m.to_start, m.to_end
+                    ),
+                );
                 continue;
             }
             if sha256_bytes(&data[range]) != m.sha256 {
-                report.errors.push(format!(
-                    "run {}: {} archive range hash mismatch",
-                    line.run.run, m.id
-                ));
+                push_manifest_err(
+                    &mut report.errors,
+                    format_args!("run {}: {} archive range hash mismatch", line.run.run, m.id),
+                );
             }
             heading_buf.clear();
             let _ = std::fmt::Write::write_fmt(&mut heading_buf, format_args!("### {}:", m.id));
             let has_colon = ledger_text.contains(&heading_buf);
             heading_buf.clear();
             let _ = std::fmt::Write::write_fmt(&mut heading_buf, format_args!("### {} ", m.id));
-            if has_colon || ledger_text.contains(&heading_buf)
-            {
-                report.errors.push(format!(
-                    "run {}: {} is archived but still present in {}",
-                    line.run.run,
-                    m.id,
-                    ledger_path.display()
-                ));
+            if has_colon || ledger_text.contains(&heading_buf) {
+                push_manifest_err(
+                    &mut report.errors,
+                    format_args!(
+                        "run {}: {} is archived but still present in {}",
+                        line.run.run,
+                        m.id,
+                        ledger_path.display()
+                    ),
+                );
             }
-            report
-                .archived_ids
-                .insert(m.id.clone(), line.run.run.clone());
+            record_archived_move(&mut report.archived_ids, &m.id, &line.run.run);
         }
     }
     report.runs = lines.len();
@@ -357,4 +369,18 @@ mod tests {
         assert!(!report.ok());
         fs::remove_dir_all(&dir).unwrap();
     }
+}
+fn push_manifest_err(errors: &mut Vec<String>, args: std::fmt::Arguments<'_>) {
+    let mut msg = String::new();
+    let _ = std::fmt::Write::write_fmt(&mut msg, args);
+    errors.push(msg);
+}
+
+#[inline]
+fn record_archived_move(
+    archived_ids: &mut std::collections::BTreeMap<String, String>,
+    id: &str,
+    run: &str,
+) {
+    archived_ids.insert(id.to_owned(), run.to_owned());
 }

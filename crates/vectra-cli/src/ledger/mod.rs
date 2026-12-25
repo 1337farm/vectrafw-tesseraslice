@@ -151,17 +151,17 @@ pub fn run(args: &[String]) -> i32 {
             i += 1;
             repo_root = args.get(i).cloned();
         } else if let Some(v) = a.strip_prefix("--repo-root=") {
-            repo_root = Some(v.to_string());
+            repo_root = Some(v.to_owned());
         } else if a == "--ledger" {
             i += 1;
             ledger = args.get(i).cloned();
         } else if let Some(v) = a.strip_prefix("--ledger=") {
-            ledger = Some(v.to_string());
+            ledger = Some(v.to_owned());
         } else if a == "--jsonl" {
             i += 1;
             jsonl = args.get(i).cloned();
         } else if let Some(v) = a.strip_prefix("--jsonl=") {
-            jsonl = Some(v.to_string());
+            jsonl = Some(v.to_owned());
         } else if a == "--lock-timeout" {
             i += 1;
             lock_timeout = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(5);
@@ -171,7 +171,7 @@ pub fn run(args: &[String]) -> i32 {
             print!("{}", help());
             return 0;
         } else {
-            rest.push(a.to_string());
+            rest.push(a.to_owned());
         }
         i += 1;
     }
@@ -212,8 +212,8 @@ fn take_option(rest: &[String], name: &str) -> Option<String> {
         if rest[i] == name {
             return rest.get(i + 1).cloned();
         }
-        if let Some(v) = rest[i].strip_prefix(&format!("{}=", name)) {
-            return Some(v.to_string());
+        if let Some(v) = rest[i].strip_prefix(name).and_then(|s| s.strip_prefix('=')) {
+            return Some(v.to_owned());
         }
         i += 1;
     }

@@ -147,19 +147,19 @@ pub fn audit(paths: &Paths) -> CmdResult<Audit> {
                     *create_ids.entry(id.as_str()).or_insert(0) += 1;
                 }
                 if s.status.is_none() {
-                    a.missing_status.push(s.id.clone().unwrap_or_default());
+                    push_opt_id(&mut a.missing_status, s.id.as_deref());
                 }
                 if let Some(date) = &s.date {
                     if !is_iso_date(date) {
-                        a.bad_dates.push((s.id.clone().unwrap_or_default(), date.clone()));
+                        push_id_pair(&mut a.bad_dates, s.id.as_deref(), date);
                     }
                 } else {
-                    a.bad_dates.push((s.id.clone().unwrap_or_default(), String::new()));
+                    push_id_pair(&mut a.bad_dates, s.id.as_deref(), "");
                 }
                 if let Some(st) = &s.status {
                     let p = model::status_prefix(st);
                     if !matches!(p.as_str(), "CLAIMED" | "VERIFIED" | "DISPUTED" | "SUPERSEDED") {
-                        a.free_text_status.push((s.id.clone().unwrap_or_default(), st.clone()));
+                        push_id_pair(&mut a.free_text_status, s.id.as_deref(), st);
                     }
                 }
             }
@@ -236,7 +236,7 @@ pub fn audit(paths: &Paths) -> CmdResult<Audit> {
             && !a.manifest.archived_ids.contains_key(id)
             && !archived_pre.contains(id)
         {
-            a.missing_markdown.push(id.clone());
+            a.missing_markdown.push(id.to_owned());
         }
     }
 
@@ -251,7 +251,7 @@ pub fn audit(paths: &Paths) -> CmdResult<Audit> {
             let md = model::status_prefix(st);
             let j = model::status_prefix(js);
             if md != j {
-                a.drift.push((id.clone(), md, j));
+                a.drift.push((id.to_owned(), md, j));
             }
         }
     }
@@ -480,7 +480,7 @@ pub fn quarantine_candidates(data: &[u8], sections: &[Section]) -> Vec<(usize, u
             if body.trim().is_empty() {
                 continue;
             }
-            out.push((s.start, s.body_end, s.heading.clone()));
+            out.push((s.start, s.body_end, s.heading.to_owned()));
         }
     }
     out
@@ -572,7 +572,7 @@ pub fn render_index(paths: &Paths, a: &Audit) -> String {
         }
     }
     let jsonl = model::load_jsonl(&paths.jsonl).ok();
-    let mut active: Vec<(String, String, String, String)> = Vec::new();
+    let mut active: Vec<(&str, String, &str, &str, Option<(usize, usize)>)> = Vec::new();
     if let Some(store) = &jsonl {
         for (id, r) in &store.current {
             let p = model::status_prefix(&r.status);
@@ -583,25 +583,18 @@ pub fn render_index(paths: &Paths, a: &Audit) -> String {
             let title = sec
                 .and_then(|s| s.title.as_deref())
                 .unwrap_or(r.title.as_str());
-            let detail = match sec {
-                Some(s) => format!("{} | {}-{}", title, s.line_start, s.line_end),
-                None => format!("{} | -", title),
-            };
-            active.push((id.clone(), p, r.date.clone(), detail));
+            let lines = sec.map(|s| (s.line_start, s.line_end));
+            active.push((id.as_str(), p, r.date.as_str(), title, lines));
         }
     }
     for id in &a.unmirrored {
         if let Some(s) = creates.get(id.as_str()).copied() {
             active.push((
-                id.clone(),
+                id.as_str(),
                 s.status_prefix(),
-                s.date.clone().unwrap_or_default(),
-                format!(
-                    "{} | {}-{}",
-                    s.title.as_deref().unwrap_or(""),
-                    s.line_start,
-                    s.line_end
-                ),
+                s.date.as_deref().unwrap_or(""),
+                s.title.as_deref().unwrap_or(""),
+                Some((s.line_start, s.line_end)),
             ));
         }
     }
@@ -620,9 +613,23 @@ pub fn render_index(paths: &Paths, a: &Audit) -> String {
     );
     s.push_str("## Active claims (not yet VERIFIED/SUPERSEDED)\n\n");
     s.push_str("| ID | Status | Date | Title / ledger lines |\n|---|---|---|---|\n");
-    for (id, st, date, rest) in &active {
-        let title = rest.replace('|', "\\|");
-        let _ = writeln!(s, "| {} | {} | {} | {} |", id, st, date, title);
+    for (id, st, date, title, lines) in &active {
+        let _ = write!(s, "| {} | {} | {} | ", id, st, date);
+        for ch in title.chars() {
+            if ch == '|' {
+                s.push_str("\\|");
+            } else {
+                s.push(ch);
+            }
+        }
+        match lines {
+            Some((ls, le)) => {
+                let _ = writeln!(s, " \\| {}-{} |", ls, le);
+            }
+            None => {
+                s.push_str(" \\| - |\n");
+            }
+        }
     }
     s.push_str("\n## Archive runs\n\n");
     s.push_str("| Run | Sections | Bytes | Archive | Manifest |\n|---|---|---|---|---|\n");
@@ -712,12 +719,20 @@ pub fn citations(paths: &Paths, json: bool) -> CmdResult<i32> {
     files.dedup();
 
     let mut refs = Vec::new();
+    let mut rel_buf = String::new();
     for file in files {
-        let rel = file.strip_prefix(&paths.root).unwrap_or(&file).display().to_string();
         let text = fs::read_to_string(&file).unwrap_or_default();
+        if !text.contains(&needle) {
+            continue;
+        }
+        rel_buf.clear();
+        let _ = std::fmt::Write::write_fmt(
+            &mut rel_buf,
+            format_args!("{}", file.strip_prefix(&paths.root).unwrap_or(&file).display()),
+        );
         for (i, line) in text.lines().enumerate() {
             if line.contains(&needle) {
-                refs.push((rel.clone(), i + 1, line.trim().to_string()));
+                push_citation_ref(&mut refs, &rel_buf, i + 1, line.trim());
             }
         }
     }
@@ -738,4 +753,18 @@ pub fn citations(paths: &Paths, json: bool) -> CmdResult<i32> {
         println!("note: line numbers are snapshots; use the manifest for old->new mapping");
     }
     Ok(0)
+}
+#[inline]
+fn push_opt_id(dst: &mut Vec<String>, id: Option<&str>) {
+    dst.push(id.unwrap_or("").to_owned());
+}
+
+#[inline]
+fn push_id_pair(dst: &mut Vec<(String, String)>, id: Option<&str>, val: &str) {
+    dst.push((id.unwrap_or("").to_owned(), val.to_owned()));
+}
+
+#[inline]
+fn push_citation_ref(dst: &mut Vec<(String, usize, String)>, rel: &str, line_no: usize, line: &str) {
+    dst.push((rel.to_owned(), line_no, line.to_owned()));
 }

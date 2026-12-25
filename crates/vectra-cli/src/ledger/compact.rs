@@ -83,14 +83,14 @@ pub fn plan(paths: &Paths, keep_days: u32, max_bytes: u64) -> CmdResult<Plan> {
             .chain(jsonl.current.keys().map(String::as_str)),
     );
 
-    let mut unmirrored: BTreeSet<String> = BTreeSet::new();
+    let mut unmirrored: BTreeSet<&str> = BTreeSet::new();
     for s in &sections {
         if !s.is_create {
             continue;
         }
         if let Some(id) = &s.id {
             if !jsonl.current.contains_key(id) {
-                unmirrored.insert(id.clone());
+                unmirrored.insert(id.as_str());
             }
         }
     }
@@ -108,7 +108,7 @@ pub fn plan(paths: &Paths, keep_days: u32, max_bytes: u64) -> CmdResult<Plan> {
         if model::id_number(id) == max_id {
             continue; // allocator invariant: the highest ID stays findable
         }
-        if unmirrored.contains(id) || s.contains_marker {
+        if unmirrored.contains(id.as_str()) || s.contains_marker {
             continue;
         }
         if !jsonl.is_terminal(id) {
@@ -202,14 +202,18 @@ pub fn render_plan(paths: &Paths, plan: &Plan, json: bool) -> String {
     ));
     for i in plan.moves.iter().take(12) {
         let s = &plan.sections[*i];
-        out.push_str(&format!(
-            "    {} {} (lines {}-{}, {} B)\n",
-            s.id.clone().unwrap_or_default(),
-            s.heading.chars().take(64).collect::<String>(),
-            s.line_start,
-            s.line_end,
-            s.body_end - s.start
-        ));
+        let head_end = s.heading.char_indices().nth(64).map_or(s.heading.len(), |(idx, _)| idx);
+        let _ = std::fmt::Write::write_fmt(
+            &mut out,
+            format_args!(
+                "    {} {} (lines {}-{}, {} B)\n",
+                s.id.as_deref().unwrap_or(""),
+                &s.heading[..head_end],
+                s.line_start,
+                s.line_end,
+                s.body_end - s.start
+            ),
+        );
     }
     if plan.moves.len() > 12 {
         out.push_str(&format!("    ... {} more\n", plan.moves.len() - 12));
@@ -327,17 +331,7 @@ pub fn apply(paths: &Paths, plan: Plan, lock_timeout: Duration) -> CmdResult<Run
         let to_start = archive.len();
         archive.extend_from_slice(body);
         let to_end = archive.len();
-        moves.push(Move {
-            id: s.id.clone().unwrap_or_default(),
-            title: s.heading.clone(),
-            from_start: s.start,
-            from_end: s.body_end,
-            to_start,
-            to_end,
-            sha256: lock::sha256_bytes(body),
-            line_start: s.line_start,
-            line_end: s.line_end,
-        });
+        push_compact_move(&mut moves, s, to_start, to_end, lock::sha256_bytes(body));
         moved_bytes += body.len() as u64;
     }
 
@@ -391,12 +385,15 @@ pub fn apply(paths: &Paths, plan: Plan, lock_timeout: Duration) -> CmdResult<Run
         .filter_map(|i| plan.sections[*i].id.as_deref())
         .collect();
     let new_text = String::from_utf8_lossy(&kept);
+    let mut probe = String::new();
     for id in &moved_set {
-        if new_text.contains(&format!("### {}:", id)) || new_text.contains(&format!("### {} ", id)) {
-            return Err(CmdError::new(
-                6,
-                format!("internal error: moved claim {} is still present in the rebuilt ledger", id),
-            ));
+        probe.clear();
+        let _ = std::fmt::Write::write_fmt(&mut probe, format_args!("### {}:", id));
+        let has_colon = new_text.contains(&probe);
+        probe.clear();
+        let _ = std::fmt::Write::write_fmt(&mut probe, format_args!("### {} ", id));
+        if has_colon || new_text.contains(&probe) {
+            return Err(moved_still_present_err(id));
         }
     }
     let new_max = model::max_id(
@@ -655,4 +652,33 @@ mod tests {
         let (y, m, d) = civil_from_days(20_454);
         assert_eq!((y, m, d), (2026, 1, 1));
     }
+}
+fn push_compact_move(
+    moves: &mut Vec<Move>,
+    s: &model::Section,
+    to_start: usize,
+    to_end: usize,
+    sha256: String,
+) {
+    moves.push(Move {
+        id: s.id.clone().unwrap_or_default(),
+        title: s.heading.clone(),
+        from_start: s.start,
+        from_end: s.body_end,
+        to_start,
+        to_end,
+        sha256,
+        line_start: s.line_start,
+        line_end: s.line_end,
+    });
+}
+
+fn moved_still_present_err(id: &str) -> CmdError {
+    CmdError::new(
+        6,
+        format!(
+            "internal error: moved claim {} is still present in the rebuilt ledger",
+            id
+        ),
+    )
 }
