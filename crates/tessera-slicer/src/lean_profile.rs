@@ -287,9 +287,13 @@ impl LayerRow {
 /// `alloc_ops` / `alloc_bytes` measure **gross successful** allocation calls and
 /// requested bytes (including `realloc`'s `new_size`; `dealloc` is uncounted).
 /// On native `tessera-slicer`, `branches`, `mem_ops`, `int_divs`, `fp_ops`, and
-/// `calls` are currently uninstrumented (always `0`), and `fp_trans` counts only
-/// the ray-cast division in `ParityIndex::any_contains` (`pipeline.rs:794`).
-/// Domain slots: `[ParityEdgeTests, DistEdgeTests, SegIntersectTests, ClipBeadUnchanged]`.
+/// `calls` are intentionally uninstrumented (always `0`; use `perf stat` on
+/// native or IR instrumentation in `rattle_wasm_opt`). `fp_trans` counts the
+/// ray-cast divisions in `ParityIndex::any_contains` (`pipeline.rs`) and
+/// `EdgeIndex::contains` (`solid_layers.rs`), plus each 5-iteration
+/// Newton-Raphson sqrt in `optimize_corexy_segment_speed` (`tessera_vfa_and_brick.rs`).
+/// Domain slots: `[ParityEdgeTests, DistEdgeTests, SegIntersectTests, ClipBeadUnchanged]`,
+/// where `ParityEdgeTests` covers both `ParityIndex::any_contains` and `EdgeIndex::contains`.
 /// `domain[2]` (`SegIntersectTests`) is `0` on `Dragon_High_Poly.stl` when proper-
 /// intersection collision repair does not trigger.
 #[repr(C)]
