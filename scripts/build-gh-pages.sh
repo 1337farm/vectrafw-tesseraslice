@@ -66,7 +66,7 @@ fi
 echo "==> Copying static viewer assets..."
 for f in \
   index.html viewer_native.js compare_lab.js vir_worker.js slicer_worker.js \
-  sw.js shots_copy.js manifest.json browserconfig.xml \
+  sw.js shots_copy.js shots_local.js manifest.json browserconfig.xml \
   favicon.ico favicon.svg favicon_16x16.ico favicon_16x16.png \
   favicon_32x32.ico favicon_32x32.png favicon_48x48.ico favicon_48x48.png \
   favicon_64x64.ico favicon_128x128.ico favicon_180x180.png favicon_192x192.png \
