@@ -1601,6 +1601,7 @@ impl BridgingPass {
         width_mm: f64,
         scratch: &mut BridgeScanScratch,
         vertex_pool: &mut crate::ecs_world::BeadVertexPool,
+        styles: Option<&mut crate::ecs_world::UniformBeadStyleTable>,
         out_beads: &mut Vec<ExtrusionBeadComponent>,
     ) {
         self.generate_bridge_lines_with_holes_from_parity_pooled_into(
@@ -1613,6 +1614,7 @@ impl BridgingPass {
             width_mm,
             scratch,
             vertex_pool,
+            styles,
             out_beads,
         );
     }
@@ -1629,6 +1631,7 @@ impl BridgingPass {
         width_mm: f64,
         scratch: &mut BridgeScanScratch,
         vertex_pool: &mut crate::ecs_world::BeadVertexPool,
+        mut styles: Option<&mut crate::ecs_world::UniformBeadStyleTable>,
         out_beads: &mut Vec<ExtrusionBeadComponent>,
     ) {
         out_beads.clear();
@@ -1655,6 +1658,13 @@ impl BridgingPass {
         let anchor = self.config.anchor_length_mm;
         let bridge_width = width_mm * (self.config.flow_ratio as f64);
         let z_lift = z_mm + 0.05;
+        let style_idx = styles.as_mut().map(|st| {
+            st.intern(crate::ecs_world::UniformBeadStyle::plain(
+                z_lift,
+                bridge_width,
+                layer_height_mm,
+            ))
+        });
 
         for (idx, span) in scratch.ordered_spans.iter().enumerate() {
             let reversed = idx % 2 == 1;
@@ -1673,25 +1683,30 @@ impl BridgingPass {
             } else {
                 (p_start, p_end)
             };
-            let mut vertices = vertex_pool
-                .pop_tiny()
-                .unwrap_or_else(|| Vec::with_capacity(2));
-            vertices.push(BeadVertex {
-                x: v0[0],
-                y: v0[1],
-                z: z_lift,
-                width_mm: bridge_width,
-                height_mm: layer_height_mm,
-            });
-            vertices.push(BeadVertex {
-                x: v1[0],
-                y: v1[1],
-                z: z_lift,
-                width_mm: bridge_width,
-                height_mm: layer_height_mm,
-            });
+            let vertices = if let (Some(st), Some(sidx)) = (styles.as_mut(), style_idx) {
+                st.push_segment(v0, v1, sidx)
+            } else {
+                let mut v = vertex_pool
+                    .pop_tiny()
+                    .unwrap_or_else(|| Vec::with_capacity(2));
+                v.push(BeadVertex {
+                    x: v0[0],
+                    y: v0[1],
+                    z: z_lift,
+                    width_mm: bridge_width,
+                    height_mm: layer_height_mm,
+                });
+                v.push(BeadVertex {
+                    x: v1[0],
+                    y: v1[1],
+                    z: z_lift,
+                    width_mm: bridge_width,
+                    height_mm: layer_height_mm,
+                });
+                crate::ecs_world::BeadVertices::Varied(v)
+            };
             out_beads.push(ExtrusionBeadComponent {
-                vertices: crate::ecs_world::BeadVertices::Varied(vertices),
+                vertices,
                 is_closed_loop: false,
                 role_tag: "Bridge::Line",
             });

@@ -471,11 +471,13 @@ impl MultiPatternInfillGenerator {
             parity,
             scratch,
             vertex_pool,
+            None,
             &mut beads,
         );
         beads
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn generate_parallel_scanlines_with_holes_and_parity_into(
         contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
@@ -483,6 +485,7 @@ impl MultiPatternInfillGenerator {
         parity: &ScanParityIndex,
         scratch: &mut ScanlineScratch,
         mut vertex_pool: Option<&mut crate::ecs_world::BeadVertexPool>,
+        mut styles: Option<(&mut crate::ecs_world::UniformBeadStyleTable, u32)>,
         beads: &mut Vec<ExtrusionBeadComponent>,
     ) {
         let ScanlineSpec {
@@ -1014,27 +1017,32 @@ impl MultiPatternInfillGenerator {
             };
             last_end = Some(v_to);
 
-            let mut vertices = if let Some(pool) = vertex_pool.as_deref_mut() {
-                pool.pop_tiny().unwrap_or_else(|| Vec::with_capacity(2))
+            let vertices = if let Some((st, sidx)) = styles.as_mut() {
+                st.push_segment(v_from, v_to, *sidx)
             } else {
-                Vec::with_capacity(2)
+                let mut v = if let Some(pool) = vertex_pool.as_deref_mut() {
+                    pool.pop_tiny().unwrap_or_else(|| Vec::with_capacity(2))
+                } else {
+                    Vec::with_capacity(2)
+                };
+                v.push(BeadVertex {
+                    x: v_from[0],
+                    y: v_from[1],
+                    z: z_mm,
+                    width_mm,
+                    height_mm: layer_height_mm,
+                });
+                v.push(BeadVertex {
+                    x: v_to[0],
+                    y: v_to[1],
+                    z: z_mm,
+                    width_mm,
+                    height_mm: layer_height_mm,
+                });
+                crate::ecs_world::BeadVertices::Varied(v)
             };
-            vertices.push(BeadVertex {
-                x: v_from[0],
-                y: v_from[1],
-                z: z_mm,
-                width_mm,
-                height_mm: layer_height_mm,
-            });
-            vertices.push(BeadVertex {
-                x: v_to[0],
-                y: v_to[1],
-                z: z_mm,
-                width_mm,
-                height_mm: layer_height_mm,
-            });
             beads.push(ExtrusionBeadComponent {
-                vertices: crate::ecs_world::BeadVertices::Varied(vertices),
+                vertices,
                 is_closed_loop: false,
                 role_tag,
             });
@@ -1141,6 +1149,35 @@ impl MultiPatternInfillGenerator {
         vertex_pool: Option<&mut crate::ecs_world::BeadVertexPool>,
         out_beads: &mut Vec<ExtrusionBeadComponent>,
     ) {
+        Self::generate_monotonic_solid_skin_with_holes_scratch_styled_into(
+            contour,
+            holes,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            role_tag,
+            scratch,
+            vertex_pool,
+            None,
+            out_beads,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_monotonic_solid_skin_with_holes_scratch_styled_into(
+        contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        role_tag: &'static str,
+        scratch: &mut ScanlineScratch,
+        vertex_pool: Option<&mut crate::ecs_world::BeadVertexPool>,
+        styles: Option<(&mut crate::ecs_world::UniformBeadStyleTable, u32)>,
+        out_beads: &mut Vec<ExtrusionBeadComponent>,
+    ) {
         out_beads.clear();
         let mut parity = core::mem::take(&mut scratch.parity);
         parity.rebuild_with_holes(contour, holes);
@@ -1165,6 +1202,7 @@ impl MultiPatternInfillGenerator {
             &parity,
             scratch,
             vertex_pool,
+            styles,
             out_beads,
         );
         scratch.parity = parity;
@@ -1293,6 +1331,7 @@ impl MultiPatternInfillGenerator {
         density_fraction: f64,
         gyroid_saddle_mode: GyroidSaddleMode,
         prebuilt_parity: Option<&ScanParityIndex>,
+        mut styles: Option<(&mut crate::ecs_world::UniformBeadStyleTable, u32)>,
         out_beads: &mut Vec<ExtrusionBeadComponent>,
         scanline_scratch: &mut ScanlineScratch,
         gyroid_scratch: &mut crate::gyroid_infill::GyroidScratch,
@@ -1340,6 +1379,7 @@ impl MultiPatternInfillGenerator {
                 parity,
                 scanline_scratch,
                 Some(&mut gyroid_scratch.vertex_pool),
+                styles.as_mut().map(|(st, sidx)| (&mut **st, *sidx)),
                 out_beads,
             );
             Self::generate_parallel_scanlines_with_holes_and_parity_into(
@@ -1358,6 +1398,7 @@ impl MultiPatternInfillGenerator {
                 parity,
                 scanline_scratch,
                 Some(&mut gyroid_scratch.vertex_pool),
+                styles,
                 out_beads,
             );
             return;

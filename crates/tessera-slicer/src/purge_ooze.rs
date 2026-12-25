@@ -176,7 +176,8 @@ impl PurgeAndAntiOozePass {
             let taper_factor = 1.0 - self.taper_ratio;
             let last_idx = n - 1;
             match &mut bead.vertices {
-                crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
+                crate::ecs_world::BeadVertices::Span { style_idx, .. }
+                | crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
                     let mut s = world.bead_styles.get(*style_idx);
                     s.last_width_mul *= taper_factor;
                     if n >= 3 {
@@ -215,7 +216,8 @@ impl PurgeAndAntiOozePass {
                 }
                 let last_idx = n - 1;
                 match &mut bead.vertices {
-                    crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
+                    crate::ecs_world::BeadVertices::Span { style_idx, .. }
+                    | crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
                         let mut s = world.bead_styles.get(*style_idx);
                         s.last_width_mul *= taper_factor;
                         if n >= 3 {

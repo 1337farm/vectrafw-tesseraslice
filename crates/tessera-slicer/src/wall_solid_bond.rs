@@ -117,7 +117,7 @@ fn wall_loops(world: &SliceWorld, layer: u32) -> Vec<WallLoop> {
         let mut r_sum = 0.0f64;
         let mut r_n = 0usize;
         for i in 0..bead.vertices.len() {
-            let [vx, vy] = bead.vertices.xy(i);
+            let [vx, vy] = bead.vertices.xy_styled(i, &world.bead_styles);
             let dx = (vx - PLATE_CX).abs();
             let dy = (vy - PLATE_CY).abs();
             r_sum += dx.max(dy);
@@ -277,8 +277,8 @@ fn worst_open_end_gap(
         let n = bead.vertices.len();
         let segs = if bead.is_closed_loop { n } else { n - 1 };
         for i in 0..segs {
-            let [ax, ay] = bead.vertices.xy(i);
-            let [bx, by] = bead.vertices.xy(if i + 1 == n { 0 } else { i + 1 });
+            let [ax, ay] = bead.vertices.xy_styled(i, &world.bead_styles);
+            let [bx, by] = bead.vertices.xy_styled(if i + 1 == n { 0 } else { i + 1 }, &world.bead_styles);
             wall_segs.push((ax, ay, bx, by));
         }
     }
@@ -300,7 +300,7 @@ fn worst_open_end_gap(
             continue;
         }
         let n = bead.vertices.len();
-        for end in [bead.vertices.xy(0), bead.vertices.xy(n - 1)] {
+        for end in [bead.vertices.xy_styled(0, &world.bead_styles), bead.vertices.xy_styled(n - 1, &world.bead_styles)] {
             ends += 1;
             let mut d = f64::MAX;
             for &(ax, ay, bx, by) in &wall_segs {
@@ -419,9 +419,11 @@ fn test_l0_keeps_solid_length_floor() {
             continue;
         }
         lines += 1;
-        for w in bead.vertices.windows(2) {
-            let dx = w[1].x - w[0].x;
-            let dy = w[1].y - w[0].y;
+        for i in 0..bead.vertices.len().saturating_sub(1) {
+            let a = bead.vertices.vertex(i, &pipe.world.bead_styles);
+            let b = bead.vertices.vertex(i + 1, &pipe.world.bead_styles);
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
             total += sqrt_f64(dx * dx + dy * dy);
         }
     }

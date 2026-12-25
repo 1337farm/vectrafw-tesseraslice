@@ -1357,12 +1357,21 @@ pub(crate) fn mask_solid_regions_iter_into(
     scratch: &mut MaskSolidScratch,
 ) {
     let mut local_pool = crate::ecs_world::BeadVertexPool::default();
-    mask_solid_regions_iter_with_pool_into(beads, classifier, kept, scratch, &mut local_pool);
+    let mut empty_styles = crate::ecs_world::UniformBeadStyleTable::default();
+    mask_solid_regions_iter_with_pool_into(
+        beads,
+        classifier,
+        &mut empty_styles,
+        kept,
+        scratch,
+        &mut local_pool,
+    );
 }
 
 pub(crate) fn mask_solid_regions_iter_with_pool_into(
     beads: impl ExactSizeIterator<Item = ExtrusionBeadComponent>,
     classifier: &SolidRegionClassifier<'_>,
+    styles: &mut crate::ecs_world::UniformBeadStyleTable,
     kept: &mut Vec<ExtrusionBeadComponent>,
     scratch: &mut MaskSolidScratch,
     vertex_pool: &mut crate::ecs_world::BeadVertexPool,
@@ -1378,6 +1387,108 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
     let candidate_edges = &mut scratch.candidate_edges;
 
     for bead in beads {
+        // Zero-allocation fast path for 2-vertex Span beads.
+        if !bead.is_closed_loop {
+            if let crate::ecs_world::BeadVertices::Span { start, len: 2, style_idx } = bead.vertices {
+                let slice = styles.span_slice(start, 2);
+                let p0 = slice[0];
+                let p1 = slice[1];
+                classifier.sparse_intervals(
+                    p0,
+                    p1,
+                    breakpoints,
+                    intervals,
+                    candidate_edges,
+                );
+                let sparse_len: f64 = intervals.iter().map(|(t0, t1)| t1 - t0).sum();
+                if sparse_len >= 1.0 - 1e-9 {
+                    kept.push(bead);
+                    continue;
+                }
+                if intervals.is_empty() {
+                    continue;
+                }
+                current.clear();
+                let s = styles.get(style_idx);
+                let a = BeadVertex {
+                    x: p0[0],
+                    y: p0[1],
+                    z: s.z,
+                    width_mm: s.width_at(0, 2),
+                    height_mm: s.height_mm,
+                };
+                let b = BeadVertex {
+                    x: p1[0],
+                    y: p1[1],
+                    z: s.z,
+                    width_mm: s.width_at(1, 2),
+                    height_mm: s.height_mm,
+                };
+                for &(t0, t1) in intervals.iter() {
+                    let start_v = interpolate_vertex(a, b, t0);
+                    let end_v = interpolate_vertex(a, b, t1);
+                    let joins = current.last().is_some_and(|last| {
+                        let dx = last.x - start_v.x;
+                        let dy = last.y - start_v.y;
+                        dx * dx + dy * dy <= 1e-16
+                    });
+                    if !current.is_empty() && !joins {
+                        if current.len() == 2 {
+                            let bv = styles.push_segment(
+                                [current[0].x, current[0].y],
+                                [current[1].x, current[1].y],
+                                style_idx,
+                            );
+                            kept.push(ExtrusionBeadComponent {
+                                vertices: bv,
+                                is_closed_loop: false,
+                                role_tag: bead.role_tag,
+                            });
+                        } else if current.len() >= 3 {
+                            let mut out = vertex_pool.pop_fit_or_alloc(current.len());
+                            out.extend_from_slice(current);
+                            kept.push(ExtrusionBeadComponent {
+                                vertices: crate::ecs_world::BeadVertices::Varied(out),
+                                is_closed_loop: false,
+                                role_tag: bead.role_tag,
+                            });
+                        }
+                        current.clear();
+                    }
+                    if current.is_empty() {
+                        current.push(start_v);
+                    }
+                    let last = *current.last().expect("just initialized sparse run");
+                    let dx = last.x - end_v.x;
+                    let dy = last.y - end_v.y;
+                    if dx * dx + dy * dy > 1e-16 {
+                        current.push(end_v);
+                    }
+                }
+                if current.len() == 2 {
+                    let bv = styles.push_segment(
+                        [current[0].x, current[0].y],
+                        [current[1].x, current[1].y],
+                        style_idx,
+                    );
+                    kept.push(ExtrusionBeadComponent {
+                        vertices: bv,
+                        is_closed_loop: false,
+                        role_tag: bead.role_tag,
+                    });
+                } else if current.len() >= 3 {
+                    let mut out = vertex_pool.pop_fit_or_alloc(current.len());
+                    out.extend_from_slice(current);
+                    kept.push(ExtrusionBeadComponent {
+                        vertices: crate::ecs_world::BeadVertices::Varied(out),
+                        is_closed_loop: false,
+                        role_tag: bead.role_tag,
+                    });
+                }
+                current.clear();
+                continue;
+            }
+        }
         if bead.vertices.len() < 2 {
             if let crate::ecs_world::BeadVertices::Varied(v) = bead.vertices {
                 vertex_pool.push(v);
@@ -1391,11 +1502,10 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
         let segment_count = if bead.is_closed_loop { n } else { n - 1 };
         let mut changed = false;
 
-        let empty_styles = crate::ecs_world::UniformBeadStyleTable::default();
         for i in 0..segment_count {
             let next_i = if i + 1 == n { 0 } else { i + 1 };
-            let a_xy = bead.vertices.xy(i);
-            let b_xy = bead.vertices.xy(next_i);
+            let a_xy = bead.vertices.xy_styled(i, styles);
+            let b_xy = bead.vertices.xy_styled(next_i, styles);
             classifier.sparse_intervals(
                 a_xy,
                 b_xy,
@@ -1415,8 +1525,8 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
                 changed = true;
                 for prev_i in 0..i {
                     let prev_next = if prev_i + 1 == n { 0 } else { prev_i + 1 };
-                    let start = bead.vertices.vertex(prev_i, &empty_styles);
-                    let end = bead.vertices.vertex(prev_next, &empty_styles);
+                    let start = bead.vertices.vertex(prev_i, styles);
+                    let end = bead.vertices.vertex(prev_next, styles);
                     let joins = current.last().is_some_and(|last| {
                         let dx = last.x - start.x;
                         let dy = last.y - start.y;
@@ -1462,8 +1572,8 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
                 continue;
             }
 
-            let a = bead.vertices.vertex(i, &empty_styles);
-            let b = bead.vertices.vertex(next_i, &empty_styles);
+            let a = bead.vertices.vertex(i, styles);
+            let b = bead.vertices.vertex(next_i, styles);
             for &(t0, t1) in intervals.iter() {
                 let start = interpolate_vertex(a, b, t0);
                 let end = interpolate_vertex(a, b, t1);
@@ -1526,7 +1636,7 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
         if bead.is_closed_loop {
             if let [run] = runs.as_mut_slice() {
                 if run.len() >= 3 {
-                    let first_point = bead.vertices.xy(0);
+                    let first_point = bead.vertices.xy_styled(0, styles);
                     let near_start = |v: &BeadVertex| {
                         let dx = v.x - first_point[0];
                         let dy = v.y - first_point[1];
@@ -1545,7 +1655,7 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
         // A closed path may have a sparse fragment on each side of its start vertex.
         // Join those fragments so the seam itself does not create an artificial break.
         if bead.is_closed_loop && !keep_closed && runs.len() > 1 {
-            let first_point = bead.vertices.xy(0);
+            let first_point = bead.vertices.xy_styled(0, styles);
             let joins_at_seam = runs.first().and_then(|run| run.first()).is_some_and(|v| {
                 let dx = v.x - first_point[0];
                 let dy = v.y - first_point[1];
@@ -1822,6 +1932,7 @@ impl SolidLayersPass {
             layer_height_mm,
             width_mm,
             parity,
+            None,
             &mut beads,
             scratch,
         );
@@ -1838,6 +1949,7 @@ impl SolidLayersPass {
         layer_height_mm: f64,
         width_mm: f64,
         parity: &ScanParityIndex,
+        mut styles: Option<(&mut crate::ecs_world::UniformBeadStyleTable, u32)>,
         beads: &mut Vec<ExtrusionBeadComponent>,
         scratch: &mut ClassifiedInfillScratch,
     ) {        beads.clear();
@@ -2223,17 +2335,29 @@ impl SolidLayersPass {
         let mut current_tag: Option<&'static str> = None;
         let mut _current_is_unidirectional = false;
 
+        #[allow(clippy::too_many_arguments)]
         fn emit_polyline(
             polyline: &mut Vec<[f64; 2]>,
             tag: &'static str,
             z_mm: f64,
             width_mm: f64,
             layer_height_mm: f64,
+            styles: &mut Option<(&mut crate::ecs_world::UniformBeadStyleTable, u32)>,
             vertex_pool: &mut crate::ecs_world::BeadVertexPool,
             beads: &mut Vec<ExtrusionBeadComponent>,
         ) {
             if polyline.len() < 2 {
                 polyline.clear();
+                return;
+            }
+            if let Some((st, sidx)) = styles.as_mut() {
+                let vertices = st.push_span(polyline, *sidx);
+                polyline.clear();
+                beads.push(ExtrusionBeadComponent {
+                    vertices,
+                    is_closed_loop: false,
+                    role_tag: tag,
+                });
                 return;
             }
             let need = polyline.len();
@@ -2407,6 +2531,7 @@ impl SolidLayersPass {
                             z_mm,
                             width_mm,
                             layer_height_mm,
+                            &mut styles,
                             vertex_pool,
                             beads,
                         );
@@ -2431,6 +2556,7 @@ impl SolidLayersPass {
                     z_mm,
                     width_mm,
                     layer_height_mm,
+                    &mut styles,
                     vertex_pool,
                     beads,
                 );

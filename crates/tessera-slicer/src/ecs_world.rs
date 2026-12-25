@@ -97,12 +97,50 @@ impl UniformBeadStyle {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UniformBeadStyleTable {
     styles: Vec<UniformBeadStyle>,
+    xy_arena: Vec<[f64; 2]>,
 }
 
 impl UniformBeadStyleTable {
     #[inline]
     pub fn clear(&mut self) {
         self.styles.clear();
+        self.xy_arena.clear();
+    }
+
+    #[inline]
+    pub fn push_segment(&mut self, p0: [f64; 2], p1: [f64; 2], style_idx: u32) -> BeadVertices {
+        let start = u32::try_from(self.xy_arena.len()).expect("xy_arena overflow u32");
+        self.xy_arena.push(p0);
+        self.xy_arena.push(p1);
+        BeadVertices::Span {
+            start,
+            len: 2,
+            style_idx,
+        }
+    }
+
+    #[inline]
+    pub fn push_span(&mut self, pts: &[[f64; 2]], style_idx: u32) -> BeadVertices {
+        let start = u32::try_from(self.xy_arena.len()).expect("xy_arena overflow u32");
+        let len = u32::try_from(pts.len()).expect("span len overflow u32");
+        self.xy_arena.extend_from_slice(pts);
+        BeadVertices::Span {
+            start,
+            len,
+            style_idx,
+        }
+    }
+
+    #[inline]
+    pub fn span_slice(&self, start: u32, len: u32) -> &[[f64; 2]] {
+        let s = start as usize;
+        &self.xy_arena[s..s + len as usize]
+    }
+
+    #[inline]
+    pub fn span_slice_mut(&mut self, start: u32, len: u32) -> &mut [[f64; 2]] {
+        let s = start as usize;
+        &mut self.xy_arena[s..s + len as usize]
     }
 
     #[inline]
@@ -147,11 +185,18 @@ impl UniformBeadStyleTable {
 }
 
 /// Compact bead vertex storage (`<= 32 B` inline enum):
+/// - `Span`: zero-per-bead-allocation slice `[start..start+len]` in
+///   [`UniformBeadStyleTable`]'s layer-scoped `xy_arena` (12 B payload).
 /// - `Uniform`: 16 B/vertex (`[f64; 2]`) + `u32` `style_idx` into [`UniformBeadStyleTable`].
 /// - `Varied`: 40 B/vertex fallback for `scarf_seam.rs` (in-place resize on
 ///   `ring == 0 && layer_index >= 1`) and `variable_width.rs`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BeadVertices {
+    Span {
+        start: u32,
+        len: u32,
+        style_idx: u32,
+    },
     Uniform {
         xy: Vec<[f64; 2]>,
         style_idx: u32,
@@ -163,6 +208,7 @@ impl BeadVertices {
     #[inline]
     pub fn len(&self) -> usize {
         match self {
+            Self::Span { len, .. } => *len as usize,
             Self::Uniform { xy, .. } => xy.len(),
             Self::Varied(v) => v.len(),
         }
@@ -176,6 +222,16 @@ impl BeadVertices {
     #[inline]
     pub fn xy(&self, i: usize) -> [f64; 2] {
         match self {
+            Self::Span { .. } => panic!("Span BeadVertices requires xy_styled(i, &styles)"),
+            Self::Uniform { xy, .. } => xy[i],
+            Self::Varied(v) => [v[i].x, v[i].y],
+        }
+    }
+
+    #[inline]
+    pub fn xy_styled(&self, i: usize, styles: &UniformBeadStyleTable) -> [f64; 2] {
+        match self {
+            Self::Span { start, len, .. } => styles.span_slice(*start, *len)[i],
             Self::Uniform { xy, .. } => xy[i],
             Self::Varied(v) => [v[i].x, v[i].y],
         }
@@ -184,6 +240,25 @@ impl BeadVertices {
     #[inline]
     pub fn set_xy(&mut self, i: usize, x: f64, y: f64) {
         match self {
+            Self::Span { .. } => panic!("Span BeadVertices requires set_xy_styled"),
+            Self::Uniform { xy, .. } => xy[i] = [x, y],
+            Self::Varied(v) => {
+                v[i].x = x;
+                v[i].y = y;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn set_xy_styled(
+        &mut self,
+        i: usize,
+        x: f64,
+        y: f64,
+        styles: &mut UniformBeadStyleTable,
+    ) {
+        match self {
+            Self::Span { start, len, .. } => styles.span_slice_mut(*start, *len)[i] = [x, y],
             Self::Uniform { xy, .. } => xy[i] = [x, y],
             Self::Varied(v) => {
                 v[i].x = x;
@@ -195,6 +270,20 @@ impl BeadVertices {
     #[inline]
     pub fn get(&self, i: usize, styles: &UniformBeadStyleTable) -> Option<BeadVertex> {
         match self {
+            Self::Span {
+                start,
+                len,
+                style_idx,
+            } => styles.span_slice(*start, *len).get(i).map(|&[x, y]| {
+                let s = styles.get(*style_idx);
+                BeadVertex {
+                    x,
+                    y,
+                    z: s.z,
+                    width_mm: s.width_at(i, *len as usize),
+                    height_mm: s.height_mm,
+                }
+            }),
             Self::Uniform { xy, style_idx } => xy.get(i).map(|&[x, y]| {
                 let s = styles.get(*style_idx);
                 BeadVertex {
@@ -227,6 +316,7 @@ impl BeadVertices {
     #[inline]
     pub fn push_xy(&mut self, p: [f64; 2]) {
         match self {
+            Self::Span { .. } => panic!("Span BeadVertices cannot push_xy without styles"),
             Self::Uniform { xy, .. } => xy.push(p),
             Self::Varied(v) => {
                 if let Some(&last) = v.last() {
@@ -240,35 +330,71 @@ impl BeadVertices {
         }
     }
 
-    /// Promotes `Uniform` storage to `Varied` lazily (used only by
+    /// Promotes `Span`/`Uniform` storage to `Varied` lazily (used only by
     /// `variable_width.rs` / `scarf_seam.rs` when mutating per-vertex attributes).
-    /// Note: scarfed outer rings (`ring == 0 && layer_index >= 1`) should be
-    /// emitted directly as `Varied` to avoid a cold allocation.
     pub fn make_varied_mut(&mut self, styles: &UniformBeadStyleTable) -> &mut Vec<BeadVertex> {
-        if let Self::Uniform { xy, style_idx } = self {
-            let s = styles.get(*style_idx);
-            let n = xy.len();
-            let mut varied = Vec::with_capacity(n);
-            for (i, &[x, y]) in xy.iter().enumerate() {
-                varied.push(BeadVertex {
-                    x,
-                    y,
-                    z: s.z,
-                    width_mm: s.width_at(i, n),
-                    height_mm: s.height_mm,
-                });
+        match self {
+            Self::Span {
+                start,
+                len,
+                style_idx,
+            } => {
+                let s = styles.get(*style_idx);
+                let slice = styles.span_slice(*start, *len);
+                let n = slice.len();
+                let mut varied = Vec::with_capacity(n);
+                for (i, &[x, y]) in slice.iter().enumerate() {
+                    varied.push(BeadVertex {
+                        x,
+                        y,
+                        z: s.z,
+                        width_mm: s.width_at(i, n),
+                        height_mm: s.height_mm,
+                    });
+                }
+                *self = Self::Varied(varied);
             }
-            *self = Self::Varied(varied);
+            Self::Uniform { xy, style_idx } => {
+                let s = styles.get(*style_idx);
+                let n = xy.len();
+                let mut varied = Vec::with_capacity(n);
+                for (i, &[x, y]) in xy.iter().enumerate() {
+                    varied.push(BeadVertex {
+                        x,
+                        y,
+                        z: s.z,
+                        width_mm: s.width_at(i, n),
+                        height_mm: s.height_mm,
+                    });
+                }
+                *self = Self::Varied(varied);
+            }
+            Self::Varied(_) => {}
         }
         match self {
             Self::Varied(v) => v,
-            Self::Uniform { .. } => unreachable!(),
+            Self::Span { .. } | Self::Uniform { .. } => unreachable!(),
         }
     }
 
     #[inline]
     pub fn vertex(&self, i: usize, styles: &UniformBeadStyleTable) -> BeadVertex {
         match self {
+            Self::Span {
+                start,
+                len,
+                style_idx,
+            } => {
+                let [x, y] = styles.span_slice(*start, *len)[i];
+                let s = styles.get(*style_idx);
+                BeadVertex {
+                    x,
+                    y,
+                    z: s.z,
+                    width_mm: s.width_at(i, *len as usize),
+                    height_mm: s.height_mm,
+                }
+            }
             Self::Uniform { xy, style_idx } => {
                 let [x, y] = xy[i];
                 let s = styles.get(*style_idx);
@@ -287,6 +413,7 @@ impl BeadVertices {
     #[inline]
     pub fn byte_len(&self) -> usize {
         match self {
+            Self::Span { len, .. } => (*len as usize) * core::mem::size_of::<[f64; 2]>(),
             Self::Uniform { xy, .. } => xy.len() * core::mem::size_of::<[f64; 2]>(),
             Self::Varied(v) => v.len() * core::mem::size_of::<BeadVertex>(),
         }
@@ -294,11 +421,11 @@ impl BeadVertices {
 
     #[inline]
     pub fn is_uniform(&self) -> bool {
-        matches!(self, Self::Uniform { .. })
+        matches!(self, Self::Span { .. } | Self::Uniform { .. })
     }
 
     /// Transforms uniform style `(z, width_mm, height_mm)` in-place via interning
-    /// so uniform beads stay 16 B/vert without promoting to `Varied` (40 B/vert).
+    /// so uniform/span beads stay 16 B/vert without promoting to `Varied` (40 B/vert).
     #[inline]
     pub fn map_attributes(
         &mut self,
@@ -306,7 +433,7 @@ impl BeadVertices {
         mut f: impl FnMut(&mut f64, &mut f64, &mut f64),
     ) {
         match self {
-            Self::Uniform { style_idx, .. } => {
+            Self::Span { style_idx, .. } | Self::Uniform { style_idx, .. } => {
                 let mut s = styles.get(*style_idx);
                 let had_same_parity = s.width_mm.to_bits() == s.odd_width_mm.to_bits();
                 f(&mut s.z, &mut s.width_mm, &mut s.height_mm);
@@ -330,7 +457,41 @@ impl BeadVertices {
     #[inline]
     pub fn reverse(&mut self) {
         match self {
+            Self::Span { .. } => panic!("Span BeadVertices requires reverse_styled"),
             Self::Uniform { xy, .. } => xy.reverse(),
+            Self::Varied(v) => v.reverse(),
+        }
+    }
+
+    #[inline]
+    pub fn reverse_styled(&mut self, styles: &mut UniformBeadStyleTable) {
+        match self {
+            Self::Span {
+                start,
+                len,
+                style_idx,
+            } => {
+                styles.span_slice_mut(*start, *len).reverse();
+                let mut s = styles.get(*style_idx);
+                if s.last_width_mul != 1.0
+                    || s.prev_width_mul != 1.0
+                    || s.width_mm.to_bits() != s.odd_width_mm.to_bits()
+                {
+                    s.reversed = !s.reversed;
+                    *style_idx = styles.intern(s);
+                }
+            }
+            Self::Uniform { xy, style_idx } => {
+                xy.reverse();
+                let mut s = styles.get(*style_idx);
+                if s.last_width_mul != 1.0
+                    || s.prev_width_mul != 1.0
+                    || s.width_mm.to_bits() != s.odd_width_mm.to_bits()
+                {
+                    s.reversed = !s.reversed;
+                    *style_idx = styles.intern(s);
+                }
+            }
             Self::Varied(v) => v.reverse(),
         }
     }
@@ -338,6 +499,16 @@ impl BeadVertices {
     #[inline]
     pub fn first_xy(&self) -> Option<[f64; 2]> {
         match self {
+            Self::Span { .. } => panic!("Span BeadVertices requires first_xy_styled"),
+            Self::Uniform { xy, .. } => xy.first().copied(),
+            Self::Varied(v) => v.first().map(|p| [p.x, p.y]),
+        }
+    }
+
+    #[inline]
+    pub fn first_xy_styled(&self, styles: &UniformBeadStyleTable) -> Option<[f64; 2]> {
+        match self {
+            Self::Span { start, len, .. } => styles.span_slice(*start, *len).first().copied(),
             Self::Uniform { xy, .. } => xy.first().copied(),
             Self::Varied(v) => v.first().map(|p| [p.x, p.y]),
         }
@@ -346,6 +517,16 @@ impl BeadVertices {
     #[inline]
     pub fn last_xy(&self) -> Option<[f64; 2]> {
         match self {
+            Self::Span { .. } => panic!("Span BeadVertices requires last_xy_styled"),
+            Self::Uniform { xy, .. } => xy.last().copied(),
+            Self::Varied(v) => v.last().map(|p| [p.x, p.y]),
+        }
+    }
+
+    #[inline]
+    pub fn last_xy_styled(&self, styles: &UniformBeadStyleTable) -> Option<[f64; 2]> {
+        match self {
+            Self::Span { start, len, .. } => styles.span_slice(*start, *len).last().copied(),
             Self::Uniform { xy, .. } => xy.last().copied(),
             Self::Varied(v) => v.last().map(|p| [p.x, p.y]),
         }
@@ -354,6 +535,22 @@ impl BeadVertices {
     #[inline]
     pub fn any_xy(&self, mut f: impl FnMut(f64, f64) -> bool) -> bool {
         match self {
+            Self::Span { .. } => panic!("Span BeadVertices requires any_xy_styled"),
+            Self::Uniform { xy, .. } => xy.iter().any(|&[x, y]| f(x, y)),
+            Self::Varied(v) => v.iter().any(|p| f(p.x, p.y)),
+        }
+    }
+
+    #[inline]
+    pub fn any_xy_styled(
+        &self,
+        styles: &UniformBeadStyleTable,
+        mut f: impl FnMut(f64, f64) -> bool,
+    ) -> bool {
+        match self {
+            Self::Span { start, len, .. } => {
+                styles.span_slice(*start, *len).iter().any(|&[x, y]| f(x, y))
+            }
             Self::Uniform { xy, .. } => xy.iter().any(|&[x, y]| f(x, y)),
             Self::Varied(v) => v.iter().any(|p| f(p.x, p.y)),
         }
@@ -362,6 +559,44 @@ impl BeadVertices {
     #[inline]
     pub fn clamp_xy_in_place(&mut self, min_x: f64, max_x: f64, min_y: f64, max_y: f64) {
         match self {
+            Self::Span { .. } => panic!("Span BeadVertices requires clamp_xy_in_place_styled"),
+            Self::Uniform { xy, .. } => {
+                for p in xy.iter_mut() {
+                    if p[0] < min_x { p[0] = min_x; }
+                    if p[0] > max_x { p[0] = max_x; }
+                    if p[1] < min_y { p[1] = min_y; }
+                    if p[1] > max_y { p[1] = max_y; }
+                }
+            }
+            Self::Varied(v) => {
+                for p in v.iter_mut() {
+                    if p.x < min_x { p.x = min_x; }
+                    if p.x > max_x { p.x = max_x; }
+                    if p.y < min_y { p.y = min_y; }
+                    if p.y > max_y { p.y = max_y; }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn clamp_xy_in_place_styled(
+        &mut self,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+        styles: &mut UniformBeadStyleTable,
+    ) {
+        match self {
+            Self::Span { start, len, .. } => {
+                for p in styles.span_slice_mut(*start, *len).iter_mut() {
+                    if p[0] < min_x { p[0] = min_x; }
+                    if p[0] > max_x { p[0] = max_x; }
+                    if p[1] < min_y { p[1] = min_y; }
+                    if p[1] > max_y { p[1] = max_y; }
+                }
+            }
             Self::Uniform { xy, .. } => {
                 for p in xy.iter_mut() {
                     if p[0] < min_x { p[0] = min_x; }
@@ -389,12 +624,48 @@ impl BeadVertices {
     }
 
     #[inline]
+    pub fn clone_clamped_xy_styled(
+        &self,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+        styles: &mut UniformBeadStyleTable,
+    ) -> Self {
+        match self {
+            Self::Span {
+                start,
+                len,
+                style_idx,
+            } => {
+                let mut xy: Vec<[f64; 2]> = styles.span_slice(*start, *len).to_vec();
+                for p in xy.iter_mut() {
+                    if p[0] < min_x { p[0] = min_x; }
+                    if p[0] > max_x { p[0] = max_x; }
+                    if p[1] < min_y { p[1] = min_y; }
+                    if p[1] > max_y { p[1] = max_y; }
+                }
+                Self::Uniform {
+                    xy,
+                    style_idx: *style_idx,
+                }
+            }
+            _ => {
+                let mut c = self.clone();
+                c.clamp_xy_in_place(min_x, max_x, min_y, max_y);
+                c
+            }
+        }
+    }
+
+    #[inline]
     pub(crate) fn return_to_pools(
         self,
         varied: &mut BeadVertexPool,
         uniform: &mut crate::mesh_slicer::ContourVertexPool,
     ) {
         match self {
+            Self::Span { .. } => {}
             Self::Varied(v) => varied.push(v),
             Self::Uniform { xy, .. } => uniform.push(xy),
         }
@@ -421,7 +692,9 @@ impl core::ops::Index<usize> for BeadVertices {
     fn index(&self, idx: usize) -> &Self::Output {
         match self {
             Self::Varied(v) => &v[idx],
-            Self::Uniform { .. } => panic!("test indexed Uniform BeadVertices; use .vertex(i, &styles)"),
+            Self::Span { .. } | Self::Uniform { .. } => {
+                panic!("test indexed Uniform/Span BeadVertices; use .vertex(i, &styles)")
+            }
         }
     }
 }
@@ -431,7 +704,9 @@ impl core::ops::IndexMut<usize> for BeadVertices {
     fn index_mut(&mut self, idx: usize) -> &mut Self::Output {
         match self {
             Self::Varied(v) => &mut v[idx],
-            Self::Uniform { .. } => panic!("test mut-indexed Uniform BeadVertices; use .make_varied_mut(&styles)"),
+            Self::Span { .. } | Self::Uniform { .. } => {
+                panic!("test mut-indexed Uniform/Span BeadVertices; use .make_varied_mut(&styles)")
+            }
         }
     }
 }
@@ -442,7 +717,9 @@ impl core::ops::Deref for BeadVertices {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Varied(v) => v,
-            Self::Uniform { .. } => panic!("test deref Uniform BeadVertices; use .vertex(i, &styles)"),
+            Self::Span { .. } | Self::Uniform { .. } => {
+                panic!("test deref Uniform/Span BeadVertices; use .vertex(i, &styles)")
+            }
         }
     }
 }
@@ -452,7 +729,9 @@ impl core::ops::DerefMut for BeadVertices {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             Self::Varied(v) => v,
-            Self::Uniform { .. } => panic!("test deref_mut Uniform BeadVertices; use .make_varied_mut(&styles)"),
+            Self::Span { .. } | Self::Uniform { .. } => {
+                panic!("test deref_mut Uniform/Span BeadVertices; use .make_varied_mut(&styles)")
+            }
         }
     }
 }
@@ -464,7 +743,9 @@ impl<'a> core::iter::IntoIterator for &'a BeadVertices {
     fn into_iter(self) -> Self::IntoIter {
         match self {
             BeadVertices::Varied(v) => v.iter(),
-            BeadVertices::Uniform { .. } => panic!("test iterated Uniform BeadVertices; use .vertex(i, &styles)"),
+            BeadVertices::Span { .. } | BeadVertices::Uniform { .. } => {
+                panic!("test iterated Uniform/Span BeadVertices; use .vertex(i, &styles)")
+            }
         }
     }
 }
@@ -476,7 +757,9 @@ impl<'a> core::iter::IntoIterator for &'a mut BeadVertices {
     fn into_iter(self) -> Self::IntoIter {
         match self {
             BeadVertices::Varied(v) => v.iter_mut(),
-            BeadVertices::Uniform { .. } => panic!("test mut-iterated Uniform BeadVertices; use .make_varied_mut(&styles)"),
+            BeadVertices::Span { .. } | BeadVertices::Uniform { .. } => {
+                panic!("test mut-iterated Uniform/Span BeadVertices; use .make_varied_mut(&styles)")
+            }
         }
     }
 }
@@ -531,7 +814,7 @@ impl BeadVertexPool {
     pub(crate) fn push(&mut self, mut v: Vec<BeadVertex>) {
         let cap = v.capacity();
         if cap >= 2 && cap < 16 {
-            if self.tiny.len() < 4096 {
+            if self.tiny.len() < 64 {
                 v.clear();
                 self.tiny.push(v);
             }

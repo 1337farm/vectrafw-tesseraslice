@@ -35,6 +35,15 @@ pub fn is_anchorable(role: &str, is_closed_loop: bool) -> bool {
 /// line cannot be folded back on itself, and a bead whose end segment is
 /// degenerate is left alone. Returns the number of endpoints that moved.
 pub fn anchor_infill_ends(beads: &mut [ExtrusionBeadComponent], overlap_mm: f64) -> usize {
+    let mut empty = crate::ecs_world::UniformBeadStyleTable::default();
+    anchor_infill_ends_styled(beads, overlap_mm, &mut empty)
+}
+
+pub(crate) fn anchor_infill_ends_styled(
+    beads: &mut [ExtrusionBeadComponent],
+    overlap_mm: f64,
+    styles: &mut crate::ecs_world::UniformBeadStyleTable,
+) -> usize {
     if overlap_mm <= 0.0 {
         return 0;
     }
@@ -45,35 +54,32 @@ pub fn anchor_infill_ends(beads: &mut [ExtrusionBeadComponent], overlap_mm: f64)
             continue;
         }
 
-        // Both ends are measured against the ORIGINAL geometry: on a two-vertex
-        // line the first and last vertices share a segment, so extending one
-        // before measuring the other would double-count the overlap.
         let n = bead.vertices.len();
-        let [sx0, sy0] = bead.vertices.xy(0);
-        let [sx1, sy1] = bead.vertices.xy(1);
-        let [ex0, ey0] = bead.vertices.xy(n - 2);
-        let [ex1, ey1] = bead.vertices.xy(n - 1);
+        let [sx0, sy0] = bead.vertices.xy_styled(0, styles);
+        let [sx1, sy1] = bead.vertices.xy_styled(1, styles);
+        let [ex0, ey0] = bead.vertices.xy_styled(n - 2, styles);
+        let [ex1, ey1] = bead.vertices.xy_styled(n - 1, styles);
 
-        // Start: step backwards along the first segment.
         let start_len = sqrt_f64((sx1 - sx0) * (sx1 - sx0) + (sy1 - sy0) * (sy1 - sy0));
         if start_len > 1e-6 {
             let step = overlap_mm.min(start_len * 0.5);
-            bead.vertices.set_xy(
+            bead.vertices.set_xy_styled(
                 0,
                 sx0 - (sx1 - sx0) / start_len * step,
                 sy0 - (sy1 - sy0) / start_len * step,
+                styles,
             );
             moved += 1;
         }
 
-        // End: step forwards along the last segment.
         let end_len = sqrt_f64((ex1 - ex0) * (ex1 - ex0) + (ey1 - ey0) * (ey1 - ey0));
         if end_len > 1e-6 {
             let step = overlap_mm.min(end_len * 0.5);
-            bead.vertices.set_xy(
+            bead.vertices.set_xy_styled(
                 n - 1,
                 ex1 + (ex1 - ex0) / end_len * step,
                 ey1 + (ey1 - ey0) / end_len * step,
+                styles,
             );
             moved += 1;
         }

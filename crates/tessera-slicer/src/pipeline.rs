@@ -25,7 +25,7 @@ use crate::ecs_world::{
 };
 use crate::first_layer_rheology::FirstLayerRheologyPass;
 use crate::fuzzy_skin::{FuzzySkinConfig, FuzzySkinPass};
-use crate::infill_anchoring::{anchor_infill_ends, ANCHOR_OVERLAP_FRACTION};
+use crate::infill_anchoring::ANCHOR_OVERLAP_FRACTION;
 use crate::infill_patterns::{InfillPatternKind, MultiPatternInfillGenerator};
 use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile};
@@ -297,15 +297,25 @@ impl ContourBounds {
 
 /// Axis-aligned bounding box `[min_x, min_y, max_x, max_y]` of a bead's vertices,
 /// bit-identical to `polygon_clipper::contour_bbox_mm` without allocating a temporary `Vec`.
+#[cfg(test)]
 #[inline]
 fn bead_bbox_mm(vertices: &crate::ecs_world::BeadVertices) -> Option<[f64; 4]> {
-    let first = vertices.first_xy()?;
+    let empty = crate::ecs_world::UniformBeadStyleTable::default();
+    bead_bbox_mm_styled(vertices, &empty)
+}
+
+#[inline]
+fn bead_bbox_mm_styled(
+    vertices: &crate::ecs_world::BeadVertices,
+    styles: &crate::ecs_world::UniformBeadStyleTable,
+) -> Option<[f64; 4]> {
+    let first = vertices.first_xy_styled(styles)?;
     let mut min_x = first[0];
     let mut max_x = first[0];
     let mut min_y = first[1];
     let mut max_y = first[1];
     for i in 1..vertices.len() {
-        let [x, y] = vertices.xy(i);
+        let [x, y] = vertices.xy_styled(i, styles);
         if x < min_x {
             min_x = x;
         }
@@ -339,7 +349,7 @@ fn collect_hole_gate_entries(
         if m.layer_index == layer_index && m.concentric_ring_index < 128 {
             if let Some(b) = world.beads.get(id) {
                 if b.role_tag.starts_with("Perimeter::Hole") {
-                    let bb = bead_bbox_mm(&b.vertices);
+                    let bb = bead_bbox_mm_styled(&b.vertices, &world.bead_styles);
                     out.push((*id, m.island_id, bb));
                 }
             }
@@ -1383,11 +1393,23 @@ impl SolidRegion {
     /// free `bead_inside_solid_with_bounds` on the same contours: uses the
     /// `parity` index when `clearance_mm <= pad`, else falls back to the full
     /// scan (pinned by `test_parity_index_matches_full_scan`).
+    #[cfg(test)]
     fn bead_inside_solid(
         &self,
         bead: &ExtrusionBeadComponent,
         contours: &[PolygonContour2D],
         clearance_mm: f64,
+    ) -> bool {
+        let empty = crate::ecs_world::UniformBeadStyleTable::default();
+        self.bead_inside_solid_styled(bead, contours, clearance_mm, &empty)
+    }
+
+    fn bead_inside_solid_styled(
+        &self,
+        bead: &ExtrusionBeadComponent,
+        contours: &[PolygonContour2D],
+        clearance_mm: f64,
+        styles: &crate::ecs_world::UniformBeadStyleTable,
     ) -> bool {
         if generating_pass_role_exempt(bead.role_tag) {
             return true;
@@ -1396,12 +1418,12 @@ impl SolidRegion {
             return true;
         }
         if clearance_mm > self.parity.pad {
-            return bead_inside_solid_with_bounds(bead, contours, &self.bounds, clearance_mm);
+            return bead_inside_solid_with_bounds_styled(bead, contours, &self.bounds, clearance_mm, styles);
         }
         let mut last_checked: Option<usize> = None;
         for i in 0..bead.vertices.len().saturating_sub(1) {
-            let a = bead.vertices.xy(i);
-            let b = bead.vertices.xy(i + 1);
+            let a = bead.vertices.xy_styled(i, styles);
+            let b = bead.vertices.xy_styled(i + 1, styles);
             if (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9 {
                 continue;
             }
@@ -1494,11 +1516,23 @@ fn bead_inside_solid(
     bead_inside_solid_with_bounds(bead, contours, &bounds, clearance_mm)
 }
 
+#[cfg(test)]
 fn bead_inside_solid_with_bounds(
     bead: &ExtrusionBeadComponent,
     contours: &[PolygonContour2D],
     bounds: &[ContourBounds],
     clearance_mm: f64,
+) -> bool {
+    let empty = crate::ecs_world::UniformBeadStyleTable::default();
+    bead_inside_solid_with_bounds_styled(bead, contours, bounds, clearance_mm, &empty)
+}
+
+fn bead_inside_solid_with_bounds_styled(
+    bead: &ExtrusionBeadComponent,
+    contours: &[PolygonContour2D],
+    bounds: &[ContourBounds],
+    clearance_mm: f64,
+    styles: &crate::ecs_world::UniformBeadStyleTable,
 ) -> bool {
     if generating_pass_role_exempt(bead.role_tag) {
         return true;
@@ -1524,8 +1558,8 @@ fn bead_inside_solid_with_bounds(
         !near_boundary
     };
     for i in 0..bead.vertices.len().saturating_sub(1) {
-        let a = bead.vertices.xy(i);
-        let b = bead.vertices.xy(i + 1);
+        let a = bead.vertices.xy_styled(i, styles);
+        let b = bead.vertices.xy_styled(i + 1, styles);
         if (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9 {
             continue;
         }
@@ -1791,8 +1825,8 @@ fn clip_bead_if_changed_into_styled(
 
     for i in 0..seg_count {
         let next_i = if i + 1 == n { 0 } else { i + 1 };
-        let a_xy = bead.vertices.xy(i);
-        let b_xy = bead.vertices.xy(next_i);
+        let a_xy = bead.vertices.xy_styled(i, styles);
+        let b_xy = bead.vertices.xy_styled(next_i, styles);
         if (a_xy[0] - b_xy[0]).abs() < 1e-9 && (a_xy[1] - b_xy[1]).abs() < 1e-9 {
             prev_clean_inside = false;
             continue;
@@ -2592,7 +2626,7 @@ impl TesseraStreamingPipeline {
         region: &SolidRegion,
         contours: &[PolygonContour2D],
     ) -> bool {
-        if region.bead_inside_solid(&bead, contours, GENERATING_PASS_CLEARANCE_MM) {
+        if region.bead_inside_solid_styled(&bead, contours, GENERATING_PASS_CLEARANCE_MM, &world.bead_styles) {
             world.spawn_perimeter(meta, bead);
             true
         } else {
@@ -2611,7 +2645,7 @@ impl TesseraStreamingPipeline {
         contours: &[PolygonContour2D],
     ) -> bool {
         crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
-            if region.bead_inside_solid(&bead, contours, GENERATING_PASS_CLEARANCE_MM) {
+            if region.bead_inside_solid_styled(&bead, contours, GENERATING_PASS_CLEARANCE_MM, &world.bead_styles) {
                 world.spawn_perimeter(meta, bead);
                 true
             } else {
@@ -3063,7 +3097,7 @@ impl TesseraStreamingPipeline {
                 // only materialize a clamped bead when a vertex actually
                 // exceeds the bbox ± tolerance; otherwise the stored bead is
                 // already bit-identical and no write is needed.
-                let needs_clamp = bead.vertices.any_xy(|x, y| {
+                let needs_clamp = bead.vertices.any_xy_styled(&self.world.bead_styles, |x, y| {
                     x < cmin_x - CLAMP_TOL_MM
                         || x > cmax_x + CLAMP_TOL_MM
                         || y < cmin_y - CLAMP_TOL_MM
@@ -3071,11 +3105,12 @@ impl TesseraStreamingPipeline {
                 });
                 if needs_clamp {
                     if let Some(target) = self.world.beads.get_mut(&id) {
-                        target.vertices.clamp_xy_in_place(
+                        target.vertices.clamp_xy_in_place_styled(
                             cmin_x - CLAMP_TOL_MM,
                             cmax_x + CLAMP_TOL_MM,
                             cmin_y - CLAMP_TOL_MM,
                             cmax_y + CLAMP_TOL_MM,
+                            &mut self.world.bead_styles,
                         );
                     }
                 }
@@ -3096,7 +3131,7 @@ impl TesseraStreamingPipeline {
             }
             if changed
                 && !clip_scratch.out_beads.iter().any(|piece| {
-                    piece.vertices.any_xy(|x, y| {
+                    piece.vertices.any_xy_styled(&self.world.bead_styles, |x, y| {
                         x < cmin_x - CLAMP_TOL_MM
                             || x > cmax_x + CLAMP_TOL_MM
                             || y < cmin_y - CLAMP_TOL_MM
@@ -3138,7 +3173,7 @@ impl TesseraStreamingPipeline {
                     None
                 } {
                     None => {
-                        let needs_clamp = bead.vertices.any_xy(|x, y| {
+                        let needs_clamp = bead.vertices.any_xy_styled(&self.world.bead_styles, |x, y| {
                             x < cmin_x - CLAMP_TOL_MM
                                 || x > cmax_x + CLAMP_TOL_MM
                                 || y < cmin_y - CLAMP_TOL_MM
@@ -3147,13 +3182,15 @@ impl TesseraStreamingPipeline {
                         if !needs_clamp {
                             continue;
                         }
+                        let clamped_v = bead.vertices.clone_clamped_xy_styled(
+                            cmin_x - CLAMP_TOL_MM,
+                            cmax_x + CLAMP_TOL_MM,
+                            cmin_y - CLAMP_TOL_MM,
+                            cmax_y + CLAMP_TOL_MM,
+                            &mut self.world.bead_styles,
+                        );
                         let clamped = ExtrusionBeadComponent {
-                            vertices: bead.vertices.clone_clamped_xy(
-                                cmin_x - CLAMP_TOL_MM,
-                                cmax_x + CLAMP_TOL_MM,
-                                cmin_y - CLAMP_TOL_MM,
-                                cmax_y + CLAMP_TOL_MM,
-                            ),
+                            vertices: clamped_v,
                             is_closed_loop: bead.is_closed_loop,
                             role_tag: bead.role_tag,
                         };
@@ -3225,20 +3262,22 @@ impl TesseraStreamingPipeline {
                 // only runs for solid-clipped beads — the non-solid path
                 // above already continued — so the re-clip below is the only
                 // arm the old `if solid_clip` could take here.)
-                let needs_clamp = piece.vertices.any_xy(|x, y| {
+                let needs_clamp = piece.vertices.any_xy_styled(&self.world.bead_styles, |x, y| {
                     x < cmin_x - CLAMP_TOL_MM
                         || x > cmax_x + CLAMP_TOL_MM
                         || y < cmin_y - CLAMP_TOL_MM
                         || y > cmax_y + CLAMP_TOL_MM
                 });
                 if needs_clamp {
+                    let clamped_v = piece.vertices.clone_clamped_xy_styled(
+                        cmin_x - CLAMP_TOL_MM,
+                        cmax_x + CLAMP_TOL_MM,
+                        cmin_y - CLAMP_TOL_MM,
+                        cmax_y + CLAMP_TOL_MM,
+                        &mut self.world.bead_styles,
+                    );
                     let clamped = ExtrusionBeadComponent {
-                        vertices: piece.vertices.clone_clamped_xy(
-                            cmin_x - CLAMP_TOL_MM,
-                            cmax_x + CLAMP_TOL_MM,
-                            cmin_y - CLAMP_TOL_MM,
-                            cmax_y + CLAMP_TOL_MM,
-                        ),
+                        vertices: clamped_v,
                         is_closed_loop: piece.is_closed_loop,
                         role_tag: piece.role_tag,
                     };
@@ -4356,7 +4395,7 @@ impl TesseraStreamingPipeline {
                         // LEAN: bead bboxes. Segments cannot properly intersect when their
                         // beads' bboxes are disjoint, so the O(seg x seg) test only runs on
                         // bbox overlap — identical collision decisions (exact prefilter).
-                        let bead_bb = bead_bbox_mm(&bead.vertices);
+                        let bead_bb = bead_bbox_mm_styled(&bead.vertices, &self.world.bead_styles);
                         // CLAIM-331: scan the per-layer cache (ascending id
                         // order, same predicate) instead of all world perimeters.
                         for &(id, isl, ex_bb) in hole_gate_cache.iter() {
@@ -4374,11 +4413,11 @@ impl TesseraStreamingPipeline {
                                     }
                                 }
                                 for sw in 0..existing.vertices.len().saturating_sub(1) {
-                                    let s0 = existing.vertices.xy(sw);
-                                    let s1 = existing.vertices.xy(sw + 1);
+                                    let s0 = existing.vertices.xy_styled(sw, &self.world.bead_styles);
+                                    let s1 = existing.vertices.xy_styled(sw + 1, &self.world.bead_styles);
                                     for bw in 0..bead.vertices.len().saturating_sub(1) {
-                                        let b0 = bead.vertices.xy(bw);
-                                        let b1 = bead.vertices.xy(bw + 1);
+                                        let b0 = bead.vertices.xy_styled(bw, &self.world.bead_styles);
+                                        let b1 = bead.vertices.xy_styled(bw + 1, &self.world.bead_styles);
                                         crate::lean_profile::count_work(
                                             crate::lean_profile::WorkSlot::Domain2,
                                             1,
@@ -4441,7 +4480,7 @@ impl TesseraStreamingPipeline {
                                 }
 
                                 let fb_verts_bv = crate::ecs_world::BeadVertices::Varied(fb_verts);
-                                let fb_bb = bead_bbox_mm(&fb_verts_bv);
+                                let fb_bb = bead_bbox_mm_styled(&fb_verts_bv, &self.world.bead_styles);
                                 let mut fb_collides = false;
                                 for &(id, isl, ex_bb) in hole_gate_cache.iter() {
                                     if isl == island_idx as u32 {
@@ -4458,11 +4497,11 @@ impl TesseraStreamingPipeline {
                                             }
                                         }
                                         for sw in 0..existing.vertices.len().saturating_sub(1) {
-                                            let s0 = existing.vertices.xy(sw);
-                                            let s1 = existing.vertices.xy(sw + 1);
+                                            let s0 = existing.vertices.xy_styled(sw, &self.world.bead_styles);
+                                            let s1 = existing.vertices.xy_styled(sw + 1, &self.world.bead_styles);
                                             for bw in 0..fb_verts_bv.len().saturating_sub(1) {
-                                                let b0 = fb_verts_bv.xy(bw);
-                                                let b1 = fb_verts_bv.xy(bw + 1);
+                                                let b0 = fb_verts_bv.xy_styled(bw, &self.world.bead_styles);
+                                                let b1 = fb_verts_bv.xy_styled(bw + 1, &self.world.bead_styles);
                                                 if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
                                                     fb_collides = true;
                                                     break;
@@ -4577,11 +4616,14 @@ impl TesseraStreamingPipeline {
                                     // Use adaptive skin width for bottom layer
                                     let skin_width =
                                         self.effective_width_for_role("Skin::SolidBottom");
+                                    let skin_style = self.world.bead_styles.intern(
+                                        crate::ecs_world::UniformBeadStyle::plain(z_mm, skin_width, h_mm),
+                                    );
                                     reused_classified_buf = true;
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::Infill,
                                         || {
-                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_into(
+                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_styled_into(
                                 &infill_poly,
                                 &expanded_holes,
                                 z_mm,
@@ -4591,6 +4633,7 @@ impl TesseraStreamingPipeline {
                                 "Skin::SolidBottom",
                                 scanline_scratch,
                                 Some(&mut wall_clip_scratch.vertex_pool),
+                                Some((&mut self.world.bead_styles, skin_style)),
                                 classified_beads_buf,
                             );
                                             core::mem::take(classified_beads_buf)
@@ -4608,11 +4651,14 @@ impl TesseraStreamingPipeline {
                                     // Use adaptive skin width for top/bottom solid layers
                                     let skin_width =
                                         self.effective_width_for_role("Skin::SolidTop");
+                                    let skin_style = self.world.bead_styles.intern(
+                                        crate::ecs_world::UniformBeadStyle::plain(z_mm, skin_width, h_mm),
+                                    );
                                     reused_classified_buf = true;
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::Infill,
                                         || {
-                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_into(
+                                            MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_styled_into(
                                 &infill_poly,
                                 &expanded_holes,
                                 z_mm,
@@ -4622,6 +4668,7 @@ impl TesseraStreamingPipeline {
                                 role,
                                 scanline_scratch,
                                 Some(&mut wall_clip_scratch.vertex_pool),
+                                Some((&mut self.world.bead_styles, skin_style)),
                                 classified_beads_buf,
                             );
                                             core::mem::take(classified_beads_buf)
@@ -4681,6 +4728,15 @@ impl TesseraStreamingPipeline {
                                         &mut wall_clip_scratch.vertex_pool,
                                         &mut classified_scratch.vertex_pool,
                                     );
+                                    let solid_skin_w =
+                                        self.effective_width_for_role("Skin::SolidTop");
+                                    let solid_skin_style = self.world.bead_styles.intern(
+                                        crate::ecs_world::UniformBeadStyle::plain(
+                                            z_mm,
+                                            solid_skin_w,
+                                            h_mm,
+                                        ),
+                                    );
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::SolidClassifiedGen,
                                         || {
@@ -4692,8 +4748,9 @@ impl TesseraStreamingPipeline {
                                                     z_mm,
                                                     layer_index,
                                                     h_mm,
-                                                    self.effective_width_for_role("Skin::SolidTop"),
+                                                    solid_skin_w,
                                                     &shared_parity,
+                                                    Some((&mut self.world.bead_styles, solid_skin_style)),
                                                     classified_beads_buf,
                                                     classified_scratch,
                                                 );
@@ -4716,6 +4773,15 @@ impl TesseraStreamingPipeline {
                                             &mut wall_clip_scratch.vertex_pool,
                                             &mut gyroid_scratch.vertex_pool,
                                         );
+                                        let sparse_w =
+                                            self.effective_width_for_role("Infill::Sparse");
+                                        let sparse_style = self.world.bead_styles.intern(
+                                            crate::ecs_world::UniformBeadStyle::plain(
+                                                z_mm,
+                                                sparse_w,
+                                                h_mm,
+                                            ),
+                                        );
                                         crate::lean_profile::stage(
                                             crate::lean_profile::Stage::Infill,
                                             || {
@@ -4725,10 +4791,11 @@ impl TesseraStreamingPipeline {
                                                     z_mm,
                                                     layer_index,
                                                     h_mm,
-                                                    self.effective_width_for_role("Infill::Sparse"),
+                                                    sparse_w,
                                                     infill_density,
                                                     self.profile.gyroid_saddle_mode,
                                                     sparse_parity,
+                                                    Some((&mut self.world.bead_styles, sparse_style)),
                                                     sparse_beads_buf,
                                                     scanline_scratch,
                                                     gyroid_scratch,
@@ -4741,6 +4808,7 @@ impl TesseraStreamingPipeline {
                                                 crate::solid_layers::mask_solid_regions_iter_with_pool_into(
                                                     sparse_beads_buf.drain(..),
                                                     classifier,
+                                                    &mut self.world.bead_styles,
                                                     classified_beads_buf,
                                                     mask_scratch,
                                                     &mut gyroid_scratch.vertex_pool,
@@ -4944,10 +5012,17 @@ impl TesseraStreamingPipeline {
                                 wall_offset_scratch.recycle_pts(poly.vertices);
                             }
                             // Double under-roof: same solid skin half a layer lower.
+                            let under_style = self.world.bead_styles.intern(
+                                crate::ecs_world::UniformBeadStyle::plain(
+                                    z_mm - 0.5 * h_mm,
+                                    skin_width,
+                                    h_mm,
+                                ),
+                            );
                             crate::lean_profile::stage(
                                 crate::lean_profile::Stage::Infill,
                                 || {
-                                    MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_into(
+                                    MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_styled_into(
                                         &infill_poly,
                                         &expanded_holes,
                                         z_mm - 0.5 * h_mm,
@@ -4957,6 +5032,7 @@ impl TesseraStreamingPipeline {
                                         "Skin::SolidTopUnder",
                                         scanline_scratch,
                                         Some(&mut wall_clip_scratch.vertex_pool),
+                                        Some((&mut self.world.bead_styles, under_style)),
                                         sparse_beads_buf,
                                     );
                                 },
@@ -4984,13 +5060,15 @@ impl TesseraStreamingPipeline {
 
                         // Anchor the infill into the innermost wall: two beads that only
                         // touch at an edge share no volume, so they never fuse.
+                        let anchor_overlap =
+                            self.effective_width_for_role("Infill::Sparse") * ANCHOR_OVERLAP_FRACTION;
                         crate::lean_profile::stage(
                             crate::lean_profile::Stage::InfillAnchor,
                             || {
-                                anchor_infill_ends(
+                                crate::infill_anchoring::anchor_infill_ends_styled(
                                     &mut infill_beads,
-                                    self.effective_width_for_role("Infill::Sparse")
-                                        * ANCHOR_OVERLAP_FRACTION,
+                                    anchor_overlap,
+                                    &mut self.world.bead_styles,
                                 )
                             },
                         );
@@ -4998,8 +5076,12 @@ impl TesseraStreamingPipeline {
                         let mut next_b_idx = 0u32;
                         for bead in infill_beads.drain(..) {
                             if bead.role_tag.starts_with("Infill::")
-                                && !wall_clip_region
-                                    .bead_inside_solid(&bead, contours, GENERATING_PASS_CLEARANCE_MM)
+                                && !wall_clip_region.bead_inside_solid_styled(
+                                    &bead,
+                                    contours,
+                                    GENERATING_PASS_CLEARANCE_MM,
+                                    &self.world.bead_styles,
+                                )
                             {
                                 // Sparse infill generators do not receive island holes, so a
                                 // gyroid/grid polyline crossing a hole or concave corner would
@@ -5171,11 +5253,11 @@ impl TesseraStreamingPipeline {
                             if m.layer_index == 0 && m.concentric_ring_index >= 250 {
                                 if let Some(existing) = self.world.beads.get(id) {
                                     for sw in 0..existing.vertices.len().saturating_sub(1) {
-                                        let s0 = existing.vertices.xy(sw);
-                                        let s1 = existing.vertices.xy(sw + 1);
+                                        let s0 = existing.vertices.xy_styled(sw, &self.world.bead_styles);
+                                        let s1 = existing.vertices.xy_styled(sw + 1, &self.world.bead_styles);
                                         for bw in 0..bead.vertices.len().saturating_sub(1) {
-                                            let b0 = bead.vertices.xy(bw);
-                                            let b1 = bead.vertices.xy(bw + 1);
+                                            let b0 = bead.vertices.xy_styled(bw, &self.world.bead_styles);
+                                            let b1 = bead.vertices.xy_styled(bw + 1, &self.world.bead_styles);
                                             if crate::polygon_clipper::segments_intersect_proper(
                                                 s0, s1, b0, b1,
                                             ) {
@@ -5274,6 +5356,7 @@ impl TesseraStreamingPipeline {
                             bridge_width,
                             &mut ls.bridge_scratch,
                             &mut wall_clip_scratch.vertex_pool,
+                            Some(&mut self.world.bead_styles),
                             &mut ls.bridge_beads_buf,
                         );
                     } else {
@@ -5286,6 +5369,7 @@ impl TesseraStreamingPipeline {
                             bridge_width,
                             &mut ls.bridge_scratch,
                             &mut wall_clip_scratch.vertex_pool,
+                            Some(&mut self.world.bead_styles),
                             &mut ls.bridge_beads_buf,
                         );
                     }
@@ -5516,7 +5600,7 @@ impl TesseraStreamingPipeline {
                             (self.world.beads.get(id), self.world.perimeters.get(id))
                         {
                             let phase = print_order_rank(bead.role_tag);
-                            let first = bead.vertices.first_xy();
+                            let first = bead.vertices.first_xy_styled(&self.world.bead_styles);
                             let key = crate::island_schedule::schedule_key_with_fn(
                                 phase as usize,
                                 first,
@@ -5649,14 +5733,14 @@ impl TesseraStreamingPipeline {
                             contour_boxes,
                             prebuilt_veto,
                             self.last_layer_exit_xy,
-                            &self.world.bead_styles,
+                            &mut self.world.bead_styles,
                             travel_scratch,
                         )
                     },
                 );
                 self.cumulative_travel_time_s += travel_time_s;
                 for bead in travel_group.drain(..) {
-                    if let Some(last_xy) = bead.vertices.last_xy() {
+                    if let Some(last_xy) = bead.vertices.last_xy_styled(&self.world.bead_styles) {
                         self.last_layer_exit_xy = Some(last_xy);
                     }
                     let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
@@ -5673,7 +5757,14 @@ impl TesseraStreamingPipeline {
                         );
                     });
                     if self.retain_ordered_layer_beads {
-                        self.last_ordered_layer_beads.push(bead);
+                        let mut saved = bead;
+                        if let crate::ecs_world::BeadVertices::Span { start, len, style_idx } = saved.vertices {
+                            saved.vertices = crate::ecs_world::BeadVertices::Uniform {
+                                xy: self.world.bead_styles.span_slice(start, len).to_vec(),
+                                style_idx,
+                            };
+                        }
+                        self.last_ordered_layer_beads.push(saved);
                     } else {
                         wall_clip_scratch.recycle_bead_vertices(bead.vertices);
                     }
@@ -5687,7 +5778,7 @@ impl TesseraStreamingPipeline {
                         self.world.beads.get(id).cloned()
                     };
                     if let Some(bead) = bead_opt {
-                        if let Some(last_xy) = bead.vertices.last_xy() {
+                        if let Some(last_xy) = bead.vertices.last_xy_styled(&self.world.bead_styles) {
                             self.last_layer_exit_xy = Some(last_xy);
                         }
                         let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
@@ -5704,7 +5795,14 @@ impl TesseraStreamingPipeline {
                             );
                         });
                         if self.retain_ordered_layer_beads {
-                            self.last_ordered_layer_beads.push(bead);
+                            let mut saved = bead;
+                            if let crate::ecs_world::BeadVertices::Span { start, len, style_idx } = saved.vertices {
+                                saved.vertices = crate::ecs_world::BeadVertices::Uniform {
+                                    xy: self.world.bead_styles.span_slice(start, len).to_vec(),
+                                    style_idx,
+                                };
+                            }
+                            self.last_ordered_layer_beads.push(saved);
                         }
                     }
                 }

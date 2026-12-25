@@ -883,7 +883,11 @@ impl TravelPlanner {
         }
     }
 
-    fn build_unit_ranges_into(beads: &[ExtrusionBeadComponent], ranges: &mut Vec<UnitRange>) {
+    fn build_unit_ranges_into(
+        beads: &[ExtrusionBeadComponent],
+        styles: &UniformBeadStyleTable,
+        ranges: &mut Vec<UnitRange>,
+    ) {
         ranges.clear();
         let n = beads.len();
         let mut i = 0usize;
@@ -904,11 +908,11 @@ impl TravelPlanner {
                 !is_perim_chain && !is_bridge_chain && slice.iter().all(Self::bead_reversible);
             let entry = slice
                 .first()
-                .and_then(|b| b.vertices.first_xy())
+                .and_then(|b| b.vertices.first_xy_styled(styles))
                 .unwrap_or([0.0, 0.0]);
             let exit = slice
                 .last()
-                .and_then(|b| b.vertices.last_xy())
+                .and_then(|b| b.vertices.last_xy_styled(styles))
                 .unwrap_or([0.0, 0.0]);
             ranges.push(UnitRange {
                 start: start as u32,
@@ -1214,7 +1218,7 @@ impl TravelPlanner {
         boxes: &[QuantizedAabb],
         prebuilt_coverage: Option<&crate::stray_veto::PrebuiltLayerCoverage>,
         start: Option<[f64; 2]>,
-        styles: &UniformBeadStyleTable,
+        styles: &mut UniformBeadStyleTable,
         scratch: &mut TravelScratch,
     ) -> f64 {
         if beads.len() <= 1 {
@@ -1223,17 +1227,17 @@ impl TravelPlanner {
                     && !b.role_tag.starts_with("Bridge::")
                     && Self::bead_reversible(b);
                 if reversible {
-                    let first = b.vertices.first_xy().unwrap_or([0.0, 0.0]);
-                    let last = b.vertices.last_xy().unwrap_or([0.0, 0.0]);
+                    let first = b.vertices.first_xy_styled(styles).unwrap_or([0.0, 0.0]);
+                    let last = b.vertices.last_xy_styled(styles).unwrap_or([0.0, 0.0]);
                     let d_fwd = Self::dist_2d(p, first);
                     let d_rev = Self::dist_2d(p, last);
                     if !d_rev.is_nan() && (d_fwd.is_nan() || d_rev < d_fwd) {
-                        b.vertices.reverse();
+                        b.vertices.reverse_styled(styles);
                     }
                 }
             }
         } else {
-            Self::build_unit_ranges_into(beads, &mut scratch.ranges);
+            Self::build_unit_ranges_into(beads, styles, &mut scratch.ranges);
             Self::nearest_neighbour_ranges_into(
                 &mut scratch.ranges,
                 start,
@@ -1259,7 +1263,7 @@ impl TravelPlanner {
                 if u.flipped {
                     for idx in (s..e).rev() {
                         if let Some(mut b) = scratch.opt_beads[idx].take() {
-                            b.vertices.reverse();
+                            b.vertices.reverse_styled(styles);
                             scratch.reordered_beads.push(b);
                         }
                     }

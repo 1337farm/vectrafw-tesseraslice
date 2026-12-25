@@ -94,6 +94,24 @@ impl FirstLayerRheologyPass {
             if meta.layer_index >= 1 && bead.is_closed_loop && bead.vertices.len() >= 2 {
                 let n = bead.vertices.len();
                 let (wx, wy) = match &bead.vertices {
+                    crate::ecs_world::BeadVertices::Span { start, len, .. } => {
+                        let xy = world.bead_styles.span_slice(*start, *len);
+                        let mut loop_perimeter_mm = 0.0f64;
+                        for w in 0..(n - 1) {
+                            let dx = xy[w + 1][0] - xy[w][0];
+                            let dy = xy[w + 1][1] - xy[w][1];
+                            loop_perimeter_mm += vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                        }
+                        let dx = xy[1][0] - xy[0][0];
+                        let dy = xy[1][1] - xy[0][1];
+                        let first_seg_len = vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                        let wipe_len_mm = self
+                            .guillotine_wipe_length_mm
+                            .min(0.25 * loop_perimeter_mm)
+                            .min(first_seg_len);
+                        let norm = first_seg_len.max(1e-6);
+                        (xy[0][0] + (dx / norm) * wipe_len_mm, xy[0][1] + (dy / norm) * wipe_len_mm)
+                    }
                     crate::ecs_world::BeadVertices::Uniform { xy, .. } => {
                         let mut loop_perimeter_mm = 0.0f64;
                         for w in 0..(n - 1) {
@@ -132,6 +150,14 @@ impl FirstLayerRheologyPass {
                     }
                 };
                 match &mut bead.vertices {
+                    crate::ecs_world::BeadVertices::Span { start, len, style_idx } => {
+                        let mut xy = world.bead_styles.span_slice(*start, *len).to_vec();
+                        xy.push([wx, wy]);
+                        let mut s = world.bead_styles.get(*style_idx);
+                        s.last_width_mul = 0.0;
+                        let new_idx = world.bead_styles.intern(s);
+                        bead.vertices = crate::ecs_world::BeadVertices::Uniform { xy, style_idx: new_idx };
+                    }
                     crate::ecs_world::BeadVertices::Uniform { xy, style_idx } => {
                         xy.push([wx, wy]);
                         let mut s = world.bead_styles.get(*style_idx);

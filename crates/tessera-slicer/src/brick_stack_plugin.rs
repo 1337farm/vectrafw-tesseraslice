@@ -481,7 +481,8 @@ impl BrickStackPerimeterPass {
                     (-0.04, 0.04)
                 };
                 match &mut bead.vertices {
-                    crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
+                    crate::ecs_world::BeadVertices::Span { style_idx, .. }
+                    | crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
                         let mut s = world.bead_styles.get(*style_idx);
                         s.width_mm = (s.width_mm + d_even).clamp(0.25, 0.75);
                         s.odd_width_mm = (s.odd_width_mm + d_odd).clamp(0.25, 0.75);
