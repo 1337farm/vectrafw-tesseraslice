@@ -2385,22 +2385,6 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             out_span.clear();
             out_span.resize(num_knots, usize::MAX);
 
-            let chord_dir = |a: usize, b: usize| -> [f32; 3] {
-                let pa = bead.vertices.vertex(a, styles);
-                let pb = bead.vertices.vertex(b, styles);
-                let d = [
-                    (pb.x - pa.x) as f32,
-                    (pb.y - pa.y) as f32,
-                    (pb.z - pa.z) as f32,
-                ];
-                let l = sqrt_f32(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-                if l > 1e-6 {
-                    [d[0] / l, d[1] / l, d[2] / l]
-                } else {
-                    [0.0, 0.0, 0.0]
-                }
-            };
-
             let span_dirs = &mut scratch.span_dirs;
             span_dirs.clear();
             for (si, sp) in spans.iter().enumerate() {
@@ -2408,7 +2392,17 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                 v_into[sp.kn1] = sp.eff_feedrate_mm_s;
                 out_span[sp.kn0] = si;
                 in_span[sp.kn1] = si;
-                span_dirs.push(chord_dir(sp.k0, sp.k1));
+                let l = if sp.k1 == sp.k0 + 1 {
+                    sp.span_arc_mm
+                } else {
+                    sqrt_f32(sp.dx * sp.dx + sp.dy * sp.dy + sp.dz * sp.dz)
+                };
+                let dir = if l > 1e-6 {
+                    [sp.dx / l, sp.dy / l, sp.dz / l]
+                } else {
+                    [0.0, 0.0, 0.0]
+                };
+                span_dirs.push(dir);
             }
 
             for j in 0..num_knots {
