@@ -3898,11 +3898,12 @@
               var fname = 'viewer-snapshot-' + stamp + suffix + '.png';
               window.__shotsLocal.saveShot(blob, fname).then(function (rec) {
                 shotDone();
-                shotSay('<div>Saved locally (no server): <b>' + shotEsc(rec.id) + '</b></div>' +
+                shotSay('<div class="shot-toast-title">Snapshot saved locally</div>' +
+                  '<div class="shot-toast-sub" title="' + shotEsc(rec.id) + '">' + shotEsc(rec.id) + '</div>' +
                   '<div class="shot-toast-actions">' +
-                  '<button type="button" data-local-view>View / annotate</button>' +
-                  '<button type="button" data-local-gallery>All shots</button>' +
-                  '<button type="button" data-local-html>Download HTML</button>' +
+                  '<button type="button" data-local-view>Markup</button>' +
+                  '<button type="button" data-local-gallery>Gallery</button>' +
+                  '<button type="button" data-local-html>HTML</button>' +
                   '<button type="button" data-local-copy>Copy prompt</button>' +
                   '<button type="button" data-local-md>prompt.md</button>' +
                   '</div>', true);
