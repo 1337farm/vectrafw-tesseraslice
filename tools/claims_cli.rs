@@ -204,8 +204,8 @@ fn parse_kv(args: &[String], key: &str) -> Option<String> {
         if args[i] == key && i + 1 < args.len() {
             return Some(args[i + 1].clone());
         }
-        if args[i].starts_with(&format!("{}=", key)) {
-            return Some(args[i][key.len() + 1..].to_string());
+        if let Some(rest) = args[i].strip_prefix(key).and_then(|s| s.strip_prefix('=')) {
+            return Some(rest.to_string());
         }
     }
     None
@@ -382,7 +382,10 @@ fn json_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }
@@ -545,7 +548,7 @@ fn jappend(path: &Path, r: &JRec) -> std::io::Result<()> {
 
 fn jverify_chain(recs: &[JRec]) -> Result<usize, String> {
     let mut last_seq: u64 = 0;
-    let mut cur: std::collections::HashMap<String, JRec> = std::collections::HashMap::new();
+    let mut cur: std::collections::HashMap<&str, &JRec> = std::collections::HashMap::new();
     for r in recs {
         if r.seq != last_seq + 1 {
             return Err(format!(
@@ -560,7 +563,7 @@ fn jverify_chain(recs: &[JRec]) -> Result<usize, String> {
                 r.id, r.rev, r.seq
             ));
         }
-        match cur.get(&r.id) {
+        match cur.get(r.id.as_str()) {
             None => {
                 if r.rev != 1 {
                     return Err(format!(
@@ -590,7 +593,7 @@ fn jverify_chain(recs: &[JRec]) -> Result<usize, String> {
                 }
             }
         }
-        cur.insert(r.id.clone(), r.clone());
+        cur.insert(r.id.as_str(), r);
     }
     Ok(recs.len())
 }
@@ -1257,10 +1260,10 @@ fn run() {
             let jp = jpath();
             jrequire_store(&jp);
             let recs = jload(&jp);
-            let mut cur: std::collections::HashMap<String, &JRec> =
+            let mut cur: std::collections::HashMap<&str, &JRec> =
                 std::collections::HashMap::new();
             for r in &recs {
-                cur.insert(r.id.clone(), r);
+                cur.insert(r.id.as_str(), r);
             }
             let mut rows: Vec<&&JRec> = cur.values().collect();
             rows.sort_by_key(|r| std::cmp::Reverse(r.seq));
@@ -1373,7 +1376,7 @@ fn run() {
                     let mut bad_dates: Vec<(String, String)> = Vec::new();
                     let mut dupes: Vec<String> = Vec::new();
                     let mut ok = true;
-                    let mut seen = std::collections::HashSet::new();
+                    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
                     for c in &claims {
                         if !c.id.starts_with("CLAIM-") {
                             eprintln!("Bad ID: {}", c.id);
@@ -1386,7 +1389,7 @@ fn run() {
                         if c.date.len() != 10 || !c.date.contains('-') {
                             bad_dates.push((c.id.clone(), c.date.clone()));
                         }
-                        if !seen.insert(c.id.clone()) {
+                        if !seen.insert(c.id.as_str()) {
                             dupes.push(c.id.clone());
                         }
                     }
@@ -1479,9 +1482,9 @@ fn run() {
                 }
                 "stats" => {
                     use std::collections::HashMap;
-                    let mut map = HashMap::new();
+                    let mut map: HashMap<&str, usize> = HashMap::new();
                     for c in &claims {
-                        *map.entry(c.status.clone()).or_insert(0usize) += 1;
+                        *map.entry(c.status.as_str()).or_insert(0usize) += 1;
                     }
                     for (k, v) in map {
                         println!("{}: {}", k, v);

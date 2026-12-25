@@ -2,6 +2,7 @@
 //! spline frame 24, PLL sync, compressed step batch, accel telemetry.
 //! Pure deterministic byte math — no I/O, no std beyond alloc.
 
+#![cfg(test)]
 extern crate alloc;
 use alloc::vec::Vec;
 use vectra_core::cobs_wire::{

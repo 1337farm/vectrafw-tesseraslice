@@ -19,6 +19,8 @@
 //!   course bottom lands on the previous odd top, and no course rises above
 //!   its own layer plane (fault 0x301).
 
+#![cfg(test)]
+
 #![allow(dead_code)]
 
 use alloc::vec::Vec;
@@ -140,15 +142,17 @@ fn wall_loops(world: &SliceWorld, layer: u32) -> Vec<WallLoop> {
 }
 
 fn loop_table(loops: &[WallLoop]) -> alloc::string::String {
+    use core::fmt::Write as _;
     let mut s = alloc::string::String::from("outer->inner closed Perimeter loops:\n");
     for (i, w) in loops.iter().enumerate() {
-        s.push_str(&alloc::format!(
-            "  [{i}] island={} ring={} role={} cheb_r={:.3}\n",
+        let _ = writeln!(
+            s,
+            "  [{i}] island={} ring={} role={} cheb_r={:.3}",
             w.island,
             w.ring,
             w.role,
             w.cheb_r
-        ));
+        );
     }
     s
 }
