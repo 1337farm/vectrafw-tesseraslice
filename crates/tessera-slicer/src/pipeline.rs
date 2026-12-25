@@ -7210,14 +7210,24 @@ impl TesseraStreamingPipeline {
         };
 
         let mut win_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(win_len);
-        let mut win_indices: Vec<crate::solid_layers::LayerCoverageIndex> =
-            Vec::with_capacity(if use_cov { win_len } else { 0 });
         for _ in 0..win_len {
             win_contours.push(Vec::new());
-            if use_cov {
-                win_indices.push(crate::solid_layers::LayerCoverageIndex::empty());
-            }
         }
+        const INLINE_WIN_INDICES: usize = 16;
+        let mut win_indices_stack: [crate::solid_layers::LayerCoverageIndex; INLINE_WIN_INDICES] =
+            [const { crate::solid_layers::LayerCoverageIndex::empty() }; INLINE_WIN_INDICES];
+        let mut win_indices_heap: Vec<crate::solid_layers::LayerCoverageIndex> = Vec::new();
+        let win_indices: &mut [crate::solid_layers::LayerCoverageIndex] = if !use_cov {
+            &mut []
+        } else if win_len <= INLINE_WIN_INDICES {
+            &mut win_indices_stack[..win_len]
+        } else {
+            win_indices_heap.reserve_exact(win_len);
+            for _ in 0..win_len {
+                win_indices_heap.push(crate::solid_layers::LayerCoverageIndex::empty());
+            }
+            win_indices_heap.as_mut_slice()
+        };
         let mut segments = Vec::new();
         let mut stitch_scratch = crate::mesh_slicer::StitchScratch::default();
         let empty_index = crate::solid_layers::LayerCoverageIndex::empty();
@@ -7251,7 +7261,7 @@ impl TesseraStreamingPipeline {
         let mut next_sliced = 0usize;
         let initial_end = (n_top + 1).min(total_usize);
         while next_sliced < initial_end {
-            slice_into_slot(next_sliced as u32, &mut win_contours, &mut win_indices);
+            slice_into_slot(next_sliced as u32, &mut win_contours, win_indices);
             next_sliced += 1;
         }
 
@@ -7262,7 +7272,7 @@ impl TesseraStreamingPipeline {
             let li = layer_idx as usize;
             let need_hi = (li + n_top + 1).min(total_usize);
             while next_sliced < need_hi {
-                slice_into_slot(next_sliced as u32, &mut win_contours, &mut win_indices);
+                slice_into_slot(next_sliced as u32, &mut win_contours, win_indices);
                 next_sliced += 1;
             }
             let cur_slot = li % win_len;

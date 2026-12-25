@@ -1814,14 +1814,26 @@ where
             spans: Vec::with_capacity(96),
         })
         .collect();
-    let mut free_covs: Vec<tessera_slicer::solid_layers::LayerCoverageIndex> = Vec::with_capacity(2);
+    let cov_win_len = (n_top + n_bottom + 1).max(1);
+    const INLINE_COV_RING: usize = 16;
+    let mut cov_ring_stack: [tessera_slicer::solid_layers::LayerCoverageIndex; INLINE_COV_RING] =
+        [const { tessera_slicer::solid_layers::LayerCoverageIndex::empty() }; INLINE_COV_RING];
+    let mut cov_ring_heap: Vec<tessera_slicer::solid_layers::LayerCoverageIndex> = Vec::new();
+    let cov_ring: &mut [tessera_slicer::solid_layers::LayerCoverageIndex] =
+        if cov_win_len <= INLINE_COV_RING {
+            &mut cov_ring_stack[..cov_win_len]
+        } else {
+            cov_ring_heap.reserve_exact(cov_win_len);
+            for _ in 0..cov_win_len {
+                cov_ring_heap.push(tessera_slicer::solid_layers::LayerCoverageIndex::empty());
+            }
+            cov_ring_heap.as_mut_slice()
+        };
     let empty_slab = tessera_slicer::mesh_slicer::ContourSlab::default();
     let empty_cov = tessera_slicer::solid_layers::LayerCoverageIndex::empty();
     let mut layer_event = String::with_capacity(256);
-    let mut ring: std::collections::VecDeque<(
-        tessera_slicer::mesh_slicer::ContourSlab,
-        tessera_slicer::solid_layers::LayerCoverageIndex,
-    )> = std::collections::VecDeque::with_capacity(n_top + n_bottom + 2);
+    let mut ring: std::collections::VecDeque<tessera_slicer::mesh_slicer::ContourSlab> =
+        std::collections::VecDeque::with_capacity(n_top + n_bottom + 2);
     let mut cur_contours: Vec<PolygonContour2D> = Vec::new();
     let mut prev_contours: Vec<PolygonContour2D> = Vec::new();
     let mut spare_contour_vecs: Vec<Vec<[f64; 2]>> = Vec::new();
@@ -1853,9 +1865,8 @@ where
         // Drop layers below the lookbehind window first so popped contour Vecs
         // (and their inner vertex buffers) are immediately recycled below.
         while ring_front + n_bottom < layer_idx as usize && !ring.is_empty() {
-            if let Some((old_slab, old_cov)) = ring.pop_front() {
+            if let Some(old_slab) = ring.pop_front() {
                 free_slabs.push(old_slab);
-                free_covs.push(old_cov);
             }
             ring_front += 1;
         }
@@ -1876,13 +1887,11 @@ where
                     &mut layer_slab,
                 );
             });
-            let mut cov = free_covs
-                .pop()
-                .unwrap_or_else(tessera_slicer::solid_layers::LayerCoverageIndex::empty);
+            let cov = &mut cov_ring[next_layer % cov_win_len];
             stage(Stage::SolidClassifierBuild, || {
                 cov.rebuild_from_slab(&layer_slab);
             });
-            ring.push_back((layer_slab, cov));
+            ring.push_back(layer_slab);
         }
         let cur = layer_idx as usize - ring_front;
         core::mem::swap(&mut prev_contours, &mut cur_contours);
@@ -1892,7 +1901,7 @@ where
             }
         }
         {
-            let cur_slab = &ring[cur].0;
+            let cur_slab = &ring[cur];
             cur_contours.reserve(cur_slab.len());
             for (verts, area) in cur_slab.iter() {
                 let mut v = spare_contour_vecs.pop().unwrap_or_default();
@@ -1948,8 +1957,10 @@ where
                 for k in 1..=n_top {
                     let next_idx = (layer_idx as usize) + k;
                     if next_idx < total_layers as usize && next_idx - ring_front < ring.len() {
-                        let entry = &ring[next_idx - ring_front];
-                        next_arr[k - 1] = (&entry.0, &entry.1);
+                        next_arr[k - 1] = (
+                            &ring[next_idx - ring_front],
+                            &cov_ring[next_idx % cov_win_len],
+                        );
                     }
                 }
                 &next_arr[..n_top]
@@ -1958,8 +1969,10 @@ where
                 for k in 1..=n_top {
                     let next_idx = (layer_idx as usize) + k;
                     if next_idx < total_layers as usize && next_idx - ring_front < ring.len() {
-                        let entry = &ring[next_idx - ring_front];
-                        next_heap.push((&entry.0, &entry.1));
+                        next_heap.push((
+                            &ring[next_idx - ring_front],
+                            &cov_ring[next_idx % cov_win_len],
+                        ));
                     } else {
                         next_heap.push((&empty_slab, &empty_cov));
                     }
@@ -1972,8 +1985,10 @@ where
                     if (layer_idx as usize) >= k {
                         let prev_idx = (layer_idx as usize) - k;
                         if prev_idx >= ring_front && prev_idx - ring_front < ring.len() {
-                            let entry = &ring[prev_idx - ring_front];
-                            prev_arr[k - 1] = (&entry.0, &entry.1);
+                            prev_arr[k - 1] = (
+                                &ring[prev_idx - ring_front],
+                                &cov_ring[prev_idx % cov_win_len],
+                            );
                         }
                     }
                 }
@@ -1984,8 +1999,10 @@ where
                     if (layer_idx as usize) >= k {
                         let prev_idx = (layer_idx as usize) - k;
                         if prev_idx >= ring_front && prev_idx - ring_front < ring.len() {
-                            let entry = &ring[prev_idx - ring_front];
-                            prev_heap.push((&entry.0, &entry.1));
+                            prev_heap.push((
+                                &ring[prev_idx - ring_front],
+                                &cov_ring[prev_idx % cov_win_len],
+                            ));
                         } else {
                             prev_heap.push((&empty_slab, &empty_cov));
                         }

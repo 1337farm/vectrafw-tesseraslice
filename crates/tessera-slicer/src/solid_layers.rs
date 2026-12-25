@@ -453,6 +453,123 @@ impl EdgeIndex {
 const POLY_BAND_INV: f64 = 0.5; // 2.0 mm Y bands for LayerCoverage CSR
 const POLY_BAND_MIN_POLYS: usize = 16;
 
+const COV_ORACLE_DIM: usize = 128;
+const COV_ORACLE_WORDS_PER_ROW: usize = COV_ORACLE_DIM / 32; // 4 u64s/row = 128 2-bit cells
+const COV_ORACLE_EMPTY: u8 = 0;
+const COV_ORACLE_SOLID: u8 = 1;
+const COV_ORACLE_BOUNDARY: u8 = 2;
+
+/// Exact 2-bit conservative spatial cell oracle (`4 KiB` inline, zero heap allocs)
+/// for `LayerCoverageIndex`: non-boundary cells are provably constant (`ALL_SOLID`
+/// or `ALL_EMPTY`), while `BOUNDARY` cells fall back to exact `EdgeIndex` scans.
+struct CoverageCellOracle {
+    bits: [u64; COV_ORACLE_DIM * COV_ORACLE_WORDS_PER_ROW],
+    gx_min: f64,
+    gy_min: f64,
+    gx_max: f64,
+    gy_max: f64,
+    inv_cell: f64,
+    valid: bool,
+}
+
+impl CoverageCellOracle {
+    const fn empty() -> Self {
+        Self {
+            bits: [0u64; COV_ORACLE_DIM * COV_ORACLE_WORDS_PER_ROW],
+            gx_min: 0.0,
+            gy_min: 0.0,
+            gx_max: 0.0,
+            gy_max: 0.0,
+            inv_cell: 0.0,
+            valid: false,
+        }
+    }
+
+    #[inline(always)]
+    fn get(&self, cx: usize, cy: usize) -> u8 {
+        let w = cy * COV_ORACLE_WORDS_PER_ROW + (cx >> 5);
+        let sh = (cx & 31) << 1;
+        ((self.bits[w] >> sh) & 3) as u8
+    }
+
+    #[inline(always)]
+    fn set(&mut self, cx: usize, cy: usize, val: u8) {
+        let w = cy * COV_ORACLE_WORDS_PER_ROW + (cx >> 5);
+        let sh = (cx & 31) << 1;
+        self.bits[w] = (self.bits[w] & !(3u64 << sh)) | ((val as u64) << sh);
+    }
+
+    #[inline(always)]
+    fn classify_point(&self, p: [f64; 2]) -> u8 {
+        if !self.valid {
+            return COV_ORACLE_BOUNDARY;
+        }
+        if p[0] < self.gx_min || p[0] >= self.gx_max || p[1] < self.gy_min || p[1] >= self.gy_max {
+            return COV_ORACLE_EMPTY;
+        }
+        let cx = (((p[0] - self.gx_min) * self.inv_cell) as usize).min(COV_ORACLE_DIM - 1);
+        let cy = (((p[1] - self.gy_min) * self.inv_cell) as usize).min(COV_ORACLE_DIM - 1);
+        self.get(cx, cy)
+    }
+
+    #[inline]
+    fn segment_clear_of_boundary(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        if !self.valid {
+            return false;
+        }
+        let ax0 = a[0].min(b[0]);
+        let ax1 = a[0].max(b[0]);
+        let ay0 = a[1].min(b[1]);
+        let ay1 = a[1].max(b[1]);
+        if ax1 < self.gx_min || ax0 >= self.gx_max || ay1 < self.gy_min || ay0 >= self.gy_max {
+            return true;
+        }
+        let max_idx = (COV_ORACLE_DIM - 1) as i64;
+        let cx0 = floor_to_i64((ax0 - self.gx_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let cx1 = floor_to_i64((ax1 - self.gx_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let cy0 = floor_to_i64((ay0 - self.gy_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let cy1 = floor_to_i64((ay1 - self.gy_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let w0 = cx0 >> 5;
+        let w1 = cx1 >> 5;
+        if w0 == w1 {
+            let count = cx1 - cx0 + 1;
+            let mask = if count == 32 {
+                0xAAAA_AAAA_AAAA_AAAAu64
+            } else {
+                (((1u64 << (count << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64) << ((cx0 & 31) << 1)
+            };
+            for cy in cy0..=cy1 {
+                if (self.bits[cy * COV_ORACLE_WORDS_PER_ROW + w0] & mask) != 0 {
+                    return false;
+                }
+            }
+            true
+        } else {
+            let lo_mask = 0xAAAA_AAAA_AAAA_AAAAu64 << ((cx0 & 31) << 1);
+            let hi_cnt = (cx1 & 31) + 1;
+            let hi_mask = if hi_cnt == 32 {
+                0xAAAA_AAAA_AAAA_AAAAu64
+            } else {
+                ((1u64 << (hi_cnt << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64
+            };
+            for cy in cy0..=cy1 {
+                let row_base = cy * COV_ORACLE_WORDS_PER_ROW;
+                if (self.bits[row_base + w0] & lo_mask) != 0
+                    || (self.bits[row_base + w1] & hi_mask) != 0
+                {
+                    return false;
+                }
+                for w in (w0 + 1)..w1 {
+                    if (self.bits[row_base + w] & 0xAAAA_AAAA_AAAA_AAAAu64) != 0 {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
+    }
+}
+
 /// Owned, lifetime-free spatial coverage index for one layer's contours.
 pub struct LayerCoverageIndex {
     bounds: Vec<PolyBbox>,
@@ -463,6 +580,7 @@ pub struct LayerCoverageIndex {
     poly_band_count: usize,
     poly_band_off: Vec<u32>,
     poly_band_ids: Vec<u32>,
+    cell_oracle: CoverageCellOracle,
 }
 
 impl LayerCoverageIndex {
@@ -476,6 +594,7 @@ impl LayerCoverageIndex {
             poly_band_count: 0,
             poly_band_off: Vec::new(),
             poly_band_ids: Vec::new(),
+            cell_oracle: CoverageCellOracle::empty(),
         }
     }
 
@@ -523,6 +642,7 @@ impl LayerCoverageIndex {
             ));
         }
         self.rebuild_poly_bands(polys.len());
+        self.rebuild_cell_oracle(LayerPolysRef::Polys(polys));
     }
 
     /// Rebuilds the coverage index directly from a flat [`crate::mesh_slicer::ContourSlab`]
@@ -566,6 +686,7 @@ impl LayerCoverageIndex {
             ));
         }
         self.rebuild_poly_bands(slab.len());
+        self.rebuild_cell_oracle(LayerPolysRef::Slab(slab));
     }
 
     fn rebuild_poly_bands(&mut self, poly_count: usize) {
@@ -646,6 +767,153 @@ impl LayerCoverageIndex {
         self.poly_band_off[0] = 0;
         self.poly_origin_y = poly_origin_y;
         self.poly_band_count = raw_bands;
+    }
+
+    fn rebuild_cell_oracle(&mut self, polys: LayerPolysRef<'_>) {
+        self.cell_oracle.bits.fill(0);
+        if polys.is_empty() || self.bounds.is_empty() {
+            self.cell_oracle.valid = false;
+            return;
+        }
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for b in &self.bounds {
+            if b.min_x.is_finite() && b.max_x.is_finite() && b.min_y.is_finite() && b.max_y.is_finite()
+                && b.min_x <= b.max_x && b.min_y <= b.max_y
+            {
+                min_x = min_x.min(b.min_x);
+                max_x = max_x.max(b.max_x);
+                min_y = min_y.min(b.min_y);
+                max_y = max_y.max(b.max_y);
+            }
+        }
+        if !min_x.is_finite() || !max_x.is_finite() || !min_y.is_finite() || !max_y.is_finite() {
+            self.cell_oracle.valid = false;
+            return;
+        }
+        let margin = 1e-3;
+        let gx_min = min_x - (margin + 0.05);
+        let gy_min = min_y - (margin + 0.05);
+        let span_x = (max_x + (margin + 0.05)) - gx_min;
+        let span_y = (max_y + (margin + 0.05)) - gy_min;
+        let cell = (span_x.max(span_y) / (COV_ORACLE_DIM as f64)).max(0.25);
+        let inv_cell = 1.0 / cell;
+        self.cell_oracle.gx_min = gx_min;
+        self.cell_oracle.gy_min = gy_min;
+        self.cell_oracle.gx_max = gx_min + cell * (COV_ORACLE_DIM as f64);
+        self.cell_oracle.gy_max = gy_min + cell * (COV_ORACLE_DIM as f64);
+        self.cell_oracle.inv_cell = inv_cell;
+        self.cell_oracle.valid = true;
+
+        let max_idx = (COV_ORACLE_DIM - 1) as i64;
+        for pi in 0..polys.len() {
+            let verts = polys.verts(pi);
+            let n = verts.len();
+            if n < 3 {
+                continue;
+            }
+            for i in 0..n {
+                let p = verts[if i == 0 { n - 1 } else { i - 1 }];
+                let q = verts[i];
+                let cx0 = floor_to_i64((p[0].min(q[0]) - margin - gx_min) * inv_cell).clamp(0, max_idx) as usize;
+                let cx1 = floor_to_i64((p[0].max(q[0]) + margin - gx_min) * inv_cell).clamp(0, max_idx) as usize;
+                let cy0 = floor_to_i64((p[1].min(q[1]) - margin - gy_min) * inv_cell).clamp(0, max_idx) as usize;
+                let cy1 = floor_to_i64((p[1].max(q[1]) + margin - gy_min) * inv_cell).clamp(0, max_idx) as usize;
+                for cy in cy0..=cy1 {
+                    let row_base = cy * COV_ORACLE_WORDS_PER_ROW;
+                    let w0 = cx0 >> 5;
+                    let w1 = cx1 >> 5;
+                    if w0 == w1 {
+                        let count = cx1 - cx0 + 1;
+                        let mask = if count == 32 {
+                            0xAAAA_AAAA_AAAA_AAAAu64
+                        } else {
+                            (((1u64 << (count << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64) << ((cx0 & 31) << 1)
+                        };
+                        self.cell_oracle.bits[row_base + w0] |= mask;
+                    } else {
+                        let lo_sh = (cx0 & 31) << 1;
+                        self.cell_oracle.bits[row_base + w0] |= 0xAAAA_AAAA_AAAA_AAAAu64 << lo_sh;
+                        for w in (w0 + 1)..w1 {
+                            self.cell_oracle.bits[row_base + w] |= 0xAAAA_AAAA_AAAA_AAAAu64;
+                        }
+                        let hi_cnt = (cx1 & 31) + 1;
+                        let hi_mask = if hi_cnt == 32 {
+                            0xAAAA_AAAA_AAAA_AAAAu64
+                        } else {
+                            ((1u64 << (hi_cnt << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64
+                        };
+                        self.cell_oracle.bits[row_base + w1] |= hi_mask;
+                    }
+                }
+            }
+        }
+
+        for cy in 0..COV_ORACLE_DIM {
+            let y_mid = gy_min + (cy as f64 + 0.5) * cell;
+            let mut run_known = false;
+            let mut run_solid = false;
+            for cx in 0..COV_ORACLE_DIM {
+                if self.cell_oracle.get(cx, cy) == COV_ORACLE_BOUNDARY {
+                    run_known = false;
+                    continue;
+                }
+                if !run_known {
+                    let x_mid = gx_min + (cx as f64 + 0.5) * cell;
+                    run_solid = self.contains_solid_exact(polys, [x_mid, y_mid]);
+                    run_known = true;
+                }
+                if run_solid {
+                    self.cell_oracle.set(cx, cy, COV_ORACLE_SOLID);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn contains_solid_exact(&self, polys: LayerPolysRef<'_>, pt: [f64; 2]) -> bool {
+        if self.poly_band_count != 0 {
+            let raw = floor_to_i64((pt[1] - self.poly_origin_y) * POLY_BAND_INV);
+            if raw < 0 || raw as usize >= self.poly_band_count {
+                return false;
+            }
+            let band = raw as usize;
+            let start = self.poly_band_off[band] as usize;
+            let end = self.poly_band_off[band + 1] as usize;
+            let mut depth = 0usize;
+            for &id in &self.poly_band_ids[start..end] {
+                let i = id as usize;
+                let b = &self.bounds[i];
+                if b.may_contain(pt)
+                    && self.edges[i].contains(
+                        pt,
+                        polys.verts(i),
+                        &self.all_band_off,
+                        &self.all_band_edges,
+                    )
+                {
+                    depth += 1;
+                }
+            }
+            return depth % 2 == 1;
+        }
+        let mut depth = 0usize;
+        for i in 0..polys.len() {
+            let b = &self.bounds[i];
+            if b.may_contain(pt)
+                && self.edges[i].contains(
+                    pt,
+                    polys.verts(i),
+                    &self.all_band_off,
+                    &self.all_band_edges,
+                )
+            {
+                depth += 1;
+            }
+        }
+        depth % 2 == 1
     }
 
 }
@@ -755,6 +1023,11 @@ impl<'a> LayerCoverage<'a> {
     /// and returns `false` (air), preserving `contains` empty semantics.
     #[inline]
     fn contains_solid(&self, pt: [f64; 2]) -> bool {
+        match self.index.cell_oracle.classify_point(pt) {
+            COV_ORACLE_SOLID => return true,
+            COV_ORACLE_EMPTY => return false,
+            _ => {}
+        }
         if self.index.poly_band_count != 0 {
             let raw = floor_to_i64((pt[1] - self.index.poly_origin_y) * POLY_BAND_INV);
             if raw < 0 || raw as usize >= self.index.poly_band_count {
@@ -803,6 +1076,21 @@ impl<'a> LayerCoverage<'a> {
     /// while scanning the Y-band and polygon edges once per row.
     #[inline]
     fn contains_solid3_any(&self, xs: [f64; 3], py: f64) -> bool {
+        let c0 = self.index.cell_oracle.classify_point([xs[0], py]);
+        if c0 == COV_ORACLE_SOLID {
+            return true;
+        }
+        let c1 = self.index.cell_oracle.classify_point([xs[1], py]);
+        if c1 == COV_ORACLE_SOLID {
+            return true;
+        }
+        let c2 = self.index.cell_oracle.classify_point([xs[2], py]);
+        if c2 == COV_ORACLE_SOLID {
+            return true;
+        }
+        if c0 == COV_ORACLE_EMPTY && c1 == COV_ORACLE_EMPTY && c2 == COV_ORACLE_EMPTY {
+            return false;
+        }
         let mut depth = [0usize; 3];
         if self.index.poly_band_count != 0 {
             let raw = floor_to_i64((py - self.index.poly_origin_y) * POLY_BAND_INV);
@@ -871,6 +1159,9 @@ impl<'a> LayerCoverage<'a> {
         out: &mut Vec<f64>,
         candidates: &mut Vec<u32>,
     ) -> bool {
+        if self.index.cell_oracle.segment_clear_of_boundary(a, b) {
+            return true;
+        }
         let min_x = a[0].min(b[0]);
         let max_x = a[0].max(b[0]);
         let min_y = a[1].min(b[1]);
