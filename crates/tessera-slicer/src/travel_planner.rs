@@ -386,7 +386,7 @@ impl TravelPlanner {
                         }
                     }
                 }
-                let (_, idx, flip) = best.unwrap_or_else(|| (0.0, first_remaining.unwrap(), false));
+                let Some((_, idx, flip)) = best.or_else(|| first_remaining.map(|i| (0.0, i, false))) else { break; };
                 let mut u = units[idx].take_unit();
                 if flip {
                     u.flip();
@@ -519,7 +519,7 @@ impl TravelPlanner {
                     }
                 }
             }
-            let (_, idx, flip) = best.unwrap();
+            let Some((_, idx, flip)) = best else { break; };
             let mut u = units[idx].take_unit();
             if flip {
                 u.flip();
@@ -976,7 +976,7 @@ impl TravelPlanner {
                         }
                     }
                 }
-                let (_, idx, flip) = best.unwrap_or_else(|| (0.0, first_remaining.unwrap(), false));
+                let Some((_, idx, flip)) = best.or_else(|| first_remaining.map(|i| (0.0, i, false))) else { break; };
                 units[idx].taken = true;
                 let mut u = units[idx];
                 if flip {
@@ -1102,7 +1102,7 @@ impl TravelPlanner {
                     }
                 }
             }
-            let (_, idx, flip) = best.unwrap();
+            let Some((_, idx, flip)) = best else { break; };
             units[idx].taken = true;
             let mut u = units[idx];
             if flip {

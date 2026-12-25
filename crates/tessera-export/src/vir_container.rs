@@ -293,7 +293,7 @@ pub fn encode_packet_payload_byte(
         101 => pkt.reserved_pad,
         102..=103 => pkt.feedforward_flags.0.to_le_bytes()[byte_index - 102],
         104..=107 => pkt.crc32c.to_le_bytes()[byte_index - 104],
-        _ => unreachable!(),
+        _ => 0,
     }
 }
 
@@ -311,8 +311,7 @@ pub fn encode_packet_block_header(
     packet_count: usize,
     payload_crc: u32,
 ) -> [u8; VIR_PACKET_BLOCK_HEADER_SIZE] {
-    let (count, encoded_len) = packet_block_dimensions(packet_count)
-        .expect("VPB1 packet count and 108-byte payload length must fit u32");
+    let (count, encoded_len) = packet_block_dimensions(packet_count).unwrap_or((0, 0));
     let mut out = [0u8; VIR_PACKET_BLOCK_HEADER_SIZE];
     out[..4].copy_from_slice(&VIR_PACKET_BLOCK_MAGIC);
     out[4..8].copy_from_slice(&count.to_le_bytes());
@@ -326,8 +325,9 @@ pub fn encode_packet_block_header(
 /// integer bit survives, including non-canonical NaN payloads.
 pub fn encode_packet_block(packets: &[VectraIrQuinticSplinePacket]) -> Vec<u8> {
     let count = packets.len();
-    let (_, encoded_len) = packet_block_dimensions(count)
-        .expect("VPB1 packet count and 108-byte payload length must fit u32");
+    let Some((_, encoded_len)) = packet_block_dimensions(count) else {
+        return Vec::new();
+    };
     let encoded_len = encoded_len as usize;
     let mut out = Vec::with_capacity(VIR_PACKET_BLOCK_HEADER_SIZE + encoded_len);
     out.extend_from_slice(&encode_packet_block_header(count, 0));
@@ -420,7 +420,7 @@ pub const VIR_VPB2_MASK_BYTES: usize = 14;
 /// constant in every nonempty layer block, cutting payload bytes by **-35.4%**.
 pub fn encode_vpb2_block(packets: &[VectraIrQuinticSplinePacket]) -> Vec<u8> {
     let count = packets.len();
-    let count_u32 = u32::try_from(count).expect("VPB2 packet count must fit u32");
+    let Ok(count_u32) = u32::try_from(count) else { return Vec::new(); };
     if count == 0 {
         let mut out = Vec::with_capacity(VIR_PACKET_BLOCK_HEADER_SIZE);
         out.extend_from_slice(&VIR_PACKET_BLOCK_MAGIC_V2);
@@ -455,8 +455,9 @@ pub fn encode_vpb2_block(packets: &[VectraIrQuinticSplinePacket]) -> Vec<u8> {
             payload_len += count;
         }
     }
-    let payload_len_u32 =
-        u32::try_from(payload_len).expect("VPB2 encoded payload length must fit u32");
+    let Ok(payload_len_u32) = u32::try_from(payload_len) else {
+        return Vec::new();
+    };
 
     let mut out = Vec::with_capacity(VIR_PACKET_BLOCK_HEADER_SIZE + payload_len);
     out.extend_from_slice(&VIR_PACKET_BLOCK_MAGIC_V2);

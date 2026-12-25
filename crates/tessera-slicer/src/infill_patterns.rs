@@ -1972,7 +1972,7 @@ impl MultiPatternInfillGenerator {
             let mut extended = true;
             while extended {
                 extended = false;
-                let last = *poly.last().unwrap();
+                let Some(&last) = poly.last() else { break; };
                 let (cx, cy) = quant(last);
                 // lowest-index match across the 3x3 neighborhood == old semantics
                 let mut best: Option<(usize, bool)> = None;
@@ -1996,7 +1996,7 @@ impl MultiPatternInfillGenerator {
                                 segments[j].p1
                             };
                             if dist_sq(last, ep) <= tol_sq
-                                && (best.is_none() || j < best.unwrap().0)
+                                && best.map_or(true, |(bi, _)| j < bi)
                             {
                                 best = Some((j, is_p0));
                             }
@@ -3067,7 +3067,7 @@ mod tests {
             let mut extended = true;
             while extended {
                 extended = false;
-                let last = *poly_pts.last().unwrap();
+                let Some(&last) = poly_pts.last() else { break; };
                 let (cx, cy) = quant(last);
                 let mut best: Option<(usize, bool)> = None;
                 for dx in -1..=1i64 {
@@ -3079,7 +3079,7 @@ mod tests {
                                 }
                                 let ep = if is_p0 { segments[j].p0 } else { segments[j].p1 };
                                 if dist_sq(last, ep) <= tol_sq
-                                    && (best.is_none() || j < best.unwrap().0)
+                                    && best.map_or(true, |(bi, _)| j < bi)
                                 {
                                     best = Some((j, is_p0));
                                 }

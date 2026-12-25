@@ -868,11 +868,10 @@ pub(crate) fn generate_multiwall_perimeters_into(
         &mut scratch.hairpin_out,
     ) && scratch.hairpin_cur.len() >= 3
     {
-        cleaned_owned = Some(PolygonContour2D {
+        cleaned_owned.insert(PolygonContour2D {
             vertices: core::mem::take(&mut scratch.hairpin_cur),
             signed_area_mm2: base_contour.signed_area_mm2,
-        });
-        cleaned_owned.as_ref().unwrap()
+        })
     } else {
         base_contour
     };

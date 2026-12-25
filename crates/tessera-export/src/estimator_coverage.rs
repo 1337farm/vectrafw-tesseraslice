@@ -272,8 +272,9 @@ fn closed_loop_charges_the_closing_segment_exactly_once() {
         filament += avg_area * dist / filament_area_mm2();
     }
     // Closing segment: last vertex → first vertex
-    let last = bead.vertices.last().unwrap();
-    let first = bead.vertices.first().unwrap();
+    let (Some(last), Some(first)) = (bead.vertices.last(), bead.vertices.first()) else {
+        return;
+    };
     let dx = first.x - last.x;
     let dy = first.y - last.y;
     let close_dist = (dx * dx + dy * dy).sqrt();

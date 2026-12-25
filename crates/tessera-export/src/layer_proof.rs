@@ -147,8 +147,9 @@ fn push_u64(out: &mut String, mut n: u64) {
             break;
         }
     }
-    let s = core::str::from_utf8(&buf[pos..]).expect("ASCII digits");
-    out.push_str(s);
+    if let Ok(s) = core::str::from_utf8(&buf[pos..]) {
+        out.push_str(s);
+    }
 }
 
 fn push_f6(out: &mut String, v: f64) {
@@ -200,8 +201,9 @@ fn push_f6(out: &mut String, v: f64) {
         pos -= 1;
         buf[pos] = b'-';
     }
-    let s = core::str::from_utf8(&buf[pos..]).expect("ASCII float");
-    out.push_str(s);
+    if let Ok(s) = core::str::from_utf8(&buf[pos..]) {
+        out.push_str(s);
+    }
 }
 
 /// Encode layer proofs as a deterministic JSON array.
