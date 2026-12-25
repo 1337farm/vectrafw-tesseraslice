@@ -13,7 +13,7 @@ const nativeJs = fs.readFileSync(path.join(VIEWER_DIR, 'viewer_native.js'), 'utf
 const buildSh = fs.readFileSync(path.join(REPO_DIR, 'scripts', 'build-gh-pages.sh'), 'utf8');
 
 // 1. Wiring checks
-assert.ok(html.includes('src="./shots_local.js"'), 'viewer/index.html must load ./shots_local.js');
+assert.ok(/src="\.\/shots_local\.js(?:\?v=\d+)?"/.test(html), 'viewer/index.html must load ./shots_local.js');
 assert.ok(buildSh.includes('shots_local.js'), 'scripts/build-gh-pages.sh must copy shots_local.js');
 assert.ok(nativeJs.includes('window.__shotsLocal.saveShot'), 'viewer_native.js must fallback to __shotsLocal.saveShot');
 assert.ok(nativeJs.includes('window.__shotsLocal.openGallery'), 'viewer_native.js must fallback to __shotsLocal.openGallery');

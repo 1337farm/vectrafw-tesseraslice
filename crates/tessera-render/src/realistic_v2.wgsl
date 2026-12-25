@@ -994,7 +994,7 @@ fn fs_plate_display(in: PlateOut) -> @location(0) vec4<f32> {
     let edge_fw = max(fwidth(edge_d), 0.14);
     let ndc = in.clip_xyw.xy / max(abs(in.clip_xyw.z), 1e-6);
     let puv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let hdr_raw = eval_pei_plate(world, dpdx_xy, dpdy_xy, in.clip_position.xy, px_mm, edge_fw, true);
+    let hdr_raw = eval_pei_plate(world, dpdx_xy, dpdy_xy, in.clip_position.xy, px_mm, edge_fw, false);
     let lum_raw = dot(hdr_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
     let msaa_comp = mix(1.0, 1.24, smoothstep(0.05, 0.42, lum_raw));
     return encode_display(hdr_raw * msaa_comp, puv, in.clip_position.xy);

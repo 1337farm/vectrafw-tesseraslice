@@ -443,7 +443,7 @@
     // 360px-wide canvas). The canvas is out-of-flow with width/height 100%,
     // so the backing store never feeds layout; viz_resize gets physical
     // pixels and the browser stops upscaling a 1x buffer (the old softness).
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     var pw = Math.max(1, Math.round(w * dpr)), ph = Math.max(1, Math.round(h * dpr));
     // CLAIM-1013: writing canvas.width/height resets the GL drawing buffer,
     // so only write when the box actually changed. The old unconditional
@@ -678,7 +678,7 @@
         // automatic degradation at Tier 1 (full-res 4x MSAA + identical 16-tap PCSS).
         // During manual pointer drag (not playback/inertia), `dt` reflects finger speed
         // rather than GPU lag, so pace against actual frame work (`cpuMs`) when moving slowly.
-        if (!isRenderMode()) {
+        if (!isRenderMode() && !playing && activePointers === 0) {
           perfState.slowStreak = 0;
           perfState.fastStreak = 0;
           if (perfState.tier !== 0) setPerfTier(0);
@@ -3809,6 +3809,13 @@
       img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     } catch (_) { cb(null); }
   }
+  function isStaticPagesHost() {
+    try {
+      var h = String((window.location && window.location.hostname) || '');
+      var proto = String((window.location && window.location.protocol) || '');
+      return /(^|\.)github\.io$/i.test(h) || proto === 'file:';
+    } catch (_) { return false; }
+  }
   function wireSnapshot() {
     var g = $('btn-shot-gallery');
     if (g && !g.__localGalleryWired) {
@@ -3816,8 +3823,9 @@
       g.addEventListener('click', function (ev) {
         if (!window.__shotsLocal || typeof window.__shotsLocal.openGallery !== 'function') return;
         if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button === 1)) return;
-        if (typeof fetch !== 'function') {
+        if (isStaticPagesHost() || typeof fetch !== 'function') {
           ev.preventDefault();
+          if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
           window.__shotsLocal.openGallery();
           return;
         }
@@ -3828,7 +3836,7 @@
         }).catch(function () {
           window.__shotsLocal.openGallery();
         });
-      });
+      }, true);
     }
     var b = $('btn-shot-snapshot');
     if (!b || b.__nativeWired) return;
@@ -3866,6 +3874,44 @@
               shotDone();
               return;
             }
+            function saveLocalAndToast() {
+              if (!window.__shotsLocal || typeof window.__shotsLocal.saveShot !== 'function') return false;
+              var fname = 'viewer-snapshot-' + stamp + suffix + '.png';
+              window.__shotsLocal.saveShot(blob, fname).then(function (rec) {
+                shotDone();
+                shotSay('<div>Saved locally (no server): <b>' + shotEsc(rec.id) + '</b></div>' +
+                  '<div class="shot-toast-actions">' +
+                  '<button type="button" data-local-view>View / annotate</button>' +
+                  '<button type="button" data-local-gallery>All shots</button>' +
+                  '<button type="button" data-local-html>Download HTML</button>' +
+                  '<button type="button" data-local-copy>Copy prompt</button>' +
+                  '<button type="button" data-local-md>prompt.md</button>' +
+                  '</div>', true);
+                var te = shotToastEl();
+                var bindL = function (sel, fn) {
+                  var el = te.querySelector(sel);
+                  if (el && !el.__wired) {
+                    el.__wired = true;
+                    el.addEventListener('click', function (ev) {
+                      if (ev && ev.stopPropagation) ev.stopPropagation();
+                      fn(el);
+                    });
+                  }
+                };
+                bindL('[data-local-view]', function () { window.__shotsLocal.openViewer(rec.id); });
+                bindL('[data-local-gallery]', function () { window.__shotsLocal.openGallery(); });
+                bindL('[data-local-html]', function () { window.__shotsLocal.downloadHtml(rec.id); });
+                bindL('[data-local-copy]', function (el) { window.__shotsLocal.copyPrompt(rec.id, el); });
+                bindL('[data-local-md]', function () { window.__shotsLocal.downloadPrompt(rec.id); });
+              }).catch(function (le) {
+                shotDone();
+                var lmsg = String((le && le.message) || le);
+                TelemetryLog('error', 'snapshot local save: ' + lmsg);
+                shotSay('Snapshot save failed (' + shotEsc(lmsg) + ').', true);
+              });
+              return true;
+            }
+            if (isStaticPagesHost() && saveLocalAndToast()) return;
             shotSay('Uploading snapshot&hellip;');
             var fd = new FormData();
             fd.append('shot', blob, 'viewer-snapshot-' + stamp + suffix + '.png');
@@ -3912,43 +3958,8 @@
               }
             }).catch(function (e) {
               var msg = String((e && e.message) || e);
-              var noServer = /404|405|Failed to fetch|NetworkError|Load failed/.test(msg);
-              if (noServer && window.__shotsLocal && typeof window.__shotsLocal.saveShot === 'function') {
-                var fname = 'viewer-snapshot-' + stamp + suffix + '.png';
-                window.__shotsLocal.saveShot(blob, fname).then(function (rec) {
-                  shotDone();
-                  shotSay('<div>Saved locally (no server): <b>' + shotEsc(rec.id) + '</b></div>' +
-                    '<div class="shot-toast-actions">' +
-                    '<button type="button" data-local-view>View / annotate</button>' +
-                    '<button type="button" data-local-gallery>All shots</button>' +
-                    '<button type="button" data-local-html>Download HTML</button>' +
-                    '<button type="button" data-local-copy>Copy prompt</button>' +
-                    '<button type="button" data-local-md>prompt.md</button>' +
-                    '</div>', true);
-                  var te = shotToastEl();
-                  var bindL = function (sel, fn) {
-                    var el = te.querySelector(sel);
-                    if (el && !el.__wired) {
-                      el.__wired = true;
-                      el.addEventListener('click', function (ev) {
-                        if (ev && ev.stopPropagation) ev.stopPropagation();
-                        fn(el);
-                      });
-                    }
-                  };
-                  bindL('[data-local-view]', function () { window.__shotsLocal.openViewer(rec.id); });
-                  bindL('[data-local-gallery]', function () { window.__shotsLocal.openGallery(); });
-                  bindL('[data-local-html]', function () { window.__shotsLocal.downloadHtml(rec.id); });
-                  bindL('[data-local-copy]', function (el) { window.__shotsLocal.copyPrompt(rec.id, el); });
-                  bindL('[data-local-md]', function () { window.__shotsLocal.downloadPrompt(rec.id); });
-                }).catch(function (le) {
-                  shotDone();
-                  var lmsg = String((le && le.message) || le);
-                  TelemetryLog('error', 'snapshot local save: ' + lmsg);
-                  shotSay('Snapshot save failed (' + shotEsc(lmsg) + ').', true);
-                });
-                return;
-              }
+              var noServer = /404|405|501|Failed to fetch|NetworkError|Load failed/.test(msg);
+              if (noServer && saveLocalAndToast()) return;
               shotDone();
               TelemetryLog('error', 'snapshot upload: ' + msg);
               var hint = /404/.test(msg)

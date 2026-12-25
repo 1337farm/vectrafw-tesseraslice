@@ -16,6 +16,7 @@ const PRECACHE_URLS = [
   './index.html',
   './viewer_native.js',
   './compare_lab.js',
+  './shots_local.js',
   './vir_worker.js',
   './slicer_worker.js',
   './pkg/vectra_layer_viz.js',
