@@ -239,9 +239,10 @@ impl LookaheadMotionPlanner {
             }
 
             if i > 0 {
-                let current_entry = self.blocks[i].as_ref().unwrap().entry_speed_mms;
-                if let Some(prev) = &mut self.blocks[i - 1] {
-                    prev.exit_speed_mms = prev.exit_speed_mms.min(current_entry);
+                if let Some(current_entry) = self.blocks[i].as_ref().map(|b| b.entry_speed_mms) {
+                    if let Some(prev) = &mut self.blocks[i - 1] {
+                        prev.exit_speed_mms = prev.exit_speed_mms.min(current_entry);
+                    }
                 }
             }
         }
@@ -249,9 +250,10 @@ impl LookaheadMotionPlanner {
         // 3. Forward Pass
         for i in 0..n {
             if i > 0 {
-                let prev_exit = self.blocks[i - 1].as_ref().unwrap().exit_speed_mms;
-                if let Some(b) = &mut self.blocks[i] {
-                    b.entry_speed_mms = b.entry_speed_mms.min(prev_exit);
+                if let Some(prev_exit) = self.blocks[i - 1].as_ref().map(|p| p.exit_speed_mms) {
+                    if let Some(b) = &mut self.blocks[i] {
+                        b.entry_speed_mms = b.entry_speed_mms.min(prev_exit);
+                    }
                 }
             }
 

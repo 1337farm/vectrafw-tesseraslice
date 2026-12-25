@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Lean coverage for `vectra-core::vectra_ir`: quintic spline eval derivatives,
 //! CRC seal/verify, `from_bead_chord_continuous`, feedforward flags, homing
 //! interrupt frame. Pure deterministic math — no I/O.

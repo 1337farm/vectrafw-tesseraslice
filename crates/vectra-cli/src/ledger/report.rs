@@ -461,8 +461,8 @@ pub fn render_audit(a: &Audit, json: bool) -> String {
             m
         );
     }
-    if a.next_id.is_some() {
-        s.push_str(&format!("  next free claim ID: CLAIM-{:03}\n", a.next_id.unwrap()));
+    if let Some(next_id) = a.next_id {
+        let _ = writeln!(s, "  next free claim ID: CLAIM-{:03}", next_id);
     }
     s
 }

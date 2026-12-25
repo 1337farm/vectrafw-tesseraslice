@@ -77,7 +77,7 @@ unsafe impl<const N: usize> GlobalAlloc for BumpAllocator<N> {
             let b = list[i];
             let aligned = (b.ptr + align - 1) & !(align - 1);
             let pad = aligned - b.ptr;
-            if pad + size <= b.size && (best.is_none() || b.size < list[best.unwrap()].size) {
+            if pad + size <= b.size && best.is_none_or(|bi| b.size < list[bi].size) {
                 best = Some(i);
             }
         }

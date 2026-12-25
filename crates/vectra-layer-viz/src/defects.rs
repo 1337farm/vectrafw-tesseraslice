@@ -248,8 +248,9 @@ fn emit_layer_defects(
 
     for si in 0..limit {
         let s = &layer.segs[si];
-        let is_active = active_seg.is_some_and(|(asi, _)| asi == si);
-        let frac = if is_active { active_seg.unwrap().1.clamp(0.0, 1.0) } else { 1.0 };
+        let active_frac = active_seg.and_then(|(asi, f)| (asi == si).then_some(f.clamp(0.0, 1.0)));
+        let is_active = active_frac.is_some();
+        let frac = active_frac.unwrap_or(1.0);
 
         if !s.extrude {
             let Some((_, prev)) = prev_ext else {

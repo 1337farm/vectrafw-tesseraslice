@@ -28,6 +28,7 @@ pub mod cobs_wire_coverage;
 pub mod fixed_point_coverage;
 
 #[cfg(test)]
+#[cfg(test)]
 pub mod vectra_ir_coverage;
 
 #[cfg(test)]

@@ -939,8 +939,13 @@ fn run_demo() {
 
     // 2. Slice with natural-language intent
     let intent = "Outdoor bracket, high shear strength needed";
-    let slice_report =
-        run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).expect("Slicing job must succeed");
+    let slice_report = match run_stl_to_vectra_ir_slice_job(&stl_bytes, intent) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[ERROR] Slicing job failed: {e}");
+            std::process::exit(1);
+        }
+    };
     println!(
         "[2/6] Sliced into {} VectraIR quintic spline packets across {} layers",
         slice_report.spline_packets.len(),
@@ -1012,8 +1017,13 @@ fn run_demo() {
     );
 
     // Verify OTA bundle parsing
-    let ota_bundle = OtaBundle::parse(&bundle.raw_bundle)
-        .expect("Generated firmware bundle must pass OTA parser verification");
+    let ota_bundle = match OtaBundle::parse(&bundle.raw_bundle) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("[ERROR] Generated firmware bundle failed OTA parser verification: {e:?}");
+            std::process::exit(1);
+        }
+    };
     println!(
         "      - OTA Bundle Integrity: VERIFIED (Host: {} B, Main: {} B, Tool: {} B)",
         ota_bundle.host_image.len(),
@@ -1103,7 +1113,13 @@ fn run_demo() {
     );
 
     // VirReader indexed seek test
-    let vir_reader = VirReader::open(&audit_vir).expect("Indexed VIR container must open cleanly");
+    let vir_reader = match VirReader::open(&audit_vir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[ERROR] Indexed VIR container failed to open: {e:?}");
+            std::process::exit(1);
+        }
+    };
     let layer0_pkt_idx = vir_reader.seek_layer(0).unwrap_or(0);
     println!(
         "      - Indexed VIR Container:     {} layers, {} packets, Layer 0 first pkt index: {}, CRC valid: {}",
