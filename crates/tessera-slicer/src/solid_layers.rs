@@ -1173,9 +1173,37 @@ impl<'a> SolidRegionClassifier<'a> {
         intervals: &mut Vec<(f64, f64)>,
         candidates: &mut Vec<u32>,
     ) {
+        let mut prev_sparse = false;
+        let mut prev_air = None;
+        self.classified_intervals_with_hint(
+            a,
+            b,
+            want_solid,
+            &mut prev_sparse,
+            &mut prev_air,
+            breakpoints,
+            intervals,
+            candidates,
+        );
+    }
+
+    #[inline]
+    fn classified_intervals_with_hint(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        want_solid: bool,
+        prev_clean_sparse: &mut bool,
+        prev_air_layer: &mut Option<(bool, usize)>,
+        breakpoints: &mut Vec<f64>,
+        intervals: &mut Vec<(f64, f64)>,
+        candidates: &mut Vec<u32>,
+    ) {
         breakpoints.clear();
         intervals.clear();
         if self.is_bottom_zone {
+            *prev_clean_sparse = false;
+            *prev_air_layer = None;
             if want_solid && ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])) > 0.0 {
                 intervals.push((0.0, 1.0));
             }
@@ -1183,6 +1211,26 @@ impl<'a> SolidRegionClassifier<'a> {
         }
         breakpoints.push(0.0);
         breakpoints.push(1.0);
+        let known_sparse = *prev_clean_sparse;
+        // Fast reject: if the previous contiguous segment was wholly in air on a
+        // specific layer with 0 intersections, test that same layer first.
+        if let Some((is_above, hint_k)) = *prev_air_layer {
+            let layer = if is_above {
+                &self.above[hint_k]
+            } else {
+                &self.below[hint_k]
+            };
+            layer.add_segment_intersections(a, b, breakpoints, candidates);
+            if breakpoints.len() == 2 {
+                if want_solid {
+                    intervals.push((0.0, 1.0));
+                }
+                return;
+            }
+            *prev_air_layer = None;
+            breakpoints.truncate(2);
+        }
+        *prev_clean_sparse = false;
         let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
         let n_top = self.solid_layers_top.min(self.above.len());
         let n_bot = self.solid_layers_bottom.min(self.below.len());
@@ -1194,7 +1242,10 @@ impl<'a> SolidRegionClassifier<'a> {
             let before = breakpoints.len();
             layer.add_segment_intersections(a, b, breakpoints, candidates);
             if breakpoints.len() == before {
-                if !layer.contains_solid(midpoint) {
+                if !known_sparse && !layer.contains_solid(midpoint) {
+                    if before == 2 {
+                        *prev_air_layer = Some((true, k));
+                    }
                     if want_solid {
                         intervals.push((0.0, 1.0));
                     }
@@ -1209,7 +1260,10 @@ impl<'a> SolidRegionClassifier<'a> {
             let before = breakpoints.len();
             layer.add_segment_intersections(a, b, breakpoints, candidates);
             if breakpoints.len() == before {
-                if !layer.contains_solid(midpoint) {
+                if !known_sparse && !layer.contains_solid(midpoint) {
+                    if before == 2 {
+                        *prev_air_layer = Some((false, k));
+                    }
                     if want_solid {
                         intervals.push((0.0, 1.0));
                     }
@@ -1221,6 +1275,7 @@ impl<'a> SolidRegionClassifier<'a> {
         }
         if breakpoints.len() == 2 {
             // Every layer had 0 intersections and was verified solid -> point is sparse.
+            *prev_clean_sparse = true;
             if !want_solid {
                 intervals.push((0.0, 1.0));
             }
@@ -1579,14 +1634,19 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
         let n = bead.vertices.len();
         let segment_count = if bead.is_closed_loop { n } else { n - 1 };
         let mut changed = false;
+        let mut prev_clean_sparse = false;
+        let mut prev_air_layer = None;
 
         for i in 0..segment_count {
             let next_i = if i + 1 == n { 0 } else { i + 1 };
             let a_xy = bead.vertices.xy_styled(i, styles);
             let b_xy = bead.vertices.xy_styled(next_i, styles);
-            classifier.sparse_intervals(
+            classifier.classified_intervals_with_hint(
                 a_xy,
                 b_xy,
+                false,
+                &mut prev_clean_sparse,
+                &mut prev_air_layer,
                 breakpoints,
                 intervals,
                 candidate_edges,
