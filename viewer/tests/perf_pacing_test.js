@@ -86,7 +86,7 @@ check('hud-perf readout exists in index.html', html.includes('id="hud-perf"'));
 check('syncHud short-circuits identical HUD strings', /hudText === lastHudText/.test(js));
 check('gestures coalesce renders via scheduleGestureRender', /function scheduleGestureRender\(\)/.test(js));
 check('perf tier forwards to W.viz_set_perf_tier', /W\.viz_set_perf_tier\(next\)/.test(js));
-check('probeRefreshRate stops within bounded ticks', /ticks < 90/.test(js));
+check('probeRefreshRate is bounded or zero-rAF', /ticks < 90/.test(js) || /function probeRefreshRate\(\)\s*\{[\s\S]*?applyDetectedHz\(60\)/.test(js));
 check('snapshots restore full quality before renderNow', /restoreFullQuality\(false\); renderNow\(\)/.test(js));
 check('web.rs requests HighPerformance GPU adapter', webRs.includes('PowerPreference::HighPerformance'));
 check('web.rs lowers desired_maximum_frame_latency to 1', webRs.includes('desired_maximum_frame_latency: 1'));

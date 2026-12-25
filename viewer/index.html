@@ -1473,6 +1473,9 @@
   // recorded centrally even when a user just opens the app. Best-effort:
   // never let telemetry itself throw.
   (function () {
+    if (/(^|\.)github\.io$/i.test((location && location.hostname) || '') || (location && location.protocol === 'file:')) {
+      window.__staticClientMode = true;
+    }
     var q = [];
     function send(entry) {
       if (window.__staticClientMode) return;
@@ -2206,7 +2209,7 @@
     #compare-lab-modal {
       position: fixed; inset: 0; z-index: 9500;
       display: none; flex-direction: column; overflow-x: hidden;
-      background: rgba(9, 13, 20, 0.96); backdrop-filter: blur(8px);
+      background: rgba(9, 13, 20, 0.98);
       color: #e6eef8; font-family: system-ui, -apple-system, sans-serif;
     }
     #compare-lab-modal.open { display: flex; }
