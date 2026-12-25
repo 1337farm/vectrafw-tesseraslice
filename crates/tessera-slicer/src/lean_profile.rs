@@ -563,7 +563,7 @@ mod ledger {
         for i in 0..super::WorkOp::SLOT_COUNT {
             WORK.0[i].store(0, Ordering::Relaxed);
         }
-        LAYERS.lock().expect("layer rows mutex").clear();
+        LAYERS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 
@@ -653,7 +653,7 @@ pub fn reset() {
     #[cfg(feature = "lean-profile")]
     {
         ledger::clear();
-        *ledger::LABEL.lock().expect("label mutex") = None;
+        *ledger::LABEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -722,7 +722,7 @@ pub fn begin_run(label: &str) {
                 }
             })
             .collect();
-        *ledger::LABEL.lock().expect("label mutex") = Some(clean);
+        *ledger::LABEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(clean);
     }
     #[cfg(not(feature = "lean-profile"))]
     {
@@ -767,7 +767,7 @@ pub fn begin_layer(_layer_index: u32) -> LayerCursor {
 pub fn end_layer(cursor: LayerCursor) {
     let _pause = ledger::PauseGuard::enter();
     let (a1, b1) = ledger::alloc_now();
-    let mut rows = ledger::LAYERS.lock().expect("layer rows mutex");
+    let mut rows = ledger::LAYERS.lock().unwrap_or_else(|e| e.into_inner());
     if rows.len() >= MAX_LAYER_ROWS {
         return;
     }
@@ -831,10 +831,10 @@ pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
         };
         let label = ledger::LABEL
             .lock()
-            .expect("label mutex")
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
             .unwrap_or_default();
-        let rows = ledger::LAYERS.lock().expect("layer rows mutex").clone();
+        let rows = ledger::LAYERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let (text, layer_stride, truncated) = render_capped(
             &label,
             layers,

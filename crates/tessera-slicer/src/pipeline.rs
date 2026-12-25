@@ -1588,9 +1588,10 @@ fn clip_bead_if_changed_into(
             if scratch.current.is_empty() {
                 scratch.current.push(p);
             }
-            let last = *scratch.current.last().unwrap();
-            if (last.x - q.x).abs() > 1e-9 || (last.y - q.y).abs() > 1e-9 {
-                scratch.current.push(q);
+            if let Some(&last) = scratch.current.last() {
+                if (last.x - q.x).abs() > 1e-9 || (last.y - q.y).abs() > 1e-9 {
+                    scratch.current.push(q);
+                }
             }
         }
     }
@@ -3617,8 +3618,8 @@ impl TesseraStreamingPipeline {
             // or contour boundary (which causes solid skin scanlines to collide directly with
             // perimeter walls in thin features) (CLAIM-221).
             let effective_infill_poly = infill_boundary.or_else(|| {
-                if !is_hole && !perimeters.is_empty() {
-                    let last_perm = perimeters.last().unwrap();
+                if !is_hole {
+                    let last_perm = perimeters.last()?;
                     let inner_w = self.profile.inner_wall_width_mm as f64;
                     last_perm
                         .offset_inward(0.5 * inner_w)
@@ -4150,8 +4151,7 @@ impl TesseraStreamingPipeline {
                                             core::mem::take(classified_beads_buf)
                                         },
                                     )
-                                } else if self.profile.enable_solid_skin_detection {
-                                    let solid_pass = cached_solid_pass.as_ref().unwrap();
+                                } else if let Some(solid_pass) = cached_solid_pass.as_ref().filter(|_| self.profile.enable_solid_skin_detection) {
                                     let default_above = if cached_classifier.is_none()
                                         && self.next_contours_stack.is_empty()
                                         && self.next_contours.is_none()
@@ -4177,7 +4177,7 @@ impl TesseraStreamingPipeline {
                                                                 {
                                                                     self.fallback_lookahead_used = true;
                                                                 }
-                                                                default_above.as_ref().unwrap()
+                                                                default_above.as_ref().map(|a| a.as_slice()).unwrap_or(&[])
                                                             }
                                                         }
                                                     };
@@ -4200,10 +4200,12 @@ impl TesseraStreamingPipeline {
                                     } else {
                                         None
                                     };
-                                    let classifier = cached_classifier
+                                    let Some(classifier) = cached_classifier
                                         .as_ref()
                                         .or(fallback_classifier.as_ref())
-                                        .unwrap();
+                                    else {
+                                        return Vec::new();
+                                    };
                                     shared_parity.rebuild_with_holes(&infill_poly, &expanded_holes);
                                     let sparse_parity = expanded_holes.is_empty().then_some(&*shared_parity);
                                     crate::lean_profile::stage(

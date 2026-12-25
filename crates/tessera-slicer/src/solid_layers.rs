@@ -1199,11 +1199,12 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
                 if current.is_empty() {
                     current.push(start);
                 }
-                let last = *current.last().expect("just initialized sparse run");
-                let dx = last.x - end.x;
-                let dy = last.y - end.y;
-                if dx * dx + dy * dy > 1e-16 {
-                    current.push(end);
+                if let Some(&last) = current.last() {
+                    let dx = last.x - end.x;
+                    let dy = last.y - end.y;
+                    if dx * dx + dy * dy > 1e-16 {
+                        current.push(end);
+                    }
                 }
             }
         }
@@ -1262,10 +1263,11 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
                 dx * dx + dy * dy <= 1e-16
             });
             if joins_at_seam {
-                let mut tail = runs.pop().expect("at least two runs");
-                let head = runs.remove(0);
-                tail.extend(head.into_iter().skip(1));
-                runs.insert(0, tail);
+                if let Some(mut tail) = runs.pop() {
+                    let head = runs.remove(0);
+                    tail.extend(head.into_iter().skip(1));
+                    runs.insert(0, tail);
+                }
             }
         }
 
@@ -2101,33 +2103,36 @@ impl SolidLayersPass {
                     && current_tag == Some(seg.tag);
 
                 if can_extend {
-                    // Check if the new segment starts where the polyline ended
-                    let last_pt = current_polyline.last().unwrap();
-                    let dx = last_pt[0] - from[0];
-                    let dy = last_pt[1] - from[1];
-                    let dist_sq = dx * dx + dy * dy;
+                    if let Some(last_pt) = current_polyline.last() {
+                        // Check if the new segment starts where the polyline ended
+                        let dx = last_pt[0] - from[0];
+                        let dy = last_pt[1] - from[1];
+                        let dist_sq = dx * dx + dy * dy;
 
-                    if dist_sq <= 1e-8 {
-                        // Connect: add the new segment's points (skip first if it duplicates)
-                        current_polyline.push(from);
-                        if (to[0] - from[0]).abs() > 1e-9 || (to[1] - from[1]).abs() > 1e-9 {
-                            current_polyline.push(to);
+                        if dist_sq <= 1e-8 {
+                            // Connect: add the new segment's points (skip first if it duplicates)
+                            current_polyline.push(from);
+                            if (to[0] - from[0]).abs() > 1e-9 || (to[1] - from[1]).abs() > 1e-9 {
+                                current_polyline.push(to);
+                            }
+                            continue;
                         }
-                        continue;
                     }
                 }
 
                 // Cannot extend: emit current polyline and start new
                 if !current_polyline.is_empty() {
-                    emit_polyline(
-                        current_polyline,
-                        current_tag.unwrap(),
-                        z_mm,
-                        width_mm,
-                        layer_height_mm,
-                        vertex_pool,
-                        beads,
-                    );
+                    if let Some(tag) = current_tag {
+                        emit_polyline(
+                            current_polyline,
+                            tag,
+                            z_mm,
+                            width_mm,
+                            layer_height_mm,
+                            vertex_pool,
+                            beads,
+                        );
+                    }
                 }
 
                 // Start new polyline
@@ -2141,15 +2146,17 @@ impl SolidLayersPass {
 
         // Emit final polyline
         if !current_polyline.is_empty() {
-            emit_polyline(
-                current_polyline,
-                current_tag.unwrap(),
-                z_mm,
-                width_mm,
-                layer_height_mm,
-                vertex_pool,
-                beads,
-            );
+            if let Some(tag) = current_tag {
+                emit_polyline(
+                    current_polyline,
+                    tag,
+                    z_mm,
+                    width_mm,
+                    layer_height_mm,
+                    vertex_pool,
+                    beads,
+                );
+            }
         }
 
     }
