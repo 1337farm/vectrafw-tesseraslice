@@ -2689,6 +2689,7 @@ impl TesseraStreamingPipeline {
         );
 
         let mut related_buf: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)> = Vec::new();
+        let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
         for &id in ids.iter() {
             // CLAIM-332: borrow the bead instead of cloning it up front. The
             // old code did `beads.get(&id).cloned()` here, cloned it again
@@ -2903,7 +2904,7 @@ impl TesseraStreamingPipeline {
             // mesh cross-section bbox ± centre-line tolerance (0.41 mm XY).
             // This catches any wall offset drift or spline overshoot that slips
             // through the SolidRegion clip (BROKEN-004 defence-in-depth).
-            let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::with_capacity(pieces.len());
+            final_pieces.clear();
             for piece in pieces {
                 // CLAIM-332: scan first and allocate the clamped vertex Vec
                 // only when a vertex actually needs clamping; the old code
@@ -2972,7 +2973,7 @@ impl TesseraStreamingPipeline {
             // CLAIM-332: consume `first` by move for the write-back (old code
             // did `first.clone()`), and fetch `meta` lazily — it is only
             // needed when split pieces are spawned.
-            let mut pieces_iter = final_pieces.into_iter();
+            let mut pieces_iter = final_pieces.drain(..);
             if let Some(first) = pieces_iter.next() {
                 if let Some(target) = self.world.beads.get_mut(&id) {
                     *target = first;
@@ -3511,6 +3512,16 @@ impl TesseraStreamingPipeline {
         let scanline_scratch = &mut ls.scanline_scratch;
         let wall_vertex_pool = &mut ls.wall_vertex_pool;
         let shared_parity = &mut ls.shared_parity;
+
+        // Layer-invariant fallback stack for solid classifier when no lookahead is present.
+        let default_above = if cached_classifier.is_none()
+            && self.next_contours_stack.is_empty()
+            && self.next_contours.is_none()
+        {
+            Some([contours.to_vec()])
+        } else {
+            None
+        };
 
         for (island_idx, contour) in contours.iter().enumerate() {
             // Void contours only receive boundary walls, never skin or infill.
@@ -4154,14 +4165,7 @@ impl TesseraStreamingPipeline {
                                         },
                                     )
                                 } else if let Some(solid_pass) = cached_solid_pass.as_ref().filter(|_| self.profile.enable_solid_skin_detection) {
-                                    let default_above = if cached_classifier.is_none()
-                                        && self.next_contours_stack.is_empty()
-                                        && self.next_contours.is_none()
-                                    {
-                                        Some([contours.to_vec()])
-                                    } else {
-                                        None
-                                    };
+
                                     let fallback_classifier = if cached_classifier.is_none() {
                                         Some(crate::lean_profile::stage(
                                             crate::lean_profile::Stage::SolidClassifierBuild,

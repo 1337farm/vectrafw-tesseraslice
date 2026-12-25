@@ -741,7 +741,14 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     all_hot.clear();
                     all_cold.clear();
                     all_indices.clear();
-                    let mut layer_idx_end = Vec::with_capacity(m.layers.len());
+                    let mut layer_idx_end = app.model_swept[slot]
+                        .take()
+                        .map(|c| {
+                            let mut v = c.layer_idx_end;
+                            v.clear();
+                            v
+                        })
+                        .unwrap_or_else(|| Vec::with_capacity(m.layers.len()));
                     sweep_layers_into(
                         &m.layers,
                         &app.heat,
@@ -828,14 +835,16 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         // `sweep_segments_to_mesh` does not read `render_flags` (smooth is
         // uniform-only in `swept_v2.wgsl`), so toggling Smooth keeps the cache.
         let suffix_key = (app.model_gen, app.layer_idx, t_q, heat_key);
-        let hit = match &app.swept_cache[slot] {
-            Some(c) if c.key == suffix_key => Some((c.idx_cnt, c.vb_hot.clone(), c.vb_cold.clone(), c.ib.clone())),
+        let hit_cnt = match &app.swept_cache[slot] {
+            Some(c) if c.key == suffix_key => Some(c.idx_cnt),
             _ => None,
         };
         let mut suffix_draw: Option<viz::SweptDraw> = None;
-        if let Some((cnt, vb_hot, vb_cold, ib)) = hit {
+        if let Some(cnt) = hit_cnt {
             if cnt > 0 {
-                suffix_draw = Some(viz::SweptDraw { vb_hot, vb_cold, ib, start: 0, end: cnt });
+                if let Some(c) = app.swept_cache[slot].as_ref() {
+                    suffix_draw = Some(viz::SweptDraw { vb_hot: c.vb_hot.clone(), vb_cold: c.vb_cold.clone(), ib: c.ib.clone(), start: 0, end: cnt });
+                }
             }
         } else {
             let (sv_hot, sv_cold, si) = tessera_render::sweep::sweep_segments_to_mesh(suffix, 6);
