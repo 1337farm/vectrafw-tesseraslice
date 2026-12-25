@@ -373,6 +373,9 @@ impl ScanlineCrossingIndex {
             };
             let c0 = p0[0] * nx + p0[1] * ny;
             let c1 = p1[0] * nx + p1[1] * ny;
+            if (c < c0 && c < c1) || (c > c0 && c > c1) {
+                continue;
+            }
             let denom = c1 - c0;
             if abs_f64(denom) > 1e-9 {
                 let t = (c - c0) / denom;
@@ -1031,15 +1034,17 @@ impl BridgingPass {
         // scanline edge test below (identical expression -> bit-identical).
         let cvals = &mut scratch.cvals;
         cvals.clear();
-        cvals.extend(current_contour.vertices.iter().map(|v| v[0] * nx + v[1] * ny));
+        cvals.reserve(n_verts.saturating_sub(cvals.capacity()));
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for &c in cvals.iter() {
-            if c < min_c {
-                min_c = c;
+        for v in current_contour.vertices.iter() {
+            let cv = v[0] * nx + v[1] * ny;
+            cvals.push(cv);
+            if cv < min_c {
+                min_c = cv;
             }
-            if c > max_c {
-                max_c = c;
+            if cv > max_c {
+                max_c = cv;
             }
         }
 
@@ -1110,58 +1115,7 @@ impl BridgingPass {
         let n_bands = (((max_c - min_c) / band_w) as usize) + 1;
         let band_off = &mut scratch.band_off;
         let band_edges = &mut scratch.band_edges;
-        {
-            band_off.clear();
-            band_off.resize(n_bands + 1, 0u32);
-            band_edges.clear();
-            let n = cvals.len();
-            if n >= 3 {
-                for i in 0..n {
-                    let j = if i + 1 == n { 0 } else { i + 1 };
-                    let c0 = cvals[i];
-                    let c1 = cvals[j];
-                    if abs_f64(c1 - c0) <= 1e-9 {
-                        continue;
-                    }
-                    let lo = c0.min(c1);
-                    let hi = c0.max(c1);
-                    let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
-                    let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
-                    for b in b0..=b1 {
-                        band_off[b + 1] += 1;
-                    }
-                }
-                let mut total = 0u32;
-                for b in 0..n_bands {
-                    let c = band_off[b + 1];
-                    band_off[b] = total;
-                    total += c;
-                }
-                band_off[n_bands] = total;
-                band_edges.resize(total as usize, 0u32);
-                for i in 0..n {
-                    let j = if i + 1 == n { 0 } else { i + 1 };
-                    let c0 = cvals[i];
-                    let c1 = cvals[j];
-                    if abs_f64(c1 - c0) <= 1e-9 {
-                        continue;
-                    }
-                    let lo = c0.min(c1);
-                    let hi = c0.max(c1);
-                    let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
-                    let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
-                    for b in b0..=b1 {
-                        let dst = band_off[b] as usize;
-                        band_edges[dst] = i as u32;
-                        band_off[b] = (dst + 1) as u32;
-                    }
-                }
-                for b in (1..=n_bands).rev() {
-                    band_off[b] = band_off[b - 1];
-                }
-                band_off[0] = 0;
-            }
-        }
+        build_c_band_csr_into(cvals, min_c, band_w, n_bands, band_off, band_edges);
 
         // LEAN: per-hole flat CSR c-band edge indices, built once (outside the scanline loop).
         // CLAIM-337: per-hole per-vertex c-projection hoisted alongside, reused
@@ -1236,6 +1190,9 @@ impl BridgingPass {
                 // CLAIM-337: hoisted per-vertex projection.
                 let c0 = cvals[i];
                 let c1 = cvals[j];
+                if (c < c0 && c < c1) || (c > c0 && c > c1) {
+                    continue;
+                }
 
                 let denom = c1 - c0;
                 if abs_f64(denom) > 1e-9 {
@@ -1297,6 +1254,9 @@ impl BridgingPass {
                         // CLAIM-337: hoisted per-vertex projection.
                         let hc0 = hcv[i];
                         let hc1 = hcv[j];
+                        if (c < hc0 && c < hc1) || (c > hc0 && c > hc1) {
+                            continue;
+                        }
                         let hdenom = hc1 - hc0;
                         if abs_f64(hdenom) > 1e-9 {
                             let ht = (c - hc0) / hdenom;
@@ -1385,10 +1345,33 @@ impl BridgingPass {
                 }
             }
 
+            if (angle0 || general_fast) && m_cross < 2 {
+                c += spacing_mm;
+                continue;
+            }
+            let can_skip_interval = general_fast || (angle0 && ux == 1.0 && c.is_finite());
+
             for &(s0, s1) in base_intervals.iter() {
                 let chord_len = s1 - s0;
                 if chord_len < self.config.min_span_length_mm {
                     continue;
+                }
+
+                // Pointer into the sorted crossing list; reset per interval
+                // (intervals are disjoint, so the reset costs O(m) and makes
+                // the walk's monotonicity requirement local and trivial).
+                let mut ptr = 0usize;
+                if can_skip_interval {
+                    // Emitting a bridge span requires a supported->void->supported
+                    // transition with void_start_s > s0 + 0.05, which needs >= 2
+                    // crossings inside (s0, s1]. If fewer than 2 crossings fall in
+                    // (s0, s1], zero spans can be emitted — skip the sample loop.
+                    while ptr < m_cross && crossings[ptr] <= s0 {
+                        ptr += 1;
+                    }
+                    if ptr + 1 >= m_cross || crossings[ptr + 1] > s1 {
+                        continue;
+                    }
                 }
 
                 // Sample chord to detect bridge intervals.
@@ -1409,10 +1392,6 @@ impl BridgingPass {
 
                 let mut in_void = false;
                 let mut void_start_s = s0;
-                // Pointer into the sorted crossing list; reset per interval
-                // (intervals are disjoint, so the reset costs O(m) and makes
-                // the walk's monotonicity requirement local and trivial).
-                let mut ptr = 0usize;
 
                 for step in 0..=num_samples {
                     let s_curr = (s0 + (step as f64) * ds).min(s1);
