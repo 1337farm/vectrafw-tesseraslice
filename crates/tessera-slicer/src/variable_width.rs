@@ -177,7 +177,8 @@ impl VariableWidthWallPass {
         bead: &mut ExtrusionBeadComponent,
         contour: &PolygonContour2D,
     ) {
-        for v in &mut bead.vertices {
+        let styles = crate::ecs_world::UniformBeadStyleTable::default();
+        for v in bead.vertices.make_varied_mut(&styles) {
             let opp_dist = self.compute_local_thickness([v.x, v.y], contour, None);
             if self.is_thin_region(opp_dist) {
                 // Modulate width to match local thickness share
@@ -228,7 +229,7 @@ impl VariableWidthWallPass {
         scratch: &mut MedialAxisScratch,
         beads: &mut Vec<ExtrusionBeadComponent>,
     ) {
-        self.generate_medial_axis_variable_beads_with_pool_into(
+        self.generate_medial_axis_variable_beads_with_bead_pool_into(
             contour,
             z_mm,
             layer_height_mm,
@@ -238,13 +239,13 @@ impl VariableWidthWallPass {
         );
     }
 
-    pub fn generate_medial_axis_variable_beads_with_pool_into(
+    pub(crate) fn generate_medial_axis_variable_beads_with_bead_pool_into(
         &self,
         contour: &PolygonContour2D,
         z_mm: f64,
         layer_height_mm: f64,
         scratch: &mut MedialAxisScratch,
-        mut vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
+        mut vertex_pool: Option<&mut crate::ecs_world::BeadVertexPool>,
         beads: &mut Vec<ExtrusionBeadComponent>,
     ) {
         beads.clear();
@@ -426,57 +427,68 @@ impl VariableWidthWallPass {
                     let dy = new_v.y - last.y;
                     if dx * dx + dy * dy > 9.0 {
                         if scratch.current_vertices.len() >= 2 {
-                            let next = if let Some(ref mut pool) = vertex_pool {
-                                let mut v = pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
-                                v.clear();
-                                v
+                            let len = scratch.current_vertices.len();
+                            let mut out = if let Some(ref mut pool) = vertex_pool {
+                                if len == 2 {
+                                    pool.pop_tiny().unwrap_or_else(|| Vec::with_capacity(2))
+                                } else {
+                                    pool.pop_fit_or_alloc(len)
+                                }
                             } else {
-                                Vec::with_capacity(16)
+                                Vec::with_capacity(len)
                             };
+                            out.extend_from_slice(&scratch.current_vertices);
                             beads.push(ExtrusionBeadComponent {
-                                vertices: core::mem::replace(&mut scratch.current_vertices, next),
+                                vertices: crate::ecs_world::BeadVertices::Varied(out),
                                 is_closed_loop: false,
                                 role_tag: "Perimeter::VariableWidth",
                             });
-                        } else {
-                            scratch.current_vertices.clear();
                         }
+                        scratch.current_vertices.clear();
                     }
                 }
                 scratch.current_vertices.push(new_v);
             } else if !scratch.current_vertices.is_empty() {
                 if scratch.current_vertices.len() >= 2 {
-                    let next = if let Some(ref mut pool) = vertex_pool {
-                        let mut v = pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
-                        v.clear();
-                        v
+                    let len = scratch.current_vertices.len();
+                    let mut out = if let Some(ref mut pool) = vertex_pool {
+                        if len == 2 {
+                            pool.pop_tiny().unwrap_or_else(|| Vec::with_capacity(2))
+                        } else {
+                            pool.pop_fit_or_alloc(len)
+                        }
                     } else {
-                        Vec::with_capacity(16)
+                        Vec::with_capacity(len)
                     };
+                    out.extend_from_slice(&scratch.current_vertices);
                     beads.push(ExtrusionBeadComponent {
-                        vertices: core::mem::replace(&mut scratch.current_vertices, next),
+                        vertices: crate::ecs_world::BeadVertices::Varied(out),
                         is_closed_loop: false,
                         role_tag: "Perimeter::VariableWidth",
                     });
-                } else {
-                    scratch.current_vertices.clear();
                 }
+                scratch.current_vertices.clear();
             }
         }
 
         if scratch.current_vertices.len() >= 2 {
-            let next = if let Some(ref mut pool) = vertex_pool {
-                let mut v = pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
-                v.clear();
-                v
+            let len = scratch.current_vertices.len();
+            let mut out = if let Some(ref mut pool) = vertex_pool {
+                if len == 2 {
+                    pool.pop_tiny().unwrap_or_else(|| Vec::with_capacity(2))
+                } else {
+                    pool.pop_fit_or_alloc(len)
+                }
             } else {
-                Vec::with_capacity(16)
+                Vec::with_capacity(len)
             };
+            out.extend_from_slice(&scratch.current_vertices);
             beads.push(ExtrusionBeadComponent {
-                vertices: core::mem::replace(&mut scratch.current_vertices, next),
+                vertices: crate::ecs_world::BeadVertices::Varied(out),
                 is_closed_loop: false,
                 role_tag: "Perimeter::VariableWidth",
             });
+            scratch.current_vertices.clear();
         }
     }
 
@@ -660,7 +672,7 @@ impl VariableWidthWallPass {
 
         if medial_vertices.len() >= 2 {
             Some(ExtrusionBeadComponent {
-                vertices: medial_vertices,
+                vertices: crate::ecs_world::BeadVertices::Varied(medial_vertices),
                 is_closed_loop: false,
                 role_tag: "Perimeter::VariableWidth",
             })
@@ -691,16 +703,16 @@ impl VariableWidthWallPass {
             if let Some(bead) = world.beads.get_mut(id) {
                 if bead.role_tag.starts_with("Perimeter::") && bead.vertices.len() >= 2 {
                     let mut modified = false;
-                    for v in &mut bead.vertices {
+                    bead.vertices.map_attributes(&mut world.bead_styles, |_, width_mm, _| {
                         // Clamp anomalous narrow or blown-out widths to safe limits
-                        if v.width_mm < self.min_width_mm {
-                            v.width_mm = self.min_width_mm;
+                        if *width_mm < self.min_width_mm {
+                            *width_mm = self.min_width_mm;
                             modified = true;
-                        } else if v.width_mm > self.max_width_mm {
-                            v.width_mm = self.max_width_mm;
+                        } else if *width_mm > self.max_width_mm {
+                            *width_mm = self.max_width_mm;
                             modified = true;
                         }
-                    }
+                    });
                     if modified {
                         modulated_count += 1;
                     }
@@ -880,7 +892,7 @@ mod tests {
                     width_mm: 0.45,
                     height_mm: 0.2,
                 },
-            ],
+            ].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
         };
@@ -1039,7 +1051,7 @@ mod tests {
                         width_mm: 0.10,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -1062,7 +1074,7 @@ mod tests {
                         width_mm: 0.90,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Inner",
             },
@@ -1085,7 +1097,7 @@ mod tests {
                         width_mm: 0.10,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Infill::Grid",
             },
@@ -1099,7 +1111,7 @@ mod tests {
                     z: 0.2,
                     width_mm: 0.10,
                     height_mm: 0.2,
-                }],
+                }].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },

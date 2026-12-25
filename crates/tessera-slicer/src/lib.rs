@@ -152,7 +152,7 @@ mod tests {
                     z: 0.20,
                     width_mm: 0.42,
                     height_mm: 0.20,
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -172,7 +172,7 @@ mod tests {
                     z: 0.20,
                     width_mm: 0.45,
                     height_mm: 0.20,
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Inner",
             },
@@ -193,7 +193,7 @@ mod tests {
                     z: 0.40,
                     width_mm: 0.45,
                     height_mm: 0.20,
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Inner",
             },
@@ -380,7 +380,7 @@ mod tests {
                     width_mm: 0.45,
                     height_mm: 0.20,
                 },
-            ],
+            ].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
         };
@@ -462,7 +462,7 @@ mod tests {
                         width_mm: 0.42,
                         height_mm: 0.20,
                     },
-                ],
+                ].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -586,7 +586,7 @@ mod tests {
                         width_mm: 0.42,
                         height_mm: 0.20,
                     },
-                ],
+                ].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -606,7 +606,7 @@ mod tests {
                     z: 0.40,
                     width_mm: 0.45,
                     height_mm: 0.20,
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Inner",
             },
@@ -995,7 +995,7 @@ mod tests {
                         width_mm: 0.90,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -1094,8 +1094,9 @@ mod tests {
             assert!(beads.len() > 10);
             let mut worst = 0.0f64;
             for w in beads.windows(2) {
-                let e = w[0].vertices.last().unwrap();
-                let s = w[1].vertices.first().unwrap();
+                let empty_styles = crate::ecs_world::UniformBeadStyleTable::default();
+                let e = w[0].vertices.last(&empty_styles).unwrap();
+                let s = w[1].vertices.first(&empty_styles).unwrap();
                 worst = worst.max((e.x - s.x) * (e.x - s.x) + (e.y - s.y) * (e.y - s.y));
             }
             // Next line must begin next to where the last ended (a line pitch away), never a
@@ -1386,7 +1387,7 @@ mod tests {
                         width_mm: 0.50,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -1513,7 +1514,7 @@ mod tests {
                         width_mm: 0.45,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -1543,7 +1544,7 @@ mod tests {
                         width_mm: 0.45,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -1753,7 +1754,11 @@ mod tests {
             .world
             .beads
             .values()
-            .find(|b| b.role_tag == "Perimeter::Outer" && b.vertices.iter().any(|v| v.z > 0.3))
+            .find(|b| {
+                b.role_tag == "Perimeter::Outer"
+                    && (0..b.vertices.len())
+                        .any(|i| b.vertices.vertex(i, &pipeline.world.bead_styles).z > 0.3)
+            })
             .unwrap();
         assert!(
             layer1_outer.vertices.len() > 10,
@@ -2023,7 +2028,7 @@ mod tests {
         assert!(!segs2.is_empty());
         // Verify triangles whose Z_max < 5.05 were evicted
         for &idx in &horizon.active_indices {
-            assert!(triangles[idx].z_max_um() >= 5050);
+            assert!(triangles[idx as usize].z_max_um() >= 5050);
         }
     }
 
@@ -2136,7 +2141,7 @@ mod tests {
             },
         ];
         let bead = ExtrusionBeadComponent {
-            vertices,
+            vertices: crate::ecs_world::BeadVertices::Varied(vertices),
             is_closed_loop: false,
             role_tag: "Perimeter::Brick",
         };
@@ -2246,7 +2251,7 @@ mod tests {
         }
 
         let dense_bead = ExtrusionBeadComponent {
-            vertices,
+            vertices: crate::ecs_world::BeadVertices::Varied(vertices),
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
         };
@@ -2364,7 +2369,7 @@ mod tests {
             },
         ];
         let sharp_bead = ExtrusionBeadComponent {
-            vertices: sharp_vertices,
+            vertices: crate::ecs_world::BeadVertices::Varied(sharp_vertices),
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
         };
@@ -2577,14 +2582,14 @@ mod tests {
 
         // 2. Verify that speed_for_bead calculates correct tiered slowdowns
         let dummy_bead = crate::ecs_world::ExtrusionBeadComponent {
-            vertices: vec![],
+            vertices: vec![].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Overhang::Severe",
         };
         assert_eq!(pipeline.speed_for_bead(&dummy_bead, 60.0), 15.0); // 60 * 0.25 = 15.0 mm/s
 
         let dummy_bead_med = crate::ecs_world::ExtrusionBeadComponent {
-            vertices: vec![],
+            vertices: vec![].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Overhang::Medium",
         };
@@ -2791,7 +2796,7 @@ mod seam_wiring_tests {
             .beads
             .values()
             .find(|b| b.role_tag == "Perimeter::Outer")
-            .map(|b| [b.vertices[0].x, b.vertices[0].y])
+            .map(|b| b.vertices.first_xy().expect("vertex"))
             .expect("an outer perimeter bead")
     }
 

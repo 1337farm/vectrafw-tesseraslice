@@ -300,28 +300,99 @@ impl VirFileWriter {
                 .file
                 .seek(SeekFrom::Current(0))
                 .map_err(|_| "Failed to locate .vir packet payload")?;
-            let mut payload_crc = 0u32;
-            let mut chunk = [0u8; tessera_slicer::lowmem::LOWMEM_OUT_BUF_BYTES];
-            let mut used = 0usize;
-            for byte_index in 0..tessera_export::VIR_PACKET_PAYLOAD_SIZE {
-                for pkt in packets {
-                    chunk[used] = tessera_export::vir_container::encode_packet_payload_byte(
-                        pkt,
-                        byte_index,
-                    );
-                    used += 1;
-                    if used == chunk.len() {
-                        payload_crc = vectra_core::math::crc32c_update(payload_crc, &chunk);
-                        self.file
-                            .write_all(&chunk)
-                            .map_err(|_| "Failed to write .vir packet planes")?;
-                        used = 0;
+            #[inline]
+            fn fast_crc32c_update(crc: u32, bytes: &[u8]) -> u32 {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    if std::arch::is_x86_feature_detected!("sse4.2") {
+                        // SAFETY: sse4.2 feature checked above; pointer reads stay within `bytes`.
+                        unsafe {
+                            let mut state = !crc as u64;
+                            let mut chunks = bytes.chunks_exact(8);
+                            for c in &mut chunks {
+                                let v = u64::from_le_bytes([
+                                    c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
+                                ]);
+                                state = core::arch::x86_64::_mm_crc32_u64(state, v);
+                            }
+                            let mut s32 = state as u32;
+                            for &b in chunks.remainder() {
+                                s32 = core::arch::x86_64::_mm_crc32_u8(s32, b);
+                            }
+                            return !s32;
+                        }
                     }
                 }
+                vectra_core::math::crc32c_update(crc, bytes)
+            }
+
+            let mut payload_crc = 0u32;
+            let mut chunk = [0u8; 65536];
+            let mut used = 0usize;
+            macro_rules! emit_plane {
+                ($extract:expr) => {{
+                    for pkt in packets {
+                        chunk[used] = $extract(pkt);
+                        used += 1;
+                        if used == chunk.len() {
+                            payload_crc = fast_crc32c_update(payload_crc, &chunk);
+                            self.file
+                                .write_all(&chunk)
+                                .map_err(|_| "Failed to write .vir packet planes")?;
+                            used = 0;
+                        }
+                    }
+                }};
+            }
+            for coeff in 0..6 {
+                for b in 0..4 {
+                    let sh = b * 8;
+                    emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.poly_x[coeff].to_bits() >> sh) as u8);
+                }
+            }
+            for coeff in 0..6 {
+                for b in 0..4 {
+                    let sh = b * 8;
+                    emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.poly_y[coeff].to_bits() >> sh) as u8);
+                }
+            }
+            for coeff in 0..6 {
+                for b in 0..4 {
+                    let sh = b * 8;
+                    emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.poly_z[coeff].to_bits() >> sh) as u8);
+                }
+            }
+            for coeff in 0..4 {
+                for b in 0..4 {
+                    let sh = b * 8;
+                    emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.area_poly[coeff].to_bits() >> sh) as u8);
+                }
+            }
+            for b in 0..4 {
+                let sh = b * 8;
+                emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.duration_ticks >> sh) as u8);
+            }
+            for b in 0..4 {
+                let sh = b * 8;
+                emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.target_extruder_mm.to_bits() >> sh) as u8);
+            }
+            for b in 0..4 {
+                let sh = b * 8;
+                emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.target_hotend_temp_c.to_bits() >> sh) as u8);
+            }
+            emit_plane!(|pkt: &VectraIrQuinticSplinePacket| pkt.part_fan_pwm);
+            emit_plane!(|pkt: &VectraIrQuinticSplinePacket| pkt.reserved_pad);
+            for b in 0..2 {
+                let sh = b * 8;
+                emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.feedforward_flags.0 >> sh) as u8);
+            }
+            for b in 0..4 {
+                let sh = b * 8;
+                emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.crc32c >> sh) as u8);
             }
             if used > 0 {
                 let bytes = &chunk[..used];
-                payload_crc = vectra_core::math::crc32c_update(payload_crc, bytes);
+                payload_crc = fast_crc32c_update(payload_crc, bytes);
                 self.file
                     .write_all(bytes)
                     .map_err(|_| "Failed to write .vir packet planes")?;
@@ -1003,7 +1074,13 @@ fn vault_and_sort_triangles(
     }
     let mut triangles = vec![QuantizedTriangleMicron::default(); raw.len()];
     vault.pass2_radix_scatter_and_vault(raw, &mut triangles);
-    triangles.sort_unstable_by_key(|t| t.z_min_um());
+    for b in 0..tessera_slicer::ingest_vault::Z_SLAB_BUCKET_COUNT {
+        let a = vault.bucket_offsets[b] as usize;
+        let c = vault.bucket_offsets[b + 1] as usize;
+        if c > a {
+            triangles[a..c].sort_unstable_by_key(|t| t.z_min_um());
+        }
+    }
     (triangles, vault)
 }
 
@@ -1043,16 +1120,489 @@ fn register_optional_plugins(pipeline: &mut TesseraStreamingPipeline) {
     }
 }
 
+
+/// RAII guard that removes the temporary `.vslab` sidecar file when dropped.
+#[cfg(unix)]
+struct TempVslabGuard(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for TempVslabGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(unix)]
+#[inline(always)]
+fn quantized_tri_from_le_bytes(b: &[u8]) -> QuantizedTriangleMicron {
+    QuantizedTriangleMicron {
+        v0: [
+            u16::from_le_bytes([b[0], b[1]]),
+            u16::from_le_bytes([b[2], b[3]]),
+            u16::from_le_bytes([b[4], b[5]]),
+        ],
+        v1: [
+            u16::from_le_bytes([b[6], b[7]]),
+            u16::from_le_bytes([b[8], b[9]]),
+            u16::from_le_bytes([b[10], b[11]]),
+        ],
+        v2: [
+            u16::from_le_bytes([b[12], b[13]]),
+            u16::from_le_bytes([b[14], b[15]]),
+            u16::from_le_bytes([b[16], b[17]]),
+        ],
+        flags: u16::from_le_bytes([b[18], b[19]]),
+    }
+}
+
+/// Out-of-core Z-bucketed `.vslab` triangle stream. Keeps only the currently
+/// active Z-window of triangles in RAM (~0.5–1.5 MB instead of 29.5 MB peak
+/// for 738k-triangle meshes).
+#[cfg(unix)]
+struct OutOfCoreVslab {
+    file: std::fs::File,
+    _guard: TempVslabGuard,
+    bucket_offsets: [u32; tessera_slicer::ingest_vault::Z_SLAB_BUCKET_COUNT + 1],
+    total_triangles: usize,
+    z_min_um: u32,
+    z_max_um: u32,
+    max_bucket_len: usize,
+    overhang_centroids: Vec<[f32; 3]>,
+    slice_tris: Vec<QuantizedTriangleMicron>,
+    slice_next_bucket: usize,
+    obs_tris: Vec<QuantizedTriangleMicron>,
+    obs_next_bucket: usize,
+    io_buf: Vec<u8>,
+}
+
+#[cfg(unix)]
+impl OutOfCoreVslab {
+    fn build_from_binary_stl(
+        stl_path: &std::path::Path,
+        temp_dir: &std::path::Path,
+    ) -> Result<Self, &'static str> {
+        use std::io::{Read, Seek};
+        use std::os::unix::fs::FileExt;
+        use tessera_slicer::ingest_vault::{Z_SLAB_BIN_MICRONS, Z_SLAB_BUCKET_COUNT};
+
+        let mut stl_file =
+            std::fs::File::open(stl_path).map_err(|_| "Failed to open binary STL")?;
+        let mut chunk = [0u8; 65536];
+
+        // Pass 1: raw AABB scan -> auto-centering offset
+        let mut parser1 = BinaryStlStreamParser::new();
+        parser1.set_raw_bounds_scan(true);
+        let mut vault1 = IngestVault::new();
+        loop {
+            let n = stl_file
+                .read(&mut chunk)
+                .map_err(|_| "Failed reading binary STL in pass 1")?;
+            if n == 0 {
+                break;
+            }
+            vault1
+                .stream_feed_pass1(&mut parser1, &chunk[..n])
+                .map_err(|_| "Failed parsing binary STL in pass 1")?;
+        }
+        parser1
+            .finish()
+            .map_err(|_| "Truncated binary STL in pass 1")?;
+        if vault1.total_triangles == 0 {
+            return Err("No triangles found in input mesh");
+        }
+        let offset = vault1.compute_auto_centering_offset();
+
+        // Pass 2: translated bucket tally + exact Z bounds
+        stl_file
+            .seek(std::io::SeekFrom::Start(0))
+            .map_err(|_| "Failed rewinding binary STL for pass 2")?;
+        let mut parser2 = BinaryStlStreamParser::new();
+        parser2.set_translation_offset(offset);
+        let mut bucket_counts = [0u32; Z_SLAB_BUCKET_COUNT];
+        let mut total_triangles = 0usize;
+        let mut z_min_um = u32::MAX;
+        let mut z_max_um = 0u32;
+        loop {
+            let n = stl_file
+                .read(&mut chunk)
+                .map_err(|_| "Failed reading binary STL in pass 2")?;
+            if n == 0 {
+                break;
+            }
+            parser2
+                .feed_chunk(&chunk[..n], |t| {
+                    let zlo = t.z_min_um();
+                    let zhi = t.z_max_um();
+                    if zlo < z_min_um {
+                        z_min_um = zlo;
+                    }
+                    if zhi > z_max_um {
+                        z_max_um = zhi;
+                    }
+                    let b_lo = ((zlo / Z_SLAB_BIN_MICRONS) as usize).min(Z_SLAB_BUCKET_COUNT - 1);
+                    bucket_counts[b_lo] += 1;
+                    total_triangles += 1;
+                })
+                .map_err(|_| "Failed parsing binary STL in pass 2")?;
+        }
+        parser2
+            .finish()
+            .map_err(|_| "Truncated binary STL in pass 2")?;
+        if total_triangles == 0 {
+            return Err("No triangles found in input mesh");
+        }
+
+        let mut bucket_offsets = [0u32; Z_SLAB_BUCKET_COUNT + 1];
+        let mut acc = 0u32;
+        let mut max_bucket_len = 0usize;
+        for b in 0..Z_SLAB_BUCKET_COUNT {
+            bucket_offsets[b] = acc;
+            let c = bucket_counts[b];
+            if c as usize > max_bucket_len {
+                max_bucket_len = c as usize;
+            }
+            acc += c;
+        }
+        bucket_offsets[Z_SLAB_BUCKET_COUNT] = acc;
+
+        // Create temp .vslab sidecar file in temp_dir (same filesystem as output)
+        let pid = std::process::id();
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let vslab_path = temp_dir.join(format!(".vectra_vslab_{pid}_{seq}.tmp"));
+        let vslab_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&vslab_path)
+            .map_err(|_| "Failed creating temporary .vslab file")?;
+        let guard = TempVslabGuard(vslab_path);
+        vslab_file
+            .set_len((total_triangles as u64) * 20)
+            .map_err(|_| "Failed sizing temporary .vslab file")?;
+
+        // Pass 3: scatter 20-byte triangles into Z-buckets using small per-active-bucket staging buffers
+        stl_file
+            .seek(std::io::SeekFrom::Start(0))
+            .map_err(|_| "Failed rewinding binary STL for pass 3")?;
+        let mut parser3 = BinaryStlStreamParser::new();
+        parser3.set_translation_offset(offset);
+        const STAGE_TRIS: usize = 64;
+        const STAGE_BYTES: usize = STAGE_TRIS * 20;
+        let mut stage_bufs: Vec<Vec<u8>> = (0..Z_SLAB_BUCKET_COUNT).map(|_| Vec::new()).collect();
+        let mut write_pos: [u64; Z_SLAB_BUCKET_COUNT] =
+            core::array::from_fn(|b| (bucket_offsets[b] as u64) * 20);
+        let mut io_err: Option<&'static str> = None;
+        loop {
+            let n = stl_file
+                .read(&mut chunk)
+                .map_err(|_| "Failed reading binary STL in pass 3")?;
+            if n == 0 {
+                break;
+            }
+            parser3
+                .feed_chunk(&chunk[..n], |t| {
+                    if io_err.is_some() {
+                        return;
+                    }
+                    let b = ((t.z_min_um() / Z_SLAB_BIN_MICRONS) as usize)
+                        .min(Z_SLAB_BUCKET_COUNT - 1);
+                    let buf = &mut stage_bufs[b];
+                    if buf.capacity() == 0 {
+                        buf.reserve(STAGE_BYTES);
+                    }
+                    buf.extend_from_slice(&t.to_bytes());
+                    if buf.len() == STAGE_BYTES {
+                        if vslab_file.write_all_at(buf, write_pos[b]).is_err() {
+                            io_err = Some("Failed writing .vslab scatter chunk");
+                            return;
+                        }
+                        write_pos[b] += STAGE_BYTES as u64;
+                        buf.clear();
+                    }
+                })
+                .map_err(|_| "Failed parsing binary STL in pass 3")?;
+            if let Some(e) = io_err {
+                return Err(e);
+            }
+        }
+        parser3
+            .finish()
+            .map_err(|_| "Truncated binary STL in pass 3")?;
+        for b in 0..Z_SLAB_BUCKET_COUNT {
+            if !stage_bufs[b].is_empty() {
+                vslab_file
+                    .write_all_at(&stage_bufs[b], write_pos[b])
+                    .map_err(|_| "Failed flushing .vslab bucket")?;
+            }
+        }
+        drop(stage_bufs);
+        drop(stl_file);
+
+        // Pass 4: sort each Z-bucket in-place (max bucket ~409 KB) & extract overhang centroids
+        let mut raw_buf: Vec<u8> = Vec::with_capacity(max_bucket_len * 20);
+        let mut sort_buf: Vec<QuantizedTriangleMicron> = Vec::with_capacity(max_bucket_len);
+        let overhang_pass = tessera_slicer::overhang_support::OverhangSupportPass::new_default();
+        let mut overhang_grid: std::collections::BTreeMap<(i32, i32), [f32; 3]> =
+            std::collections::BTreeMap::new();
+        for b in 0..Z_SLAB_BUCKET_COUNT {
+            let count = (bucket_offsets[b + 1] - bucket_offsets[b]) as usize;
+            if count == 0 {
+                continue;
+            }
+            let byte_off = (bucket_offsets[b] as u64) * 20;
+            let byte_len = count * 20;
+            raw_buf.resize(byte_len, 0);
+            vslab_file
+                .read_exact_at(&mut raw_buf, byte_off)
+                .map_err(|_| "Failed reading .vslab bucket for sort")?;
+            sort_buf.clear();
+            for chunk20 in raw_buf.chunks_exact(20) {
+                sort_buf.push(quantized_tri_from_le_bytes(chunk20));
+            }
+            sort_buf.sort_unstable_by_key(|t| t.z_min_um());
+            if overhang_grid.len() < 12 {
+                for tri in &sort_buf {
+                    if !overhang_pass.is_quantized_triangle_overhang(tri) {
+                        continue;
+                    }
+                    let p0 = [
+                        tri.v0[0] as f32 * 0.004,
+                        tri.v0[1] as f32 * 0.004,
+                        tri.v0[2] as f32 * 0.004,
+                    ];
+                    let p1 = [
+                        tri.v1[0] as f32 * 0.004,
+                        tri.v1[1] as f32 * 0.004,
+                        tri.v1[2] as f32 * 0.004,
+                    ];
+                    let p2 = [
+                        tri.v2[0] as f32 * 0.004,
+                        tri.v2[1] as f32 * 0.004,
+                        tri.v2[2] as f32 * 0.004,
+                    ];
+                    let z_min_tri = p0[2].min(p1[2]).min(p2[2]);
+                    if z_min_tri <= 0.8 {
+                        continue;
+                    }
+                    let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
+                    let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
+                    let cell = ((cx / 6.0) as i32, (cy / 6.0) as i32);
+                    overhang_grid.entry(cell).or_insert([cx, cy, z_min_tri]);
+                    if overhang_grid.len() >= 12 {
+                        break;
+                    }
+                }
+            }
+            raw_buf.clear();
+            for tri in &sort_buf {
+                raw_buf.extend_from_slice(&tri.to_bytes());
+            }
+            vslab_file
+                .write_all_at(&raw_buf, byte_off)
+                .map_err(|_| "Failed writing sorted .vslab bucket")?;
+        }
+        drop(sort_buf);
+        drop(raw_buf);
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        unsafe { libc::malloc_trim(0); }
+
+        Ok(Self {
+            file: vslab_file,
+            _guard: guard,
+            bucket_offsets,
+            total_triangles,
+            z_min_um,
+            z_max_um,
+            max_bucket_len,
+            overhang_centroids: overhang_grid.into_values().collect(),
+            slice_tris: Vec::with_capacity((max_bucket_len * 3 / 2).max(1024)),
+            slice_next_bucket: 0,
+            obs_tris: Vec::with_capacity((max_bucket_len * 3 / 2).max(1024)),
+            obs_next_bucket: 0,
+            io_buf: Vec::with_capacity(32768),
+        })
+    }
+
+    fn load_into(
+        file: &std::fs::File,
+        bucket_offsets: &[u32; tessera_slicer::ingest_vault::Z_SLAB_BUCKET_COUNT + 1],
+        io_buf: &mut Vec<u8>,
+        next_bucket: &mut usize,
+        dst: &mut Vec<QuantizedTriangleMicron>,
+        target_z_um: u32,
+    ) {
+        use std::os::unix::fs::FileExt;
+        use tessera_slicer::ingest_vault::{Z_SLAB_BIN_MICRONS, Z_SLAB_BUCKET_COUNT};
+        dst.retain(|t| t.z_max_um() >= target_z_um);
+        while *next_bucket < Z_SLAB_BUCKET_COUNT
+            && (*next_bucket as u32) * Z_SLAB_BIN_MICRONS <= target_z_um
+        {
+            let b = *next_bucket;
+            *next_bucket += 1;
+            let count = (bucket_offsets[b + 1] - bucket_offsets[b]) as usize;
+            if count == 0 {
+                continue;
+            }
+            let mut rem_bytes = count * 20;
+            let mut off = (bucket_offsets[b] as u64) * 20;
+            while rem_bytes > 0 {
+                let take = rem_bytes.min(32760);
+                io_buf.resize(take, 0);
+                if file.read_exact_at(io_buf, off).is_err() {
+                    break;
+                }
+                for chunk20 in io_buf.chunks_exact(20) {
+                    let tri = quantized_tri_from_le_bytes(chunk20);
+                    if tri.z_max_um() >= target_z_um {
+                        dst.push(tri);
+                    }
+                }
+                off += take as u64;
+                rem_bytes -= take;
+            }
+        }
+    }
+
+    fn slice_plane_into(
+        &mut self,
+        z_mm: f64,
+        out: &mut Vec<tessera_slicer::mesh_slicer::LineSegment2D>,
+    ) {
+        let z_um = (z_mm * 1000.0) as u32;
+        Self::load_into(
+            &self.file,
+            &self.bucket_offsets,
+            &mut self.io_buf,
+            &mut self.slice_next_bucket,
+            &mut self.slice_tris,
+            z_um,
+        );
+        out.clear();
+        for tri in &self.slice_tris {
+            if tri.z_min_um() <= z_um && tri.z_max_um() >= z_um {
+                if let Some(seg) = tessera_slicer::mesh_slicer::intersect_triangle_at_z(tri, z_mm) {
+                    out.push(seg);
+                }
+            }
+        }
+    }
+
+    fn advance_obs_to(&mut self, z_um: u32) {
+        Self::load_into(
+            &self.file,
+            &self.bucket_offsets,
+            &mut self.io_buf,
+            &mut self.obs_next_bucket,
+            &mut self.obs_tris,
+            z_um,
+        );
+    }
+}
+
+enum TriangleSource<'a> {
+    InMemory {
+        triangles: &'a [QuantizedTriangleMicron],
+        vault: IngestVault,
+        horizon: ActiveSweepPlaneHorizon,
+    },
+    #[cfg(unix)]
+    OutOfCore {
+        vslab: OutOfCoreVslab,
+    },
+}
+
+impl<'a> TriangleSource<'a> {
+    fn total_triangles(&self) -> usize {
+        match self {
+            Self::InMemory { triangles, .. } => triangles.len(),
+            #[cfg(unix)]
+            Self::OutOfCore { vslab } => vslab.total_triangles,
+        }
+    }
+
+    fn max_z_um(&self) -> u32 {
+        match self {
+            Self::InMemory { triangles, .. } => {
+                triangles.iter().map(|t| t.z_max_um()).max().unwrap_or(0)
+            }
+            #[cfg(unix)]
+            Self::OutOfCore { vslab } => vslab.z_max_um,
+        }
+    }
+
+    fn initial_plane_cap(&self) -> usize {
+        match self {
+            Self::InMemory { triangles, .. } => (triangles.len() / 16).clamp(1024, 32768),
+            #[cfg(unix)]
+            Self::OutOfCore { vslab } => vslab.max_bucket_len.clamp(1024, 24576),
+        }
+    }
+
+    fn init_overhang_centroids(&mut self, pipeline: &mut TesseraStreamingPipeline) {
+        match self {
+            Self::InMemory { triangles, .. } => {
+                pipeline.precompute_overhang_centroids(triangles);
+            }
+            #[cfg(unix)]
+            Self::OutOfCore { vslab } => {
+                let seeds = core::mem::take(&mut vslab.overhang_centroids);
+                pipeline.set_precomputed_overhang_centroids(seeds);
+            }
+        }
+    }
+
+    fn slice_plane_into(
+        &mut self,
+        z_mm: f64,
+        out: &mut Vec<tessera_slicer::mesh_slicer::LineSegment2D>,
+    ) {
+        match self {
+            Self::InMemory {
+                triangles, horizon, ..
+            } => {
+                horizon.advance_and_slice_into(triangles, z_mm, out);
+            }
+            #[cfg(unix)]
+            Self::OutOfCore { vslab } => {
+                vslab.slice_plane_into(z_mm, out);
+            }
+        }
+    }
+
+    fn layer_triangles(&self, z_um: u32) -> (&[QuantizedTriangleMicron], &[QuantizedTriangleMicron]) {
+        match self {
+            Self::InMemory {
+                triangles, vault, ..
+            } => {
+                let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
+                (&triangles[b_start..b_end], triangles)
+            }
+            #[cfg(unix)]
+            Self::OutOfCore { vslab } => (&vslab.obs_tris, &vslab.obs_tris),
+        }
+    }
+
+    fn evict_below(&mut self, keep_from_z_um: u32) {
+        match self {
+            Self::InMemory { .. } => {}
+            #[cfg(unix)]
+            Self::OutOfCore { vslab } => vslab.advance_obs_to(keep_from_z_um),
+        }
+    }
+}
+
 /// Shared execution engine for out-of-core layer-by-layer slicing, quintic spline
 /// generation, native VIR stream indexing, and estimation.
 fn execute_slicing_pipeline_layers<F>(
-    mut pipeline: TesseraStreamingPipeline,
+    pipeline: TesseraStreamingPipeline,
     triangles: &[QuantizedTriangleMicron],
     vault: IngestVault,
     total_layers: u32,
     z_min_mm: f64,
     h_mm: f64,
-    mut stage_callback: Option<F>,
+    stage_callback: Option<F>,
     vir_out: Option<&std::path::Path>,
 ) -> Result<SliceJobReport, &'static str>
 where
@@ -1076,6 +1626,39 @@ where
     } else {
         Vec::new()
     };
+    let mut horizon = ActiveSweepPlaneHorizon::new();
+    horizon.reserve((triangles.len() / 16).clamp(1024, 32768));
+    let tri_src = TriangleSource::InMemory {
+        triangles,
+        vault,
+        horizon,
+    };
+    execute_slicing_pipeline_layers_src(
+        pipeline,
+        tri_src,
+        adaptive_layers,
+        total_layers,
+        z_min_mm,
+        h_mm,
+        stage_callback,
+        vir_out,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_slicing_pipeline_layers_src<F>(
+    mut pipeline: TesseraStreamingPipeline,
+    mut tri_src: TriangleSource<'_>,
+    adaptive_layers: Vec<tessera_slicer::adaptive_layers::LayerAllocation>,
+    total_layers: u32,
+    z_min_mm: f64,
+    h_mm: f64,
+    mut stage_callback: Option<F>,
+    vir_out: Option<&std::path::Path>,
+) -> Result<SliceJobReport, &'static str>
+where
+    F: FnMut(&str),
+{
     let total_layers = if adaptive_layers.is_empty() {
         total_layers
     } else {
@@ -1100,6 +1683,14 @@ where
 
     // Perf log run boundary: clears the stage table and remembers the label for
     // the artifact. No-op (and no cost) in ship builds.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 65536);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 65536);
+    }
+    let mut layer_packets = Vec::with_capacity(21000);
+    let mut stitch_scratch = tessera_slicer::mesh_slicer::StitchScratch::default();
+    stitch_scratch.prewarm(tri_src.initial_plane_cap());
     begin_run("slice");
     #[cfg(not(target_arch = "wasm32"))]
     let perf_run_started = std::time::Instant::now();
@@ -1114,27 +1705,30 @@ where
     // the lookahead/lookbehind window [layer_idx - n_bottom .. layer_idx + n_top].
     let n_top = pipeline.profile.solid_layers_top as usize;
     let n_bottom = pipeline.profile.solid_layers_bottom as usize;
-    let mut horizon = ActiveSweepPlaneHorizon::new();
-    // REUSE (alloc): pre-allocate the horizon active-index buffer and the
-    // per-plane segment buffer so the layer loop never allocates either.
-    // The active-index buf grows to the full mesh size once; the segment buf
-    // is capped at active_indices.len() each plane and reused via clear().
-    horizon.reserve(triangles.len());
-    let mut plane_segs = Vec::with_capacity(horizon.active_indices.capacity());
+    let mut plane_segs = Vec::with_capacity(tri_src.initial_plane_cap());
+    let mut free_slabs: Vec<tessera_slicer::mesh_slicer::ContourSlab> = (0..n_top + n_bottom + 1)
+        .map(|_| tessera_slicer::mesh_slicer::ContourSlab {
+            verts: Vec::with_capacity(7500),
+            spans: Vec::with_capacity(96),
+        })
+        .collect();
+    let mut free_covs: Vec<tessera_slicer::solid_layers::LayerCoverageIndex> = Vec::with_capacity(2);
+    let empty_slab = tessera_slicer::mesh_slicer::ContourSlab::default();
+    let empty_cov = tessera_slicer::solid_layers::LayerCoverageIndex::empty();
     let mut layer_event = String::with_capacity(256);
-    let mut stitch_scratch = tessera_slicer::mesh_slicer::StitchScratch::default();
-    let mut free_contour_vecs: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(2);
-    let empty_cov = tessera_slicer::solid_layers::LayerCoverageIndex::build(&[]);
     let mut ring: std::collections::VecDeque<(
-        Vec<PolygonContour2D>,
+        tessera_slicer::mesh_slicer::ContourSlab,
         tessera_slicer::solid_layers::LayerCoverageIndex,
     )> = std::collections::VecDeque::with_capacity(n_top + n_bottom + 2);
+    let mut cur_contours: Vec<PolygonContour2D> = Vec::new();
+    let mut prev_contours: Vec<PolygonContour2D> = Vec::new();
+    let mut spare_contour_vecs: Vec<Vec<[f64; 2]>> = Vec::new();
     let mut ring_front = 0usize; // layer index stored at ring[0]
                                  // A plane is non-empty iff some triangle spans it; derive the last printable
                                  // layer from the mesh z-extent instead of scanning all contours.
     let z_min_um = (z_min_mm * 1000.0) as u32;
     let h_um = (h_mm * 1000.0) as u32;
-    let max_z_um = triangles.iter().map(|t| t.z_max_um()).max().unwrap_or(0);
+    let max_z_um = tri_src.max_z_um();
     // All planes empty ⟺ no triangle reaches the first plane (planes are spaced
     // h apart from z_min; a triangle [a,b] with a ≥ z_min always has b ≥ z_min,
     // so only "b < z_min + h" can make every plane empty).
@@ -1145,20 +1739,21 @@ where
 
     // Precompute overhang centroids to enable organic tree supports with collision avoidance
     stage(Stage::SupportSeeds, || {
-        pipeline.precompute_overhang_centroids(triangles)
+        tri_src.init_overhang_centroids(&mut pipeline);
     });
 
-    let mut layer_packets = Vec::new();
     for layer_idx in 0..total_layers {
         let perf_layer = begin_layer(layer_idx);
         let z_layer = layer_z(layer_idx as usize);
         let z_um = (z_layer * 1000.0) as u32;
+        tri_src.evict_below(z_um);
 
         // Drop layers below the lookbehind window first so popped contour Vecs
         // (and their inner vertex buffers) are immediately recycled below.
         while ring_front + n_bottom < layer_idx as usize && !ring.is_empty() {
-            if let Some((old_contours, _old_cov)) = ring.pop_front() {
-                free_contour_vecs.push(old_contours);
+            if let Some((old_slab, old_cov)) = ring.pop_front() {
+                free_slabs.push(old_slab);
+                free_covs.push(old_cov);
             }
             ring_front += 1;
         }
@@ -1169,23 +1764,45 @@ where
             let next_layer = ring_front + ring.len();
             let z_next = layer_z(next_layer);
             stage(Stage::MeshSlice, || {
-                horizon.advance_and_slice_into(triangles, z_next, &mut plane_segs);
+                tri_src.slice_plane_into(z_next, &mut plane_segs);
             });
-            let mut layer_contours = free_contour_vecs.pop().unwrap_or_default();
+            let mut layer_slab = free_slabs.pop().unwrap_or_default();
             stage(Stage::Stitch, || {
-                tessera_slicer::mesh_slicer::stitch_segments_topological_fixed_point_into(
+                tessera_slicer::mesh_slicer::stitch_segments_into_slab(
                     &plane_segs,
                     &mut stitch_scratch,
-                    &mut layer_contours,
+                    &mut layer_slab,
                 );
             });
-            let cov = stage(Stage::SolidClassifierBuild, || {
-                tessera_slicer::solid_layers::LayerCoverageIndex::build(&layer_contours)
+            let mut cov = free_covs
+                .pop()
+                .unwrap_or_else(tessera_slicer::solid_layers::LayerCoverageIndex::empty);
+            stage(Stage::SolidClassifierBuild, || {
+                cov.rebuild_from_slab(&layer_slab);
             });
-            ring.push_back((layer_contours, cov));
+            ring.push_back((layer_slab, cov));
         }
         let cur = layer_idx as usize - ring_front;
-        let contours = &ring[cur].0;
+        core::mem::swap(&mut prev_contours, &mut cur_contours);
+        for c in cur_contours.drain(..) {
+            if c.vertices.capacity() > 0 && spare_contour_vecs.len() < 64 {
+                spare_contour_vecs.push(c.vertices);
+            }
+        }
+        {
+            let cur_slab = &ring[cur].0;
+            cur_contours.reserve(cur_slab.len());
+            for (verts, area) in cur_slab.iter() {
+                let mut v = spare_contour_vecs.pop().unwrap_or_default();
+                v.clear();
+                v.extend_from_slice(verts);
+                cur_contours.push(PolygonContour2D {
+                    vertices: v,
+                    signed_area_mm2: area,
+                });
+            }
+        }
+        let contours = cur_contours.as_slice();
 
         if contours.is_empty() {
             // Keep layer indexing intact in the VIR structure, but emit no toolpaths
@@ -1217,47 +1834,75 @@ where
         let n_top = pipeline.profile.solid_layers_top as usize;
         let n_bottom = pipeline.profile.solid_layers_bottom as usize;
 
-        let mut next_indexed: Vec<(
-            &[PolygonContour2D],
-            &tessera_slicer::solid_layers::LayerCoverageIndex,
-        )> = Vec::with_capacity(n_top);
-        for k in 1..=n_top {
-            let next_idx = (layer_idx as usize) + k;
-            if next_idx < total_layers as usize && next_idx - ring_front < ring.len() {
-                let entry = &ring[next_idx - ring_front];
-                next_indexed.push((entry.0.as_slice(), &entry.1));
-            } else {
-                next_indexed.push((&[][..], &empty_cov));
-            }
-        }
-
-        let mut prev_indexed: Vec<(
-            &[PolygonContour2D],
-            &tessera_slicer::solid_layers::LayerCoverageIndex,
-        )> = Vec::with_capacity(n_bottom);
-        for k in 1..=n_bottom {
-            if (layer_idx as usize) >= k {
-                let prev_idx = (layer_idx as usize) - k;
-                if prev_idx >= ring_front && prev_idx - ring_front < ring.len() {
-                    let entry = &ring[prev_idx - ring_front];
-                    prev_indexed.push((entry.0.as_slice(), &entry.1));
-                } else {
-                    prev_indexed.push((&[][..], &empty_cov));
+        const IDX_STACK: usize = 16;
+        let mut next_arr: [(&tessera_slicer::mesh_slicer::ContourSlab, &tessera_slicer::solid_layers::LayerCoverageIndex); IDX_STACK] =
+            [(&empty_slab, &empty_cov); IDX_STACK];
+        let mut prev_arr: [(&tessera_slicer::mesh_slicer::ContourSlab, &tessera_slicer::solid_layers::LayerCoverageIndex); IDX_STACK] =
+            [(&empty_slab, &empty_cov); IDX_STACK];
+        let mut next_heap: Vec<(&tessera_slicer::mesh_slicer::ContourSlab, &tessera_slicer::solid_layers::LayerCoverageIndex)>;
+        let mut prev_heap: Vec<(&tessera_slicer::mesh_slicer::ContourSlab, &tessera_slicer::solid_layers::LayerCoverageIndex)>;
+        let next_indexed: &[(&tessera_slicer::mesh_slicer::ContourSlab, &tessera_slicer::solid_layers::LayerCoverageIndex)] =
+            if n_top <= IDX_STACK {
+                for k in 1..=n_top {
+                    let next_idx = (layer_idx as usize) + k;
+                    if next_idx < total_layers as usize && next_idx - ring_front < ring.len() {
+                        let entry = &ring[next_idx - ring_front];
+                        next_arr[k - 1] = (&entry.0, &entry.1);
+                    }
                 }
+                &next_arr[..n_top]
             } else {
-                prev_indexed.push((&[][..], &empty_cov));
-            }
-        }
+                next_heap = Vec::with_capacity(n_top);
+                for k in 1..=n_top {
+                    let next_idx = (layer_idx as usize) + k;
+                    if next_idx < total_layers as usize && next_idx - ring_front < ring.len() {
+                        let entry = &ring[next_idx - ring_front];
+                        next_heap.push((&entry.0, &entry.1));
+                    } else {
+                        next_heap.push((&empty_slab, &empty_cov));
+                    }
+                }
+                next_heap.as_slice()
+            };
+        let prev_indexed: &[(&tessera_slicer::mesh_slicer::ContourSlab, &tessera_slicer::solid_layers::LayerCoverageIndex)] =
+            if n_bottom <= IDX_STACK {
+                for k in 1..=n_bottom {
+                    if (layer_idx as usize) >= k {
+                        let prev_idx = (layer_idx as usize) - k;
+                        if prev_idx >= ring_front && prev_idx - ring_front < ring.len() {
+                            let entry = &ring[prev_idx - ring_front];
+                            prev_arr[k - 1] = (&entry.0, &entry.1);
+                        }
+                    }
+                }
+                &prev_arr[..n_bottom]
+            } else {
+                prev_heap = Vec::with_capacity(n_bottom);
+                for k in 1..=n_bottom {
+                    if (layer_idx as usize) >= k {
+                        let prev_idx = (layer_idx as usize) - k;
+                        if prev_idx >= ring_front && prev_idx - ring_front < ring.len() {
+                            let entry = &ring[prev_idx - ring_front];
+                            prev_heap.push((&entry.0, &entry.1));
+                        } else {
+                            prev_heap.push((&empty_slab, &empty_cov));
+                        }
+                    } else {
+                        prev_heap.push((&empty_slab, &empty_cov));
+                    }
+                }
+                prev_heap.as_slice()
+            };
 
-        let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
+        let (layer_tris, observe_tris) = tri_src.layer_triangles(z_um);
 
+        let keep_sample = writer.is_none()
+            && (reported_layer_beads.len() < 16 || layer_idx == last_printable_layer);
         #[cfg(not(target_arch = "wasm32"))]
-        let keep_layer_beads = std::env::var_os("VECTRA_FULL_LAYER_BEADS").is_some()
-            || reported_layer_beads.len() < 16
-            || layer_idx == last_printable_layer;
-        #[cfg(target_arch = "wasm32")]
         let keep_layer_beads =
-            reported_layer_beads.len() < 16 || layer_idx == last_printable_layer;
+            std::env::var_os("VECTRA_FULL_LAYER_BEADS").is_some() || keep_sample;
+        #[cfg(target_arch = "wasm32")]
+        let keep_layer_beads = keep_sample;
         pipeline.consume_world_beads = true;
         pipeline.retain_ordered_layer_beads = keep_layer_beads;
 
@@ -1267,16 +1912,17 @@ where
                 density: 0.20,
                 feedrate_mm_s: 120.0,
             };
-            pipeline.execute_full_layer_with_infill_supports_and_indexed_lookahead_into(
+            pipeline.execute_full_layer_with_infill_supports_and_slab_lookahead_into(
                 contours,
-                &triangles[b_start..b_end],
-                triangles,
+                prev_contours.as_slice(),
+                layer_tris,
+                observe_tris,
                 layer_idx,
                 total_layers,
                 spec,
                 adaptive_layers.get(layer_idx as usize),
-                &next_indexed,
-                &prev_indexed,
+                next_indexed,
+                prev_indexed,
                 &mut layer_packets,
             );
         });
@@ -1320,7 +1966,7 @@ where
         let full_beads = std::env::var_os("VECTRA_FULL_LAYER_BEADS").is_some();
         #[cfg(target_arch = "wasm32")]
         let full_beads = false;
-        if full_beads || reported_layer_beads.len() < 16 || layer_idx == last_printable_layer {
+        if full_beads || keep_sample {
             reported_layer_beads.push(current_layer);
         }
 
@@ -1429,7 +2075,7 @@ where
     let estimate = estimator.estimate_from_totals(total_time_s, total_filament_mm, total_layers);
 
     Ok(SliceJobReport {
-        triangle_count: triangles.len(),
+        triangle_count: tri_src.total_triangles(),
         layer_count: total_layers,
         spline_packets,
         vir_layers,
@@ -1499,12 +2145,72 @@ where
 pub fn run_stl_to_vectra_ir_slice_job_from_path_streaming_to<F>(
     path: &std::path::Path,
     natural_language_intent: &str,
-    stage_callback: Option<F>,
+    mut stage_callback: Option<F>,
     vir_out: Option<&std::path::Path>,
 ) -> Result<SliceJobReport, &'static str>
 where
     F: FnMut(&str),
 {
+    #[cfg(unix)]
+    if let Some(out_path) = vir_out {
+        let total_len = std::fs::metadata(path)
+            .map_err(|_| "Failed to stat mesh file")?
+            .len() as usize;
+        let is_binary_stl = {
+            let mut file = std::fs::File::open(path).map_err(|_| "Failed to open mesh file")?;
+            let mut prefix = vec![0u8; MESH_SNIFF_BYTES.min(total_len)];
+            read_exact_or_eof(&mut file, &mut prefix)?;
+            detect_mesh_format_of(&prefix, total_len) == MeshFormat::BinaryStl
+        };
+        if is_binary_stl && total_len > 256 * 1024 {
+            let intent_json =
+                SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
+            let (intent, mut profile) = TwoStageIntentSolver::solve(&intent_json)?;
+            let saddle_mode = tessera_slicer::gyroid_infill::GyroidSaddleMode::from_intent_str(
+                natural_language_intent,
+            );
+            if saddle_mode != tessera_slicer::gyroid_infill::GyroidSaddleMode::Standard {
+                profile.gyroid_saddle_mode = saddle_mode;
+                profile.infill_pattern = InfillPatternKind::Gyroid;
+            }
+            if !profile.enable_adaptive_layers {
+                if let Some(ref mut cb) = stage_callback {
+                    cb("{\"event\":\"stage\",\"stage\":\"ingest\",\"progress\":0.02,\"message\":\"Ingesting geometry & auto-centering bed volume...\"}\n");
+                }
+                let temp_dir = out_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                let vslab = OutOfCoreVslab::build_from_binary_stl(path, temp_dir)?;
+                let z_min_mm = vslab.z_min_um as f64 / 1000.0;
+                let z_max_mm = vslab.z_max_um as f64 / 1000.0;
+                let h_mm = (profile.layer_height_mm as f64).max(0.1);
+                let total_layers =
+                    ceil_f64((z_max_mm - z_min_mm).max(h_mm) / h_mm).max(1.0) as u32;
+                if let Some(ref mut cb) = stage_callback {
+                    let msg = format!(
+                        "{{\"event\":\"stage\",\"stage\":\"horizon\",\"progress\":0.08,\"total_layers\":{},\"z_min\":{:.2},\"z_max\":{:.2},\"message\":\"Initialized out-of-core sweep plane horizon ({} layers with Gyroid infill & CoreXY VFA notch evasion)...\"}}\n",
+                        total_layers, z_min_mm, z_max_mm, total_layers
+                    );
+                    cb(&msg);
+                }
+                let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
+                pipeline.profile = profile;
+                register_optional_plugins(&mut pipeline);
+                return execute_slicing_pipeline_layers_src(
+                    pipeline,
+                    TriangleSource::OutOfCore { vslab },
+                    Vec::new(),
+                    total_layers,
+                    z_min_mm,
+                    h_mm,
+                    stage_callback,
+                    vir_out,
+                );
+            }
+        }
+    }
+
     slice_job_from_ingest(
         natural_language_intent,
         || ingest_and_autocenter_mesh_from_path(path),
@@ -2329,7 +3035,7 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
 
     // Spawn regular perimeters to exercise radial interlocking keyways
     let perimeter_bead_l0 = ExtrusionBeadComponent {
-        vertices: vec![
+        vertices: tessera_slicer::ecs_world::BeadVertices::Varied(vec![
             BeadVertex {
                 x: 100.0,
                 y: 100.0,
@@ -2358,7 +3064,7 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
                 width_mm: 0.45,
                 height_mm: 0.20,
             },
-        ],
+        ]),
         is_closed_loop: true,
         role_tag: "Perimeter::OuterWall",
     };
@@ -2372,7 +3078,7 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
     world.spawn_perimeter(meta_p0, perimeter_bead_l0);
 
     let perimeter_bead_l1 = ExtrusionBeadComponent {
-        vertices: vec![
+        vertices: tessera_slicer::ecs_world::BeadVertices::Varied(vec![
             BeadVertex {
                 x: 100.0,
                 y: 100.0,
@@ -2401,7 +3107,7 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
                 width_mm: 0.45,
                 height_mm: 0.20,
             },
-        ],
+        ]),
         is_closed_loop: true,
         role_tag: "Perimeter::OuterWall",
     };

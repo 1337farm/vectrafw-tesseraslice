@@ -89,6 +89,22 @@ impl PolygonContour2D {
             return None;
         }
         let mut out_pts = Vec::with_capacity(n);
+        let area = self.offset_inward_into(inset_mm, &mut out_pts)?;
+        Some(Self {
+            vertices: out_pts,
+            signed_area_mm2: area,
+        })
+    }
+
+    pub(crate) fn offset_inward_into(&self, inset_mm: f64, out_pts: &mut Vec<[f64; 2]>) -> Option<f64> {
+        out_pts.clear();
+        let n = self.vertices.len();
+        if n < 3 {
+            return None;
+        }
+        if out_pts.capacity() < n {
+            out_pts.reserve(n - out_pts.len());
+        }
         // Compute orientation from actual vertices rather than trusting the cached
         // signed_area_mm2 field, which may be stale after vertex mutations
         // (e.g. hairpin removal in generate_multiwall_perimeters). Using the
@@ -147,14 +163,11 @@ impl PolygonContour2D {
             n1y = n2y;
         }
 
-        let area = Self::compute_signed_area(&out_pts);
+        let area = Self::compute_signed_area(out_pts);
         if area.abs() < 0.05 {
             None
         } else {
-            Some(Self {
-                vertices: out_pts,
-                signed_area_mm2: area,
-            })
+            Some(area)
         }
     }
 }
@@ -251,7 +264,7 @@ pub fn intersect_triangle_at_z(tri: &QuantizedTriangleMicron, z_mm: f64) -> Opti
 #[derive(Clone, Debug, Default)]
 pub struct ActiveSweepPlaneHorizon {
     pub cursor: usize,
-    pub active_indices: Vec<usize>,
+    pub active_indices: Vec<u32>,
 }
 
 impl ActiveSweepPlaneHorizon {
@@ -280,7 +293,7 @@ impl ActiveSweepPlaneHorizon {
     /// owned by the layer loop and may be `mem::take`n to a different size).
     pub fn active_memory_bytes(&self) -> usize {
         core::mem::size_of::<Self>()
-            + self.active_indices.capacity() * core::mem::size_of::<usize>()
+            + self.active_indices.capacity() * core::mem::size_of::<u32>()
     }
 
     /// Advances the sweep-plane to $z_{\text{mm}}$, updating the active triangle table and
@@ -312,8 +325,9 @@ impl ActiveSweepPlaneHorizon {
 
         // 1. Evict triangles whose Z_max is below current sweep plane
         self.active_indices.retain(|&idx| {
-            if idx < sorted_triangles.len() {
-                sorted_triangles[idx].z_max_um() >= z_um
+            let i = idx as usize;
+            if i < sorted_triangles.len() {
+                sorted_triangles[i].z_max_um() >= z_um
             } else {
                 false
             }
@@ -324,7 +338,7 @@ impl ActiveSweepPlaneHorizon {
             let tri = &sorted_triangles[self.cursor];
             if tri.z_min_um() <= z_um {
                 if tri.z_max_um() >= z_um {
-                    self.active_indices.push(self.cursor);
+                    self.active_indices.push(self.cursor as u32);
                 }
                 self.cursor += 1;
             } else {
@@ -336,7 +350,7 @@ impl ActiveSweepPlaneHorizon {
         out.clear();
         out.reserve(self.active_indices.len());
         for &idx in &self.active_indices {
-            if let Some(seg) = intersect_triangle_at_z(&sorted_triangles[idx], z_mm) {
+            if let Some(seg) = intersect_triangle_at_z(&sorted_triangles[idx as usize], z_mm) {
                 out.push(seg);
             }
         }
@@ -365,6 +379,78 @@ impl ActiveSweepPlaneHorizon {
 /// - Primary grid: 20 µm ($0.02\text{ mm}$), scale factor $50.0\text{ mm}^{-1}$
 /// - Fallback grid: 100 µm ($0.10\text{ mm}$), scale factor $10.0\text{ mm}^{-1}$
 /// Reusable across-layer scratch buffers for [`stitch_segments_topological_fixed_point_scratch`].
+/// O(1) power-of-two bucketed pool of `Vec<[f64; 2]>` contour vertex buffers.
+/// Bucket `b` (`0..16`) holds capacities in `[16 << b, 32 << b)` (bucket 15: `>= 16 << 15`).
+pub(crate) struct ContourVertexPool {
+    buckets: [Vec<Vec<[f64; 2]>>; 16],
+    non_empty: u16,
+}
+
+impl Default for ContourVertexPool {
+    fn default() -> Self {
+        Self {
+            buckets: core::array::from_fn(|_| Vec::new()),
+            non_empty: 0,
+        }
+    }
+}
+
+impl ContourVertexPool {
+    const MIN_CAP: usize = 16;
+
+    #[inline]
+    fn push_bucket(cap: usize) -> Option<usize> {
+        if cap < Self::MIN_CAP {
+            None
+        } else {
+            Some(
+                ((usize::BITS - 1 - cap.leading_zeros()) as usize)
+                    .saturating_sub(4)
+                    .min(15),
+            )
+        }
+    }
+
+    #[inline]
+    fn pop_bucket(need: usize) -> usize {
+        if need <= Self::MIN_CAP {
+            0
+        } else {
+            ((usize::BITS - (need - 1).leading_zeros()) as usize)
+                .saturating_sub(4)
+                .min(15)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, mut v: Vec<[f64; 2]>) {
+        if let Some(b) = Self::push_bucket(v.capacity()) {
+            if self.buckets[b].len() < 256 {
+                v.clear();
+                self.buckets[b].push(v);
+                self.non_empty |= 1u16 << b;
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn pop_fit_or_alloc_pow2(&mut self, need: usize) -> Vec<[f64; 2]> {
+        let min_b = Self::pop_bucket(need);
+        let window_mask: u16 = 0b111u16.checked_shl(min_b as u32).unwrap_or(0);
+        let avail = self.non_empty & window_mask;
+        if avail != 0 {
+            let b = avail.trailing_zeros() as usize;
+            let mut v = self.buckets[b].pop().unwrap();
+            if self.buckets[b].is_empty() {
+                self.non_empty &= !(1u16 << b);
+            }
+            v.clear();
+            return v;
+        }
+        Vec::with_capacity(need.max(Self::MIN_CAP).next_power_of_two())
+    }
+}
+
 #[derive(Default)]
 pub struct StitchScratch {
     g20: EndpointGrid,
@@ -372,7 +458,89 @@ pub struct StitchScratch {
     used: Vec<bool>,
     chain: Vec<[f64; 2]>,
     decimated_buf: Vec<[f64; 2]>,
-    spare_vertices: Vec<Vec<[f64; 2]>>,
+    spare_vertices: ContourVertexPool,
+}
+
+impl StitchScratch {
+    pub fn prewarm(&mut self, max_segs: usize) {
+        let n_ep = max_segs.saturating_mul(2);
+        let cap = n_ep.max(16).next_power_of_two();
+        if self.g20.heads.capacity() < cap {
+            self.g20.heads.reserve_exact(cap);
+        }
+        if self.g20.entries.capacity() < n_ep {
+            self.g20.entries.reserve_exact(n_ep);
+        }
+        if self.used.capacity() < max_segs {
+            self.used.reserve_exact(max_segs);
+        }
+    }
+}
+
+/// Flat per-layer stitched contour slab: all contour vertices share one
+/// contiguous `Vec<[f64; 2]>` buffer, indexed by `(start, len, signed_area_mm2)`
+/// spans (16 B/contour, zero per-contour heap allocations, zero pow2 overshoot).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContourSlab {
+    pub verts: Vec<[f64; 2]>,
+    /// `(start_offset, len, signed_area_mm2)` — matches `SlicerVertexPools.antt` §9.
+    pub spans: Vec<(u32, u32, f64)>,
+}
+
+impl ContourSlab {
+    #[inline]
+    pub fn clear(&mut self) {
+        self.verts.clear();
+        self.spans.clear();
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    #[inline]
+    pub fn vertices(&self, idx: usize) -> &[[f64; 2]] {
+        let (off, len, _) = self.spans[idx];
+        &self.verts[off as usize..(off + len) as usize]
+    }
+
+    #[inline]
+    pub fn signed_area(&self, idx: usize) -> f64 {
+        self.spans[idx].2
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&[[f64; 2]], f64)> {
+        self.spans
+            .iter()
+            .map(|&(off, len, area)| (&self.verts[off as usize..(off + len) as usize], area))
+    }
+}
+
+/// Stitches slice segments directly into a flat [`ContourSlab`] without
+/// allocating per-contour `Vec<[f64; 2]>` buffers. Produces bit-identical
+/// vertex sequences and signed areas to [`stitch_segments_topological_fixed_point_into`].
+pub fn stitch_segments_into_slab(
+    segments: &[LineSegment2D],
+    scratch: &mut StitchScratch,
+    slab: &mut ContourSlab,
+) {
+    slab.clear();
+    if slab.verts.capacity() == 0 && !segments.is_empty() {
+        slab.verts.reserve((segments.len() / 4).max(256));
+    }
+    stitch_segments_inner_emit(segments, false, Some(scratch), |src, area| {
+        let off = u32::try_from(slab.verts.len()).expect("ContourSlab vertex offset overflow u32");
+        let len = u32::try_from(src.len()).expect("ContourSlab span length overflow u32");
+        slab.verts.extend_from_slice(src);
+        debug_assert!(slab.verts.len() >= (off as usize) + (len as usize));
+        slab.spans.push((off, len, area));
+    });
 }
 
 pub fn stitch_segments_topological_fixed_point(
@@ -422,10 +590,8 @@ pub(crate) fn stitch_segments_legacy(segments: &[LineSegment2D]) -> Vec<PolygonC
 struct EndpointGrid {
     mask: u64,
     heads: Vec<i32>,
-    tails: Vec<i32>,
-    keys: Vec<(i64, i64)>,
-    next: Vec<i32>,
-    vals: Vec<(usize, u8)>,
+    /// Interleaved [packed_val, next_i32_as_u32] for 1-cache-line chain hops.
+    entries: Vec<[u32; 2]>,
 }
 
 impl EndpointGrid {
@@ -439,24 +605,12 @@ impl EndpointGrid {
 
     #[inline]
     fn reset(&mut self, n_endpoints: usize) {
-        let cap = (n_endpoints * 2).max(16).next_power_of_two();
+        let cap = n_endpoints.max(16).next_power_of_two();
         self.mask = (cap - 1) as u64;
         self.heads.clear();
         self.heads.resize(cap, -1);
-        self.tails.clear();
-        self.tails.resize(cap, -1);
-        self.keys.clear();
-        self.next.clear();
-        self.vals.clear();
-        if self.keys.capacity() < n_endpoints {
-            self.keys.reserve(n_endpoints - self.keys.capacity());
-        }
-        if self.next.capacity() < n_endpoints {
-            self.next.reserve(n_endpoints - self.next.capacity());
-        }
-        if self.vals.capacity() < n_endpoints {
-            self.vals.reserve(n_endpoints - self.vals.capacity());
-        }
+        self.entries.clear();
+        self.entries.reserve(n_endpoints);
     }
 
     #[inline]
@@ -472,30 +626,25 @@ impl EndpointGrid {
     #[inline]
     fn insert(&mut self, key: (i64, i64), val: (usize, u8)) {
         let slot = (Self::hash_key(key) & self.mask) as usize;
-        let e = self.keys.len() as i32;
-        self.keys.push(key);
-        self.vals.push(val);
-        self.next.push(-1);
-        if self.heads[slot] < 0 {
-            self.heads[slot] = e;
-        } else {
-            let tail = self.tails[slot] as usize;
-            self.next[tail] = e;
-        }
-        self.tails[slot] = e;
+        let e = self.entries.len() as i32;
+        debug_assert!(val.0 <= (i32::MAX as usize) && val.1 <= 1);
+        self.entries.push([
+            ((val.0 as u32) << 1) | (val.1 as u32),
+            self.heads[slot] as u32,
+        ]);
+        self.heads[slot] = e;
     }
 
-    /// Visits every value stored under `key`, in insertion order.
+    /// Visits every value hashed to `key`'s bucket, in insertion order.
+    /// Callers must verify `to_grid(cand_pt) == key` to filter hash collisions.
     #[inline]
     fn for_each_key(&self, key: (i64, i64), mut f: impl FnMut((usize, u8))) {
         let slot = (Self::hash_key(key) & self.mask) as usize;
         let mut e = self.heads[slot];
         while e >= 0 {
-            let ei = e as usize;
-            if self.keys[ei] == key {
-                f(self.vals[ei]);
-            }
-            e = self.next[ei];
+            let [pv, next_u32] = self.entries[e as usize];
+            f(((pv >> 1) as usize, (pv & 1) as u8));
+            e = next_u32 as i32;
         }
     }
 }
@@ -506,15 +655,39 @@ fn stitch_segments_inner(
     mut scratch: Option<&mut StitchScratch>,
     out: &mut Vec<PolygonContour2D>,
 ) {
-    if segments.is_empty() {
-        if let Some(sc) = scratch.as_deref_mut() {
-            for mut poly in out.drain(..) {
-                poly.vertices.clear();
-                sc.spare_vertices.push(poly.vertices);
-            }
-        } else {
-            out.clear();
+    if let Some(sc) = scratch.as_deref_mut() {
+        for poly in out.drain(..) {
+            sc.spare_vertices.push(poly.vertices);
         }
+        let mut pool = core::mem::take(&mut sc.spare_vertices);
+        stitch_segments_inner_emit(segments, legacy_maps, Some(sc), |src, area| {
+            let need = src.len();
+            let mut vertices = pool.pop_fit_or_alloc_pow2(need);
+            vertices.extend_from_slice(src);
+            out.push(PolygonContour2D {
+                vertices,
+                signed_area_mm2: area,
+            });
+        });
+        sc.spare_vertices = pool;
+    } else {
+        out.clear();
+        stitch_segments_inner_emit(segments, legacy_maps, None, |src, area| {
+            out.push(PolygonContour2D {
+                vertices: src.to_vec(),
+                signed_area_mm2: area,
+            });
+        });
+    }
+}
+
+fn stitch_segments_inner_emit(
+    segments: &[LineSegment2D],
+    legacy_maps: bool,
+    mut scratch: Option<&mut StitchScratch>,
+    mut emit: impl FnMut(&[[f64; 2]], f64),
+) {
+    if segments.is_empty() {
         return;
     }
 
@@ -569,9 +742,10 @@ fn stitch_segments_inner(
         map_100um = Some(m100);
     } else {
         sc.g20.reset(segments.len() * 2);
-        for (idx, seg) in segments.iter().enumerate() {
-            sc.g20.insert(to_grid_20um(seg.p0), (idx, 0));
+        // Reverse insert + head-insert preserves exact forward insertion order per key.
+        for (idx, seg) in segments.iter().enumerate().rev() {
             sc.g20.insert(to_grid_20um(seg.p1), (idx, 1));
+            sc.g20.insert(to_grid_20um(seg.p0), (idx, 0));
         }
         map_20um = None;
         map_100um = None;
@@ -583,9 +757,8 @@ fn stitch_segments_inner(
     let chain = &mut sc.chain;
     let g20 = &sc.g20;
     let g100 = &mut sc.g100;
-    let mut out_len = 0usize;
     let decimated_buf = &mut sc.decimated_buf;
-    let spare_vertices = &mut sc.spare_vertices;
+
 
     const MAX_STITCH_GAP_MM: f64 = 0.25;
     const MAX_CLOSURE_GAP_MM: f64 = 0.50;
@@ -678,7 +851,8 @@ fn stitch_segments_inner(
                         if best_candidate.map_or(false, |b| b.2 == 0.0) {
                             break 'scan20;
                         }
-                        g20.for_each_key((gx20 + dx, gy20 + dy), |(cand_idx, cand_end)| {
+                        let key20 = (gx20 + dx, gy20 + dy);
+                        g20.for_each_key(key20, |(cand_idx, cand_end)| {
                             if best_candidate.map_or(false, |b| b.2 == 0.0) {
                                 return;
                             }
@@ -688,6 +862,9 @@ fn stitch_segments_inner(
                                 } else {
                                     segments[cand_idx].p1
                                 };
+                                if to_grid_20um(cand_pt) != key20 {
+                                    return;
+                                }
                                 let d_x = cand_pt[0] - curr_end[0];
                                 let d_y = cand_pt[1] - curr_end[1];
                                 // CLAIM-336: squared-distance selection (sqrt monotone on
@@ -706,10 +883,14 @@ fn stitch_segments_inner(
                 // 2. If not found, lazily build and search fallback 100um grid in 3x3 neighborhood
                 if best_candidate.is_none() {
                     if !g100_built {
-                        g100.reset(segments.len() * 2);
-                        for (idx, seg) in segments.iter().enumerate() {
-                            g100.insert(to_grid_100um(seg.p0), (idx, 0));
+                        let n_rem = used.iter().filter(|&&u| !u).count();
+                        g100.reset(n_rem * 2);
+                        for (idx, seg) in segments.iter().enumerate().rev() {
+                            if used[idx] {
+                                continue;
+                            }
                             g100.insert(to_grid_100um(seg.p1), (idx, 1));
+                            g100.insert(to_grid_100um(seg.p0), (idx, 0));
                         }
                         g100_built = true;
                     }
@@ -719,7 +900,8 @@ fn stitch_segments_inner(
                             if best_candidate.map_or(false, |b| b.2 == 0.0) {
                                 break 'scan100;
                             }
-                            g100.for_each_key((gx100 + dx, gy100 + dy), |(cand_idx, cand_end)| {
+                            let key100 = (gx100 + dx, gy100 + dy);
+                            g100.for_each_key(key100, |(cand_idx, cand_end)| {
                                 if best_candidate.map_or(false, |b| b.2 == 0.0) {
                                     return;
                                 }
@@ -729,6 +911,9 @@ fn stitch_segments_inner(
                                     } else {
                                         segments[cand_idx].p1
                                     };
+                                    if to_grid_100um(cand_pt) != key100 {
+                                        return;
+                                    }
                                     let d_x = cand_pt[0] - curr_end[0];
                                     let d_y = cand_pt[1] - curr_end[1];
                                     // CLAIM-336: squared-distance selection (sqrt monotone on
@@ -817,29 +1002,8 @@ fn stitch_segments_inner(
                 } else {
                     chain.as_slice()
                 };
-                if out_len < out.len() {
-                    let slot = &mut out[out_len];
-                    slot.vertices.clear();
-                    slot.vertices.extend_from_slice(src);
-                    slot.signed_area_mm2 = area;
-                } else {
-                    let mut vertices = spare_vertices.pop().unwrap_or_default();
-                    vertices.clear();
-                    vertices.extend_from_slice(src);
-                    out.push(PolygonContour2D {
-                        vertices,
-                        signed_area_mm2: area,
-                    });
-                }
-                out_len += 1;
+                emit(src, area);
             }
-        }
-    }
-
-    if out.len() > out_len {
-        for mut poly in out.drain(out_len..) {
-            poly.vertices.clear();
-            spare_vertices.push(poly.vertices);
         }
     }
 }
@@ -868,11 +1032,13 @@ pub fn coalesce_bead_knots_adaptive(
     let mut seg_lens = Vec::new();
     let mut tangents = Vec::new();
     let mut knots = Vec::new();
+    let empty_styles = crate::ecs_world::UniformBeadStyleTable::default();
     coalesce_bead_knots_adaptive_into(
         bead,
         chord_tol_mm,
         width_tol_mm,
         max_span_mm,
+        &empty_styles,
         &mut seg_lens,
         &mut tangents,
         &mut knots,
@@ -885,6 +1051,7 @@ fn coalesce_bead_knots_adaptive_into(
     chord_tol_mm: f32,
     width_tol_mm: f32,
     max_span_mm: f32,
+    styles: &crate::ecs_world::UniformBeadStyleTable,
     seg_lens: &mut Vec<f32>,
     tangents: &mut Vec<[f32; 3]>,
     knots: &mut Vec<usize>,
@@ -903,39 +1070,35 @@ fn coalesce_bead_knots_adaptive_into(
         sqrt_f32(dx * dx + dy * dy + dz * dz)
     };
 
+    let uniform_z_f32 = match &bead.vertices {
+        crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
+            Some(styles.get(*style_idx).z as f32)
+        }
+        crate::ecs_world::BeadVertices::Varied(_) => None,
+    };
+    let pt3 = |i: usize| -> [f32; 3] {
+        match &bead.vertices {
+            crate::ecs_world::BeadVertices::Uniform { xy, .. } => {
+                [xy[i][0] as f32, xy[i][1] as f32, uniform_z_f32.unwrap()]
+            }
+            crate::ecs_world::BeadVertices::Varied(v) => {
+                [v[i].x as f32, v[i].y as f32, v[i].z as f32]
+            }
+        }
+    };
     let get_tangent = |idx: usize| -> [f32; 3] {
-        let p_curr = [
-            bead.vertices[idx].x as f32,
-            bead.vertices[idx].y as f32,
-            bead.vertices[idx].z as f32,
-        ];
+        let p_curr = pt3(idx);
         let p_prev = if idx > 0 {
-            [
-                bead.vertices[idx - 1].x as f32,
-                bead.vertices[idx - 1].y as f32,
-                bead.vertices[idx - 1].z as f32,
-            ]
+            pt3(idx - 1)
         } else if bead.is_closed_loop && n >= 3 {
-            [
-                bead.vertices[n - 2].x as f32,
-                bead.vertices[n - 2].y as f32,
-                bead.vertices[n - 2].z as f32,
-            ]
+            pt3(n - 2)
         } else {
             p_curr
         };
         let p_next = if idx + 1 < n {
-            [
-                bead.vertices[idx + 1].x as f32,
-                bead.vertices[idx + 1].y as f32,
-                bead.vertices[idx + 1].z as f32,
-            ]
+            pt3(idx + 1)
         } else if bead.is_closed_loop && n >= 3 {
-            [
-                bead.vertices[1].x as f32,
-                bead.vertices[1].y as f32,
-                bead.vertices[1].z as f32,
-            ]
+            pt3(1)
         } else {
             p_curr
         };
@@ -988,13 +1151,7 @@ fn coalesce_bead_knots_adaptive_into(
     // each use site; the old code recomputed `get_tangent(start)` for every
     // candidate and both tangents plus every `dist_pt` per (start, cand)
     // pair.
-    let pt3 = |i: usize| -> [f32; 3] {
-        [
-            bead.vertices[i].x as f32,
-            bead.vertices[i].y as f32,
-            bead.vertices[i].z as f32,
-        ]
-    };
+    // pt3 hoisted above with direct Uniform/Varied indexing
     seg_lens.clear();
     seg_lens.extend((0..n.saturating_sub(1)).map(|i| dist_pt(pt3(i), pt3(i + 1))));
     tangents.clear();
@@ -1012,24 +1169,12 @@ fn coalesce_bead_knots_adaptive_into(
         // loop-invariant (old code recomputed it per candidate).
         let t_start = tangents[start];
 
-        let p_start = [
-            bead.vertices[start].x as f32,
-            bead.vertices[start].y as f32,
-            bead.vertices[start].z as f32,
-        ];
-        let w_start = bead.vertices[start].width_mm as f32;
+        let p_start = pt3(start);
+        let w_start = bead.vertices.vertex(start, styles).width_mm as f32;
 
         for cand in (start + 1)..n {
-            let p_prev = [
-                bead.vertices[cand - 1].x as f32,
-                bead.vertices[cand - 1].y as f32,
-                bead.vertices[cand - 1].z as f32,
-            ];
-            let p_curr = [
-                bead.vertices[cand].x as f32,
-                bead.vertices[cand].y as f32,
-                bead.vertices[cand].z as f32,
-            ];
+            let p_prev = pt3(cand - 1);
+            let p_curr = pt3(cand);
             // CLAIM-334: precomputed segment length (identical f32 value to
             // `dist_pt(p_prev, p_curr)`); `cum_arc` keeps the same
             // left-to-right accumulation order as before.
@@ -1065,7 +1210,7 @@ fn coalesce_bead_knots_adaptive_into(
             // Check intermediate vertices between start and cand
             let mut valid = true;
             let p_cand = p_curr;
-            let w_cand = bead.vertices[cand].width_mm as f32;
+            let w_cand = bead.vertices.vertex(cand, styles).width_mm as f32;
             let chord_vec = [
                 p_cand[0] - p_start[0],
                 p_cand[1] - p_start[1],
@@ -1088,11 +1233,7 @@ fn coalesce_bead_knots_adaptive_into(
                 // the same left-to-right order as the old `dist_pt` calls.
                 let mut partial_arc = 0.0f32;
                 for r in (start + 1)..cand {
-                    let pr = [
-                        bead.vertices[r].x as f32,
-                        bead.vertices[r].y as f32,
-                        bead.vertices[r].z as f32,
-                    ];
+                    let pr = pt3(r);
                     partial_arc += seg_lens[r - 1];
 
                     // CLAIM-317 baremetal: squared-distance comparisons. `sqrt`
@@ -1157,7 +1298,7 @@ fn coalesce_bead_knots_adaptive_into(
                     }
 
                     let w_lerp = w_start + u * w_delta;
-                    let wr = bead.vertices[r].width_mm as f32;
+                    let wr = bead.vertices.vertex(r, styles).width_mm as f32;
                     let w_diff = if wr > w_lerp {
                         wr - w_lerp
                     } else {
@@ -1187,10 +1328,10 @@ fn coalesce_bead_knots_adaptive_into(
 /// contour of the current layer (beyond the wall boundary tolerance). See
 /// `crate::stray_veto` for the predicate and the current-layer coverage
 /// registry.
-fn span_is_stray(bead: &ExtrusionBeadComponent, k0: usize, k1: usize) -> bool {
+fn span_is_stray(bead: &ExtrusionBeadComponent, k0: usize, k1: usize, styles: &crate::ecs_world::UniformBeadStyleTable) -> bool {
     for r in k0..k1 {
-        let a = bead.vertices[r];
-        let b = bead.vertices[r + 1];
+        let a = bead.vertices.vertex(r, styles);
+        let b = bead.vertices.vertex(r + 1, styles);
         if crate::stray_veto::bead_segment_is_stray(
             bead.role_tag,
             bead,
@@ -1226,6 +1367,7 @@ pub fn encode_bead_to_c4_multiphysics_splines(
     cumulative_extruder_mm: &mut f32,
 ) -> Vec<VectraIrQuinticSplinePacket> {
     let mut packets = Vec::new();
+    let styles = &crate::ecs_world::UniformBeadStyleTable::default();
     let n = bead.vertices.len();
     if n < 2 {
         return packets;
@@ -1253,42 +1395,54 @@ pub fn encode_bead_to_c4_multiphysics_splines(
         flags = flags.union(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN);
     }
 
-    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer") {
-        1
-    } else if bead.role_tag.starts_with("Perimeter::Overhang") {
-        7
-    } else if bead.role_tag == "Perimeter::HoleOuter" || bead.role_tag == "Perimeter::Hole" {
-        11
-    } else if bead.role_tag == "Perimeter::HoleInner" {
-        2
-    } else if bead.role_tag.starts_with("Perimeter::Brick") {
-        12
-    } else if bead.role_tag.starts_with("Perimeter::") {
-        2
-    } else if bead.role_tag.starts_with("Infill::Solid")
-        || bead.role_tag.starts_with("Skin::")
-        || bead.role_tag.starts_with("Ironing::")
-    {
-        3
-    } else if bead.role_tag.starts_with("Infill::") {
-        4
-    } else if bead.role_tag.starts_with("Bridge::") {
-        5
-    } else if bead.role_tag.starts_with("Support::") {
-        6
-    } else if bead.role_tag.starts_with("Adhesion::Brim") {
-        8
-    } else if bead.role_tag.starts_with("Adhesion::Skirt")
-        || bead.role_tag.starts_with("Adhesion::Raft")
-        || bead.role_tag.starts_with("Raft::")
-    {
-        9
-    } else if bead.role_tag.starts_with("Aero::") || bead.role_tag.starts_with("Fin::") {
-        10
-    } else {
-        // Unknown role: emit 0 so audits can see it instead of silently
-        // counting it as an inner wall (code 2).
-        0
+    let role_code: u8 = match bead.role_tag.as_bytes().first().copied() {
+        Some(b'P') if bead.role_tag.starts_with("Perimeter::") => {
+            let sub = &bead.role_tag["Perimeter::".len()..];
+            match sub.as_bytes().first().copied() {
+                Some(b'O') if sub.starts_with("Outer") => 1,
+                Some(b'O') if sub.starts_with("Overhang") => 7,
+                Some(b'H') if sub == "HoleOuter" || sub == "Hole" => 11,
+                Some(b'H') if sub == "HoleInner" => 2,
+                Some(b'B') if sub.starts_with("Brick") => 12,
+                _ => 2,
+            }
+        }
+        Some(b'I') => {
+            if bead.role_tag.starts_with("Infill::Solid") || bead.role_tag.starts_with("Ironing::")
+            {
+                3
+            } else if bead.role_tag.starts_with("Infill::") {
+                4
+            } else {
+                0
+            }
+        }
+        Some(b'S') => {
+            if bead.role_tag.starts_with("Skin::") {
+                3
+            } else if bead.role_tag.starts_with("Support::") {
+                6
+            } else {
+                0
+            }
+        }
+        Some(b'B') if bead.role_tag.starts_with("Bridge::") => 5,
+        Some(b'A') => {
+            if bead.role_tag.starts_with("Adhesion::Brim") {
+                8
+            } else if bead.role_tag.starts_with("Adhesion::Skirt")
+                || bead.role_tag.starts_with("Adhesion::Raft")
+            {
+                9
+            } else if bead.role_tag.starts_with("Aero::") {
+                10
+            } else {
+                0
+            }
+        }
+        Some(b'R') if bead.role_tag.starts_with("Raft::") => 9,
+        Some(b'F') if bead.role_tag.starts_with("Fin::") => 10,
+        _ => 0,
     };
 
     if n >= 2 {
@@ -1298,39 +1452,35 @@ pub fn encode_bead_to_c4_multiphysics_splines(
             let mut knot_tangents = alloc::vec![[0.0f32; 3]; num_knots];
             let mut knot_curvatures = alloc::vec![[0.0f32; 3]; num_knots];
 
+            let uniform_z_f32 = match &bead.vertices {
+                crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
+                    Some(styles.get(*style_idx).z as f32)
+                }
+                crate::ecs_world::BeadVertices::Varied(_) => None,
+            };
+            let pt3_k = |i: usize| -> [f32; 3] {
+                match &bead.vertices {
+                    crate::ecs_world::BeadVertices::Uniform { xy, .. } => {
+                        [xy[i][0] as f32, xy[i][1] as f32, uniform_z_f32.unwrap()]
+                    }
+                    crate::ecs_world::BeadVertices::Varied(v) => {
+                        [v[i].x as f32, v[i].y as f32, v[i].z as f32]
+                    }
+                }
+            };
             for (ki, &idx) in knots.iter().enumerate() {
-                let p_curr = [
-                    bead.vertices[idx].x as f32,
-                    bead.vertices[idx].y as f32,
-                    bead.vertices[idx].z as f32,
-                ];
+                let p_curr = pt3_k(idx);
                 let p_prev = if idx > 0 {
-                    [
-                        bead.vertices[idx - 1].x as f32,
-                        bead.vertices[idx - 1].y as f32,
-                        bead.vertices[idx - 1].z as f32,
-                    ]
+                    pt3_k(idx - 1)
                 } else if bead.is_closed_loop && n >= 3 {
-                    [
-                        bead.vertices[n - 2].x as f32,
-                        bead.vertices[n - 2].y as f32,
-                        bead.vertices[n - 2].z as f32,
-                    ]
+                    pt3_k(n - 2)
                 } else {
                     p_curr
                 };
                 let p_next = if idx + 1 < n {
-                    [
-                        bead.vertices[idx + 1].x as f32,
-                        bead.vertices[idx + 1].y as f32,
-                        bead.vertices[idx + 1].z as f32,
-                    ]
+                    pt3_k(idx + 1)
                 } else if bead.is_closed_loop && n >= 3 {
-                    [
-                        bead.vertices[1].x as f32,
-                        bead.vertices[1].y as f32,
-                        bead.vertices[1].z as f32,
-                    ]
+                    pt3_k(1)
                 } else {
                     p_curr
                 };
@@ -1391,8 +1541,8 @@ pub fn encode_bead_to_c4_multiphysics_splines(
             for j in 0..(num_knots - 1) {
                 let k0 = knots[j];
                 let k1 = knots[j + 1];
-                let v0: BeadVertex = bead.vertices[k0];
-                let v1: BeadVertex = bead.vertices[k1];
+                let v0: BeadVertex = bead.vertices.vertex(k0, styles);
+                let v1: BeadVertex = bead.vertices.vertex(k1, styles);
                 let dx = (v1.x - v0.x) as f32;
                 let dy = (v1.y - v0.y) as f32;
                 let dz = (v1.z - v0.z) as f32;
@@ -1400,8 +1550,8 @@ pub fn encode_bead_to_c4_multiphysics_splines(
                 let mut span_arc_mm = 0.0f32;
                 let mut span_filament_mm = 0.0f32;
                 for r in k0..k1 {
-                    let vr0 = bead.vertices[r];
-                    let vr1 = bead.vertices[r + 1];
+                    let vr0 = bead.vertices.vertex(r, styles);
+                    let vr1 = bead.vertices.vertex(r + 1, styles);
                     let drx = (vr1.x - vr0.x) as f32;
                     let dry = (vr1.y - vr0.y) as f32;
                     let drz = (vr1.z - vr0.z) as f32;
@@ -1427,7 +1577,7 @@ pub fn encode_bead_to_c4_multiphysics_splines(
                 // site — never emit a span containing a bead segment whose
                 // midpoint lies outside all depth-0 contours of the current
                 // layer. Dropped spans also skip their filament advance below.
-                if span_is_stray(bead, k0, k1) {
+                if span_is_stray(bead, k0, k1, styles) {
                     continue;
                 }
 
@@ -1537,19 +1687,19 @@ pub fn encode_bead_to_c4_multiphysics_splines(
     if n >= 3 {
         for i in 1..(n - 1) {
             let p_prev = [
-                bead.vertices[i - 1].x as f32,
-                bead.vertices[i - 1].y as f32,
-                bead.vertices[i - 1].z as f32,
+                bead.vertices.vertex(i - 1, styles).x as f32,
+                bead.vertices.vertex(i - 1, styles).y as f32,
+                bead.vertices.vertex(i - 1, styles).z as f32,
             ];
             let p_curr = [
-                bead.vertices[i].x as f32,
-                bead.vertices[i].y as f32,
-                bead.vertices[i].z as f32,
+                bead.vertices.vertex(i, styles).x as f32,
+                bead.vertices.vertex(i, styles).y as f32,
+                bead.vertices.vertex(i, styles).z as f32,
             ];
             let p_next = [
-                bead.vertices[i + 1].x as f32,
-                bead.vertices[i + 1].y as f32,
-                bead.vertices[i + 1].z as f32,
+                bead.vertices.vertex(i + 1, styles).x as f32,
+                bead.vertices.vertex(i + 1, styles).y as f32,
+                bead.vertices.vertex(i + 1, styles).z as f32,
             ];
 
             vels[i] = [
@@ -1566,8 +1716,8 @@ pub fn encode_bead_to_c4_multiphysics_splines(
     }
 
     for i in 0..(n - 1) {
-        let v0: BeadVertex = bead.vertices[i];
-        let v1: BeadVertex = bead.vertices[i + 1];
+        let v0: BeadVertex = bead.vertices.vertex(i, styles);
+        let v1: BeadVertex = bead.vertices.vertex(i + 1, styles);
         let dx = (v1.x - v0.x) as f32;
         let dy = (v1.y - v0.y) as f32;
         let dz = (v1.z - v0.z) as f32;
@@ -1730,6 +1880,25 @@ pub fn encode_bead_to_vectra_ir_splines(
     part_fan_pwm: u8,
     cumulative_extruder_mm: &mut f32,
 ) -> Vec<VectraIrQuinticSplinePacket> {
+    let empty_styles = crate::ecs_world::UniformBeadStyleTable::default();
+    encode_bead_to_vectra_ir_splines_styled(
+        bead,
+        feedrate_mm_s,
+        hotend_temp_c,
+        part_fan_pwm,
+        cumulative_extruder_mm,
+        &empty_styles,
+    )
+}
+
+pub fn encode_bead_to_vectra_ir_splines_styled(
+    bead: &ExtrusionBeadComponent,
+    feedrate_mm_s: f32,
+    hotend_temp_c: f32,
+    part_fan_pwm: u8,
+    cumulative_extruder_mm: &mut f32,
+    styles: &crate::ecs_world::UniformBeadStyleTable,
+) -> Vec<VectraIrQuinticSplinePacket> {
     let mut packets = Vec::new();
     let mut scratch = SplineEncodeScratch::default();
     encode_bead_to_vectra_ir_splines_into(
@@ -1738,6 +1907,7 @@ pub fn encode_bead_to_vectra_ir_splines(
         hotend_temp_c,
         part_fan_pwm,
         cumulative_extruder_mm,
+        styles,
         &mut scratch,
         &mut packets,
     );
@@ -1752,6 +1922,7 @@ pub fn encode_bead_to_vectra_ir_splines_into(
     hotend_temp_c: f32,
     part_fan_pwm: u8,
     cumulative_extruder_mm: &mut f32,
+    styles: &crate::ecs_world::UniformBeadStyleTable,
     scratch: &mut SplineEncodeScratch,
     packets: &mut Vec<VectraIrQuinticSplinePacket>,
 ) {
@@ -1815,6 +1986,7 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             0.004,
             0.09,
             3.0,
+            styles,
             &mut scratch.seg_lens,
             &mut scratch.tangents,
             &mut scratch.knots,
@@ -1829,39 +2001,35 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             knot_curvatures.clear();
             knot_curvatures.resize(num_knots, [0.0f32; 3]);
 
+            let uniform_z_f32 = match &bead.vertices {
+                crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
+                    Some(styles.get(*style_idx).z as f32)
+                }
+                crate::ecs_world::BeadVertices::Varied(_) => None,
+            };
+            let pt3_k = |i: usize| -> [f32; 3] {
+                match &bead.vertices {
+                    crate::ecs_world::BeadVertices::Uniform { xy, .. } => {
+                        [xy[i][0] as f32, xy[i][1] as f32, uniform_z_f32.unwrap()]
+                    }
+                    crate::ecs_world::BeadVertices::Varied(v) => {
+                        [v[i].x as f32, v[i].y as f32, v[i].z as f32]
+                    }
+                }
+            };
             for (ki, &idx) in knots.iter().enumerate() {
-                let p_curr = [
-                    bead.vertices[idx].x as f32,
-                    bead.vertices[idx].y as f32,
-                    bead.vertices[idx].z as f32,
-                ];
+                let p_curr = pt3_k(idx);
                 let p_prev = if idx > 0 {
-                    [
-                        bead.vertices[idx - 1].x as f32,
-                        bead.vertices[idx - 1].y as f32,
-                        bead.vertices[idx - 1].z as f32,
-                    ]
+                    pt3_k(idx - 1)
                 } else if bead.is_closed_loop && n >= 3 {
-                    [
-                        bead.vertices[n - 2].x as f32,
-                        bead.vertices[n - 2].y as f32,
-                        bead.vertices[n - 2].z as f32,
-                    ]
+                    pt3_k(n - 2)
                 } else {
                     p_curr
                 };
                 let p_next = if idx + 1 < n {
-                    [
-                        bead.vertices[idx + 1].x as f32,
-                        bead.vertices[idx + 1].y as f32,
-                        bead.vertices[idx + 1].z as f32,
-                    ]
+                    pt3_k(idx + 1)
                 } else if bead.is_closed_loop && n >= 3 {
-                    [
-                        bead.vertices[1].x as f32,
-                        bead.vertices[1].y as f32,
-                        bead.vertices[1].z as f32,
-                    ]
+                    pt3_k(1)
                 } else {
                     p_curr
                 };
@@ -1922,60 +2090,129 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             // Pass A: per-span arc length, filament usage, and VFA-notched feedrates.
             let spans = &mut scratch.spans;
             spans.clear();
-            for j in 0..(num_knots - 1) {
-                let k0 = knots[j];
-                let k1 = knots[j + 1];
-                let v0: BeadVertex = bead.vertices[k0];
-                let v1: BeadVertex = bead.vertices[k1];
-                let dx = (v1.x - v0.x) as f32;
-                let dy = (v1.y - v0.y) as f32;
-                let dz = (v1.z - v0.z) as f32;
+            let vfa_cfg = crate::tessera_vfa_and_brick::CoreXyNotchConfig::ad5m_default();
+            match &bead.vertices {
+                crate::ecs_world::BeadVertices::Uniform { xy, style_idx }
+                    if {
+                        let st = styles.get(*style_idx);
+                        st.odd_width_mm == 0.0
+                            && st.last_width_mul == 1.0
+                            && st.prev_width_mul == 1.0
+                    } =>
+                {
+                    let st = styles.get(*style_idx);
+                    let const_area = (st.width_mm * st.height_mm) as f32;
+                    let avg_area_const = 0.5 * (const_area + const_area);
+                    for j in 0..(num_knots - 1) {
+                        let k0 = knots[j];
+                        let k1 = knots[j + 1];
+                        let p0 = xy[k0];
+                        let p1 = xy[k1];
+                        let dx = (p1[0] - p0[0]) as f32;
+                        let dy = (p1[1] - p0[1]) as f32;
+                        let dz = 0.0f32;
 
-                let mut span_arc_mm = 0.0f32;
-                let mut span_filament_mm = 0.0f32;
-                for r in k0..k1 {
-                    let vr0 = bead.vertices[r];
-                    let vr1 = bead.vertices[r + 1];
-                    let drx = (vr1.x - vr0.x) as f32;
-                    let dry = (vr1.y - vr0.y) as f32;
-                    let drz = (vr1.z - vr0.z) as f32;
-                    let dr_len = sqrt_f32(drx * drx + dry * dry + drz * drz);
-                    span_arc_mm += dr_len;
-
-                    let area_r0 = (vr0.width_mm * vr0.height_mm) as f32;
-                    let area_r1 = (vr1.width_mm * vr1.height_mm) as f32;
-                    let avg_area_r = 0.5 * (area_r0 + area_r1);
-                    span_filament_mm += (avg_area_r * dr_len) / filament_area_mm2;
+                        let mut span_arc_mm = 0.0f32;
+                        let mut span_filament_mm = 0.0f32;
+                        let mut prev = p0;
+                        for &curr in &xy[(k0 + 1)..=k1] {
+                            let drx = (curr[0] - prev[0]) as f32;
+                            let dry = (curr[1] - prev[1]) as f32;
+                            let dr_len = sqrt_f32(drx * drx + dry * dry);
+                            span_arc_mm += dr_len;
+                            span_filament_mm += (avg_area_const * dr_len) / filament_area_mm2;
+                            prev = curr;
+                        }
+                        if span_arc_mm < 1e-4 {
+                            continue;
+                        }
+                        let area_0 = const_area;
+                        let area_1 = const_area;
+                        let avg_area = avg_area_const;
+                        let eff_feedrate_mm_s =
+                            crate::tessera_vfa_and_brick::optimize_corexy_segment_speed(
+                                dx,
+                                dy,
+                                feedrate_mm_s,
+                                avg_area,
+                                &vfa_cfg,
+                            );
+                        spans.push(KnotSpan {
+                            k0,
+                            k1,
+                            kn0: j,
+                            kn1: j + 1,
+                            dx,
+                            dy,
+                            dz,
+                            span_arc_mm,
+                            span_filament_mm,
+                            area_0,
+                            area_1,
+                            eff_feedrate_mm_s,
+                        });
+                    }
                 }
-                if span_arc_mm < 1e-4 {
-                    continue;
+                _ => {
+                    for j in 0..(num_knots - 1) {
+                        let k0 = knots[j];
+                        let k1 = knots[j + 1];
+                        let v0: BeadVertex = bead.vertices.vertex(k0, styles);
+                        let v1: BeadVertex = bead.vertices.vertex(k1, styles);
+                        let dx = (v1.x - v0.x) as f32;
+                        let dy = (v1.y - v0.y) as f32;
+                        let dz = (v1.z - v0.z) as f32;
+
+                        let mut span_arc_mm = 0.0f32;
+                        let mut span_filament_mm = 0.0f32;
+                        let mut vr0 = v0;
+                        let mut area_r0 = (vr0.width_mm * vr0.height_mm) as f32;
+                        for r in k0..k1 {
+                            let vr1 = bead.vertices.vertex(r + 1, styles);
+                            let drx = (vr1.x - vr0.x) as f32;
+                            let dry = (vr1.y - vr0.y) as f32;
+                            let drz = (vr1.z - vr0.z) as f32;
+                            let dr_len = sqrt_f32(drx * drx + dry * dry + drz * drz);
+                            span_arc_mm += dr_len;
+
+                            let area_r1 = (vr1.width_mm * vr1.height_mm) as f32;
+                            let avg_area_r = 0.5 * (area_r0 + area_r1);
+                            span_filament_mm += (avg_area_r * dr_len) / filament_area_mm2;
+                            vr0 = vr1;
+                            area_r0 = area_r1;
+                        }
+                        if span_arc_mm < 1e-4 {
+                            continue;
+                        }
+
+                        let area_0 = (v0.width_mm * v0.height_mm) as f32;
+                        let area_1 = (v1.width_mm * v1.height_mm) as f32;
+                        let avg_area = 0.5 * (area_0 + area_1);
+                        let eff_feedrate_mm_s =
+                            crate::tessera_vfa_and_brick::optimize_corexy_segment_speed(
+                                dx,
+                                dy,
+                                feedrate_mm_s,
+                                avg_area,
+                                &vfa_cfg,
+                            );
+
+                        spans.push(KnotSpan {
+                            k0,
+                            k1,
+                            kn0: j,
+                            kn1: j + 1,
+                            dx,
+                            dy,
+                            dz,
+                            span_arc_mm,
+                            span_filament_mm,
+                            area_0,
+                            area_1,
+                            eff_feedrate_mm_s,
+                        });
+                    }
                 }
-
-                let area_0 = (v0.width_mm * v0.height_mm) as f32;
-                let area_1 = (v1.width_mm * v1.height_mm) as f32;
-                let avg_area = 0.5 * (area_0 + area_1);
-                let eff_feedrate_mm_s = crate::tessera_vfa_and_brick::optimize_corexy_segment_speed(
-                    dx,
-                    dy,
-                    feedrate_mm_s,
-                    avg_area,
-                    &crate::tessera_vfa_and_brick::CoreXyNotchConfig::ad5m_default(),
-                );
-
-                spans.push(KnotSpan {
-                    k0,
-                    k1,
-                    kn0: j,
-                    kn1: j + 1,
-                    dx,
-                    dy,
-                    dz,
-                    span_arc_mm,
-                    span_filament_mm,
-                    area_0,
-                    area_1,
-                    eff_feedrate_mm_s,
-                });
             }
 
             if spans.is_empty() {
@@ -2016,8 +2253,8 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             out_span.resize(num_knots, usize::MAX);
 
             let chord_dir = |a: usize, b: usize| -> [f32; 3] {
-                let pa = bead.vertices[a];
-                let pb = bead.vertices[b];
+                let pa = bead.vertices.vertex(a, styles);
+                let pb = bead.vertices.vertex(b, styles);
                 let d = [
                     (pb.x - pa.x) as f32,
                     (pb.y - pa.y) as f32,
@@ -2115,14 +2352,14 @@ pub fn encode_bead_to_vectra_ir_splines_into(
 
             // Pass C: quintic Hermite compilation with matched junction velocities.
             for sp in spans.iter() {
-                let v0: BeadVertex = bead.vertices[sp.k0];
-                let v1: BeadVertex = bead.vertices[sp.k1];
+                let v0: BeadVertex = bead.vertices.vertex(sp.k0, styles);
+                let v1: BeadVertex = bead.vertices.vertex(sp.k1, styles);
 
                 // BROKEN-005 (plan T7): stray veto at the bead→packet compile
                 // site — never emit a span containing a bead segment whose
                 // midpoint lies outside all depth-0 contours of the current
                 // layer. Dropped spans also skip their filament advance below.
-                if span_is_stray(bead, sp.k0, sp.k1) {
+                if span_is_stray(bead, sp.k0, sp.k1, styles) {
                     continue;
                 }
 
@@ -2841,16 +3078,16 @@ mod tests {
         } else {
             let mut g20 = EndpointGrid::new(segments.len() * 2);
             let mut g100 = EndpointGrid::new(segments.len() * 2);
-            for (idx, seg) in segments.iter().enumerate() {
-                let k0_20 = to_grid_20um(seg.p0);
-                g20.insert(k0_20, (idx, 0));
-                let k0_100 = to_grid_100um(seg.p0);
-                g100.insert(k0_100, (idx, 0));
-
+            for (idx, seg) in segments.iter().enumerate().rev() {
                 let k1_20 = to_grid_20um(seg.p1);
                 g20.insert(k1_20, (idx, 1));
                 let k1_100 = to_grid_100um(seg.p1);
                 g100.insert(k1_100, (idx, 1));
+
+                let k0_20 = to_grid_20um(seg.p0);
+                g20.insert(k0_20, (idx, 0));
+                let k0_100 = to_grid_100um(seg.p0);
+                g100.insert(k0_100, (idx, 0));
             }
             map_20um = None;
             map_100um = None;
@@ -2952,7 +3189,8 @@ mod tests {
                             if best_candidate.map_or(false, |b| b.2 == 0.0) {
                                 break 'scan20;
                             }
-                            g20.for_each_key((gx20 + dx, gy20 + dy), |(cand_idx, cand_end)| {
+                            let key20 = (gx20 + dx, gy20 + dy);
+                            g20.for_each_key(key20, |(cand_idx, cand_end)| {
                                 if best_candidate.map_or(false, |b| b.2 == 0.0) {
                                     return;
                                 }
@@ -2962,6 +3200,9 @@ mod tests {
                                     } else {
                                         segments[cand_idx].p1
                                     };
+                                    if to_grid_20um(cand_pt) != key20 {
+                                        return;
+                                    }
                                     let d_x = cand_pt[0] - curr_end[0];
                                     let d_y = cand_pt[1] - curr_end[1];
                                     let dist = sqrt_f64(d_x * d_x + d_y * d_y);
@@ -2984,8 +3225,9 @@ mod tests {
                                 if best_candidate.map_or(false, |b| b.2 == 0.0) {
                                     break 'scan100;
                                 }
+                                let key100 = (gx100 + dx, gy100 + dy);
                                 g100.for_each_key(
-                                    (gx100 + dx, gy100 + dy),
+                                    key100,
                                     |(cand_idx, cand_end)| {
                                         if best_candidate.map_or(false, |b| b.2 == 0.0) {
                                             return;
@@ -2996,6 +3238,9 @@ mod tests {
                                             } else {
                                                 segments[cand_idx].p1
                                             };
+                                            if to_grid_100um(cand_pt) != key100 {
+                                                return;
+                                            }
                                             let d_x = cand_pt[0] - curr_end[0];
                                             let d_y = cand_pt[1] - curr_end[1];
                                             let dist = sqrt_f64(d_x * d_x + d_y * d_y);
@@ -3338,7 +3583,7 @@ mod tests {
                     width_mm: 0.4,
                     height_mm: 0.2,
                 },
-            ],
+            ].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
         };

@@ -116,9 +116,10 @@ fn wall_loops(world: &SliceWorld, layer: u32) -> Vec<WallLoop> {
         }
         let mut r_sum = 0.0f64;
         let mut r_n = 0usize;
-        for v in &bead.vertices {
-            let dx = (v.x - PLATE_CX).abs();
-            let dy = (v.y - PLATE_CY).abs();
+        for i in 0..bead.vertices.len() {
+            let [vx, vy] = bead.vertices.xy(i);
+            let dx = (vx - PLATE_CX).abs();
+            let dy = (vy - PLATE_CY).abs();
             r_sum += dx.max(dy);
             r_n += 1;
         }
@@ -276,9 +277,9 @@ fn worst_open_end_gap(
         let n = bead.vertices.len();
         let segs = if bead.is_closed_loop { n } else { n - 1 };
         for i in 0..segs {
-            let a = bead.vertices[i];
-            let b = bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
-            wall_segs.push((a.x, a.y, b.x, b.y));
+            let [ax, ay] = bead.vertices.xy(i);
+            let [bx, by] = bead.vertices.xy(if i + 1 == n { 0 } else { i + 1 });
+            wall_segs.push((ax, ay, bx, by));
         }
     }
     let mut worst = 0.0f64;
@@ -299,11 +300,11 @@ fn worst_open_end_gap(
             continue;
         }
         let n = bead.vertices.len();
-        for end in [bead.vertices[0], bead.vertices[n - 1]] {
+        for end in [bead.vertices.xy(0), bead.vertices.xy(n - 1)] {
             ends += 1;
             let mut d = f64::MAX;
             for &(ax, ay, bx, by) in &wall_segs {
-                let dd = pt_seg_dist(end.x, end.y, ax, ay, bx, by);
+                let dd = pt_seg_dist(end[0], end[1], ax, ay, bx, by);
                 if dd < d {
                     d = dd;
                 }
@@ -470,7 +471,8 @@ fn test_brick_columns_chain_vertically_with_no_pocket() {
             let Some(bead) = pipe.world.beads.get(id) else {
                 continue;
             };
-            for v in &bead.vertices {
+            for i in 0..bead.vertices.len() {
+                let v = bead.vertices.vertex(i, &pipe.world.bead_styles);
                 top = top.max(v.z);
                 bot = bot.min(v.z - v.height_mm);
                 found = true;
@@ -529,7 +531,8 @@ fn test_brick_columns_chain_vertically_with_no_pocket() {
         };
         let mut top = f64::MIN;
         let mut bot = f64::MAX;
-        for v in &bead.vertices {
+        for i in 0..bead.vertices.len() {
+            let v = bead.vertices.vertex(i, &pipe.world.bead_styles);
             top = top.max(v.z);
             bot = bot.min(v.z - v.height_mm);
         }
@@ -690,7 +693,7 @@ fn test_sliding_window_passes_do_not_reapply_to_lower_layers() {
                     );
                     let n = bead.vertices.len();
                     // Nominal wall vertices (excluding scarf seam taper at the end and guillotine wipe)
-                    for v in &bead.vertices[..n.saturating_sub(2)] {
+                    for v in &bead.vertices.as_slice()[..n.saturating_sub(2)] {
                         assert!(
                             v.width_mm > 0.35,
                             "Layer 1 width_mm shrank too much ({:.4}), re-applied multiple times!",
@@ -807,7 +810,7 @@ fn test_lean_formal_invariants_contract() {
                         z,
                         width_mm: 0.45,
                         height_mm: h
-                    }],
+                    }].into(),
                     is_closed_loop: true,
                     role_tag: "Perimeter::Outer",
                 },
@@ -828,7 +831,7 @@ fn test_lean_formal_invariants_contract() {
                         z,
                         width_mm: 0.45,
                         height_mm: h
-                    }],
+                    }].into(),
                     is_closed_loop: true,
                     role_tag: "Perimeter::Inner",
                 },
@@ -895,7 +898,7 @@ fn test_lean_formal_invariants_contract() {
                     z: 0.20,
                     width_mm: 0.45,
                     height_mm: 0.20
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -915,7 +918,7 @@ fn test_lean_formal_invariants_contract() {
                     z: 0.20,
                     width_mm: 0.45,
                     height_mm: 0.20
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Inner",
             },
@@ -935,7 +938,7 @@ fn test_lean_formal_invariants_contract() {
                     z: 0.20,
                     width_mm: 0.45,
                     height_mm: 0.20
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Inner",
             },
@@ -977,7 +980,7 @@ fn test_lean_formal_invariants_contract() {
                     z: 0.40,
                     width_mm: 0.45,
                     height_mm: 0.20
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Inner",
             },
@@ -997,7 +1000,7 @@ fn test_lean_formal_invariants_contract() {
                     z: 0.40,
                     width_mm: 0.45,
                     height_mm: 0.20
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Inner",
             },
@@ -1017,7 +1020,7 @@ fn test_lean_formal_invariants_contract() {
                     z: 0.40,
                     width_mm: 0.45,
                     height_mm: 0.20
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },

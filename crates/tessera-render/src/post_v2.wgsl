@@ -154,7 +154,8 @@ fn denoise_pt_hdr(px: vec2<i32>, vp_min: vec2<i32>, vp_max: vec2<i32>) -> vec3<f
 // pixels: smooths 1-px stair-stepping on port-hole rims, gunwale edges, and bow
 // silhouettes without blurring smooth interior shading or PEI texture.
 fn fxaa_luma(c: vec3<f32>) -> f32 {
-    let lg = sqrt(max(c, vec3<f32>(0.0)) / (vec3<f32>(1.0) + max(c, vec3<f32>(0.0))));
+    let cm = max(c, vec3<f32>(0.0));
+    let lg = sqrt(cm / (vec3<f32>(1.0) + cm));
     return max(max(lg.r, lg.g), lg.b) * 0.65 + dot(lg, vec3<f32>(0.299, 0.587, 0.114)) * 0.35;
 }
 

@@ -32,7 +32,7 @@ use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, Synthesized
 use crate::ironing::{IroningConfig, IroningPass};
 use crate::island_schedule::{
     is_pre_key,
-    IslandLocator, schedule_key_indexed,
+    IslandLocator,
 };
 use crate::mesh_slicer::{
     chain_segments_into_polygons, encode_bead_to_vectra_ir_splines, intersect_triangle_at_z,
@@ -41,7 +41,6 @@ use crate::mesh_slicer::{
 use crate::overhang_support::{OverhangSupportPass, ZWaveOverhang, ZWaveOverhangDetector};
 use crate::plugin_hooks::{HookExecutionContext, SlicerHookStage, SlicerPluginManager};
 use crate::polygon_clipper::{
-    generate_multiwall_perimeters, generate_multiwall_perimeters_around_hole_with_outset,
     min_dist_sq_to_polygon_boundary, point_in_polygon_vertices,
 };
 use crate::purge_ooze::PurgeAndAntiOozePass;
@@ -299,24 +298,25 @@ impl ContourBounds {
 /// Axis-aligned bounding box `[min_x, min_y, max_x, max_y]` of a bead's vertices,
 /// bit-identical to `polygon_clipper::contour_bbox_mm` without allocating a temporary `Vec`.
 #[inline]
-fn bead_bbox_mm(vertices: &[BeadVertex]) -> Option<[f64; 4]> {
-    let first = vertices.first()?;
-    let mut min_x = first.x;
-    let mut max_x = first.x;
-    let mut min_y = first.y;
-    let mut max_y = first.y;
-    for v in &vertices[1..] {
-        if v.x < min_x {
-            min_x = v.x;
+fn bead_bbox_mm(vertices: &crate::ecs_world::BeadVertices) -> Option<[f64; 4]> {
+    let first = vertices.first_xy()?;
+    let mut min_x = first[0];
+    let mut max_x = first[0];
+    let mut min_y = first[1];
+    let mut max_y = first[1];
+    for i in 1..vertices.len() {
+        let [x, y] = vertices.xy(i);
+        if x < min_x {
+            min_x = x;
         }
-        if v.x > max_x {
-            max_x = v.x;
+        if x > max_x {
+            max_x = x;
         }
-        if v.y < min_y {
-            min_y = v.y;
+        if y < min_y {
+            min_y = y;
         }
-        if v.y > max_y {
-            max_y = v.y;
+        if y > max_y {
+            max_y = y;
         }
     }
     Some([min_x, min_y, max_x, max_y])
@@ -355,17 +355,18 @@ use crate::polygon_clipper::floor_to_isize;
 /// only crosses the handful of edges whose Y span covers the query point. Bucketing
 /// edges by Y turns the inside test from O(total vertices) into O(edges in band),
 /// which matters because the clip pass samples every bead vertex.
+#[cfg(test)]
 #[derive(Default)]
 struct EdgeGrid {
     edges: Vec<([f64; 2], [f64; 2])>,
     /// CSR band layout: band `b` holds `band_idx[band_off[b]..band_off[b+1]]`.
     band_off: Vec<u32>,
     band_idx: Vec<u32>,
-    csr_cursor: Vec<u32>,
     min_y: f64,
     band_h: f64,
 }
 
+#[cfg(test)]
 impl EdgeGrid {
     #[cfg(test)]
     fn build(contours: &[PolygonContour2D]) -> Self {
@@ -451,7 +452,7 @@ impl EdgeGrid {
 
     fn rebuild_with_band_h(&mut self, min_y: f64, max_y: f64, band_h: f64) {
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
-        // Right-shifted CSR build in band_off + warm csr_cursor (zero temp allocs).
+        // In-place CSR build in band_off with rotate-right (zero csr_cursor, zero temp allocs).
         self.band_off.clear();
         self.band_off.resize(band_count + 1, 0);
         for (a, b) in &self.edges {
@@ -467,8 +468,6 @@ impl EdgeGrid {
             acc += *c;
             *c = acc;
         }
-        self.csr_cursor.clear();
-        self.csr_cursor.extend_from_slice(&self.band_off[..band_count]);
         self.band_idx.clear();
         self.band_idx.resize(acc as usize, 0u32);
         for (i, (a, b)) in self.edges.iter().enumerate() {
@@ -476,11 +475,13 @@ impl EdgeGrid {
             let hi = floor_to_isize((a[1].max(b[1]) - min_y) / band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
             for band in lo..=hi {
-                let at = self.csr_cursor[band] as usize;
+                let at = self.band_off[band] as usize;
                 self.band_idx[at] = i as u32;
-                self.csr_cursor[band] += 1;
+                self.band_off[band] += 1;
             }
         }
+        self.band_off.copy_within(0..band_count, 1);
+        self.band_off[0] = 0;
         self.min_y = min_y;
         self.band_h = band_h;
     }
@@ -502,6 +503,13 @@ impl EdgeGrid {
         for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
             let (a, b) = self.edges[idx as usize];
             if (a[1] > p[1]) != (b[1] > p[1]) {
+                if a[0].max(b[0]) <= p[0] {
+                    continue;
+                }
+                if a[0].min(b[0]) > p[0] {
+                    crossings += 1;
+                    continue;
+                }
                 let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
                 if x > p[0] {
                     crossings += 1;
@@ -514,16 +522,14 @@ impl EdgeGrid {
 
 /// One directed contour edge in `point_in_polygon_vertices` orientation
 /// (`(xi, yi) = pts[i]`, `(xj, yj) = pts[i-1]`, wrapping) plus its contour.
-#[derive(Clone, Copy)]
-struct ParityEdge {
-    xi: f64,
-    yi: f64,
-    xj: f64,
-    yj: f64,
-    ci: u32,
-    /// `true` when the owning contour has >= 3 vertices — the only case where
-    /// `point_in_polygon_vertices` counts crossings at all.
-    counted: bool,
+/// SoA packed edge metadata for `ParityIndex` (Pass 144).
+/// `coords` holds `[xi, yi, xj, yj]` (`32 B/edge`, 2.0 edges per 64 B cache line)
+/// and `ci_counted` packs `((ci as u32) << 1) | (counted as u32)` (`4 B/edge`),
+/// cutting edge storage from `40 B` (AoS, 3 B tail pad) to `36 B/edge` (-10%).
+#[inline]
+fn pack_ci_counted(ci: usize, counted: bool) -> u32 {
+    debug_assert!(ci <= (u32::MAX >> 1) as usize);
+    ((ci as u32) << 1) | (counted as u32)
 }
 
 /// Y-banded exact-PNPOLY parity + boundary-distance index over all of a
@@ -556,12 +562,12 @@ struct ParityEdge {
 ///    comparison (Lean `banded_any_eq`).
 #[derive(Default)]
 struct ParityIndex {
-    edges: Vec<ParityEdge>,
+    verts: Vec<[f64; 2]>,
+    ci_counted: Vec<u32>,
     bounds: Vec<ContourBounds>,
     /// CSR band layout: band `b` holds `band_idx[band_off[b]..band_off[b+1]]`.
     band_off: Vec<u32>,
     band_idx: Vec<u32>,
-    csr_cursor: Vec<u32>,
     min_y: f64,
     band_h: f64,
     /// Y-expansion used at band-insertion time; queries with
@@ -578,21 +584,33 @@ impl ParityIndex {
         idx
     }
 
+    #[inline(always)]
+    fn edge_at(&self, k: usize) -> [f64; 4] {
+        let [xj, yj] = self.verts[k - 1];
+        let [xi, yi] = self.verts[k];
+        [xi, yi, xj, yj]
+    }
+
     #[cfg(test)]
-    fn collect(contours: &[PolygonContour2D]) -> (Vec<ParityEdge>, Vec<ContourBounds>, f64, f64) {
+    fn collect(
+        contours: &[PolygonContour2D],
+    ) -> (Vec<[f64; 2]>, Vec<u32>, Vec<ContourBounds>, f64, f64) {
         let mut idx = Self::default();
         idx.rebuild(contours, 0.0);
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
-        for e in &idx.edges {
-            min_y = min_y.min(e.yi).min(e.yj);
-            max_y = max_y.max(e.yi).max(e.yj);
+        for (k, &v) in idx.verts.iter().enumerate() {
+            if idx.ci_counted[k] != u32::MAX {
+                min_y = min_y.min(v[1]);
+                max_y = max_y.max(v[1]);
+            }
         }
-        (idx.edges, idx.bounds, min_y, max_y)
+        (idx.verts, idx.ci_counted, idx.bounds, min_y, max_y)
     }
 
     #[cfg(test)]
     fn build_with_band_h(
-        edges: Vec<ParityEdge>,
+        verts: Vec<[f64; 2]>,
+        ci_counted: Vec<u32>,
         bounds: Vec<ContourBounds>,
         min_y: f64,
         max_y: f64,
@@ -600,7 +618,8 @@ impl ParityIndex {
         pad: f64,
     ) -> Self {
         let mut idx = Self {
-            edges,
+            verts,
+            ci_counted,
             bounds,
             ..Self::default()
         };
@@ -610,21 +629,19 @@ impl ParityIndex {
 
     fn rebuild(&mut self, contours: &[PolygonContour2D], pad: f64) {
         self.bounds.clear();
-        if self.bounds.capacity() < contours.len() {
-            self.bounds.reserve(contours.len() - self.bounds.capacity());
-        }
+        self.bounds.reserve(contours.len());
         for c in contours {
             self.bounds.push(ContourBounds::of(c));
         }
-        let total_verts: usize = contours
+        let total_slots: usize = contours
             .iter()
             .filter(|c| c.vertices.len() >= 2)
-            .map(|c| c.vertices.len())
+            .map(|c| c.vertices.len() + 1)
             .sum();
-        self.edges.clear();
-        if self.edges.capacity() < total_verts {
-            self.edges.reserve(total_verts - self.edges.capacity());
-        }
+        self.verts.clear();
+        self.verts.reserve(total_slots);
+        self.ci_counted.clear();
+        self.ci_counted.reserve(total_slots);
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
         for (ci, c) in contours.iter().enumerate() {
             let n = c.vertices.len();
@@ -632,23 +649,18 @@ impl ParityIndex {
                 continue;
             }
             let counted = n >= 3;
-            for i in 0..n {
-                let (xi, yi) = (c.vertices[i][0], c.vertices[i][1]);
-                let j = if i == 0 { n - 1 } else { i - 1 };
-                let (xj, yj) = (c.vertices[j][0], c.vertices[j][1]);
-                min_y = min_y.min(yi).min(yj);
-                max_y = max_y.max(yi).max(yj);
-                self.edges.push(ParityEdge {
-                    xi,
-                    yi,
-                    xj,
-                    yj,
-                    ci: ci as u32,
-                    counted,
-                });
+            // Sentinel slot holds wrap-around predecessor so edge_at(k) is branch-free.
+            self.verts.push(c.vertices[n - 1]);
+            self.ci_counted.push(u32::MAX);
+            for v in &c.vertices {
+                let yi = v[1];
+                min_y = min_y.min(yi);
+                max_y = max_y.max(yi);
+                self.verts.push(*v);
+                self.ci_counted.push(pack_ci_counted(ci, counted));
             }
         }
-        if self.edges.is_empty() {
+        if self.verts.is_empty() {
             self.band_off.clear();
             self.band_idx.clear();
             self.min_y = 0.0;
@@ -657,13 +669,18 @@ impl ParityIndex {
             return;
         }
         let span = max_y - min_y;
-        let total_span: f64 = self
-            .edges
-            .iter()
-            .map(|e| e.yi.max(e.yj) - e.yi.min(e.yj) + 2.0 * pad)
-            .sum();
-        let reg_cap = if total_span > 0.0 {
-            total_span / (16.0 * self.edges.len() as f64)
+        let mut total_span = 0.0f64;
+        let mut edge_count = 0usize;
+        for k in 0..self.verts.len() {
+            if self.ci_counted[k] == u32::MAX {
+                continue;
+            }
+            let c = self.edge_at(k);
+            total_span += c[1].max(c[3]) - c[1].min(c[3]) + 2.0 * pad;
+            edge_count += 1;
+        }
+        let reg_cap = if total_span > 0.0 && edge_count > 0 {
+            total_span / (16.0 * edge_count as f64)
         } else {
             f64::MAX
         };
@@ -673,12 +690,16 @@ impl ParityIndex {
 
     fn rebuild_with_band_h(&mut self, min_y: f64, max_y: f64, band_h: f64, pad: f64) {
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
-        // Right-shifted CSR build in band_off + warm csr_cursor (zero temp allocs).
+        // In-place CSR build in band_off with rotate-right (zero csr_cursor, zero temp allocs).
         self.band_off.clear();
         self.band_off.resize(band_count + 1, 0);
-        for e in &self.edges {
-            let lo = floor_to_isize((e.yi.min(e.yj) - pad - min_y) / band_h).max(0) as usize;
-            let hi = floor_to_isize((e.yi.max(e.yj) + pad - min_y) / band_h).max(0) as usize;
+        for k in 0..self.verts.len() {
+            if self.ci_counted[k] == u32::MAX {
+                continue;
+            }
+            let c = self.edge_at(k);
+            let lo = floor_to_isize((c[1].min(c[3]) - pad - min_y) / band_h).max(0) as usize;
+            let hi = floor_to_isize((c[1].max(c[3]) + pad - min_y) / band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
             for c in &mut self.band_off[lo + 1..=hi + 1] {
                 *c += 1;
@@ -689,20 +710,24 @@ impl ParityIndex {
             acc += *c;
             *c = acc;
         }
-        self.csr_cursor.clear();
-        self.csr_cursor.extend_from_slice(&self.band_off[..band_count]);
         self.band_idx.clear();
         self.band_idx.resize(acc as usize, 0u32);
-        for (i, e) in self.edges.iter().enumerate() {
-            let lo = floor_to_isize((e.yi.min(e.yj) - pad - min_y) / band_h).max(0) as usize;
-            let hi = floor_to_isize((e.yi.max(e.yj) + pad - min_y) / band_h).max(0) as usize;
+        for i in 0..self.verts.len() {
+            if self.ci_counted[i] == u32::MAX {
+                continue;
+            }
+            let c = self.edge_at(i);
+            let lo = floor_to_isize((c[1].min(c[3]) - pad - min_y) / band_h).max(0) as usize;
+            let hi = floor_to_isize((c[1].max(c[3]) + pad - min_y) / band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
             for band in lo..=hi {
-                let at = self.csr_cursor[band] as usize;
+                let at = self.band_off[band] as usize;
                 self.band_idx[at] = i as u32;
-                self.csr_cursor[band] += 1;
+                self.band_off[band] += 1;
             }
         }
+        self.band_off.copy_within(0..band_count, 1);
+        self.band_off[0] = 0;
         self.min_y = min_y;
         self.band_h = band_h;
         self.pad = pad;
@@ -729,34 +754,36 @@ impl ParityIndex {
         let band_slice =
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         for &idx in band_slice {
-            let e = &self.edges[idx as usize];
-            let b = &self.bounds[e.ci as usize];
-            if e.counted && b.contains(p, 0.0) {
+            let k = idx as usize;
+            let [xi, yi, xj, yj] = self.edge_at(k);
+            let cc = self.ci_counted[k];
+            let b = &self.bounds[(cc >> 1) as usize];
+            if (cc & 1 != 0) && b.contains(p, 0.0) {
                 // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs:1012).
-                let intersect = ((e.yi > py) != (e.yj > py))
-                    && (px < (e.xj - e.xi) * (py - e.yi) / (e.yj - e.yi + 1e-12) + e.xi);
+                let intersect = ((yi > py) != (yj > py))
+                    && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
                 if intersect {
                     crossings += 1;
                 }
             }
             if !near_boundary
-                && px >= e.xj.min(e.xi) - clearance_mm
-                && px <= e.xj.max(e.xi) + clearance_mm
-                && py >= e.yj.min(e.yi) - clearance_mm
-                && py <= e.yj.max(e.yi) + clearance_mm
+                && px >= xj.min(xi) - clearance_mm
+                && px <= xj.max(xi) + clearance_mm
+                && py >= yj.min(yi) - clearance_mm
+                && py <= yj.max(yi) + clearance_mm
                 && b.contains(p, clearance_mm)
             {
                 // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
                 // (polygon_clipper.rs:1029-1042) with p1 = (xj, yj), p2 = (xi, yi).
-                let dx = e.xi - e.xj;
-                let dy = e.yi - e.yj;
+                let dx = xi - xj;
+                let dy = yi - yj;
                 let len2 = dx * dx + dy * dy;
                 let d2 = if len2 < 1e-12 {
-                    (px - e.xj) * (px - e.xj) + (py - e.yj) * (py - e.yj)
+                    (px - xj) * (px - xj) + (py - yj) * (py - yj)
                 } else {
-                    let t = (((px - e.xj) * dx + (py - e.yj) * dy) / len2).clamp(0.0, 1.0);
-                    let qx = e.xj + t * dx;
-                    let qy = e.yj + t * dy;
+                    let t = (((px - xj) * dx + (py - yj) * dy) / len2).clamp(0.0, 1.0);
+                    let qx = xj + t * dx;
+                    let qy = yj + t * dy;
                     (px - qx) * (px - qx) + (py - qy) * (py - qy)
                 };
                 if d2 < limit_sq {
@@ -768,6 +795,199 @@ impl ParityIndex {
             return false;
         }
         !near_boundary
+    }
+
+    /// Bit-identical even-odd containment matching `EdgeGrid::inside` (uses the
+    /// exact same edge orientation `(xj, yj) -> (xi, yi)` and crossing formula
+    /// over `counted` contours with `n >= 3`).
+    #[inline]
+    fn inside_exact(&self, p: [f64; 2]) -> bool {
+        if self.band_off.is_empty() {
+            return false;
+        }
+        let band = floor_to_isize((p[1] - self.min_y) / self.band_h);
+        if band < 0 {
+            return false;
+        }
+        let band = band as usize;
+        if band >= self.band_off.len() - 1 {
+            return false;
+        }
+        let mut crossings = 0usize;
+        for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
+            let k = idx as usize;
+            if self.ci_counted[k] & 1 == 0 {
+                continue;
+            }
+            let [xi, yi, xj, yj] = self.edge_at(k);
+            let (a, b) = ([xj, yj], [xi, yi]);
+            if (a[1] > p[1]) != (b[1] > p[1]) {
+                if a[0].max(b[0]) <= p[0] {
+                    continue;
+                }
+                if a[0].min(b[0]) > p[0] {
+                    crossings += 1;
+                    continue;
+                }
+                let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                if x > p[0] {
+                    crossings += 1;
+                }
+            }
+        }
+        crossings % 2 == 1
+    }
+
+    /// Boundary crossing parameters in `0..1` along `a`–`b` over `counted` contour edges.
+    fn boundary_parameters_into(&self, a: [f64; 2], b: [f64; 2], ts: &mut Vec<f64>) {
+        let _ = self.boundary_parameters_into_checked(a, b, ts);
+    }
+
+    /// Like [`boundary_parameters_into`], but returns `true` when the segment
+    /// is guaranteed not to touch or cross any counted boundary edge even at
+    /// its endpoints or via collinearity (`ts` is empty AND no endpoint/collinear
+    /// contact occurred). Enables safe `prev_inside` propagation across
+    /// contiguous unclipped polyline segments.
+    fn boundary_parameters_into_checked(&self, a: [f64; 2], b: [f64; 2], ts: &mut Vec<f64>) -> bool {
+        ts.clear();
+        if self.band_off.is_empty() {
+            return true;
+        }
+        let lo_y = a[1].min(b[1]);
+        let hi_y = a[1].max(b[1]);
+        let first = floor_to_isize((lo_y - self.min_y) / self.band_h).max(0);
+        let last_band = self.band_off.len() as isize - 2;
+        let last = floor_to_isize((hi_y - self.min_y) / self.band_h).min(last_band);
+        if first > last {
+            return true;
+        }
+        let seg_min_x = a[0].min(b[0]) - 1e-6;
+        let seg_max_x = a[0].max(b[0]) + 1e-6;
+        let seg_min_y = a[1].min(b[1]) - 1e-6;
+        let seg_max_y = a[1].max(b[1]) + 1e-6;
+        let slice_start = self.band_off[first as usize] as usize;
+        let slice_end = self.band_off[last as usize + 1] as usize;
+        let rx = b[0] - a[0];
+        let ry = b[1] - a[1];
+        let mut clean = true;
+        for &idx in &self.band_idx[slice_start..slice_end] {
+            let k = idx as usize;
+            if self.ci_counted[k] & 1 == 0 {
+                continue;
+            }
+            let [xi, yi, xj, yj] = self.edge_at(k);
+            let p = [xj, yj];
+            let q = [xi, yi];
+            if p[0].max(q[0]) < seg_min_x
+                || p[0].min(q[0]) > seg_max_x
+                || p[1].max(q[1]) < seg_min_y
+                || p[1].min(q[1]) > seg_max_y
+            {
+                continue;
+            }
+            let sx = q[0] - p[0];
+            let sy = q[1] - p[1];
+            let denom = rx * sy - ry * sx;
+            if denom.abs() < 1e-15 {
+                clean = false;
+                continue;
+            }
+            let qpx = p[0] - a[0];
+            let qpy = p[1] - a[1];
+            let t_num = qpx * sy - qpy * sx;
+            let u_num = qpx * ry - qpy * rx;
+            let t = t_num / denom;
+            let u = u_num / denom;
+            if (-1e-9..=1.0 + 1e-9).contains(&t) && (-1e-9..=1.0 + 1e-9).contains(&u) {
+                clean = false;
+            }
+            if denom > 0.0 {
+                if u_num < 0.0 || u_num > denom || t_num <= 0.0 || t_num >= denom {
+                    continue;
+                }
+            } else if u_num > 0.0 || u_num < denom || t_num >= 0.0 || t_num <= denom {
+                continue;
+            }
+            if t > 1e-12 && t < 1.0 - 1e-12 && (0.0..=1.0).contains(&u) {
+                ts.push(t);
+            }
+        }
+        clean && ts.is_empty()
+    }
+
+    /// Odd crossing parity of contour `ci` at `(px, py)` — bit-identical to
+    /// `ScanParityIndex::parity_odd` and `point_in_polygon_vertices`.
+    #[inline]
+    fn parity_odd(&self, ci: usize, px: f64, py: f64) -> bool {
+        if self.band_off.is_empty() {
+            return false;
+        }
+        let last = self.band_off.len() as isize - 2;
+        let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
+        let mut crossings = 0usize;
+        for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
+            let k = idx as usize;
+            let cc = self.ci_counted[k];
+            if (cc & 1 == 0) || (cc >> 1) as usize != ci {
+                continue;
+            }
+            let [xi, yi, xj, yj] = self.edge_at(k);
+            if ((yi > py) != (yj > py))
+                && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi)
+            {
+                crossings += 1;
+            }
+        }
+        crossings % 2 == 1
+    }
+
+    #[inline]
+    fn point_in_solid_parity(&self, pt: [f64; 2]) -> bool {
+        if self.band_off.is_empty() {
+            return false;
+        }
+        let (px, py) = (pt[0], pt[1]);
+        let band = floor_to_isize((py - self.min_y) / self.band_h);
+        if band < 0 || band as usize >= self.band_off.len() - 1 {
+            return false;
+        }
+        let b = band as usize;
+        let mut crossings = 0usize;
+        for &idx in &self.band_idx[self.band_off[b] as usize..self.band_off[b + 1] as usize] {
+            let k = idx as usize;
+            if self.ci_counted[k] & 1 == 0 {
+                continue;
+            }
+            let [xi, yi, xj, yj] = self.edge_at(k);
+            if ((yi > py) != (yj > py))
+                && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi)
+            {
+                crossings += 1;
+            }
+        }
+        crossings % 2 == 1
+    }
+
+    #[inline]
+    fn push_crossings_at_y(&self, py: f64, out: &mut Vec<f64>) {
+        if self.band_off.is_empty() {
+            return;
+        }
+        let band = floor_to_isize((py - self.min_y) / self.band_h);
+        if band < 0 || band as usize >= self.band_off.len() - 1 {
+            return;
+        }
+        let b = band as usize;
+        for &idx in &self.band_idx[self.band_off[b] as usize..self.band_off[b + 1] as usize] {
+            let k = idx as usize;
+            if self.ci_counted[k] & 1 == 0 {
+                continue;
+            }
+            let [xi, yi, xj, yj] = self.edge_at(k);
+            if (yi > py) != (yj > py) {
+                out.push((xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+            }
+        }
     }
 
     /// CLAIM-326: bit-identical to `SolidRegion::near_void_boundary`'s per-contour
@@ -791,38 +1011,41 @@ impl ParityIndex {
         let band_slice =
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         for &idx in band_slice {
-            let e = &self.edges[idx as usize];
+            let k = idx as usize;
+            let cc = self.ci_counted[k];
             // `near_void_boundary` only considers contours with >= 3 vertices.
-            if !e.counted {
+            if cc & 1 == 0 {
                 continue;
             }
+            let ci = (cc >> 1) as usize;
             if let Some(vs) = voids {
-                if !vs.contains(&(e.ci as usize)) {
+                if !vs.contains(&ci) {
                     continue;
                 }
             }
-            if px < e.xj.min(e.xi) - eps
-                || px > e.xj.max(e.xi) + eps
-                || py < e.yj.min(e.yi) - eps
-                || py > e.yj.max(e.yi) + eps
+            let [xi, yi, xj, yj] = self.edge_at(k);
+            if px < xj.min(xi) - eps
+                || px > xj.max(xi) + eps
+                || py < yj.min(yi) - eps
+                || py > yj.max(yi) + eps
             {
                 continue;
             }
-            let b = &self.bounds[e.ci as usize];
+            let b = &self.bounds[ci];
             if !b.contains(p, eps) {
                 continue;
             }
             // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
             // (polygon_clipper.rs:1029-1042) with p1 = (xj, yj), p2 = (xi, yi).
-            let dx = e.xi - e.xj;
-            let dy = e.yi - e.yj;
+            let dx = xi - xj;
+            let dy = yi - yj;
             let len2 = dx * dx + dy * dy;
             let d2 = if len2 < 1e-12 {
-                (px - e.xj) * (px - e.xj) + (py - e.yj) * (py - e.yj)
+                (px - xj) * (px - xj) + (py - yj) * (py - yj)
             } else {
-                let t = (((px - e.xj) * dx + (py - e.yj) * dy) / len2).clamp(0.0, 1.0);
-                let qx = e.xj + t * dx;
-                let qy = e.yj + t * dy;
+                let t = (((px - xj) * dx + (py - yj) * dy) / len2).clamp(0.0, 1.0);
+                let qx = xj + t * dx;
+                let qy = yj + t * dy;
                 (px - qx) * (px - qx) + (py - qy) * (py - qy)
             };
             if d2 <= eps_sq {
@@ -856,25 +1079,28 @@ impl ParityIndex {
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         for &idx in band_slice {
             crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain0, 1);
-            let e = &self.edges[idx as usize];
-            if !e.counted || ((e.yi > py) == (e.yj > py)) {
+            let k = idx as usize;
+            let cc = self.ci_counted[k];
+            let [xi, yi, xj, yj] = self.edge_at(k);
+            if (cc & 1 == 0) || ((yi > py) == (yj > py)) {
                 continue;
             }
-            if !self.bounds[e.ci as usize].contains(p, 0.0) {
+            let ci = cc >> 1;
+            if !self.bounds[ci as usize].contains(p, 0.0) {
                 continue;
             }
             crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
             // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs:1012).
-            if px < (e.xj - e.xi) * (py - e.yi) / (e.yj - e.yi + 1e-12) + e.xi {
-                if let Some(slot) = seen[..n_seen].iter_mut().find(|(ci, _)| *ci == e.ci) {
+            if px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi {
+                if let Some(slot) = seen[..n_seen].iter_mut().find(|(c, _)| *c == ci) {
                     slot.1 = !slot.1;
                 } else if n_seen < seen.len() {
-                    seen[n_seen] = (e.ci, true);
+                    seen[n_seen] = (ci, true);
                     n_seen += 1;
-                } else if let Some(slot) = overflow.iter_mut().find(|(ci, _)| *ci == e.ci) {
+                } else if let Some(slot) = overflow.iter_mut().find(|(c, _)| *c == ci) {
                     slot.1 = !slot.1;
                 } else {
-                    overflow.push((e.ci, true));
+                    overflow.push((ci, true));
                 }
             }
         }
@@ -912,18 +1138,18 @@ impl ParityIndex {
                     &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
                 {
                     crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain1, 1);
-                    let e = &self.edges[idx as usize];
+                    let [xi, yi, xj, yj] = self.edge_at(idx as usize);
                     // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
                     // with p1 = (xj, yj), p2 = (xi, yi).
-                    let dx = e.xi - e.xj;
-                    let dy = e.yi - e.yj;
+                    let dx = xi - xj;
+                    let dy = yi - yj;
                     let len2 = dx * dx + dy * dy;
                     let d2 = if len2 < 1e-12 {
-                        (px - e.xj) * (px - e.xj) + (py - e.yj) * (py - e.yj)
+                        (px - xj) * (px - xj) + (py - yj) * (py - yj)
                     } else {
-                        let t = (((px - e.xj) * dx + (py - e.yj) * dy) / len2).clamp(0.0, 1.0);
-                        let qx = e.xj + t * dx;
-                        let qy = e.yj + t * dy;
+                        let t = (((px - xj) * dx + (py - yj) * dy) / len2).clamp(0.0, 1.0);
+                        let qx = xj + t * dx;
+                        let qy = yj + t * dy;
                         (px - qx) * (px - qx) + (py - qy) * (py - qy)
                     };
                     if d2 < min_d2 {
@@ -1076,7 +1302,6 @@ impl CentroidGrid {
 #[derive(Default)]
 pub(crate) struct SolidRegion {
     bounds: Vec<ContourBounds>,
-    grid: EdgeGrid,
     /// Y-banded parity/boundary-distance index for the BROKEN-005 whole-bead
     /// veto (CLAIM-319); built once per region.
     parity: ParityIndex,
@@ -1084,6 +1309,30 @@ pub(crate) struct SolidRegion {
     /// When `use_band` is false, the nesting depth is unknown so every contour is considered.
     band: Vec<usize>,
     use_band: bool,
+}
+
+impl crate::bridging::BridgeParitySource for ParityIndex {
+    #[inline]
+    fn edge_count(&self) -> usize {
+        self.verts.len()
+    }
+    #[inline]
+    fn edge_at(&self, idx: usize) -> Option<([f64; 2], [f64; 2])> {
+        let &cc = self.ci_counted.get(idx)?;
+        if cc == u32::MAX || cc & 1 == 0 {
+            return None;
+        }
+        let [xi, yi, xj, yj] = self.edge_at(idx);
+        Some(([xi, yi], [xj, yj]))
+    }
+    #[inline]
+    fn point_in_solid_parity(&self, pt: [f64; 2]) -> bool {
+        ParityIndex::point_in_solid_parity(self, pt)
+    }
+    #[inline]
+    fn push_crossings_at_y(&self, py: f64, out: &mut Vec<f64>) {
+        ParityIndex::push_crossings_at_y(self, py, out);
+    }
 }
 
 impl SolidRegion {
@@ -1103,13 +1352,10 @@ impl SolidRegion {
     #[cfg(test)]
     fn rebuild(&mut self, contours: &[PolygonContour2D]) {
         self.bounds.clear();
-        if self.bounds.capacity() < contours.len() {
-            self.bounds.reserve(contours.len() - self.bounds.capacity());
-        }
+        self.bounds.reserve(contours.len());
         for c in contours {
             self.bounds.push(ContourBounds::of(c));
         }
-        self.grid.rebuild(contours);
         self.parity.rebuild(contours, GENERATING_PASS_CLEARANCE_MM);
         self.band.clear();
         self.use_band = false;
@@ -1117,9 +1363,7 @@ impl SolidRegion {
 
     fn rebuild_with_nesting(&mut self, contours: &[PolygonContour2D], depths: &[usize]) {
         self.bounds.clear();
-        if self.bounds.capacity() < contours.len() {
-            self.bounds.reserve(contours.len() - self.bounds.capacity());
-        }
+        self.bounds.reserve(contours.len());
         for c in contours {
             self.bounds.push(ContourBounds::of(c));
         }
@@ -1130,7 +1374,6 @@ impl SolidRegion {
             }
         }
         self.use_band = true;
-        self.grid.rebuild(contours);
         self.parity.rebuild(contours, GENERATING_PASS_CLEARANCE_MM);
     }
 
@@ -1154,18 +1397,19 @@ impl SolidRegion {
             return bead_inside_solid_with_bounds(bead, contours, &self.bounds, clearance_mm);
         }
         let mut last_checked: Option<usize> = None;
-        for (i, w) in bead.vertices.windows(2).enumerate() {
-            let (a, b) = (w[0], w[1]);
-            if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
+        for i in 0..bead.vertices.len().saturating_sub(1) {
+            let a = bead.vertices.xy(i);
+            let b = bead.vertices.xy(i + 1);
+            if (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9 {
                 continue;
             }
             let a_bad = last_checked != Some(i)
-                && self.parity.clearly_outside_solid([a.x, a.y], clearance_mm);
+                && self.parity.clearly_outside_solid(a, clearance_mm);
             if a_bad
-                || self.parity.clearly_outside_solid([b.x, b.y], clearance_mm)
+                || self.parity.clearly_outside_solid(b, clearance_mm)
                 || self
                     .parity
-                    .clearly_outside_solid([0.5 * (a.x + b.x), 0.5 * (a.y + b.y)], clearance_mm)
+                    .clearly_outside_solid([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])], clearance_mm)
             {
                 return false;
             }
@@ -1176,7 +1420,7 @@ impl SolidRegion {
 
     /// Even-odd cross-section test: odd containment depth is solid, even is void.
     fn contains(&self, p: [f64; 2], honour_band: bool) -> bool {
-        if self.grid.inside(p) {
+        if self.parity.inside_exact(p) {
             return true;
         }
         if !honour_band {
@@ -1199,41 +1443,11 @@ impl SolidRegion {
     /// Parameters in `0..1` where segment `a`–`b` crosses a contour edge,
     /// written into caller-owned `ts` to avoid per-segment heap allocations.
     fn boundary_parameters_into(&self, a: [f64; 2], b: [f64; 2], ts: &mut Vec<f64>) {
-        ts.clear();
-        let grid = &self.grid;
-        if grid.band_off.is_empty() {
-            return;
-        }
-        let lo_y = a[1].min(b[1]);
-        let hi_y = a[1].max(b[1]);
-        let first = floor_to_isize((lo_y - grid.min_y) / grid.band_h).max(0);
-        let last_band = grid.band_off.len() as isize - 2;
-        let last = floor_to_isize((hi_y - grid.min_y) / grid.band_h).min(last_band);
-        if first > last {
-            return;
-        }
-        let seg_min_x = a[0].min(b[0]) - 1e-6;
-        let seg_max_x = a[0].max(b[0]) + 1e-6;
-        let seg_min_y = a[1].min(b[1]) - 1e-6;
-        let seg_max_y = a[1].max(b[1]) + 1e-6;
-        for band in first..=last {
-            let band = band as usize;
-            for &idx in
-                &grid.band_idx[grid.band_off[band] as usize..grid.band_off[band + 1] as usize]
-            {
-                let (p, q) = grid.edges[idx as usize];
-                if p[0].max(q[0]) < seg_min_x
-                    || p[0].min(q[0]) > seg_max_x
-                    || p[1].max(q[1]) < seg_min_y
-                    || p[1].min(q[1]) > seg_max_y
-                {
-                    continue;
-                }
-                if let Some(t) = segment_intersection_t(a, b, p, q) {
-                    ts.push(t);
-                }
-            }
-        }
+        self.parity.boundary_parameters_into(a, b, ts);
+    }
+
+    fn boundary_parameters_into_checked(&self, a: [f64; 2], b: [f64; 2], ts: &mut Vec<f64>) -> bool {
+        self.parity.boundary_parameters_into_checked(a, b, ts)
     }
 }
 
@@ -1307,14 +1521,15 @@ fn bead_inside_solid_with_bounds(
         });
         !near_boundary
     };
-    for w in bead.vertices.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
+    for i in 0..bead.vertices.len().saturating_sub(1) {
+        let a = bead.vertices.xy(i);
+        let b = bead.vertices.xy(i + 1);
+        if (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9 {
             continue;
         }
-        if clearly_outside_solid([a.x, a.y])
-            || clearly_outside_solid([b.x, b.y])
-            || clearly_outside_solid([0.5 * (a.x + b.x), 0.5 * (a.y + b.y)])
+        if clearly_outside_solid(a)
+            || clearly_outside_solid(b)
+            || clearly_outside_solid([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])])
         {
             return false;
         }
@@ -1325,27 +1540,6 @@ fn bead_inside_solid_with_bounds(
 #[inline]
 fn interpolate_vertex(a: &BeadVertex, b: &BeadVertex, t: f64) -> BeadVertex {
     crate::polygon_clipper::interpolate_bead_vertex(*a, *b, t)
-}
-
-/// Parameter `t` where segment `a`–`b` crosses segment `p`–`q`, if it does.
-fn segment_intersection_t(a: [f64; 2], b: [f64; 2], p: [f64; 2], q: [f64; 2]) -> Option<f64> {
-    let rx = b[0] - a[0];
-    let ry = b[1] - a[1];
-    let sx = q[0] - p[0];
-    let sy = q[1] - p[1];
-    let denom = rx * sy - ry * sx;
-    if denom.abs() < 1e-15 {
-        return None;
-    }
-    let qpx = p[0] - a[0];
-    let qpy = p[1] - a[1];
-    let t = (qpx * sy - qpy * sx) / denom;
-    let u = (qpx * ry - qpy * rx) / denom;
-    if t > 1e-12 && t < 1.0 - 1e-12 && (0.0..=1.0).contains(&u) {
-        Some(t)
-    } else {
-        None
-    }
 }
 
 /// Clips a segment by splitting it at contour crossings and keeping the solid
@@ -1371,15 +1565,37 @@ fn clip_segment_exact_with_buf(
 ) {
     region.boundary_parameters_into([a.x, a.y], [b.x, b.y], ts);
     if ts.is_empty() {
-        let mid = interpolate_vertex(&a, &b, 0.5);
-        if region.contains([mid.x, mid.y], false) {
+        let mid = [a.x + 0.5 * (b.x - a.x), a.y + 0.5 * (b.y - a.y)];
+        if region.contains(mid, false) {
             out.push((a, b));
         }
         return;
     }
+    clip_segment_exact_from_nonempty_ts(a, b, region, ts, out);
+}
+
+fn clip_segment_exact_from_nonempty_ts(
+    a: BeadVertex,
+    b: BeadVertex,
+    region: &SolidRegion,
+    ts: &mut Vec<f64>,
+    out: &mut Vec<(BeadVertex, BeadVertex)>,
+) {
     ts.push(0.0);
     ts.push(1.0);
-    ts.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+    if ts.len() <= 16 {
+        for i in 1..ts.len() {
+            let key = ts[i];
+            let mut j = i;
+            while j > 0 && ts[j - 1] > key {
+                ts[j] = ts[j - 1];
+                j -= 1;
+            }
+            ts[j] = key;
+        }
+    } else {
+        ts.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+    }
     ts.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
 
     let mut run_start: Option<f64> = None;
@@ -1479,14 +1695,18 @@ fn clip_segment_to_solid_sampled(
     }
 }
 
+use crate::ecs_world::BeadVertexPool;
+
 #[derive(Default)]
 struct ClipBeadScratch {
     pieces: Vec<(BeadVertex, BeadVertex)>,
     ts_buf: Vec<f64>,
     current: Vec<BeadVertex>,
     polylines: Vec<Vec<BeadVertex>>,
-    vertex_pool: Vec<Vec<BeadVertex>>,
+    vertex_pool: BeadVertexPool,
+    uniform_vertex_pool: crate::mesh_slicer::ContourVertexPool,
     out_beads: Vec<ExtrusionBeadComponent>,
+    related_buf: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)>,
 }
 
 impl ClipBeadScratch {
@@ -1495,11 +1715,8 @@ impl ClipBeadScratch {
     }
 
     #[inline]
-    fn recycle_vertex_buf(&mut self, mut v: Vec<BeadVertex>) {
-        if v.capacity() > 0 && self.vertex_pool.len() < 1024 {
-            v.clear();
-            self.vertex_pool.push(v);
-        }
+    fn recycle_bead_vertices(&mut self, v: crate::ecs_world::BeadVertices) {
+        v.return_to_pools(&mut self.vertex_pool, &mut self.uniform_vertex_pool);
     }
 }
 
@@ -1512,12 +1729,23 @@ fn clip_bead_with_region(
     clip_bead_with_region_with_scratch(bead, region, &mut scratch)
 }
 
+#[cfg(test)]
 fn clip_bead_with_region_with_scratch(
     bead: &ExtrusionBeadComponent,
     region: &SolidRegion,
     scratch: &mut ClipBeadScratch,
 ) -> Vec<ExtrusionBeadComponent> {
-    match clip_bead_if_changed_with_scratch(bead, region, scratch) {
+    let empty = crate::ecs_world::UniformBeadStyleTable::default();
+    clip_bead_with_region_with_scratch_styled(bead, region, &empty, scratch)
+}
+
+fn clip_bead_with_region_with_scratch_styled(
+    bead: &ExtrusionBeadComponent,
+    region: &SolidRegion,
+    styles: &crate::ecs_world::UniformBeadStyleTable,
+    scratch: &mut ClipBeadScratch,
+) -> Vec<ExtrusionBeadComponent> {
+    match clip_bead_if_changed_with_scratch_styled(bead, region, styles, scratch) {
         None => alloc::vec![bead.clone()],
         Some(pieces) => pieces,
     }
@@ -1526,9 +1754,21 @@ fn clip_bead_with_region_with_scratch(
 /// Returns `false` when nothing crossed a boundary (caller can move `bead`
 /// directly without cloning), or `true` when clipped/dropped with results in
 /// `scratch.out_beads`.
+#[cfg(test)]
+#[allow(dead_code)]
 fn clip_bead_if_changed_into(
     bead: &ExtrusionBeadComponent,
     region: &SolidRegion,
+    scratch: &mut ClipBeadScratch,
+) -> bool {
+    let empty = crate::ecs_world::UniformBeadStyleTable::default();
+    clip_bead_if_changed_into_styled(bead, region, &empty, scratch)
+}
+
+fn clip_bead_if_changed_into_styled(
+    bead: &ExtrusionBeadComponent,
+    region: &SolidRegion,
+    styles: &crate::ecs_world::UniformBeadStyleTable,
     scratch: &mut ClipBeadScratch,
 ) -> bool {
     scratch.out_beads.clear();
@@ -1542,28 +1782,109 @@ fn clip_bead_if_changed_into(
     // ambiguous. Skin, infill and the offset wall rings are clearly inside material.
     let honour_band = bead.role_tag.starts_with("Perimeter::Hole");
     let mut changed = false;
+    let mut prev_clean_inside = false;
+    let mut prev_b_xy = [f64::NAN, f64::NAN];
     scratch.polylines.clear();
     scratch.current.clear();
 
     for i in 0..seg_count {
-        let a = bead.vertices[i];
-        let b = bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
-        if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
+        let next_i = if i + 1 == n { 0 } else { i + 1 };
+        let a_xy = bead.vertices.xy(i);
+        let b_xy = bead.vertices.xy(next_i);
+        if (a_xy[0] - b_xy[0]).abs() < 1e-9 && (a_xy[1] - b_xy[1]).abs() < 1e-9 {
+            prev_clean_inside = false;
             continue;
         }
 
+        let a;
+        let b;
         scratch.pieces.clear();
-        clip_segment_to_solid(
-            a,
-            b,
-            region,
-            honour_band,
-            0,
-            &mut scratch.ts_buf,
-            &mut scratch.pieces,
-        );
-        if scratch.pieces.len() != 1 || scratch.pieces[0].0 != a || scratch.pieces[0].1 != b {
+        if !changed && !honour_band {
+            let clean = region.boundary_parameters_into_checked(a_xy, b_xy, &mut scratch.ts_buf);
+            if scratch.ts_buf.is_empty() {
+                if clean && prev_clean_inside && a_xy == prev_b_xy {
+                    prev_b_xy = b_xy;
+                    continue;
+                }
+                let mid = [
+                    a_xy[0] + 0.5 * (b_xy[0] - a_xy[0]),
+                    a_xy[1] + 0.5 * (b_xy[1] - a_xy[1]),
+                ];
+                if region.contains(mid, false) {
+                    prev_clean_inside = clean;
+                    prev_b_xy = b_xy;
+                    continue;
+                }
+                prev_clean_inside = false;
+                // Entire segment is outside solid -> pieces stays empty, seg_changed = true.
+                a = bead.vertices.vertex(i, styles);
+                b = bead.vertices.vertex(next_i, styles);
+            } else {
+                a = bead.vertices.vertex(i, styles);
+                b = bead.vertices.vertex(next_i, styles);
+                clip_segment_exact_from_nonempty_ts(
+                    a,
+                    b,
+                    region,
+                    &mut scratch.ts_buf,
+                    &mut scratch.pieces,
+                );
+            }
+        } else {
+            a = bead.vertices.vertex(i, styles);
+            b = bead.vertices.vertex(next_i, styles);
+            clip_segment_to_solid(
+                a,
+                b,
+                region,
+                honour_band,
+                0,
+                &mut scratch.ts_buf,
+                &mut scratch.pieces,
+            );
+        }
+        let seg_changed =
+            scratch.pieces.len() != 1 || scratch.pieces[0].0 != a || scratch.pieces[0].1 != b;
+        if !changed {
+            if !seg_changed {
+                continue;
+            }
             changed = true;
+            // Backfill preceding untouched segments `0..i` into `scratch.current`.
+            for prev_i in 0..i {
+                let prev_next = if prev_i + 1 == n { 0 } else { prev_i + 1 };
+                let p = bead.vertices.vertex(prev_i, styles);
+                let q = bead.vertices.vertex(prev_next, styles);
+                if (p.x - q.x).abs() < 1e-9 && (p.y - q.y).abs() < 1e-9 {
+                    continue;
+                }
+                if let Some(last) = scratch.current.last() {
+                    let gap_sq = (last.x - p.x) * (last.x - p.x) + (last.y - p.y) * (last.y - p.y);
+                    if gap_sq > 1e-8 {
+                        if scratch.current.len() >= 2 {
+                            let len = scratch.current.len();
+                            let mut buf = if len == 2 {
+                                scratch
+                                    .vertex_pool
+                                    .pop_tiny()
+                                    .unwrap_or_else(|| Vec::with_capacity(2))
+                            } else {
+                                scratch.vertex_pool.pop_fit_or_alloc(len)
+                            };
+                            buf.extend_from_slice(&scratch.current);
+                            scratch.polylines.push(buf);
+                        }
+                        scratch.current.clear();
+                    }
+                }
+                if scratch.current.is_empty() {
+                    scratch.current.push(p);
+                }
+                let last = *scratch.current.last().unwrap();
+                if (last.x - q.x).abs() > 1e-9 || (last.y - q.y).abs() > 1e-9 {
+                    scratch.current.push(q);
+                }
+            }
         }
 
         for &(p, q) in &scratch.pieces {
@@ -1571,16 +1892,19 @@ fn clip_bead_if_changed_into(
                 let gap_sq = (last.x - p.x) * (last.x - p.x) + (last.y - p.y) * (last.y - p.y);
                 if gap_sq > 1e-8 {
                     if scratch.current.len() >= 2 {
-                        let next = scratch
-                            .vertex_pool
-                            .pop()
-                            .unwrap_or_else(|| Vec::with_capacity(16));
-                        scratch
-                            .polylines
-                            .push(core::mem::replace(&mut scratch.current, next));
-                    } else {
-                        scratch.current.clear();
+                        let len = scratch.current.len();
+                        let mut buf = if len == 2 {
+                            scratch
+                                .vertex_pool
+                                .pop_tiny()
+                                .unwrap_or_else(|| Vec::with_capacity(2))
+                        } else {
+                            scratch.vertex_pool.pop_fit_or_alloc(len)
+                        };
+                        buf.extend_from_slice(&scratch.current);
+                        scratch.polylines.push(buf);
                     }
+                    scratch.current.clear();
                 }
             }
             if scratch.current.is_empty() {
@@ -1595,11 +1919,8 @@ fn clip_bead_if_changed_into(
     }
 
     if !changed {
-        for mut recycled in scratch.polylines.drain(..) {
-            if recycled.capacity() > 0 && scratch.vertex_pool.len() < 1024 {
-                recycled.clear();
-                scratch.vertex_pool.push(recycled);
-            }
+        for recycled in scratch.polylines.drain(..) {
+            scratch.vertex_pool.push(recycled);
         }
         // Nothing crossed a boundary: caller moves the original bead untouched so
         // a closed wall loop stays closed and keeps its exact vertex count.
@@ -1607,26 +1928,29 @@ fn clip_bead_if_changed_into(
     }
 
     if scratch.current.len() >= 2 {
-        let next = scratch
-            .vertex_pool
-            .pop()
-            .unwrap_or_else(|| Vec::with_capacity(16));
-        scratch
-            .polylines
-            .push(core::mem::replace(&mut scratch.current, next));
+        let len = scratch.current.len();
+        let mut buf = if len == 2 {
+            scratch
+                .vertex_pool
+                .pop_tiny()
+                .unwrap_or_else(|| Vec::with_capacity(2))
+        } else {
+            scratch.vertex_pool.pop_fit_or_alloc(len)
+        };
+        buf.extend_from_slice(&scratch.current);
+        scratch.polylines.push(buf);
+        scratch.current.clear();
     }
 
     for vertices in scratch.polylines.drain(..) {
         if vertices.len() >= 2 {
             scratch.out_beads.push(ExtrusionBeadComponent {
-                vertices,
+                vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                 is_closed_loop: false,
                 role_tag: bead.role_tag,
             });
-        } else if vertices.capacity() > 0 && scratch.vertex_pool.len() < 1024 {
-            let mut v = vertices;
-            v.clear();
-            scratch.vertex_pool.push(v);
+        } else {
+            scratch.vertex_pool.push(vertices);
         }
     }
     true
@@ -1634,12 +1958,13 @@ fn clip_bead_if_changed_into(
 
 /// Returns `None` when nothing crossed a boundary (caller can move `bead`
 /// directly without cloning), or `Some(pieces)` when clipped/dropped.
-fn clip_bead_if_changed_with_scratch(
+fn clip_bead_if_changed_with_scratch_styled(
     bead: &ExtrusionBeadComponent,
     region: &SolidRegion,
+    styles: &crate::ecs_world::UniformBeadStyleTable,
     scratch: &mut ClipBeadScratch,
 ) -> Option<Vec<ExtrusionBeadComponent>> {
-    if !clip_bead_if_changed_into(bead, region, scratch) {
+    if !clip_bead_if_changed_into_styled(bead, region, styles, scratch) {
         None
     } else {
         Some(core::mem::take(&mut scratch.out_beads))
@@ -1777,26 +2102,32 @@ pub type ScarfSeamPass = ScarfJointSeamPass;
 /// Taken via `core::mem::take` at the start of each layer and restored before return
 /// so warm heap capacities persist across all layers with zero borrow-checker friction.
 struct SanitizeSegData {
-    idx: usize,
     x0: f64,
     y0: f64,
     x1: f64,
     y1: f64,
+    idx: u32,
     role: u8,
 }
+
+const SANITIZE_WALL_MARGIN: f64 = 0.06;
 
 struct SanitizeWallSeg {
     bx0: f64,
     by0: f64,
     bx1: f64,
     by1: f64,
-    min_x: f64,
-    max_x: f64,
-    min_y: f64,
-    max_y: f64,
-    b_dist: f64,
-    wx: f64,
-    wy: f64,
+}
+
+impl SanitizeWallSeg {
+    #[inline]
+    fn min_x(&self) -> f64 { self.bx0.min(self.bx1) - SANITIZE_WALL_MARGIN }
+    #[inline]
+    fn max_x(&self) -> f64 { self.bx0.max(self.bx1) + SANITIZE_WALL_MARGIN }
+    #[inline]
+    fn min_y(&self) -> f64 { self.by0.min(self.by1) - SANITIZE_WALL_MARGIN }
+    #[inline]
+    fn max_y(&self) -> f64 { self.by0.max(self.by1) + SANITIZE_WALL_MARGIN }
 }
 
 #[derive(Default)]
@@ -1822,11 +2153,11 @@ impl SanitizeWallBandIndex {
         let mut min_y = f64::INFINITY;
         let mut max_y = f64::NEG_INFINITY;
         for b in &self.segs {
-            if b.min_y < min_y {
-                min_y = b.min_y;
+            if b.min_y() < min_y {
+                min_y = b.min_y();
             }
-            if b.max_y > max_y {
-                max_y = b.max_y;
+            if b.max_y() > max_y {
+                max_y = b.max_y();
             }
         }
         let span = (max_y - min_y).max(1e-6);
@@ -1836,8 +2167,8 @@ impl SanitizeWallBandIndex {
         counts.clear();
         counts.resize(band_count, 0);
         for b in &self.segs {
-            let lo = (floor_to_isize((b.min_y - min_y) * inv_band_h)).clamp(0, last) as usize;
-            let hi = (floor_to_isize((b.max_y - min_y) * inv_band_h)).clamp(0, last) as usize;
+            let lo = (floor_to_isize((b.min_y() - min_y) * inv_band_h)).clamp(0, last) as usize;
+            let hi = (floor_to_isize((b.max_y() - min_y) * inv_band_h)).clamp(0, last) as usize;
             for c in &mut counts[lo..=hi] {
                 *c += 1;
             }
@@ -1853,8 +2184,8 @@ impl SanitizeWallBandIndex {
         cursor.clear();
         cursor.extend_from_slice(&self.band_off[..band_count]);
         for (si, b) in self.segs.iter().enumerate() {
-            let lo = (floor_to_isize((b.min_y - min_y) * inv_band_h)).clamp(0, last) as usize;
-            let hi = (floor_to_isize((b.max_y - min_y) * inv_band_h)).clamp(0, last) as usize;
+            let lo = (floor_to_isize((b.min_y() - min_y) * inv_band_h)).clamp(0, last) as usize;
+            let hi = (floor_to_isize((b.max_y() - min_y) * inv_band_h)).clamp(0, last) as usize;
             for band in lo..=hi {
                 self.band_idx[cursor[band] as usize] = si as u32;
                 cursor[band] += 1;
@@ -1891,10 +2222,10 @@ impl SanitizeWallBandIndex {
             let end = self.band_off[band + 1] as usize;
             for &idx in &self.band_idx[start..end] {
                 let b = &self.segs[idx as usize];
-                if max_x >= b.min_x
-                    && min_x <= b.max_x
-                    && max_y >= b.min_y
-                    && min_y <= b.max_y
+                if max_x >= b.min_x()
+                    && min_x <= b.max_x()
+                    && max_y >= b.min_y()
+                    && min_y <= b.max_y()
                 {
                     out.push(idx);
                 }
@@ -1952,12 +2283,11 @@ struct LayerScratch {
     sparse_beads_buf: Vec<ExtrusionBeadComponent>,
     hole_gate_cache: Vec<(EntityId, u32, Option<[f64; 4]>)>,
     wall_clip_scratch: ClipBeadScratch,
-    solid_clip_scratch: ClipBeadScratch,
     wall_offset_scratch: crate::polygon_clipper::WallOffsetScratch,
     perimeters_buf: Vec<PolygonContour2D>,
     medial_beads_buf: Vec<ExtrusionBeadComponent>,
+    effective_infill_pts: Vec<[f64; 2]>,
     medial_scratch: crate::variable_width::MedialAxisScratch,
-    wall_vertex_pool: Vec<Vec<BeadVertex>>,
     classified_scratch: crate::solid_layers::ClassifiedInfillScratch,
     mask_scratch: crate::solid_layers::MaskSolidScratch,
     gyroid_scratch: crate::gyroid_infill::GyroidScratch,
@@ -2194,8 +2524,8 @@ impl TesseraStreamingPipeline {
         }
 
         // Estimate cross-sectional area from bead width/height
-        let width = bead.vertices.first().map(|v| v.width_mm).unwrap_or(0.4) as f32;
-        let height = bead.vertices.first().map(|v| v.height_mm).unwrap_or(0.2) as f32;
+        let width = bead.vertices.first(&self.world.bead_styles).map(|v| v.width_mm).unwrap_or(0.4) as f32;
+        let height = bead.vertices.first(&self.world.bead_styles).map(|v| v.height_mm).unwrap_or(0.2) as f32;
         let cross_section = width * height;
 
         if cross_section <= 0.0 {
@@ -2213,6 +2543,11 @@ impl TesseraStreamingPipeline {
     pub fn precompute_overhang_centroids(&mut self, triangles: &[QuantizedTriangleMicron]) {
         let pass = OverhangSupportPass::new_default();
         let centroids = pass.extract_overhang_centroids(triangles, 0.0);
+        self.set_precomputed_overhang_centroids(centroids);
+    }
+
+    /// Installs overhang centroids pre-extracted by a streaming out-of-core ingest pass.
+    pub fn set_precomputed_overhang_centroids(&mut self, centroids: Vec<[f32; 3]>) {
         self.cached_centroid_grid = Some(CentroidGrid::build(&centroids));
         self.overhang_centroids = Some(centroids);
     }
@@ -2327,7 +2662,7 @@ impl TesseraStreamingPipeline {
                 world.spawn_perimeter(meta, bead);
                 return true;
             }
-            if !clip_bead_if_changed_into(&bead, region, scratch) {
+            if !clip_bead_if_changed_into_styled(&bead, region, &world.bead_styles, scratch) {
                 crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain3, 1);
                 let id = world.spawn_perimeter(meta, bead);
                 if let Some(ids) = clipped_ids {
@@ -2335,7 +2670,7 @@ impl TesseraStreamingPipeline {
                 }
                 true
             } else {
-                scratch.recycle_vertex_buf(bead.vertices);
+                scratch.recycle_bead_vertices(bead.vertices);
                 if scratch.out_beads.is_empty() {
                     return false;
                 }
@@ -2427,7 +2762,7 @@ impl TesseraStreamingPipeline {
                     // BROKEN-005: gate the legacy emission path too; exempt roles
                     // (none here — all `Perimeter::*`) must pass parity.
                     let bead = ExtrusionBeadComponent {
-                        vertices,
+                        vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                         is_closed_loop: true,
                         role_tag: if is_hole {
                             if ring == 0 {
@@ -2552,8 +2887,8 @@ impl TesseraStreamingPipeline {
                     planner.plan_layer_travel_owned_from(group, &[], self.last_layer_exit_xy)
                 });
                 for bead in report.ordered_beads {
-                    if let Some(last_v) = bead.vertices.last() {
-                        self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+                    if let Some(last_xy) = bead.vertices.last_xy() {
+                        self.last_layer_exit_xy = Some(last_xy);
                     }
                     let mut seg_pkts =
                         crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
@@ -2582,11 +2917,9 @@ impl TesseraStreamingPipeline {
                 });
             for id in groups.into_iter().flatten() {
                 if let Some(bead) = self.world.beads.get(&id) {
-                    if self.retain_ordered_layer_beads {
-                        push_retained_bead(&mut self.last_ordered_layer_beads, bead);
-                    }
-                    if let Some(last_v) = bead.vertices.last() {
-                        self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+                    self.last_ordered_layer_beads.push(bead.clone());
+                    if let Some(last_xy) = bead.vertices.last_xy() {
+                        self.last_layer_exit_xy = Some(last_xy);
                     }
                     let mut seg_pkts =
                         crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
@@ -2606,7 +2939,7 @@ impl TesseraStreamingPipeline {
         // Maintain strict 16-layer sliding window inside the 16 MB arena
         if layer_index >= SLIDING_WINDOW_LAYERS {
             let new_base = layer_index - SLIDING_WINDOW_LAYERS + 1;
-            self.world.advance_sliding_window(new_base);
+            self.world.advance_sliding_window_recycling(new_base, &mut self.layer_scratch.wall_clip_scratch.vertex_pool, &mut self.layer_scratch.wall_clip_scratch.uniform_vertex_pool);
         }
 
         self.audit_zwave_packets_before_emission(&packets);
@@ -2687,8 +3020,6 @@ impl TesseraStreamingPipeline {
                 .map(|(id, _)| *id),
         );
 
-        let mut related_buf: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)> = Vec::new();
-        let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
         for &id in ids.iter() {
             // CLAIM-332: borrow the bead instead of cloning it up front. The
             // old code did `beads.get(&id).cloned()` here, cloned it again
@@ -2730,72 +3061,67 @@ impl TesseraStreamingPipeline {
                 // only materialize a clamped bead when a vertex actually
                 // exceeds the bbox ± tolerance; otherwise the stored bead is
                 // already bit-identical and no write is needed.
-                let needs_clamp = bead.vertices.iter().any(|v| {
-                    v.x < cmin_x - CLAMP_TOL_MM
-                        || v.x > cmax_x + CLAMP_TOL_MM
-                        || v.y < cmin_y - CLAMP_TOL_MM
-                        || v.y > cmax_y + CLAMP_TOL_MM
+                let needs_clamp = bead.vertices.any_xy(|x, y| {
+                    x < cmin_x - CLAMP_TOL_MM
+                        || x > cmax_x + CLAMP_TOL_MM
+                        || y < cmin_y - CLAMP_TOL_MM
+                        || y > cmax_y + CLAMP_TOL_MM
                 });
                 if needs_clamp {
                     if let Some(target) = self.world.beads.get_mut(&id) {
-                        for v in &mut target.vertices {
-                            if v.x < cmin_x - CLAMP_TOL_MM {
-                                v.x = cmin_x - CLAMP_TOL_MM;
-                            }
-                            if v.x > cmax_x + CLAMP_TOL_MM {
-                                v.x = cmax_x + CLAMP_TOL_MM;
-                            }
-                            if v.y < cmin_y - CLAMP_TOL_MM {
-                                v.y = cmin_y - CLAMP_TOL_MM;
-                            }
-                            if v.y > cmax_y + CLAMP_TOL_MM {
-                                v.y = cmax_y + CLAMP_TOL_MM;
-                            }
-                        }
+                        target.vertices.clamp_xy_in_place(
+                            cmin_x - CLAMP_TOL_MM,
+                            cmax_x + CLAMP_TOL_MM,
+                            cmin_y - CLAMP_TOL_MM,
+                            cmax_y + CLAMP_TOL_MM,
+                        );
                     }
                 }
                 continue;
             }
 
-            let changed = clip_bead_if_changed_into(bead, region, clip_scratch);
+            let changed = clip_bead_if_changed_into_styled(bead, region, &self.world.bead_styles, clip_scratch);
             if changed && clip_scratch.out_beads.is_empty() {
                 let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                     + core::mem::size_of::<ExtrusionBeadComponent>()
                     + bead_vlen * core::mem::size_of::<BeadVertex>();
                 self.world.arena_tracker.record_reclaim(footprint);
                 self.world.perimeters.remove(&id);
-                self.world.beads.remove(&id);
+                if let Some(removed) = self.world.beads.remove(&id) {
+                    clip_scratch.recycle_bead_vertices(removed.vertices);
+                }
                 continue;
             }
             if changed
                 && !clip_scratch.out_beads.iter().any(|piece| {
-                    piece.vertices.iter().any(|v| {
-                        v.x < cmin_x - CLAMP_TOL_MM
-                            || v.x > cmax_x + CLAMP_TOL_MM
-                            || v.y < cmin_y - CLAMP_TOL_MM
-                            || v.y > cmax_y + CLAMP_TOL_MM
+                    piece.vertices.any_xy(|x, y| {
+                        x < cmin_x - CLAMP_TOL_MM
+                            || x > cmax_x + CLAMP_TOL_MM
+                            || y < cmin_y - CLAMP_TOL_MM
+                            || y > cmax_y + CLAMP_TOL_MM
                     })
                 })
             {
                 let mut pieces_iter = clip_scratch.out_beads.drain(..);
                 if let Some(first) = pieces_iter.next() {
                     if let Some(target) = self.world.beads.get_mut(&id) {
-                        *target = first;
+                        let old = core::mem::replace(target, first);
+                        old.vertices.return_to_pools(&mut clip_scratch.vertex_pool, &mut clip_scratch.uniform_vertex_pool);
                     }
                 }
                 if pieces_iter.len() > 0 {
                     if let Some(meta) = self.world.perimeters.get(&id).copied() {
                         for piece in pieces_iter {
                             let new_id = self.world.spawn_perimeter(meta, piece);
-                            related_buf.clear();
+                            clip_scratch.related_buf.clear();
                             for c in &self.world.order_constraints {
                                 if c.predecessor == id {
-                                    related_buf.push((new_id, c.successor));
+                                    clip_scratch.related_buf.push((new_id, c.successor));
                                 } else if c.successor == id {
-                                    related_buf.push((c.predecessor, new_id));
+                                    clip_scratch.related_buf.push((c.predecessor, new_id));
                                 }
                             }
-                            for &(pred, succ) in &related_buf {
+                            for &(pred, succ) in &clip_scratch.related_buf {
                                 self.world.add_constraint(pred, succ);
                             }
                         }
@@ -2810,74 +3136,58 @@ impl TesseraStreamingPipeline {
                     None
                 } {
                     None => {
-                        let needs_clamp = bead.vertices.iter().any(|v| {
-                            v.x < cmin_x - CLAMP_TOL_MM
-                                || v.x > cmax_x + CLAMP_TOL_MM
-                                || v.y < cmin_y - CLAMP_TOL_MM
-                                || v.y > cmax_y + CLAMP_TOL_MM
+                        let needs_clamp = bead.vertices.any_xy(|x, y| {
+                            x < cmin_x - CLAMP_TOL_MM
+                                || x > cmax_x + CLAMP_TOL_MM
+                                || y < cmin_y - CLAMP_TOL_MM
+                                || y > cmax_y + CLAMP_TOL_MM
                         });
                         if !needs_clamp {
                             continue;
                         }
-                        let mut clamped_verts = Vec::with_capacity(bead.vertices.len());
-                        for v in &bead.vertices {
-                            let mut x = v.x;
-                            let mut y = v.y;
-                            if x < cmin_x - CLAMP_TOL_MM {
-                                x = cmin_x - CLAMP_TOL_MM;
-                            }
-                            if x > cmax_x + CLAMP_TOL_MM {
-                                x = cmax_x + CLAMP_TOL_MM;
-                            }
-                            if y < cmin_y - CLAMP_TOL_MM {
-                                y = cmin_y - CLAMP_TOL_MM;
-                            }
-                            if y > cmax_y + CLAMP_TOL_MM {
-                                y = cmax_y + CLAMP_TOL_MM;
-                            }
-                            clamped_verts.push(BeadVertex {
-                                x,
-                                y,
-                                z: v.z,
-                                width_mm: v.width_mm,
-                                height_mm: v.height_mm,
-                            });
-                        }
                         let clamped = ExtrusionBeadComponent {
-                            vertices: clamped_verts,
+                            vertices: bead.vertices.clone_clamped_xy(
+                                cmin_x - CLAMP_TOL_MM,
+                                cmax_x + CLAMP_TOL_MM,
+                                cmin_y - CLAMP_TOL_MM,
+                                cmax_y + CLAMP_TOL_MM,
+                            ),
                             is_closed_loop: bead.is_closed_loop,
                             role_tag: bead.role_tag,
                         };
                         let re_pieces =
-                            clip_bead_with_region_with_scratch(&clamped, region, clip_scratch);
+                            clip_bead_with_region_with_scratch_styled(&clamped, region, &self.world.bead_styles, clip_scratch);
                         if re_pieces.is_empty() {
                             let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                                 + core::mem::size_of::<ExtrusionBeadComponent>()
                                 + bead_vlen * core::mem::size_of::<BeadVertex>();
                             self.world.arena_tracker.record_reclaim(footprint);
                             self.world.perimeters.remove(&id);
-                            self.world.beads.remove(&id);
+                            if let Some(removed) = self.world.beads.remove(&id) {
+                                clip_scratch.recycle_bead_vertices(removed.vertices);
+                            }
                             continue;
                         }
                         let mut pieces_iter = re_pieces.into_iter();
                         if let Some(first) = pieces_iter.next() {
                             if let Some(target) = self.world.beads.get_mut(&id) {
-                                *target = first;
+                                let old = core::mem::replace(target, first);
+                                clip_scratch.recycle_bead_vertices(old.vertices);
                             }
                         }
                         if pieces_iter.len() > 0 {
                             if let Some(meta) = self.world.perimeters.get(&id).copied() {
                                 for piece in pieces_iter {
                                     let new_id = self.world.spawn_perimeter(meta, piece);
-                                    related_buf.clear();
+                                    clip_scratch.related_buf.clear();
                                     for c in &self.world.order_constraints {
                                         if c.predecessor == id {
-                                            related_buf.push((new_id, c.successor));
+                                            clip_scratch.related_buf.push((new_id, c.successor));
                                         } else if c.successor == id {
-                                            related_buf.push((c.predecessor, new_id));
+                                            clip_scratch.related_buf.push((c.predecessor, new_id));
                                         }
                                     }
-                                    for &(pred, succ) in &related_buf {
+                                    for &(pred, succ) in &clip_scratch.related_buf {
                                         self.world.add_constraint(pred, succ);
                                     }
                                 }
@@ -2892,7 +3202,9 @@ impl TesseraStreamingPipeline {
                                 + bead_vlen * core::mem::size_of::<BeadVertex>();
                             self.world.arena_tracker.record_reclaim(footprint);
                             self.world.perimeters.remove(&id);
-                            self.world.beads.remove(&id);
+                            if let Some(removed) = self.world.beads.remove(&id) {
+                                clip_scratch.recycle_bead_vertices(removed.vertices);
+                            }
                             continue;
                         }
                         p
@@ -2911,46 +3223,25 @@ impl TesseraStreamingPipeline {
                 // only runs for solid-clipped beads — the non-solid path
                 // above already continued — so the re-clip below is the only
                 // arm the old `if solid_clip` could take here.)
-                let needs_clamp = piece.vertices.iter().any(|v| {
-                    v.x < cmin_x - CLAMP_TOL_MM
-                        || v.x > cmax_x + CLAMP_TOL_MM
-                        || v.y < cmin_y - CLAMP_TOL_MM
-                        || v.y > cmax_y + CLAMP_TOL_MM
+                let needs_clamp = piece.vertices.any_xy(|x, y| {
+                    x < cmin_x - CLAMP_TOL_MM
+                        || x > cmax_x + CLAMP_TOL_MM
+                        || y < cmin_y - CLAMP_TOL_MM
+                        || y > cmax_y + CLAMP_TOL_MM
                 });
                 if needs_clamp {
                     let clamped = ExtrusionBeadComponent {
-                        vertices: piece
-                            .vertices
-                            .iter()
-                            .map(|v| {
-                                let mut x = v.x;
-                                let mut y = v.y;
-                                if x < cmin_x - CLAMP_TOL_MM {
-                                    x = cmin_x - CLAMP_TOL_MM;
-                                }
-                                if x > cmax_x + CLAMP_TOL_MM {
-                                    x = cmax_x + CLAMP_TOL_MM;
-                                }
-                                if y < cmin_y - CLAMP_TOL_MM {
-                                    y = cmin_y - CLAMP_TOL_MM;
-                                }
-                                if y > cmax_y + CLAMP_TOL_MM {
-                                    y = cmax_y + CLAMP_TOL_MM;
-                                }
-                                BeadVertex {
-                                    x,
-                                    y,
-                                    z: v.z,
-                                    width_mm: v.width_mm,
-                                    height_mm: v.height_mm,
-                                }
-                            })
-                            .collect(),
+                        vertices: piece.vertices.clone_clamped_xy(
+                            cmin_x - CLAMP_TOL_MM,
+                            cmax_x + CLAMP_TOL_MM,
+                            cmin_y - CLAMP_TOL_MM,
+                            cmax_y + CLAMP_TOL_MM,
+                        ),
                         is_closed_loop: piece.is_closed_loop,
                         role_tag: piece.role_tag,
                     };
                     // For solid-clipped beads, re-clip to ensure still inside solid
-                    let re_pieces = clip_bead_with_region_with_scratch(&clamped, region, clip_scratch);
+                    let re_pieces = clip_bead_with_region_with_scratch_styled(&clamped, region, &self.world.bead_styles, clip_scratch);
                     if !re_pieces.is_empty() {
                         final_pieces.extend(re_pieces);
                     }
@@ -2965,7 +3256,9 @@ impl TesseraStreamingPipeline {
                     + bead_vlen * core::mem::size_of::<BeadVertex>();
                 self.world.arena_tracker.record_reclaim(footprint);
                 self.world.perimeters.remove(&id);
-                self.world.beads.remove(&id);
+                if let Some(removed) = self.world.beads.remove(&id) {
+                    clip_scratch.recycle_bead_vertices(removed.vertices);
+                }
                 continue;
             }
 
@@ -2975,7 +3268,8 @@ impl TesseraStreamingPipeline {
             let mut pieces_iter = final_pieces.drain(..);
             if let Some(first) = pieces_iter.next() {
                 if let Some(target) = self.world.beads.get_mut(&id) {
-                    *target = first;
+                    let old = core::mem::replace(target, first);
+                    clip_scratch.recycle_bead_vertices(old.vertices);
                 }
             }
             // CLAIM-332: fetch + clone `meta` only when split pieces actually
@@ -2985,15 +3279,15 @@ impl TesseraStreamingPipeline {
                 if let Some(meta) = self.world.perimeters.get(&id).copied() {
                     for piece in pieces_iter {
                         let new_id = self.world.spawn_perimeter(meta, piece);
-                        related_buf.clear();
+                        clip_scratch.related_buf.clear();
                         for c in &self.world.order_constraints {
                             if c.predecessor == id {
-                                related_buf.push((new_id, c.successor));
+                                clip_scratch.related_buf.push((new_id, c.successor));
                             } else if c.successor == id {
-                                related_buf.push((c.predecessor, new_id));
+                                clip_scratch.related_buf.push((c.predecessor, new_id));
                             }
                         }
-                        for &(pred, succ) in &related_buf {
+                        for &(pred, succ) in &clip_scratch.related_buf {
                             self.world.add_constraint(pred, succ);
                         }
                     }
@@ -3030,6 +3324,98 @@ impl TesseraStreamingPipeline {
             None,
             None,
         )
+    }
+
+    /// Like [`execute_full_layer_with_infill_supports_and_indexed_lookahead_into`],
+    /// but reads lookahead/lookbehind layers directly from flat [`ContourSlab`]s
+    /// (zero per-contour heap allocations in the sliding ring).
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_full_layer_with_infill_supports_and_slab_lookahead_into<'a>(
+        &mut self,
+        contours: &[PolygonContour2D],
+        prev_contours: &'a [PolygonContour2D],
+        triangles: &[QuantizedTriangleMicron],
+        observe_triangles: &[QuantizedTriangleMicron],
+        layer_index: u32,
+        total_layers: u32,
+        spec: LayerInfillSpec,
+        allocation: Option<&LayerAllocation>,
+        above_slabs: &[(&'a crate::mesh_slicer::ContourSlab, &'a crate::solid_layers::LayerCoverageIndex)],
+        below_slabs: &[(&'a crate::mesh_slicer::ContourSlab, &'a crate::solid_layers::LayerCoverageIndex)],
+        packets_out: &mut Vec<VectraIrQuinticSplinePacket>,
+    ) {
+        const STACK_CAP: usize = 8;
+        let below_prev: [&'a [PolygonContour2D]; 1] = [prev_contours];
+        let below_slice_opt = if !below_slabs.is_empty() {
+            Some(&below_prev[..])
+        } else {
+            Some(&[][..])
+        };
+        if above_slabs.len() <= STACK_CAP && below_slabs.len() <= STACK_CAP {
+            let mut above_covs: [Option<crate::solid_layers::LayerCoverage<'a>>; STACK_CAP] =
+                core::array::from_fn(|_| None);
+            let mut below_covs: [Option<crate::solid_layers::LayerCoverage<'a>>; STACK_CAP] =
+                core::array::from_fn(|_| None);
+            for (i, &(slab, idx)) in above_slabs.iter().enumerate() {
+                above_covs[i] = Some(crate::solid_layers::LayerCoverage::from_slab(slab, idx));
+            }
+            for (i, &(slab, idx)) in below_slabs.iter().enumerate() {
+                below_covs[i] = Some(crate::solid_layers::LayerCoverage::from_slab(slab, idx));
+            }
+            let dummy = crate::solid_layers::LayerCoverage::new(&[]);
+            let mut above_refs: [&crate::solid_layers::LayerCoverage<'a>; STACK_CAP] =
+                [&dummy; STACK_CAP];
+            let mut below_refs: [&crate::solid_layers::LayerCoverage<'a>; STACK_CAP] =
+                [&dummy; STACK_CAP];
+            for i in 0..above_slabs.len() {
+                above_refs[i] = above_covs[i].as_ref().unwrap();
+            }
+            for i in 0..below_slabs.len() {
+                below_refs[i] = below_covs[i].as_ref().unwrap();
+            }
+            self.execute_full_layer_with_infill_supports_and_lookahead_inner_into(
+                contours,
+                triangles,
+                observe_triangles,
+                layer_index,
+                total_layers,
+                spec,
+                allocation,
+                Some(&[]),
+                below_slice_opt,
+                Some((
+                    &above_refs[..above_slabs.len()],
+                    &below_refs[..below_slabs.len()],
+                )),
+                packets_out,
+            );
+            return;
+        }
+        let mut above_covs: Vec<crate::solid_layers::LayerCoverage<'a>> =
+            Vec::with_capacity(above_slabs.len());
+        for &(slab, idx) in above_slabs {
+            above_covs.push(crate::solid_layers::LayerCoverage::from_slab(slab, idx));
+        }
+        let mut below_covs: Vec<crate::solid_layers::LayerCoverage<'a>> =
+            Vec::with_capacity(below_slabs.len());
+        for &(slab, idx) in below_slabs {
+            below_covs.push(crate::solid_layers::LayerCoverage::from_slab(slab, idx));
+        }
+        let above_refs: Vec<&crate::solid_layers::LayerCoverage<'a>> = above_covs.iter().collect();
+        let below_refs: Vec<&crate::solid_layers::LayerCoverage<'a>> = below_covs.iter().collect();
+        self.execute_full_layer_with_infill_supports_and_lookahead_inner_into(
+            contours,
+            triangles,
+            observe_triangles,
+            layer_index,
+            total_layers,
+            spec,
+            allocation,
+            Some(&[]),
+            below_slice_opt,
+            Some((&above_refs, &below_refs)),
+            packets_out,
+        );
     }
 
     /// Primary production slicing pipeline with zero-allocation lookahead slices.
@@ -3140,6 +3526,53 @@ impl TesseraStreamingPipeline {
         below_indexed: &[(&'a [PolygonContour2D], &'a crate::solid_layers::LayerCoverageIndex)],
         packets_out: &mut Vec<VectraIrQuinticSplinePacket>,
     ) {
+        const STACK_CAP: usize = 8;
+        if above_indexed.len() <= STACK_CAP && below_indexed.len() <= STACK_CAP {
+            let mut above_slices: [&'a [PolygonContour2D]; STACK_CAP] = [&[]; STACK_CAP];
+            let mut below_slices: [&'a [PolygonContour2D]; STACK_CAP] = [&[]; STACK_CAP];
+            let mut above_covs: [Option<crate::solid_layers::LayerCoverage<'a>>; STACK_CAP] =
+                core::array::from_fn(|_| None);
+            let mut below_covs: [Option<crate::solid_layers::LayerCoverage<'a>>; STACK_CAP] =
+                core::array::from_fn(|_| None);
+            for (i, &(p, idx)) in above_indexed.iter().enumerate() {
+                above_slices[i] = p;
+                above_covs[i] = Some(crate::solid_layers::LayerCoverage::from_borrowed(p, idx));
+            }
+            for (i, &(p, idx)) in below_indexed.iter().enumerate() {
+                below_slices[i] = p;
+                below_covs[i] = Some(crate::solid_layers::LayerCoverage::from_borrowed(p, idx));
+            }
+            static EMPTY_IDX: crate::solid_layers::LayerCoverageIndex =
+                crate::solid_layers::LayerCoverageIndex::empty();
+            let empty_cov = crate::solid_layers::LayerCoverage::from_borrowed(&[], &EMPTY_IDX);
+            let mut above_refs: [&crate::solid_layers::LayerCoverage<'a>; STACK_CAP] =
+                [&empty_cov; STACK_CAP];
+            let mut below_refs: [&crate::solid_layers::LayerCoverage<'a>; STACK_CAP] =
+                [&empty_cov; STACK_CAP];
+            for i in 0..above_indexed.len() {
+                above_refs[i] = above_covs[i].as_ref().unwrap();
+            }
+            for i in 0..below_indexed.len() {
+                below_refs[i] = below_covs[i].as_ref().unwrap();
+            }
+            self.execute_full_layer_with_infill_supports_and_lookahead_inner_into(
+                contours,
+                triangles,
+                observe_triangles,
+                layer_index,
+                total_layers,
+                spec,
+                allocation,
+                Some(&above_slices[..above_indexed.len()]),
+                Some(&below_slices[..below_indexed.len()]),
+                Some((
+                    &above_refs[..above_indexed.len()],
+                    &below_refs[..below_indexed.len()],
+                )),
+                packets_out,
+            );
+            return;
+        }
         let mut above_slices: Vec<&'a [PolygonContour2D]> =
             Vec::with_capacity(above_indexed.len());
         let mut above_covs: Vec<crate::solid_layers::LayerCoverage<'a>> =
@@ -3501,7 +3934,6 @@ impl TesseraStreamingPipeline {
         let mask_scratch = &mut ls.mask_scratch;
         let gyroid_scratch = &mut ls.gyroid_scratch;
         let scanline_scratch = &mut ls.scanline_scratch;
-        let wall_vertex_pool = &mut ls.wall_vertex_pool;
         let shared_parity = &mut ls.shared_parity;
 
         // Layer-invariant fallback stack for solid classifier when no lookahead is present.
@@ -3603,16 +4035,27 @@ impl TesseraStreamingPipeline {
                 if perimeters.is_empty() {
                     // Keep one wall on the void's own boundary so the engraving is bounded
                     // by a perimeter instead of being cut through by solid skin.
-                    let thin = generate_multiwall_perimeters_around_hole_with_outset(
-                        contour,
-                        1,
-                        self.profile.outer_wall_width_mm as f64,
-                        0.0,
-                    )
-                    .0
-                    .into_iter()
-                    .next();
-                    push_thin_fallback_perimeter(perimeters, thin, contour);
+                    let (mut thin_perims, thin_outer) =
+                        crate::polygon_clipper::generate_multiwall_perimeters_around_hole_with_outset_scratch(
+                            contour,
+                            1,
+                            self.profile.outer_wall_width_mm as f64,
+                            0.0,
+                            wall_offset_scratch,
+                        );
+                    if let Some(o) = thin_outer {
+                        wall_offset_scratch.recycle_pts(o.vertices);
+                    }
+                    let thin = if thin_perims.is_empty() {
+                        None
+                    } else {
+                        let first = thin_perims.remove(0);
+                        for extra in thin_perims {
+                            wall_offset_scratch.recycle_pts(extra.vertices);
+                        }
+                        Some(first)
+                    };
+                    perimeters.push(thin.unwrap_or_else(|| contour.clone()));
                 }
             }
 
@@ -3625,16 +4068,27 @@ impl TesseraStreamingPipeline {
                 if !is_hole {
                     let last_perm = perimeters.last()?;
                     let inner_w = self.profile.inner_wall_width_mm as f64;
-                    last_perm
-                        .offset_inward(0.5 * inner_w)
-                        .or_else(|| last_perm.offset_inward(0.25 * inner_w))
+                    let mut pts = core::mem::take(&mut ls.effective_infill_pts);
+                    let area = last_perm
+                        .offset_inward_into(0.5 * inner_w, &mut pts)
+                        .or_else(|| last_perm.offset_inward_into(0.25 * inner_w, &mut pts))
                         .or_else(|| {
-                            crate::polygon_clipper::offset_polygon_contour(
+                            crate::polygon_clipper::offset_polygon_contour_into(
                                 last_perm,
                                 -0.5 * inner_w,
                                 2.5,
+                                &mut pts,
                             )
+                        });
+                    if let Some(signed_area_mm2) = area {
+                        Some(PolygonContour2D {
+                            vertices: pts,
+                            signed_area_mm2,
                         })
+                    } else {
+                        ls.effective_infill_pts = pts;
+                        None
+                    }
                 } else {
                     None
                 }
@@ -3724,36 +4178,52 @@ impl TesseraStreamingPipeline {
                         self.last_seam_xy = Some(poly.vertices[seam_idx]);
                     }
 
-                    let need = poly.vertices.len() + 1;
-                    let fit = wall_vertex_pool
-                        .iter()
-                        .rposition(|b| b.capacity() >= need);
-                    let mut vertices: Vec<BeadVertex> = match fit {
-                        Some(idx) => {
-                            let mut v = wall_vertex_pool.swap_remove(idx);
-                            v.clear();
-                            v
+                    // Closed ring adds 1 closing vertex; scarf (default ramp_subdivisions=4)
+                    // expands outer wall loops by 2*steps - 1 = 7 vertices (scarf_seam.rs:119).
+                    // Emit scarfed outer rings directly as Varied to avoid cold promotion alloc;
+                    // inner rings & layer-0 rings use compact Uniform [f64; 2] (16 B/vert vs 40 B).
+                    let need = poly.vertices.len()
+                        + if ring == 0 && layer_index >= 1 { 8 } else { 2 };
+                    let bead_vertices = if ring == 0 && layer_index >= 1 {
+                        let mut vertices: Vec<BeadVertex> =
+                            wall_clip_scratch.vertex_pool.pop_fit_or_alloc_pow2(need);
+                        for p in poly.vertices[seam_idx..]
+                            .iter()
+                            .chain(&poly.vertices[..seam_idx])
+                        {
+                            vertices.push(BeadVertex {
+                                x: p[0],
+                                y: p[1],
+                                z: z_perim,
+                                width_mm: wall_w,
+                                height_mm: h_perim,
+                            });
                         }
-                        None => Vec::with_capacity(need.max(32).next_power_of_two()),
+                        if let Some(&first) = vertices.first() {
+                            vertices.push(first);
+                        }
+                        crate::ecs_world::BeadVertices::Varied(vertices)
+                    } else {
+                        let style_idx = self.world.bead_styles.intern(
+                            crate::ecs_world::UniformBeadStyle::plain(z_perim, wall_w, h_perim),
+                        );
+                        let mut xy = wall_clip_scratch
+                            .uniform_vertex_pool
+                            .pop_fit_or_alloc_pow2(need);
+                        for &p in poly.vertices[seam_idx..]
+                            .iter()
+                            .chain(&poly.vertices[..seam_idx])
+                        {
+                            xy.push(p);
+                        }
+                        if let Some(&first) = xy.first() {
+                            xy.push(first);
+                        }
+                        crate::ecs_world::BeadVertices::Uniform { xy, style_idx }
                     };
-                    for p in poly.vertices[seam_idx..]
-                        .iter()
-                        .chain(&poly.vertices[..seam_idx])
-                    {
-                        vertices.push(BeadVertex {
-                            x: p[0],
-                            y: p[1],
-                            z: z_perim,
-                            width_mm: wall_w,
-                            height_mm: h_perim,
-                        });
-                    }
-                    if let Some(&first) = vertices.first() {
-                        vertices.push(first);
-                    }
 
                     let mut bead = ExtrusionBeadComponent {
-                        vertices,
+                        vertices: bead_vertices,
                         is_closed_loop: true,
                         role_tag: if is_hole {
                             if ring == 0 {
@@ -3858,10 +4328,11 @@ impl TesseraStreamingPipeline {
                                     2 => "Perimeter::Overhang::Medium",
                                     _ => "Perimeter::Overhang::Mild",
                                 };
-                                // Scale flow for overhanging wall
-                                for v in &mut bead.vertices {
-                                    v.width_mm *= cfg.overhanging_flow_ratio as f64;
-                                }
+                                // Scale flow for overhanging wall (stays Uniform if uniform)
+                                let ratio = cfg.overhanging_flow_ratio as f64;
+                                bead.vertices.map_attributes(&mut self.world.bead_styles, |_z, w, _h| {
+                                    *w *= ratio;
+                                });
                             }
                         }
                     }
@@ -3874,7 +4345,7 @@ impl TesseraStreamingPipeline {
                             ..FuzzySkinConfig::new_default()
                         };
                         let fuzzy_pass = FuzzySkinPass::new(fuzzy_cfg);
-                        fuzzy_pass.apply_fuzzy_skin_to_bead(&mut bead, layer_index);
+                        fuzzy_pass.apply_fuzzy_skin_to_bead_styled(&mut bead, layer_index, &self.world.bead_styles);
                     }
 
                     // Collision gate for hole walls on layer 0 and upper layers: prevent overlapping adjacent letter boundaries or perimeter walls
@@ -3901,18 +4372,11 @@ impl TesseraStreamingPipeline {
                                     }
                                 }
                                 for sw in 0..existing.vertices.len().saturating_sub(1) {
-                                    let s0 =
-                                        [existing.vertices[sw].x, existing.vertices[sw].y];
-                                    let s1 = [
-                                        existing.vertices[sw + 1].x,
-                                        existing.vertices[sw + 1].y,
-                                    ];
+                                    let s0 = existing.vertices.xy(sw);
+                                    let s1 = existing.vertices.xy(sw + 1);
                                     for bw in 0..bead.vertices.len().saturating_sub(1) {
-                                        let b0 = [bead.vertices[bw].x, bead.vertices[bw].y];
-                                        let b1 = [
-                                            bead.vertices[bw + 1].x,
-                                            bead.vertices[bw + 1].y,
-                                        ];
+                                        let b0 = bead.vertices.xy(bw);
+                                        let b1 = bead.vertices.xy(bw + 1);
                                         crate::lean_profile::count_work(
                                             crate::lean_profile::WorkSlot::Domain2,
                                             1,
@@ -3937,31 +4401,30 @@ impl TesseraStreamingPipeline {
                             // If this hole perimeter collided due to outward compensation, retry
                             // with 0.0 mm outset so closely spaced engravings (such as the period '.'
                             // next to 'D' in "CT3D.xyz") retain their perimeter wall.
-                            let fallback_poly_opt =
-                                generate_multiwall_perimeters_around_hole_with_outset(
+                            let (mut fb_perims, fb_outer) =
+                                crate::polygon_clipper::generate_multiwall_perimeters_around_hole_with_outset_scratch(
                                     contour,
                                     1,
                                     self.profile.outer_wall_width_mm as f64,
                                     0.0,
-                                )
-                                .0
-                                .into_iter()
-                                .next();
+                                    wall_offset_scratch,
+                                );
+                            if let Some(o) = fb_outer {
+                                wall_offset_scratch.recycle_pts(o.vertices);
+                            }
+                            let fallback_poly_opt = if fb_perims.is_empty() {
+                                Some(contour.clone())
+                            } else {
+                                let first = fb_perims.remove(0);
+                                for extra in fb_perims {
+                                    wall_offset_scratch.recycle_pts(extra.vertices);
+                                }
+                                Some(first)
+                            };
 
-                            {
-                                let fb_poly = fallback_poly_opt.as_ref().unwrap_or(contour);
-                                let fb_need = fb_poly.vertices.len() + 1;
-                                let fb_fit = wall_vertex_pool
-                                    .iter()
-                                    .rposition(|b| b.capacity() >= fb_need);
-                                let mut fb_verts: Vec<BeadVertex> = match fb_fit {
-                                    Some(idx) => {
-                                        let mut v = wall_vertex_pool.swap_remove(idx);
-                                        v.clear();
-                                        v
-                                    }
-                                    None => Vec::with_capacity(fb_need.max(32).next_power_of_two()),
-                                };
+                            if let Some(fb_poly) = fallback_poly_opt {
+                                let mut fb_verts: Vec<BeadVertex> =
+                                    wall_clip_scratch.vertex_pool.pop_fit_or_alloc_pow2(fb_poly.vertices.len() + 1);
                                 for p in &fb_poly.vertices {
                                     fb_verts.push(BeadVertex {
                                         x: p[0],
@@ -3975,7 +4438,8 @@ impl TesseraStreamingPipeline {
                                     fb_verts.push(first);
                                 }
 
-                                let fb_bb = bead_bbox_mm(&fb_verts);
+                                let fb_verts_bv = crate::ecs_world::BeadVertices::Varied(fb_verts);
+                                let fb_bb = bead_bbox_mm(&fb_verts_bv);
                                 let mut fb_collides = false;
                                 for &(id, isl, ex_bb) in hole_gate_cache.iter() {
                                     if isl == island_idx as u32 {
@@ -3992,20 +4456,11 @@ impl TesseraStreamingPipeline {
                                             }
                                         }
                                         for sw in 0..existing.vertices.len().saturating_sub(1) {
-                                            let s0 = [
-                                                existing.vertices[sw].x,
-                                                existing.vertices[sw].y,
-                                            ];
-                                            let s1 = [
-                                                existing.vertices[sw + 1].x,
-                                                existing.vertices[sw + 1].y,
-                                            ];
-                                            for bw in 0..fb_verts.len().saturating_sub(1) {
-                                                let b0 = [fb_verts[bw].x, fb_verts[bw].y];
-                                                let b1 = [
-                                                    fb_verts[bw + 1].x,
-                                                    fb_verts[bw + 1].y,
-                                                ];
+                                            let s0 = existing.vertices.xy(sw);
+                                            let s1 = existing.vertices.xy(sw + 1);
+                                            for bw in 0..fb_verts_bv.len().saturating_sub(1) {
+                                                let b0 = fb_verts_bv.xy(bw);
+                                                let b1 = fb_verts_bv.xy(bw + 1);
                                                 if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
                                                     fb_collides = true;
                                                     break;
@@ -4021,17 +4476,17 @@ impl TesseraStreamingPipeline {
                                     }
                                 }
                                 if !fb_collides {
-                                    let prev_verts = core::mem::replace(&mut bead.vertices, fb_verts);
-                                    if prev_verts.capacity() > 0 && wall_vertex_pool.len() < 4096 {
-                                        wall_vertex_pool.push(prev_verts);
-                                    }
+                                    let old = core::mem::replace(&mut bead.vertices, fb_verts_bv);
+                                    wall_clip_scratch.recycle_bead_vertices(old);
                                     collides_with_prior_hole = false;
-                                } else if fb_verts.capacity() > 0 && wall_vertex_pool.len() < 4096 {
-                                    wall_vertex_pool.push(fb_verts);
+                                } else {
+                                    wall_clip_scratch.recycle_bead_vertices(fb_verts_bv);
                                 }
+                                wall_offset_scratch.recycle_pts(fb_poly.vertices);
                             }
                         }
                         if collides_with_prior_hole {
+                            wall_clip_scratch.recycle_bead_vertices(bead.vertices);
                             wall_offset_scratch.recycle_pts(poly.vertices);
                             continue;
                         }
@@ -4133,7 +4588,7 @@ impl TesseraStreamingPipeline {
                                 skin_width,
                                 "Skin::SolidBottom",
                                 scanline_scratch,
-                                Some(&mut classified_scratch.vertex_pool),
+                                Some(&mut wall_clip_scratch.vertex_pool),
                                 classified_beads_buf,
                             );
                                             core::mem::take(classified_beads_buf)
@@ -4164,7 +4619,7 @@ impl TesseraStreamingPipeline {
                                 skin_width,
                                 role,
                                 scanline_scratch,
-                                Some(&mut classified_scratch.vertex_pool),
+                                Some(&mut wall_clip_scratch.vertex_pool),
                                 classified_beads_buf,
                             );
                                             core::mem::take(classified_beads_buf)
@@ -4220,6 +4675,10 @@ impl TesseraStreamingPipeline {
                                     };
                                     shared_parity.rebuild_with_holes(&infill_poly, &expanded_holes);
                                     let sparse_parity = expanded_holes.is_empty().then_some(&*shared_parity);
+                                    core::mem::swap(
+                                        &mut wall_clip_scratch.vertex_pool,
+                                        &mut classified_scratch.vertex_pool,
+                                    );
                                     crate::lean_profile::stage(
                                         crate::lean_profile::Stage::SolidClassifiedGen,
                                         || {
@@ -4238,6 +4697,10 @@ impl TesseraStreamingPipeline {
                                                 );
                                         },
                                     );
+                                    core::mem::swap(
+                                        &mut wall_clip_scratch.vertex_pool,
+                                        &mut classified_scratch.vertex_pool,
+                                    );
                                     // Bottom-zone layers classify every point solid, so sparse
                                     // infill is always 100% masked away by `combine_skin_and_sparse_infill`.
                                     if classifier.is_bottom_zone() {
@@ -4247,6 +4710,10 @@ impl TesseraStreamingPipeline {
                                         // The pattern generator owns the sparse core; clip it to the
                                         // classifier even if the skin scanline pass happened to miss a
                                         // narrow solid patch and emitted no beads.
+                                        core::mem::swap(
+                                            &mut wall_clip_scratch.vertex_pool,
+                                            &mut gyroid_scratch.vertex_pool,
+                                        );
                                         crate::lean_profile::stage(
                                             crate::lean_profile::Stage::Infill,
                                             || {
@@ -4277,6 +4744,10 @@ impl TesseraStreamingPipeline {
                                                     &mut gyroid_scratch.vertex_pool,
                                                 );
                                             },
+                                        );
+                                        core::mem::swap(
+                                            &mut wall_clip_scratch.vertex_pool,
+                                            &mut gyroid_scratch.vertex_pool,
                                         );
                                         reused_classified_buf = true;
                                         core::mem::take(classified_beads_buf)
@@ -4315,11 +4786,16 @@ impl TesseraStreamingPipeline {
                             let main_count = main_wall_rings.get(island_idx).copied().unwrap_or(0);
                             let skin_wall_count = self.profile.perimeter_count.min(2) as usize;
                             if main_count < skin_wall_count {
-                                let (skin_perimeters, _) = generate_multiwall_perimeters(
-                                    eff_contour,
-                                    skin_wall_count,
-                                    self.profile.outer_wall_width_mm as f64,
-                                );
+                                let (skin_perimeters, skin_infill) =
+                                    crate::polygon_clipper::generate_multiwall_perimeters_scratch(
+                                        eff_contour,
+                                        skin_wall_count,
+                                        self.profile.outer_wall_width_mm as f64,
+                                        wall_offset_scratch,
+                                    );
+                                if let Some(inf) = skin_infill {
+                                    wall_offset_scratch.recycle_pts(inf.vertices);
+                                }
                                 let mut skin_spawned_any = false;
                                 for (skin_ring, skin_poly) in skin_perimeters.iter().enumerate() {
                                     if skin_ring < main_count {
@@ -4336,20 +4812,9 @@ impl TesseraStreamingPipeline {
                                         self.seam_policy,
                                         self.last_seam_xy,
                                     );
-                                    let skin_need = skin_poly.vertices.len() + 1;
-                                    let skin_fit = wall_vertex_pool
-                                        .iter()
-                                        .rposition(|b| b.capacity() >= skin_need);
-                                    let mut vertices: Vec<BeadVertex> = match skin_fit {
-                                        Some(idx) => {
-                                            let mut v = wall_vertex_pool.swap_remove(idx);
-                                            v.clear();
-                                            v
-                                        }
-                                        None => {
-                                            Vec::with_capacity(skin_need.max(32).next_power_of_two())
-                                        }
-                                    };
+                                    let mut vertices: Vec<BeadVertex> = wall_clip_scratch
+                                        .vertex_pool
+                                        .pop_fit_or_alloc_pow2(skin_poly.vertices.len() + 1);
                                     for p in skin_poly.vertices[seam_idx..]
                                         .iter()
                                         .chain(&skin_poly.vertices[..seam_idx])
@@ -4367,7 +4832,7 @@ impl TesseraStreamingPipeline {
                                     }
 
                                     let bead = ExtrusionBeadComponent {
-                                        vertices,
+                                        vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                                         is_closed_loop: true,
                                         role_tag: if skin_ring == 0 {
                                             "Perimeter::Outer"
@@ -4405,6 +4870,9 @@ impl TesseraStreamingPipeline {
                                         }
                                     }
                                 }
+                                for skin_poly in skin_perimeters {
+                                    wall_offset_scratch.recycle_pts(skin_poly.vertices);
+                                }
                             }
                         }
 
@@ -4417,33 +4885,40 @@ impl TesseraStreamingPipeline {
                         // The 2 anchor rings + skin span ~2-3 layer widths.
                         if is_top_layer {
                             let skin_width = self.effective_width_for_role("Skin::SolidTop");
-                            let (anchor_rings, _) = crate::lean_profile::stage(
+                            let (anchor_rings, anchor_infill) = crate::lean_profile::stage(
                                 crate::lean_profile::Stage::AnchorRings,
                                 || {
-                                    generate_multiwall_perimeters(
+                                    crate::polygon_clipper::generate_multiwall_perimeters_scratch(
                                         eff_contour,
                                         2,
                                         self.profile.outer_wall_width_mm as f64,
+                                        wall_offset_scratch,
                                     )
                                 },
                             );
-                            for (ring, poly) in anchor_rings.iter().enumerate() {
-                                let mut vertices: Vec<BeadVertex> = poly
-                                    .vertices
-                                    .iter()
-                                    .map(|p| BeadVertex {
+                            if let Some(inf) = anchor_infill {
+                                wall_offset_scratch.recycle_pts(inf.vertices);
+                            }
+                            for (ring, poly) in anchor_rings.into_iter().enumerate() {
+                                let need = poly.vertices.len() + 1;
+                                let mut vertices: Vec<BeadVertex> = wall_clip_scratch
+                                    .vertex_pool
+                                    .pop_fit_or_alloc_pow2(need);
+                                let ra_w = self.profile.outer_wall_width_mm as f64;
+                                for p in &poly.vertices {
+                                    vertices.push(BeadVertex {
                                         x: p[0],
                                         y: p[1],
                                         z: z_mm,
-                                        width_mm: self.profile.outer_wall_width_mm as f64,
+                                        width_mm: ra_w,
                                         height_mm: h_mm,
-                                    })
-                                    .collect();
+                                    });
+                                }
                                 if let Some(&first) = vertices.first() {
                                     vertices.push(first);
                                 }
                                 let bead = ExtrusionBeadComponent {
-                                    vertices,
+                                    vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                                     is_closed_loop: true,
                                     role_tag: "Perimeter::RoofAnchor",
                                 };
@@ -4464,25 +4939,27 @@ impl TesseraStreamingPipeline {
                                     Some(already_clipped_ids),
                                     wall_clip_scratch,
                                 );
+                                wall_offset_scratch.recycle_pts(poly.vertices);
                             }
                             // Double under-roof: same solid skin half a layer lower.
-                            let under_beads = crate::lean_profile::stage(
+                            crate::lean_profile::stage(
                                 crate::lean_profile::Stage::Infill,
                                 || {
-                                    MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch(
-                                &infill_poly,
-                                &expanded_holes,
-                                z_mm - 0.5 * h_mm,
-                                layer_index,
-                                h_mm,
-                                skin_width,
-                                "Skin::SolidTopUnder",
-                                scanline_scratch,
-                                Some(&mut classified_scratch.vertex_pool),
-                            )
+                                    MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_into(
+                                        &infill_poly,
+                                        &expanded_holes,
+                                        z_mm - 0.5 * h_mm,
+                                        layer_index,
+                                        h_mm,
+                                        skin_width,
+                                        "Skin::SolidTopUnder",
+                                        scanline_scratch,
+                                        Some(&mut wall_clip_scratch.vertex_pool),
+                                        sparse_beads_buf,
+                                    );
                                 },
                             );
-                            for (u_idx, bead) in under_beads.into_iter().enumerate() {
+                            for (u_idx, bead) in sparse_beads_buf.drain(..).enumerate() {
                                 let meta = PerimeterLoopComponent {
                                     island_id: 50_000
                                         + (island_idx as u32 * 1_000)
@@ -4526,11 +5003,33 @@ impl TesseraStreamingPipeline {
                                 // gyroid/grid polyline crossing a hole or concave corner would
                                 // otherwise be dropped whole by the BROKEN-005 veto, leaving
                                 // unsupported voids on the layer above. Clip to solid instead.
-                                for frag in clip_bead_with_region_with_scratch(
+                                if clip_bead_if_changed_into_styled(
                                     &bead,
                                     &wall_clip_region,
+                                    &self.world.bead_styles,
                                     wall_clip_scratch,
                                 ) {
+                                    for frag in wall_clip_scratch.out_beads.drain(..) {
+                                        let meta = PerimeterLoopComponent {
+                                            island_id: 50_000
+                                                + (island_idx as u32 * 1_000)
+                                                + next_b_idx,
+                                            layer_index,
+                                            concentric_ring_index: 254,
+                                            has_upper_neighbor: (layer_index + 1) < total_layers,
+                                            has_lower_neighbor: layer_index > 0,
+                                        };
+                                        if Self::spawn_bead_if_inside_solid_in_region(
+                                            &mut self.world,
+                                            meta,
+                                            frag,
+                                            wall_clip_region,
+                                            contours,
+                                        ) {
+                                            next_b_idx = next_b_idx.saturating_add(1);
+                                        }
+                                    }
+                                } else {
                                     let meta = PerimeterLoopComponent {
                                         island_id: 50_000
                                             + (island_idx as u32 * 1_000)
@@ -4543,14 +5042,15 @@ impl TesseraStreamingPipeline {
                                     if Self::spawn_bead_if_inside_solid_in_region(
                                         &mut self.world,
                                         meta,
-                                        frag,
+                                        bead,
                                         wall_clip_region,
                                         contours,
                                     ) {
                                         next_b_idx = next_b_idx.saturating_add(1);
                                     }
+                                    continue;
                                 }
-                                gyroid_scratch.recycle_vertex_buf(bead.vertices);
+                                wall_clip_scratch.recycle_bead_vertices(bead.vertices);
                             } else {
                                 let meta = PerimeterLoopComponent {
                                     island_id: 50_000 + (island_idx as u32 * 1_000) + next_b_idx,
@@ -4574,7 +5074,12 @@ impl TesseraStreamingPipeline {
                         if reused_classified_buf {
                             *classified_beads_buf = infill_beads;
                         }
-                        wall_offset_scratch.recycle_pts(infill_poly.vertices);
+                        if infill_poly.vertices.capacity() > ls.effective_infill_pts.capacity() {
+                            let old = core::mem::replace(&mut ls.effective_infill_pts, infill_poly.vertices);
+                            wall_offset_scratch.recycle_pts(old);
+                        } else {
+                            wall_offset_scratch.recycle_pts(infill_poly.vertices);
+                        }
                     }
                 }
             });
@@ -4606,12 +5111,12 @@ impl TesseraStreamingPipeline {
                 continue;
             }
             crate::lean_profile::stage(crate::lean_profile::Stage::MedialFill, || {
-                vw_pass.generate_medial_axis_variable_beads_with_pool_into(
+                vw_pass.generate_medial_axis_variable_beads_with_bead_pool_into(
                     contour,
                     z_mm,
                     h_mm,
                     &mut ls.medial_scratch,
-                    Some(wall_vertex_pool),
+                    Some(&mut wall_clip_scratch.vertex_pool),
                     &mut ls.medial_beads_buf,
                 );
             });
@@ -4664,15 +5169,11 @@ impl TesseraStreamingPipeline {
                             if m.layer_index == 0 && m.concentric_ring_index >= 250 {
                                 if let Some(existing) = self.world.beads.get(id) {
                                     for sw in 0..existing.vertices.len().saturating_sub(1) {
-                                        let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
-                                        let s1 = [
-                                            existing.vertices[sw + 1].x,
-                                            existing.vertices[sw + 1].y,
-                                        ];
+                                        let s0 = existing.vertices.xy(sw);
+                                        let s1 = existing.vertices.xy(sw + 1);
                                         for bw in 0..bead.vertices.len().saturating_sub(1) {
-                                            let b0 = [bead.vertices[bw].x, bead.vertices[bw].y];
-                                            let b1 =
-                                                [bead.vertices[bw + 1].x, bead.vertices[bw + 1].y];
+                                            let b0 = bead.vertices.xy(bw);
+                                            let b1 = bead.vertices.xy(bw + 1);
                                             if crate::polygon_clipper::segments_intersect_proper(
                                                 s0, s1, b0, b1,
                                             ) {
@@ -4730,7 +5231,11 @@ impl TesseraStreamingPipeline {
                 .or(self.previous_contours.as_deref())
                 .unwrap_or(&[]);
             crate::lean_profile::stage(crate::lean_profile::Stage::BridgeIndex, || {
-                ls.layer_bridge_idx.rebuild(prev_slice);
+                if let Some(prev_idx) = hoisted_prev_index {
+                    ls.layer_bridge_idx.rebuild_scan_xings_from(prev_idx);
+                } else {
+                    ls.layer_bridge_idx.rebuild(prev_slice);
+                }
             });
             for (island_idx, contour) in contours.iter().enumerate() {
                 // Skip hole contours (interior = void)
@@ -4756,16 +5261,32 @@ impl TesseraStreamingPipeline {
                 let bridge_width = (self.profile.inner_wall_width_mm as f64)
                     * (self.profile.adaptive_width.bridge_width_multiplier as f64);
                 crate::lean_profile::stage(crate::lean_profile::Stage::Bridging, || {
-                    bridge_pass.generate_bridge_lines_with_holes_layer_indexed_into(
-                        contour,
-                        island_holes,
-                        &ls.layer_bridge_idx,
-                        z_mm,
-                        h_mm,
-                        bridge_width,
-                        &mut ls.bridge_scratch,
-                        &mut ls.bridge_beads_buf,
-                    );
+                    if let Some(prev_idx) = hoisted_prev_index {
+                        bridge_pass.generate_bridge_lines_with_holes_from_parity_pooled_into(
+                            contour,
+                            island_holes,
+                            prev_idx,
+                            &ls.layer_bridge_idx,
+                            z_mm,
+                            h_mm,
+                            bridge_width,
+                            &mut ls.bridge_scratch,
+                            &mut wall_clip_scratch.vertex_pool,
+                            &mut ls.bridge_beads_buf,
+                        );
+                    } else {
+                        bridge_pass.generate_bridge_lines_with_holes_layer_indexed_pooled_into(
+                            contour,
+                            island_holes,
+                            &ls.layer_bridge_idx,
+                            z_mm,
+                            h_mm,
+                            bridge_width,
+                            &mut ls.bridge_scratch,
+                            &mut wall_clip_scratch.vertex_pool,
+                            &mut ls.bridge_beads_buf,
+                        );
+                    }
                 });
                 let mut prev_bridge_id: Option<crate::ecs_world::EntityId> = None;
                 for bead in ls.bridge_beads_buf.drain(..) {
@@ -4926,7 +5447,7 @@ impl TesseraStreamingPipeline {
                 &wall_clip_region,
                 Some(&*already_clipped_ids),
                 &mut ls.raw_layer_entities,
-                &mut ls.solid_clip_scratch,
+                wall_clip_scratch,
             );
         });
 
@@ -4979,22 +5500,27 @@ impl TesseraStreamingPipeline {
                 entries.reserve(layer_entities.len());
                 let mut total_verts = 0usize;
                 {
+                    let contour_boxes = &mut ls.contour_boxes_buf;
+                    contour_boxes.clear();
+                    contour_boxes.extend(contours.iter().map(|c| {
+                        crate::island_schedule::QuantizedAabb::from_vertices(&c.vertices)
+                    }));
                     let outers = core::mem::take(&mut ls.order_scratch.locator_outers);
-                    let locator = IslandLocator::new_with_buf(contours, outers);
-                    shared_parity.rebuild_slice(contours);
-                    let parity = &*shared_parity;
+                    let locator =
+                        IslandLocator::new_with_boxes_buf(contours, contour_boxes, outers);
+                    let parity = &wall_clip_region.parity;
                     for (seq, id) in layer_entities.iter().enumerate() {
                         if let (Some(bead), Some(meta)) =
                             (self.world.beads.get(id), self.world.perimeters.get(id))
                         {
                             let phase = print_order_rank(bead.role_tag);
-                            let first = bead.vertices.first().map(|v| [v.x, v.y]);
-                            let key = schedule_key_indexed(
+                            let first = bead.vertices.first_xy();
+                            let key = crate::island_schedule::schedule_key_with_fn(
                                 phase as usize,
                                 first,
                                 canonical_island_id(meta.island_id),
                                 &locator,
-                                parity,
+                                |ci, px, py| parity.parity_odd(ci, px, py),
                             );
                             entries.push((key, phase, seq as u32, *id));
                             total_verts += bead.vertices.len();
@@ -5042,7 +5568,7 @@ impl TesseraStreamingPipeline {
                         for r in ranges {
                             for id in &grouped_ids[r.start..r.end] {
                                 if let Some(v) =
-                                    self.world.beads.get(id).and_then(|b| b.vertices.first())
+                                    self.world.beads.get(id).and_then(|b| b.vertices.first(&self.world.bead_styles))
                                 {
                                     sx += v.x;
                                     sy += v.y;
@@ -5088,11 +5614,7 @@ impl TesseraStreamingPipeline {
             .profile
             .enable_travel_opt
             .then(|| TravelPlanner::new(TravelPlannerConfig::new_default()));
-        let contour_boxes = &mut ls.contour_boxes_buf;
-        contour_boxes.clear();
-        if planner.is_some() {
-            contour_boxes.extend(contours.iter().map(|c| crate::island_schedule::QuantizedAabb::from_vertices(&c.vertices)));
-        }
+        let contour_boxes = &ls.contour_boxes_buf;
         let prebuilt_veto = planner.as_ref().map(|_| {
             ls.prebuilt_veto_buf.rebuild_from_contours(contours);
             &ls.prebuilt_veto_buf
@@ -5125,14 +5647,15 @@ impl TesseraStreamingPipeline {
                             contour_boxes,
                             prebuilt_veto,
                             self.last_layer_exit_xy,
+                            &self.world.bead_styles,
                             travel_scratch,
                         )
                     },
                 );
                 self.cumulative_travel_time_s += travel_time_s;
                 for bead in travel_group.drain(..) {
-                    if let Some(last_v) = bead.vertices.last() {
-                        self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+                    if let Some(last_xy) = bead.vertices.last_xy() {
+                        self.last_layer_exit_xy = Some(last_xy);
                     }
                     let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
                     crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
@@ -5142,73 +5665,44 @@ impl TesseraStreamingPipeline {
                             layer_temp_c,
                             layer_fan_pwm,
                             &mut self.cumulative_extruder_mm,
+                            &self.world.bead_styles,
                             spline_scratch,
                             packets,
                         );
                     });
                     if self.retain_ordered_layer_beads {
                         self.last_ordered_layer_beads.push(bead);
-                    } else if bead.role_tag.starts_with("Infill::") {
-                        gyroid_scratch.recycle_vertex_buf(bead.vertices);
-                    } else if bead.role_tag.starts_with("Skin::") {
-                        classified_scratch.recycle_vertex_buf(bead.vertices);
-                    } else if bead.role_tag.starts_with("Perimeter::")
-                        && bead.vertices.capacity() > 0
-                        && wall_vertex_pool.len() < 4096
-                    {
-                        let mut v = bead.vertices;
-                        v.clear();
-                        wall_vertex_pool.push(v);
+                    } else {
+                        wall_clip_scratch.recycle_bead_vertices(bead.vertices);
                     }
                     emitted += 1;
                 }
             } else {
-                if self.consume_world_beads {
-                    for id in ids {
-                        if let Some(bead) = self.world.beads.remove(id) {
-                            if let Some(last_v) = bead.vertices.last() {
-                                self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
-                            }
-                            let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
-                            crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                                crate::mesh_slicer::encode_bead_to_vectra_ir_splines_into(
-                                    &bead,
-                                    bead_speed,
-                                    layer_temp_c,
-                                    layer_fan_pwm,
-                                    &mut self.cumulative_extruder_mm,
-                                    spline_scratch,
-                                    packets,
-                                );
-                            });
-                            if self.retain_ordered_layer_beads {
-                                self.last_ordered_layer_beads.push(bead);
-                            }
-                            emitted += 1;
+                for id in ids {
+                    let bead_opt = if self.consume_world_beads {
+                        self.world.beads.remove(id)
+                    } else {
+                        self.world.beads.get(id).cloned()
+                    };
+                    if let Some(bead) = bead_opt {
+                        if let Some(last_xy) = bead.vertices.last_xy() {
+                            self.last_layer_exit_xy = Some(last_xy);
                         }
-                    }
-                } else {
-                    for id in ids {
-                        if let Some(bead) = self.world.beads.get(id) {
-                            if let Some(last_v) = bead.vertices.last() {
-                                self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
-                            }
-                            let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                            crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                                crate::mesh_slicer::encode_bead_to_vectra_ir_splines_into(
-                                    bead,
-                                    bead_speed,
-                                    layer_temp_c,
-                                    layer_fan_pwm,
-                                    &mut self.cumulative_extruder_mm,
-                                    spline_scratch,
-                                    packets,
-                                );
-                            });
-                            if self.retain_ordered_layer_beads {
-                                push_retained_bead(&mut self.last_ordered_layer_beads, bead);
-                            }
-                            emitted += 1;
+                        let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
+                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                            crate::mesh_slicer::encode_bead_to_vectra_ir_splines_into(
+                                &bead,
+                                bead_speed,
+                                layer_temp_c,
+                                layer_fan_pwm,
+                                &mut self.cumulative_extruder_mm,
+                                &self.world.bead_styles,
+                                spline_scratch,
+                                packets,
+                            );
+                        });
+                        if self.retain_ordered_layer_beads {
+                            self.last_ordered_layer_beads.push(bead);
                         }
                     }
                 }
@@ -5284,7 +5778,7 @@ impl TesseraStreamingPipeline {
             .sum();
         self.last_layer_filament_mm = self.cumulative_extruder_mm - extruder_before_layer;
 
-        {
+        if below_stack_slices.is_none() {
             let mut prev = self.previous_contours.take().unwrap_or_default();
             if prev.len() < contours.len() {
                 prev.resize_with(contours.len(), || PolygonContour2D {
@@ -5308,10 +5802,21 @@ impl TesseraStreamingPipeline {
             &mut ctx,
         );
 
-        // 11. Maintain 16-layer sliding window
-        if layer_index >= SLIDING_WINDOW_LAYERS {
+        // 11. Reclaim consumed layer entities immediately (1-layer window) when
+        // streaming, or maintain the 16-layer sliding window for in-memory inspection.
+        if self.consume_world_beads {
+            self.world.advance_sliding_window_recycling(
+                layer_index + 1,
+                &mut self.layer_scratch.wall_clip_scratch.vertex_pool,
+                &mut self.layer_scratch.wall_clip_scratch.uniform_vertex_pool,
+            );
+        } else if layer_index >= SLIDING_WINDOW_LAYERS {
             let new_base = layer_index - SLIDING_WINDOW_LAYERS + 1;
-            self.world.advance_sliding_window(new_base);
+            self.world.advance_sliding_window_recycling(
+                new_base,
+                &mut self.layer_scratch.wall_clip_scratch.vertex_pool,
+                &mut self.layer_scratch.wall_clip_scratch.uniform_vertex_pool,
+            );
         }
 
         // BROKEN-004 final gate: bound the whole quintic interval to the mesh
@@ -5367,32 +5872,67 @@ impl TesseraStreamingPipeline {
         scratch: &mut SanitizeScratch,
     ) {
         let mut has_wall = false;
-        let segs = &mut scratch.segs;
-        segs.clear();
-        for (i, p) in packets.iter().enumerate() {
+        let mut n_outers = 0usize;
+        let mut n_segs = 0usize;
+        for p in packets.iter() {
             let role = p.reserved_pad;
-            let area0 = p.area_poly[0];
-            if area0 > 1e-6 && role != 0 {
-                if role == 1 || role == 11 {
+            if p.area_poly[0] > 1e-6 && role != 0 {
+                if role == 1 {
                     has_wall = true;
+                    n_outers += 1;
+                } else if matches!(role, 2 | 3 | 4 | 11 | 12) {
+                    if role == 11 {
+                        has_wall = true;
+                    }
+                    n_segs += 1;
                 }
-                let x0 = p.poly_x[0] as f64;
-                let y0 = p.poly_y[0] as f64;
-                let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
-                let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
-                segs.push(SanitizeSegData {
-                    idx: i,
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    role,
-                });
             }
         }
-
         if !has_wall {
             return;
+        }
+
+        let segs = &mut scratch.segs;
+        segs.clear();
+        segs.reserve(n_segs);
+        scratch.outers.segs.clear();
+        scratch.outers.segs.reserve(n_outers);
+
+        let make_wall_seg = |bx0: f64, by0: f64, bx1: f64, by1: f64| -> Option<SanitizeWallSeg> {
+            let b_dx = bx1 - bx0;
+            let b_dy = by1 - by0;
+            if b_dx * b_dx + b_dy * b_dy < 1e-8 {
+                return None;
+            }
+            Some(SanitizeWallSeg { bx0, by0, bx1, by1 })
+        };
+
+        for (i, p) in packets.iter().enumerate() {
+            let role = p.reserved_pad;
+            if p.area_poly[0] > 1e-6 && role != 0 {
+                if role == 1 {
+                    let x0 = p.poly_x[0] as f64;
+                    let y0 = p.poly_y[0] as f64;
+                    let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
+                    let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
+                    if let Some(ws) = make_wall_seg(x0, y0, x1, y1) {
+                        scratch.outers.segs.push(ws);
+                    }
+                } else if matches!(role, 2 | 3 | 4 | 11 | 12) {
+                    let x0 = p.poly_x[0] as f64;
+                    let y0 = p.poly_y[0] as f64;
+                    let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
+                    let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
+                    segs.push(SanitizeSegData {
+                        idx: i as u32,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        role,
+                    });
+                }
+            }
         }
 
         let line_intersection = |ax: f64,
@@ -5416,47 +5956,6 @@ impl TesseraStreamingPipeline {
                 None
             }
         };
-
-        let make_wall_seg = |bx0: f64, by0: f64, bx1: f64, by1: f64| -> Option<SanitizeWallSeg> {
-            let b_dx = bx1 - bx0;
-            let b_dy = by1 - by0;
-            let b_dist = sqrt_f64(b_dx * b_dx + b_dy * b_dy);
-            if b_dist < 1e-4 {
-                return None;
-            }
-            let wx = b_dx / b_dist;
-            let wy = b_dy / b_dist;
-            let margin = 0.06;
-            let min_x = bx0.min(bx1) - margin;
-            let max_x = bx0.max(bx1) + margin;
-            let min_y = by0.min(by1) - margin;
-            let max_y = by0.max(by1) + margin;
-            Some(SanitizeWallSeg {
-                bx0,
-                by0,
-                bx1,
-                by1,
-                min_x,
-                max_x,
-                min_y,
-                max_y,
-                b_dist,
-                wx,
-                wy,
-            })
-        };
-
-        // Role 1 is never a trim target below, so outer walls are immutable
-        // across all three ordered rounds. Holes (role 11) are trimmed against
-        // outers and must still be rebuilt from the updated segments each round.
-        scratch.outers.segs.clear();
-        for s in segs.iter() {
-            if s.role == 1 {
-                if let Some(ws) = make_wall_seg(s.x0, s.y0, s.x1, s.y1) {
-                    scratch.outers.segs.push(ws);
-                }
-            }
-        }
         scratch.outers.rebuild(&mut scratch.counts, &mut scratch.cursor);
         let cands = &mut scratch.cands;
         for _ in 0..3 {
@@ -5492,10 +5991,10 @@ impl TesseraStreamingPipeline {
                         index.collect_candidates(s_min_x, s_max_x, s_min_y, s_max_y, cands);
                         for &idx in cands.iter() {
                             let b = &index.segs[idx as usize];
-                            if s_max_x < b.min_x
-                                || s_min_x > b.max_x
-                                || s_max_y < b.min_y
-                                || s_min_y > b.max_y
+                            if s_max_x < b.min_x()
+                                || s_min_x > b.max_x()
+                                || s_max_y < b.min_y()
+                                || s_min_y > b.max_y()
                             {
                                 continue;
                             }
@@ -5509,13 +6008,15 @@ impl TesseraStreamingPipeline {
                             let ux = dx / dist;
                             let uy = dy / dist;
 
-                            let _b_dist = b.b_dist;
-                            let wx = b.wx;
-                            let wy = b.wy;
                             let bx0 = b.bx0;
                             let by0 = b.by0;
                             let bx1 = b.bx1;
                             let by1 = b.by1;
+                            let b_dx = bx1 - bx0;
+                            let b_dy = by1 - by0;
+                            let b_dist = sqrt_f64(b_dx * b_dx + b_dy * b_dy);
+                            let wx = b_dx / b_dist;
+                            let wy = b_dy / b_dist;
 
                             // Check collinear overlap
                             let cross = (ux * wy - uy * wx).abs();
@@ -5602,7 +6103,7 @@ impl TesseraStreamingPipeline {
             let dx = s.x1 - s.x0;
             let dy = s.y1 - s.y0;
             let dist = sqrt_f64(dx * dx + dy * dy);
-            let p = &mut packets[s.idx];
+            let p = &mut packets[s.idx as usize];
             if dist < 0.05 {
                 p.area_poly = [0.0; 4];
                 p.reserved_pad = 0;
@@ -5628,6 +6129,25 @@ impl TesseraStreamingPipeline {
                     p.poly_y[5] = (p.poly_y[5] as f64 + diff_y) as f32;
                     p.crc32c = p.compute_crc32c();
                 }
+            }
+        }
+
+        // Zero-alloc micro-segment cleanup for roles not stored in `scratch.segs` (1, 5..=10).
+        for p in packets.iter_mut() {
+            let role = p.reserved_pad;
+            if role == 0 || matches!(role, 2 | 3 | 4 | 11 | 12) || p.area_poly[0] <= 1e-6 {
+                continue;
+            }
+            let x0 = p.poly_x[0] as f64;
+            let y0 = p.poly_y[0] as f64;
+            let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
+            let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            if dx * dx + dy * dy < 0.05 * 0.05 {
+                p.area_poly = [0.0; 4];
+                p.reserved_pad = 0;
+                p.crc32c = p.compute_crc32c();
             }
         }
     }
@@ -6025,121 +6545,228 @@ impl TesseraStreamingPipeline {
             if gap_mm < 1e-9 { 0.0 } else { gap_mm }
         };
 
-        // Two-pass: first slice every plane (keeping empty planes as air) so
-        // the solid classifier gets true i+k-indexed above/below stacks.
-        // Single-pass on-the-fly slicing leaves next_contours_stack empty,
-        // which used to fall back to "above == current" and hid every roof.
-        let mut all_contours: Vec<Vec<PolygonContour2D>> =
-            Vec::with_capacity(total_layers as usize);
+        // Sliding-window streaming: keep only [i - n_bottom ..= i + n_top]
+        // contours and coverage indices live at once, recycling evicted
+        // layer vertex buffers into stitch_scratch and reusing each slot's
+        // LayerCoverageIndex buffers via rebuild_from_polys.
+        let n_top = (self.profile.solid_layers_top as usize).max(1);
+        let n_bottom = (self.profile.solid_layers_bottom as usize).max(1);
+        let win_len = n_bottom + 1 + n_top;
+        let total_usize = total_layers as usize;
+        let use_cov = self.profile.enable_solid_skin_detection;
+        let use_adaptive = self.profile.enable_adaptive_layers;
+        let infill_spec = LayerInfillSpec {
+            pattern: self.profile.infill_pattern,
+            density: self.profile.infill_density,
+            feedrate_mm_s: 120.0,
+        };
+
+        let mut win_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(win_len);
+        let mut win_indices: Vec<crate::solid_layers::LayerCoverageIndex> =
+            Vec::with_capacity(if use_cov { win_len } else { 0 });
+        for _ in 0..win_len {
+            win_contours.push(Vec::new());
+            if use_cov {
+                win_indices.push(crate::solid_layers::LayerCoverageIndex::empty());
+            }
+        }
         let mut segments = Vec::new();
         let mut stitch_scratch = crate::mesh_slicer::StitchScratch::default();
-        for layer_idx in 0..total_layers {
-            let z_layer = if self.profile.enable_adaptive_layers {
-                adaptive_layers[layer_idx as usize].z_mm
+        let empty_index = crate::solid_layers::LayerCoverageIndex::empty();
+        let empty_coverage = crate::solid_layers::LayerCoverage::from_borrowed(&[], &empty_index);
+
+        let mut slice_into_slot = |l_idx: u32,
+                                   win_contours: &mut [Vec<PolygonContour2D>],
+                                   win_indices: &mut [crate::solid_layers::LayerCoverageIndex]| {
+            let z_layer = if use_adaptive {
+                adaptive_layers[l_idx as usize].z_mm
             } else {
-                Self::layer_cut_plane_z(z_min_mm, h_mm, layer_idx)
+                Self::layer_cut_plane_z(z_min_mm, h_mm, l_idx)
             };
             horizon.advance_and_slice_into(triangles, z_layer, &mut segments);
-            all_contours.push(
-                crate::mesh_slicer::stitch_segments_topological_fixed_point_scratch(
-                    &segments,
-                    &mut stitch_scratch,
-                ),
+            let slot = (l_idx as usize) % win_len;
+            crate::mesh_slicer::stitch_segments_topological_fixed_point_into(
+                &segments,
+                &mut stitch_scratch,
+                &mut win_contours[slot],
             );
-        }
-
-        let n_top = self.profile.solid_layers_top as usize;
-        let n_bottom = self.profile.solid_layers_bottom as usize;
-
-        // Prebuild each layer's coverage index ONCE instead of rebuilding it
-        // (n_top + n_bottom) times across lookahead/lookbehind windows.
-        let empty_coverage = crate::solid_layers::LayerCoverage::new(&[]);
-        let all_coverages: Vec<crate::solid_layers::LayerCoverage<'_>> =
-            if self.profile.enable_solid_skin_detection {
+            if use_cov {
                 crate::lean_profile::stage(
                     crate::lean_profile::Stage::SolidClassifierBuild,
                     || {
-                        all_contours
-                            .iter()
-                            .map(|c| crate::solid_layers::LayerCoverage::new(c.as_slice()))
-                            .collect()
+                        win_indices[slot].rebuild_from_polys(win_contours[slot].as_slice());
                     },
-                )
-            } else {
-                Vec::new()
-            };
+                );
+            }
+        };
 
-        let mut next_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_top.max(1));
-        let mut prev_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_bottom.max(1));
-        let mut next_covs: Vec<&crate::solid_layers::LayerCoverage<'_>> =
-            Vec::with_capacity(n_top.max(1));
-        let mut prev_covs: Vec<&crate::solid_layers::LayerCoverage<'_>> =
-            Vec::with_capacity(n_bottom.max(1));
+        let mut next_sliced = 0usize;
+        let initial_end = (n_top + 1).min(total_usize);
+        while next_sliced < initial_end {
+            slice_into_slot(next_sliced as u32, &mut win_contours, &mut win_indices);
+            next_sliced += 1;
+        }
+
+        const STACK_WIN: usize = 33;
+        const STACK_SIDE: usize = 16;
 
         for layer_idx in 0..total_layers {
-            let contours = &all_contours[layer_idx as usize];
-            if contours.is_empty() {
-                sink(layer_idx, Default::default());
+            let li = layer_idx as usize;
+            let need_hi = (li + n_top + 1).min(total_usize);
+            while next_sliced < need_hi {
+                slice_into_slot(next_sliced as u32, &mut win_contours, &mut win_indices);
+                next_sliced += 1;
+            }
+            let cur_slot = li % win_len;
+            if win_contours[cur_slot].is_empty() {
+                sink(layer_idx, Vec::new());
                 continue;
             }
-            next_slices.clear();
-            for k in 1..=n_top.max(1) {
-                let ni = layer_idx as usize + k;
-                if ni < all_contours.len() {
-                    next_slices.push(all_contours[ni].as_slice());
-                } else {
-                    next_slices.push(&[][..]);
-                }
-            }
-            prev_slices.clear();
-            for k in 1..=n_bottom.max(1) {
-                if (layer_idx as usize) >= k {
-                    let pi = layer_idx as usize - k;
-                    prev_slices.push(all_contours[pi].as_slice());
-                } else {
-                    prev_slices.push(&[][..]);
-                }
-            }
-            let precomputed = if !all_coverages.is_empty() {
-                next_covs.clear();
-                for k in 1..=n_top.max(1) {
-                    let ni = layer_idx as usize + k;
-                    if ni < all_coverages.len() {
-                        next_covs.push(&all_coverages[ni]);
-                    } else {
-                        next_covs.push(&empty_coverage);
+            let contours = win_contours[cur_slot].as_slice();
+            let layer_pkts = if n_top <= STACK_SIDE && n_bottom <= STACK_SIDE && win_len <= STACK_WIN {
+                let mut next_slices_arr: [&[PolygonContour2D]; STACK_SIDE] = [&[][..]; STACK_SIDE];
+                for k in 1..=n_top {
+                    let ni = li + k;
+                    if ni < total_usize {
+                        next_slices_arr[k - 1] = win_contours[ni % win_len].as_slice();
                     }
                 }
-                prev_covs.clear();
-                for k in 1..=n_bottom.max(1) {
-                    if (layer_idx as usize) >= k {
-                        let pi = layer_idx as usize - k;
-                        prev_covs.push(&all_coverages[pi]);
-                    } else {
-                        prev_covs.push(&empty_coverage);
+                let mut prev_slices_arr: [&[PolygonContour2D]; STACK_SIDE] = [&[][..]; STACK_SIDE];
+                for k in 1..=n_bottom {
+                    if li >= k {
+                        let pi = li - k;
+                        prev_slices_arr[k - 1] = win_contours[pi % win_len].as_slice();
                     }
                 }
-                Some((next_covs.as_slice(), prev_covs.as_slice()))
+                let next_slices = &next_slices_arr[..n_top];
+                let prev_slices = &prev_slices_arr[..n_bottom];
+                if use_cov {
+                    let win_covs_arr: [crate::solid_layers::LayerCoverage<'_>; STACK_WIN] =
+                        core::array::from_fn(|s| {
+                            if s < win_len {
+                                crate::solid_layers::LayerCoverage::from_borrowed(
+                                    win_contours[s].as_slice(),
+                                    &win_indices[s],
+                                )
+                            } else {
+                                crate::solid_layers::LayerCoverage::from_borrowed(&[], &empty_index)
+                            }
+                        });
+                    let mut next_covs_arr: [&crate::solid_layers::LayerCoverage<'_>; STACK_SIDE] =
+                        [&empty_coverage; STACK_SIDE];
+                    for k in 1..=n_top {
+                        let ni = li + k;
+                        if ni < total_usize {
+                            next_covs_arr[k - 1] = &win_covs_arr[ni % win_len];
+                        }
+                    }
+                    let mut prev_covs_arr: [&crate::solid_layers::LayerCoverage<'_>; STACK_SIDE] =
+                        [&empty_coverage; STACK_SIDE];
+                    for k in 1..=n_bottom {
+                        if li >= k {
+                            let pi = li - k;
+                            prev_covs_arr[k - 1] = &win_covs_arr[pi % win_len];
+                        }
+                    }
+                    self.execute_full_layer_with_infill_supports_and_lookahead_inner(
+                        contours,
+                        triangles,
+                        triangles,
+                        layer_idx,
+                        total_layers,
+                        infill_spec,
+                        adaptive_layers.get(li),
+                        Some(next_slices),
+                        Some(prev_slices),
+                        Some((&next_covs_arr[..n_top], &prev_covs_arr[..n_bottom])),
+                    )
+                } else {
+                    self.execute_full_layer_with_infill_supports_and_lookahead_inner(
+                        contours,
+                        triangles,
+                        triangles,
+                        layer_idx,
+                        total_layers,
+                        infill_spec,
+                        adaptive_layers.get(li),
+                        Some(next_slices),
+                        Some(prev_slices),
+                        None,
+                    )
+                }
             } else {
-                None
+                let mut next_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_top);
+                for k in 1..=n_top {
+                    let ni = li + k;
+                    next_slices.push(if ni < total_usize {
+                        win_contours[ni % win_len].as_slice()
+                    } else {
+                        &[][..]
+                    });
+                }
+                let mut prev_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_bottom);
+                for k in 1..=n_bottom {
+                    prev_slices.push(if li >= k {
+                        win_contours[(li - k) % win_len].as_slice()
+                    } else {
+                        &[][..]
+                    });
+                }
+                if use_cov {
+                    let win_covs: Vec<crate::solid_layers::LayerCoverage<'_>> = (0..win_len)
+                        .map(|s| {
+                            crate::solid_layers::LayerCoverage::from_borrowed(
+                                win_contours[s].as_slice(),
+                                &win_indices[s],
+                            )
+                        })
+                        .collect();
+                    let next_covs: Vec<&crate::solid_layers::LayerCoverage<'_>> = (1..=n_top)
+                        .map(|k| {
+                            let ni = li + k;
+                            if ni < total_usize {
+                                &win_covs[ni % win_len]
+                            } else {
+                                &empty_coverage
+                            }
+                        })
+                        .collect();
+                    let prev_covs: Vec<&crate::solid_layers::LayerCoverage<'_>> = (1..=n_bottom)
+                        .map(|k| {
+                            if li >= k {
+                                &win_covs[(li - k) % win_len]
+                            } else {
+                                &empty_coverage
+                            }
+                        })
+                        .collect();
+                    self.execute_full_layer_with_infill_supports_and_lookahead_inner(
+                        contours,
+                        triangles,
+                        triangles,
+                        layer_idx,
+                        total_layers,
+                        infill_spec,
+                        adaptive_layers.get(li),
+                        Some(&next_slices),
+                        Some(&prev_slices),
+                        Some((next_covs.as_slice(), prev_covs.as_slice())),
+                    )
+                } else {
+                    self.execute_full_layer_with_infill_supports_and_lookahead_inner(
+                        contours,
+                        triangles,
+                        triangles,
+                        layer_idx,
+                        total_layers,
+                        infill_spec,
+                        adaptive_layers.get(li),
+                        Some(&next_slices),
+                        Some(&prev_slices),
+                        None,
+                    )
+                }
             };
-
-            let layer_pkts = self.execute_full_layer_with_infill_supports_and_lookahead_inner(
-                contours,
-                triangles,
-                triangles,
-                layer_idx,
-                total_layers,
-                LayerInfillSpec {
-                    pattern: self.profile.infill_pattern,
-                    density: self.profile.infill_density,
-                    feedrate_mm_s: 120.0,
-                },
-                adaptive_layers.get(layer_idx as usize),
-                Some(&next_slices),
-                Some(&prev_slices),
-                precomputed,
-            );
             sink(layer_idx, layer_pkts);
         }
 
@@ -6215,7 +6842,7 @@ mod tests {
                 z: 0.2,
                 width_mm: 0.4,
                 height_mm: 0.2,
-            }],
+            }].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Overhang::Severe",
         };
@@ -6990,7 +7617,8 @@ mod tests {
                     bead.role_tag, "Perimeter::BrickTopFlushHalf",
                     "Single-layer print must not flush half-height"
                 );
-                for v in &bead.vertices {
+                for i in 0..bead.vertices.len() {
+                    let v = bead.vertices.vertex(i, &pipe.world.bead_styles);
                     assert!(
                         (v.height_mm - h_nominal).abs() < 1e-6,
                         "Height {} should match nominal {}",
@@ -7444,7 +8072,7 @@ mod tests {
                     width_mm: 0.42,
                     height_mm: 0.2,
                 },
-            ],
+            ].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
         };
@@ -7502,9 +8130,11 @@ mod tests {
                 continue;
             }
             extrusions += 1;
-            for w in bead.vertices.windows(2) {
-                let mx = 0.5 * (w[0].x + w[1].x);
-                let my = 0.5 * (w[0].y + w[1].y);
+            for i in 0..bead.vertices.len().saturating_sub(1) {
+                let v0 = bead.vertices.vertex(i, &pipe.world.bead_styles);
+                let v1 = bead.vertices.vertex(i + 1, &pipe.world.bead_styles);
+                let mx = 0.5 * (v0.x + v1.x);
+                let my = 0.5 * (v0.y + v1.y);
                 // Boundary centerlines are intentionally preserved; only interior void
                 // toolpaths are defects.
                 if min_dist_sq_to_polygon_boundary(mx, my, &letter_void.vertices) < 0.05 * 0.05
@@ -7895,11 +8525,12 @@ mod tests {
         assert!(in_cnt > 2_000, "grid must exercise inside: {in_cnt}");
 
         // --- ParityIndex: fine vs coarse vs single-band parity+distance. ---
-        let (pedges, pbounds, pmin_y, pmax_y) = ParityIndex::collect(&contours);
+        let (pverts, pcc, pbounds, pmin_y, pmax_y) = ParityIndex::collect(&contours);
         let pad = GENERATING_PASS_CLEARANCE_MM;
         let fine_p = ParityIndex::build(&contours, pad);
         let coarse_p = ParityIndex::build_with_band_h(
-            pedges.clone(),
+            pverts.clone(),
+            pcc.clone(),
             pbounds.clone(),
             pmin_y,
             pmax_y,
@@ -7907,7 +8538,8 @@ mod tests {
             pad,
         );
         let single_p = ParityIndex::build_with_band_h(
-            pedges.clone(),
+            pverts,
+            pcc,
             pbounds.clone(),
             pmin_y,
             pmax_y,
@@ -8120,7 +8752,7 @@ mod tests {
                     width_mm: 0.4,
                     height_mm: 0.2,
                 },
-            ],
+            ].into(),
             is_closed_loop: false,
             role_tag: role,
         };
@@ -8298,7 +8930,7 @@ mod tests {
                 }
                 if needs_clamp {
                     let clamped = ExtrusionBeadComponent {
-                        vertices: clamped_vertices,
+                        vertices: crate::ecs_world::BeadVertices::Varied(clamped_vertices),
                         ..piece.clone()
                     };
                     // For solid-clipped beads, re-clip to ensure still inside solid
@@ -8738,7 +9370,7 @@ mod tests {
 
     #[test]
     fn test_bead_bbox_mm_matches_contour_bbox_mm() {
-        assert_eq!(bead_bbox_mm(&[]), None);
+        assert_eq!(bead_bbox_mm(&crate::ecs_world::BeadVertices::Varied(vec![])), None);
         let pts = [
             [-3.5, 12.25],
             [42.0, -7.5],
@@ -8761,11 +9393,11 @@ mod tests {
             signed_area_mm2: 0.0,
         };
         assert_eq!(
-            bead_bbox_mm(&bead_verts),
+            bead_bbox_mm(&crate::ecs_world::BeadVertices::Varied(bead_verts.clone())),
             crate::polygon_clipper::contour_bbox_mm(&contour)
         );
         assert_eq!(
-            bead_bbox_mm(&bead_verts[..1]),
+            bead_bbox_mm(&crate::ecs_world::BeadVertices::Varied(bead_verts[..1].to_vec())),
             crate::polygon_clipper::contour_bbox_mm(&PolygonContour2D {
                 vertices: vec![pts[0]],
                 signed_area_mm2: 0.0,
@@ -8959,9 +9591,8 @@ mod tests {
         );
         assert!(
             hole_beads_fb.iter().any(|b| {
-                b.vertices
-                    .iter()
-                    .map(|v| v.x)
+                (0..b.vertices.len())
+                    .map(|i| b.vertices.vertex(i, &pipe_fb.world.bead_styles).x)
                     .fold(f64::INFINITY, f64::min)
                     > 65.36
             }),

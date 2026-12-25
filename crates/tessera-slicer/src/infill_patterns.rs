@@ -94,6 +94,8 @@ impl ScanParityIndex {
         self.rebuild_iter(contours.iter().copied());
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn rebuild_slice(&mut self, contours: &[PolygonContour2D]) {
         self.rebuild_iter(contours.iter());
     }
@@ -430,7 +432,7 @@ impl MultiPatternInfillGenerator {
         holes: &[PolygonContour2D],
         spec: ScanlineSpec,
         scratch: &mut ScanlineScratch,
-        vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
+        vertex_pool: Option<&mut crate::ecs_world::BeadVertexPool>,
     ) -> Vec<ExtrusionBeadComponent> {
         let mut parity = core::mem::take(&mut scratch.parity);
         parity.rebuild_with_holes(contour, holes);
@@ -459,7 +461,7 @@ impl MultiPatternInfillGenerator {
         spec: ScanlineSpec,
         parity: &ScanParityIndex,
         scratch: &mut ScanlineScratch,
-        vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
+        vertex_pool: Option<&mut crate::ecs_world::BeadVertexPool>,
     ) -> Vec<ExtrusionBeadComponent> {
         let mut beads = Vec::new();
         Self::generate_parallel_scanlines_with_holes_and_parity_into(
@@ -480,7 +482,7 @@ impl MultiPatternInfillGenerator {
         spec: ScanlineSpec,
         parity: &ScanParityIndex,
         scratch: &mut ScanlineScratch,
-        mut vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
+        mut vertex_pool: Option<&mut crate::ecs_world::BeadVertexPool>,
         beads: &mut Vec<ExtrusionBeadComponent>,
     ) {
         let ScanlineSpec {
@@ -1013,15 +1015,7 @@ impl MultiPatternInfillGenerator {
             last_end = Some(v_to);
 
             let mut vertices = if let Some(pool) = vertex_pool.as_deref_mut() {
-                if let Some(mut v) = pool.pop() {
-                    v.clear();
-                    if v.capacity() < 2 {
-                        v.reserve(2 - v.capacity());
-                    }
-                    v
-                } else {
-                    Vec::with_capacity(2)
-                }
+                pool.pop_tiny().unwrap_or_else(|| Vec::with_capacity(2))
             } else {
                 Vec::with_capacity(2)
             };
@@ -1040,7 +1034,7 @@ impl MultiPatternInfillGenerator {
                 height_mm: layer_height_mm,
             });
             beads.push(ExtrusionBeadComponent {
-                vertices,
+                vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                 is_closed_loop: false,
                 role_tag,
             });
@@ -1109,7 +1103,7 @@ impl MultiPatternInfillGenerator {
         width_mm: f64,
         role_tag: &'static str,
         scratch: &mut ScanlineScratch,
-        vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
+        vertex_pool: Option<&mut crate::ecs_world::BeadVertexPool>,
     ) -> Vec<ExtrusionBeadComponent> {
         let angle_rad = if layer_index.is_multiple_of(2) {
             core::f64::consts::FRAC_PI_4
@@ -1144,7 +1138,7 @@ impl MultiPatternInfillGenerator {
         width_mm: f64,
         role_tag: &'static str,
         scratch: &mut ScanlineScratch,
-        vertex_pool: Option<&mut Vec<Vec<BeadVertex>>>,
+        vertex_pool: Option<&mut crate::ecs_world::BeadVertexPool>,
         out_beads: &mut Vec<ExtrusionBeadComponent>,
     ) {
         out_beads.clear();
@@ -1368,6 +1362,22 @@ impl MultiPatternInfillGenerator {
             );
             return;
         }
+        if kind == InfillPatternKind::Gyroid {
+            let density = density_fraction.clamp(0.01, 1.0);
+            let cell_size = (width_mm / density.clamp(0.05, 0.8)).clamp(5.0, 25.0);
+            let mut gyroid = GyroidLatticeInfillPass::new(cell_size, 0.0);
+            gyroid.saddle_mode = gyroid_saddle_mode;
+            out_beads.clear();
+            gyroid.generate_infill_beads_for_contour_into(
+                contour,
+                z_mm,
+                layer_height_mm,
+                width_mm,
+                out_beads,
+                gyroid_scratch,
+            );
+            return;
+        }
         *out_beads = Self::generate_sparse_infill_with_mode_and_parity_scratch(
             kind,
             contour,
@@ -1574,7 +1584,7 @@ impl MultiPatternInfillGenerator {
 
                     if parity.parity_odd(0, jx, jy) {
                         beads.push(ExtrusionBeadComponent {
-                            vertices: vec![
+                            vertices: crate::ecs_world::BeadVertices::Varied(vec![
                                 BeadVertex {
                                     x: anchor[0],
                                     y: anchor[1],
@@ -1589,7 +1599,7 @@ impl MultiPatternInfillGenerator {
                                     width_mm,
                                     height_mm: layer_height_mm,
                                 },
-                            ],
+                            ]),
                             is_closed_loop: false,
                             role_tag: "Infill::Lightning",
                         });
@@ -1597,7 +1607,7 @@ impl MultiPatternInfillGenerator {
                         // Anchor junction to centroid if inside
                         if centroid_inside {
                             beads.push(ExtrusionBeadComponent {
-                                vertices: vec![
+                                vertices: crate::ecs_world::BeadVertices::Varied(vec![
                                     BeadVertex {
                                         x: jx,
                                         y: jy,
@@ -1612,7 +1622,7 @@ impl MultiPatternInfillGenerator {
                                         width_mm,
                                         height_mm: layer_height_mm,
                                     },
-                                ],
+                                ]),
                                 is_closed_loop: false,
                                 role_tag: "Infill::Lightning",
                             });
@@ -2020,7 +2030,8 @@ impl MultiPatternInfillGenerator {
                             width_mm,
                             height_mm: layer_height_mm,
                         })
-                        .collect(),
+                        .collect::<Vec<_>>()
+                        .into(),
                     is_closed_loop: false,
                     role_tag: "Infill::SchwarzDiamond",
                 });
@@ -2634,7 +2645,7 @@ mod tests {
                         width_mm,
                         height_mm: layer_height_mm,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag,
             });

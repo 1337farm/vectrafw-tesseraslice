@@ -104,6 +104,9 @@ pub(crate) fn offset_polygon_contour_into(
     if n < 3 {
         return None;
     }
+    if out_pts.capacity() < n {
+        out_pts.reserve(n.max(16).next_power_of_two());
+    }
     if offset_mm.abs() < 1e-9 {
         out_pts.extend_from_slice(verts);
         return Some(contour.signed_area_mm2);
@@ -507,14 +510,35 @@ pub(crate) struct WallOffsetScratch {
 }
 
 impl WallOffsetScratch {
+    const MAX_POOL: usize = 16;
+
     #[inline]
-    pub(crate) fn take_pts(&mut self) -> Vec<[f64; 2]> {
-        self.vertex_pool.pop().unwrap_or_default()
+    fn take_from_pool_for(pool: &mut Vec<Vec<[f64; 2]>>, need: usize) -> Vec<[f64; 2]> {
+        let mut best_fit: Option<(usize, usize)> = None;
+        let mut largest: Option<(usize, usize)> = None;
+        for (i, v) in pool.iter().enumerate() {
+            let cap = v.capacity();
+            if cap >= need && best_fit.is_none_or(|(_, bc)| cap < bc) {
+                best_fit = Some((i, cap));
+            }
+            if largest.is_none_or(|(_, lc)| cap > lc) {
+                largest = Some((i, cap));
+            }
+        }
+        if let Some((idx, _)) = best_fit.or(largest) {
+            return pool.swap_remove(idx);
+        }
+        Vec::with_capacity(need.max(16).next_power_of_two())
+    }
+
+    #[inline]
+    pub(crate) fn take_pts_for(&mut self, need: usize) -> Vec<[f64; 2]> {
+        Self::take_from_pool_for(&mut self.vertex_pool, need)
     }
 
     #[inline]
     pub(crate) fn recycle_pts(&mut self, mut v: Vec<[f64; 2]>) {
-        if self.vertex_pool.len() < 8 {
+        if self.vertex_pool.len() < Self::MAX_POOL {
             v.clear();
             self.vertex_pool.push(v);
         }
@@ -667,12 +691,12 @@ impl PolygonEdgeBands {
     }
 }
 
-fn contain_ring_vertices_indexed(
-    mut poly: PolygonContour2D,
+fn contain_ring_vertices_indexed_in_place(
+    poly: &mut PolygonContour2D,
     base_bands: &PolygonEdgeBands,
     bb: Option<[f64; 4]>,
     want_inside: bool,
-) -> Option<PolygonContour2D> {
+) -> bool {
     const EPS_SQ: f64 = 0.01 * 0.01; // 10 µm: below printer resolution and the veto guard
     const EPS: f64 = 0.01;
     poly.vertices.retain(|v| {
@@ -689,10 +713,24 @@ fn contain_ring_vertices_indexed(
         base_bands.is_within_eps(v[0], v[1], EPS, EPS_SQ)
     });
     if poly.vertices.len() < 3 {
-        return None;
+        return false;
     }
     poly.signed_area_mm2 = PolygonContour2D::compute_signed_area(&poly.vertices);
-    Some(poly)
+    true
+}
+
+#[cfg(test)]
+fn contain_ring_vertices_indexed(
+    mut poly: PolygonContour2D,
+    base_bands: &PolygonEdgeBands,
+    bb: Option<[f64; 4]>,
+    want_inside: bool,
+) -> Option<PolygonContour2D> {
+    if contain_ring_vertices_indexed_in_place(&mut poly, base_bands, bb, want_inside) {
+        Some(poly)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -848,14 +886,19 @@ pub(crate) fn generate_multiwall_perimeters_into(
 
     // Ensure outer contour is counter-clockwise
     let area = polygon_signed_area_mm2(outer_contour);
-    let mut reversed_contour;
+    let mut reversed_owned: Option<PolygonContour2D> = None;
     let base_contour = if area >= 0.0 {
         outer_contour
     } else {
-        reversed_contour = outer_contour.clone();
-        reversed_contour.vertices.reverse();
-        reversed_contour.signed_area_mm2 = -area;
-        &reversed_contour
+        let mut buf = core::mem::take(&mut scratch.offset_pts);
+        buf.clear();
+        buf.extend_from_slice(&outer_contour.vertices);
+        buf.reverse();
+        reversed_owned = Some(PolygonContour2D {
+            vertices: buf,
+            signed_area_mm2: -area,
+        });
+        reversed_owned.as_ref().unwrap()
     };
 
     let orig_area = area.abs();
@@ -881,9 +924,9 @@ pub(crate) fn generate_multiwall_perimeters_into(
     scratch.bands.rebuild(&base_contour.vertices);
 
     let try_valid = |offset: f64, pool: &mut Vec<Vec<[f64; 2]>>| -> Option<PolygonContour2D> {
-        let mut buf = pool.pop().unwrap_or_default();
+        let mut buf = WallOffsetScratch::take_from_pool_for(pool, base_contour.vertices.len());
         let Some(area) = offset_polygon_contour_into(base_contour, offset, 2.5, &mut buf) else {
-            if pool.len() < 8 {
+            if pool.len() < WallOffsetScratch::MAX_POOL {
                 buf.clear();
                 pool.push(buf);
             }
@@ -896,7 +939,7 @@ pub(crate) fn generate_multiwall_perimeters_into(
         if is_valid_offset_contour(&cand, orig_area, true) {
             Some(cand)
         } else {
-            if pool.len() < 8 {
+            if pool.len() < WallOffsetScratch::MAX_POOL {
                 let mut v = cand.vertices;
                 v.clear();
                 pool.push(v);
@@ -918,10 +961,12 @@ pub(crate) fn generate_multiwall_perimeters_into(
                 }
             }
         }
-        if let Some(poly) = attempt {
-            match contain_ring_vertices_indexed(poly, &scratch.bands, base_bb, true) {
-                Some(clean) => perimeters.push(clean),
-                None => break,
+        if let Some(mut poly) = attempt {
+            if contain_ring_vertices_indexed_in_place(&mut poly, &scratch.bands, base_bb, true) {
+                perimeters.push(poly);
+            } else {
+                scratch.recycle_pts(poly.vertices);
+                break;
             }
         } else {
             break;
@@ -929,11 +974,23 @@ pub(crate) fn generate_multiwall_perimeters_into(
     }
 
     let infill_offset = -(wall_count as f64) * wall_width_mm;
-    let infill_boundary = try_valid(infill_offset, &mut scratch.vertex_pool)
-        .and_then(|b| contain_ring_vertices_indexed(b, &scratch.bands, base_bb, true));
+    let infill_boundary = match try_valid(infill_offset, &mut scratch.vertex_pool) {
+        Some(mut b) => {
+            if contain_ring_vertices_indexed_in_place(&mut b, &scratch.bands, base_bb, true) {
+                Some(b)
+            } else {
+                scratch.recycle_pts(b.vertices);
+                None
+            }
+        }
+        None => None,
+    };
 
     if let Some(owned) = cleaned_owned {
         scratch.hairpin_cur = owned.vertices;
+    }
+    if let Some(rev) = reversed_owned {
+        scratch.offset_pts = rev.vertices;
     }
 
     infill_boundary
@@ -1020,14 +1077,19 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
 
     // Normalize the hole to CCW; its geometric interior is the void.
     let area = polygon_signed_area_mm2(hole_contour);
-    let mut reversed_contour;
+    let mut reversed_owned: Option<PolygonContour2D> = None;
     let base_contour = if area >= 0.0 {
         hole_contour
     } else {
-        reversed_contour = hole_contour.clone();
-        reversed_contour.vertices.reverse();
-        reversed_contour.signed_area_mm2 = -area;
-        &reversed_contour
+        let mut buf = core::mem::take(&mut scratch.hairpin_cur);
+        buf.clear();
+        buf.extend_from_slice(&hole_contour.vertices);
+        buf.reverse();
+        reversed_owned = Some(PolygonContour2D {
+            vertices: buf,
+            signed_area_mm2: -area,
+        });
+        reversed_owned.as_ref().unwrap()
     };
 
     let orig_area = area.abs();
@@ -1039,7 +1101,7 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
 
     for k in 0..wall_count {
         let offset = (k as f64 + 0.5) * wall_width_mm + outset;
-        let mut buf = scratch.take_pts();
+        let mut buf = scratch.take_pts_for(base_contour.vertices.len());
         if let Some(area) = offset_polygon_contour_into(base_contour, offset, 2.5, &mut buf) {
             let poly = PolygonContour2D {
                 vertices: buf,
@@ -1049,10 +1111,11 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
                 scratch.recycle_pts(poly.vertices);
                 break;
             }
-            let poly = match contain_ring_vertices_indexed(poly, &scratch.bands, base_bb, false) {
-                Some(clean) => clean,
-                None => break,
-            };
+            let mut poly = poly;
+            if !contain_ring_vertices_indexed_in_place(&mut poly, &scratch.bands, base_bb, false) {
+                scratch.recycle_pts(poly.vertices);
+                break;
+            }
             // Heuristic: if next boundary would exceed 5x original area (void growing too large), stop
             let next_outermost_offset = ((k + 1) as f64) * wall_width_mm + outset;
             if let Some(next_area_signed) = offset_polygon_contour_into(
@@ -1074,7 +1137,7 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
     }
 
     let outermost_offset = (wall_count as f64) * wall_width_mm + outset;
-    let mut obuf = scratch.take_pts();
+    let mut obuf = scratch.take_pts_for(base_contour.vertices.len());
     let outermost_boundary = match offset_polygon_contour_into(
         base_contour,
         outermost_offset,
@@ -1098,6 +1161,10 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
             None
         }
     };
+
+    if let Some(rev) = reversed_owned {
+        scratch.hairpin_cur = rev.vertices;
+    }
 
     outermost_boundary
 }
@@ -1476,10 +1543,17 @@ pub fn union_outer_hull_bbox_chain(
 
 /// Computes the 2D convex hull of a set of 2D points using Andrew's Monotone Chain algorithm.
 /// Returns vertices in CCW order without duplicating the first point at the end.
-pub fn convex_hull_2d(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    let mut pts = points.to_vec();
+pub(crate) fn convex_hull_2d_into(
+    points: &[[f64; 2]],
+    pts: &mut Vec<[f64; 2]>,
+    out: &mut Vec<[f64; 2]>,
+) {
+    pts.clear();
+    pts.extend_from_slice(points);
+    out.clear();
     if pts.len() <= 2 {
-        return pts;
+        out.extend_from_slice(pts);
+        return;
     }
     pts.sort_by(|a, b| {
         a[0].partial_cmp(&b[0])
@@ -1491,29 +1565,36 @@ pub fn convex_hull_2d(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     });
     pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
     if pts.len() <= 2 {
-        return pts;
+        out.extend_from_slice(pts);
+        return;
     }
     let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| -> f64 {
         (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
     };
-    let mut lower: Vec<[f64; 2]> = Vec::new();
-    for &p in &pts {
-        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 1e-9 {
-            lower.pop();
+    for &p in pts.iter() {
+        while out.len() >= 2 && cross(out[out.len() - 2], out[out.len() - 1], p) <= 1e-9 {
+            out.pop();
         }
-        lower.push(p);
+        out.push(p);
     }
-    let mut upper: Vec<[f64; 2]> = Vec::new();
+    out.pop();
+    let lower_len = out.len();
     for &p in pts.iter().rev() {
-        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 1e-9 {
-            upper.pop();
+        while out.len() >= lower_len + 2
+            && cross(out[out.len() - 2], out[out.len() - 1], p) <= 1e-9
+        {
+            out.pop();
         }
-        upper.push(p);
+        out.push(p);
     }
-    lower.pop();
-    upper.pop();
-    lower.extend(upper);
-    lower
+    out.pop();
+}
+
+pub fn convex_hull_2d(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut pts = Vec::with_capacity(points.len());
+    let mut out = Vec::new();
+    convex_hull_2d_into(points, &mut pts, &mut out);
+    out
 }
 
 /// Floor without `std`/`libm`: truncation rounds toward zero, so subtract one

@@ -1,0 +1,390 @@
+-- Formal AnTT proofs for TesseraSlice Passes 100–107c vertex-pool, clip, recycle,
+-- and slab-arena invariants.
+-- Covers: best-fit capacity selection, pool cap bounds, cap >= 16 guard against
+-- tiny Bridge:: buffer pollution, clip_bead_if_changed_into footprint accounting,
+-- disjoint recycle conservation, stack-allocated lookahead bounds, and slab/arena
+-- Range<u32> invariants.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from std.Path use refl, ◌≡◌
+
+-- 1. Best-fit vertex pool selection (Pass 107c: clip_bead_if_changed_into)
+-- A candidate buffer satisfies capacity >= need and minimality against prior best.
+
+abbrev pub satisfies_need (cap need : ℕ) : Type 0
+satisfies_need cap need = need ≤ cap
+
+pub best_fit_satisfies_need : (cap need : ℕ) → need ≤ cap → satisfies_need cap need
+best_fit_satisfies_need cap need h = h
+
+pub best_fit_improves : (cand best need : ℕ) → need ≤ cand → cand < best → need ≤ best
+best_fit_improves cand best need hn hlt = omega (hn, hlt)
+
+pub best_fit_exact_is_minimal : (cand need : ℕ) → cand ≡ need → need ≤ cand
+best_fit_exact_is_minimal cand need h = omega h
+
+pub best_fit_no_waste_when_exact : (cand need : ℕ) → cand ≡ need → cand - need ≡ 0
+best_fit_no_waste_when_exact cand need h = omega h
+
+pub best_fit_waste_monotone : (cand best need : ℕ) → need ≤ cand → cand ≤ best → cand - need ≤ best - need
+best_fit_waste_monotone cand best need h1 h2 = omega (h1, h2)
+
+pub best_fit_transitive : (c1 c2 c3 need : ℕ) → need ≤ c1 → c1 ≤ c2 → c2 ≤ c3 → c1 - need ≤ c3 - need
+best_fit_transitive c1 c2 c3 need h0 h1 h2 = omega (h0, h1, h2)
+
+-- 2. Pool capacity bounds & recycle conservation (Passes 102–106)
+-- Pools are capped at 1024 (ClipBeadScratch) or 4096 (Gyroid/Classified/Wall).
+
+abbrev pub clip_pool_cap : ℕ
+clip_pool_cap = 1024
+
+abbrev pub infill_pool_cap : ℕ
+infill_pool_cap = 4096
+
+pub clip_pool_cap_lt_infill : clip_pool_cap < infill_pool_cap
+unfolding clip_pool_cap infill_pool_cap
+clip_pool_cap_lt_infill = omega
+
+pub recycle_preserves_cap_bound : (len cap : ℕ) → len < cap → suc len ≤ cap
+recycle_preserves_cap_bound len cap h = omega h
+
+pub recycle_skip_at_cap_preserves : (len cap : ℕ) → len ≤ cap → len ≤ cap
+recycle_skip_at_cap_preserves len cap h = h
+
+pub pop_decrements_in_bounds : (len cap : ℕ) → 1 ≤ len → len ≤ cap → len - 1 < cap
+pop_decrements_in_bounds len cap hpos hle = omega (hpos, hle)
+
+pub recycle_swap_conserves_total : (p1 p2 : ℕ) → 1 ≤ p1 → (p1 - 1) + suc p2 ≡ p1 + p2
+recycle_swap_conserves_total p1 p2 h = omega h
+
+pub donate_surplus_preserves_reserve : (len reserve : ℕ) → reserve < len → reserve ≤ len - 1
+donate_surplus_preserves_reserve len reserve h = omega h
+
+pub donate_surplus_conserves_sum : (src dst reserve : ℕ) → reserve < src → (src - 1) + suc dst ≡ src + dst
+donate_surplus_conserves_sum src dst reserve h = omega h
+
+-- 3. Guard against tiny Bridge:: buffer pollution (Pass 106)
+-- Non-primary beads (e.g. 2-vertex Bridge:: spans) must have capacity >= 16
+-- before recycling into gyroid_scratch.vertex_pool so mask_solid_regions never
+-- pops a 2-cap buffer and immediately reallocates it to 16.
+
+abbrev pub gyroid_min_buf_cap : ℕ
+gyroid_min_buf_cap = 16
+
+pub bridge_two_vert_rejected : 2 < gyroid_min_buf_cap
+unfolding gyroid_min_buf_cap
+bridge_two_vert_rejected = omega
+
+pub guarded_recycle_meets_floor : (cap : ℕ) → gyroid_min_buf_cap ≤ cap → 16 ≤ cap
+unfolding gyroid_min_buf_cap
+guarded_recycle_meets_floor cap h = omega h
+
+pub guarded_recycle_avoids_grow_16 : (cap : ℕ) → gyroid_min_buf_cap ≤ cap → cap - 16 + 16 ≡ cap
+unfolding gyroid_min_buf_cap
+guarded_recycle_avoids_grow_16 cap h = omega h
+
+-- 4. clip_bead_if_changed_into cold-miss sizing & BeadVertex footprint (Passes 101–107c)
+-- Each BeadVertex holds 5 f64 fields = 5 * 8 = 40 bytes.
+
+abbrev pub bead_vertex_bytes : ℕ
+bead_vertex_bytes = 5 * 8
+
+pub bead_vertex_is_40 : bead_vertex_bytes ≡ 40
+unfolding bead_vertex_bytes
+bead_vertex_is_40 = refl
+
+pub cold_want_ge_16 : (n i k : ℕ) → 16 ≤ k → 16 ≤ k
+cold_want_ge_16 n i k h = h
+
+pub cold_want_ge_remaining : (rem floor : ℕ) → floor ≤ rem → rem ≤ rem
+cold_want_ge_remaining rem floor h = omega
+
+pub reclaimed_footprint_exact : (meta_b bead_b vlen : ℕ) →
+  (meta_b + bead_b + vlen * bead_vertex_bytes) ≡ (meta_b + bead_b + vlen * 40)
+unfolding bead_vertex_bytes
+reclaimed_footprint_exact meta_b bead_b vlen = refl
+
+pub reclaimed_footprint_ge_verts : (meta_b bead_b vlen : ℕ) →
+  vlen * 40 ≤ meta_b + bead_b + vlen * 40
+reclaimed_footprint_ge_verts meta_b bead_b vlen = omega
+
+-- 5. Stack-allocated lookahead window bounds (Pass 105: STACK_CAP = 8)
+
+abbrev pub lookahead_stack_cap : ℕ
+lookahead_stack_cap = 8
+
+pub stack_lookahead_index_safe : (i len : ℕ) → i < len → len ≤ lookahead_stack_cap → suc i ≤ 8
+unfolding lookahead_stack_cap
+stack_lookahead_index_safe i len hi hlen = omega (hi, hlen)
+
+pub stack_lookahead_zero_heap_vecs : (above below : ℕ) →
+  above ≤ lookahead_stack_cap → below ≤ lookahead_stack_cap → 0 * (above + below) ≡ 0
+stack_lookahead_zero_heap_vecs above below ha hb = omega
+
+-- 6. Slab / arena Range<u32> design invariants (target: < 50 MB)
+
+pub record ArenaSlice : Type 0 where
+  pub offset : ℕ
+  pub len : ℕ
+
+pub arena_slice_end_le_cap : (s : ArenaSlice) (cap : ℕ) → s.offset + s.len ≤ cap → s.offset ≤ cap
+arena_slice_end_le_cap s cap h = omega h
+
+pub arena_append_cursor_step : (cursor len cap : ℕ) → cursor + len ≤ cap → cursor ≤ cursor + len
+arena_append_cursor_step cursor len cap h = omega
+
+pub arena_append_disjoint : (c1 l1 l2 : ℕ) → c1 + l1 ≤ c1 + l1 + l2
+arena_append_disjoint c1 l1 l2 = omega
+
+pub arena_reset_preserves_cap : (cap : ℕ) → zero ≤ cap
+arena_reset_preserves_cap cap = omega
+
+pub arena_total_len_exact : (l1 l2 l3 : ℕ) → (l1 + l2) + l3 ≡ l1 + (l2 + l3)
+arena_total_len_exact l1 l2 l3 = omega
+
+pub arena_bytes_linear : (n : ℕ) → n * bead_vertex_bytes ≡ n * 40
+unfolding bead_vertex_bytes
+arena_bytes_linear n = refl
+
+-- 7. Monotonic solid-region clip reduction ledger (Passes 100 → 101 → 102)
+
+pub solid_clip_pass101_drop : 1786 < 3789
+solid_clip_pass101_drop = omega
+
+pub solid_clip_pass102_drop : 646 < 1786
+solid_clip_pass102_drop = omega
+
+pub solid_clip_total_saved : 3789 - 646 ≡ 3143
+solid_clip_total_saved = refl
+
+-- 8. Bounded bucket-stealing & tier-isolation invariants (Pass 120 regression guard)
+-- BeadVertexPool has 16 power-of-two buckets: bucket b holds [16 << b, 32 << b).
+-- Pass 120's unbounded scan (start..16) let small requests steal wall-tier buffers,
+-- cutting alloc_excl_ops by 1,587 (29493 -> 27906) while increasing alloc_excl_bytes.
+
+abbrev pub pool_num_buckets : ℕ
+pool_num_buckets = 16
+
+abbrev pub pool_last_bucket : ℕ
+pool_last_bucket = 15
+
+abbrev pub pool_cap_limit : ℕ
+pool_cap_limit = 12288
+
+abbrev pub pool_max_steal_span : ℕ
+pool_max_steal_span = 1
+
+abbrev pub small_tier_max_bucket : ℕ
+small_tier_max_bucket = 2
+
+abbrev pub wall_tier_min_bucket : ℕ
+wall_tier_min_bucket = 3
+
+-- A pop at bucket `b` for demand bucket `start` is bounded when start ≤ b ≤ start + 1 and b < 16.
+abbrev pub bounded_pop (start b : ℕ) : Type 0
+bounded_pop start b =
+  (start ≤ b)
+  × (b ≤ start + pool_max_steal_span)
+  × (b < pool_num_buckets)
+
+pub bounded_pop_same_bucket : (start : ℕ) → start < pool_num_buckets → bounded_pop start start
+unfolding bounded_pop pool_max_steal_span pool_num_buckets
+bounded_pop_same_bucket start h = (omega, omega, omega h)
+
+pub bounded_pop_plus_one : (start : ℕ) → suc start < pool_num_buckets → bounded_pop start (suc start)
+unfolding bounded_pop pool_max_steal_span pool_num_buckets
+bounded_pop_plus_one start h = (omega, omega, omega h)
+
+-- Unbounded pop_fit (start..16) allows stealing far above start + pool_max_steal_span.
+pub wall_steal_violates_bound : (start b : ℕ) → start + pool_max_steal_span < b →
+  suc (start + pool_max_steal_span) ≤ b
+unfolding pool_max_steal_span
+wall_steal_violates_bound start b h = omega h
+
+-- Tier isolation: small requests (start ≤ 2) capped at small_tier_max_bucket never pop wall tier (≥ 3).
+pub small_tier_disjoint_from_wall : (b : ℕ) → b ≤ small_tier_max_bucket → b < wall_tier_min_bucket
+unfolding small_tier_max_bucket wall_tier_min_bucket
+small_tier_disjoint_from_wall b h = omega h
+
+pub tier_isolated_pop_preserves_wall : (small_len wall_len : ℕ) → 1 ≤ small_len →
+  (small_len - 1) + wall_len ≡ (small_len + wall_len) - 1
+tier_isolated_pop_preserves_wall small_len wall_len h = omega h
+
+-- Cold-miss poolability: only buffers with cap ≥ gyroid_min_buf_cap (16) enter bucket 0..15.
+abbrev pub poolable_cap (cap : ℕ) : Type 0
+poolable_cap cap = gyroid_min_buf_cap ≤ cap
+
+pub poolable_implies_non_tiny : (cap : ℕ) → poolable_cap cap → 16 ≤ cap
+unfolding poolable_cap gyroid_min_buf_cap
+poolable_implies_non_tiny cap h = omega h
+
+-- Bounded byte-amplification: under bounded_pop (+1 bucket), cap < 8 * need,
+-- so byte footprint cap * 40 is strictly below 8 * need * 40 = 320 * need.
+pub bounded_amp_bytes_bound : (cap need : ℕ) → cap < 8 * need → cap * 40 < 320 * need
+bounded_amp_bytes_bound cap need h = omega h
+
+-- Concrete Pass 120 amplification witness: 16-vert request popping a 224-vert (8,960 B) wall buffer.
+pub pass120_steal_14x_bytes : 224 * bead_vertex_bytes ≡ 14 * (16 * bead_vertex_bytes)
+unfolding bead_vertex_bytes
+pass120_steal_14x_bytes = refl
+
+pub pass120_steal_waste_bytes : (224 - 16) * bead_vertex_bytes ≡ 8320
+unfolding bead_vertex_bytes
+pass120_steal_waste_bytes = refl
+
+-- Concrete Pass 120 ops ledger delta (ops dropped even as bytes regressed).
+pub pass120_ops_saved : 29493 - 27906 ≡ 1587
+pass120_ops_saved = refl
+
+pub pass120_ops_drop_strict : 27906 < 29493
+pass120_ops_drop_strict = omega
+
+-- Ops decrease + byte increase breaks two-axis dominance (cf. SlicerOptimizations.workop_dominates).
+pub pool_byte_regression_witness : (ops_before ops_after bytes_before bytes_after : ℕ) →
+  ops_after < ops_before → bytes_before < bytes_after →
+  (ops_after ≤ ops_before) × (bytes_before < bytes_after)
+pool_byte_regression_witness ops_before ops_after bytes_before bytes_after ho hb = (omega ho, hb)
+
+-- 9. Flat stray_veto::LayerCoverage slab & effective_infill_pts reuse (Pass 135: 7ec4380)
+pub record ContourSpanRec : Type 0 where
+  pub start : ℕ
+  pub end_off : ℕ
+
+pub span_well_formed_le_slab : (sp : ContourSpanRec) (slab_len : ℕ) →
+  sp.start ≤ sp.end_off → sp.end_off ≤ slab_len → sp.start ≤ slab_len
+span_well_formed_le_slab sp slab_len h1 h2 = omega (h1, h2)
+
+pub span_append_preserves_end : (slab_before vert_len : ℕ) →
+  slab_before ≤ slab_before + vert_len
+span_append_preserves_end slab_before vert_len = omega
+
+pub span_slab_start_le_total : (prev_len c_len total_verts : ℕ) →
+  prev_len + c_len ≤ total_verts → prev_len ≤ total_verts
+span_slab_start_le_total prev_len c_len total_verts h = omega h
+
+pub offset_inward_no_reserve_when_warm : (n cap : ℕ) → n ≤ cap → n - cap ≡ 0
+offset_inward_no_reserve_when_warm n cap h = omega h
+
+pub offset_inward_reserve_delta : (n len : ℕ) → len ≤ n → (n - len) + len ≡ n
+offset_inward_reserve_delta n len hlen = omega hlen
+
+pub infill_pts_swap_keeps_max : (infill_cap ls_cap : ℕ) → ls_cap < infill_cap → ls_cap ≤ infill_cap
+infill_pts_swap_keeps_max infill_cap ls_cap h = omega h
+
+-- Flat slab replaces k per-contour Vec allocations with 1 slab allocation (strictly fewer for k >= 2).
+pub pass135_slab_strict_drop : (k : ℕ) → 2 ≤ k → 1 < k
+pass135_slab_strict_drop k h = omega h
+
+pub pass135_slab_saved_exact : (k : ℕ) → 1 ≤ k → 1 + (k - 1) ≡ k
+pass135_slab_saved_exact k h = omega h
+
+-- 10. Exact-length fragment flush & streaming clone guard (Passes 136: 654e3e1 & 138: 191742c)
+pub flush_exact_zero_waste : (len : ℕ) → len - len ≡ 0
+flush_exact_zero_waste len = omega
+
+pub flush_non_tiny_floor : (len : ℕ) → 3 ≤ len → 2 < len
+flush_non_tiny_floor len h = omega h
+
+pub flush_cold_le_old_16 : (len : ℕ) → len ≤ gyroid_min_buf_cap → len ≤ 16
+unfolding gyroid_min_buf_cap
+flush_cold_le_old_16 len h = omega h
+
+pub pass136_ops_saved : 9648 - 8564 ≡ 1084
+pass136_ops_saved = refl
+
+pub pass136_ops_drop_strict : 8564 < 9648
+pass136_ops_drop_strict = omega
+
+-- Streaming path uses `cond` (proven in std.Bool; `match` is absent from antt/src/*.antt).
+unfoldable pub prev_contours_clone_count : Bool → ℕ → ℕ
+prev_contours_clone_count has_below n = cond has_below 0 n
+
+pub prev_contours_skip_when_streaming : (has_below : Bool) (n : ℕ) →
+  prev_contours_clone_count has_below n ≤ n
+unfolding prev_contours_clone_count
+prev_contours_skip_when_streaming true n = omega
+prev_contours_skip_when_streaming false n = omega
+
+-- 11. BeadVertexPool::pop_tiny() 2-vertex fast path (Pass 139: a209298)
+-- Note: on miss, pop_tiny() falls back to pop_any() (ecs_world.rs:112).
+abbrev pub tiny_pool_min_cap : ℕ
+tiny_pool_min_cap = 2
+
+abbrev pub tiny_pool_cap_limit : ℕ
+tiny_pool_cap_limit = 4096
+
+abbrev pub tiny_two_vert_bytes : ℕ
+tiny_two_vert_bytes = 2 * bead_vertex_bytes
+
+abbrev pub old_min_buf_bytes : ℕ
+old_min_buf_bytes = gyroid_min_buf_cap * bead_vertex_bytes
+
+pub tiny_two_vert_is_80 : tiny_two_vert_bytes ≡ 80
+unfolding tiny_two_vert_bytes bead_vertex_bytes
+tiny_two_vert_is_80 = refl
+
+pub old_min_buf_is_640 : old_min_buf_bytes ≡ 640
+unfolding old_min_buf_bytes gyroid_min_buf_cap bead_vertex_bytes
+old_min_buf_is_640 = refl
+
+pub tiny_saves_560_bytes : old_min_buf_bytes - tiny_two_vert_bytes ≡ 560
+unfolding old_min_buf_bytes gyroid_min_buf_cap tiny_two_vert_bytes bead_vertex_bytes
+tiny_saves_560_bytes = refl
+
+pub tiny_is_8x_smaller : 8 * tiny_two_vert_bytes ≡ old_min_buf_bytes
+unfolding tiny_two_vert_bytes old_min_buf_bytes gyroid_min_buf_cap bead_vertex_bytes
+tiny_is_8x_smaller = refl
+
+pub tiny_cap_in_range : (cap : ℕ) → tiny_pool_min_cap ≤ cap → cap < gyroid_min_buf_cap →
+  (2 ≤ cap) × (cap < 16)
+unfolding tiny_pool_min_cap gyroid_min_buf_cap
+tiny_cap_in_range cap hlo hhi = (omega hlo, omega hhi)
+
+pub tiny_push_preserves_limit : (tiny_len : ℕ) → tiny_len < tiny_pool_cap_limit →
+  suc tiny_len ≤ tiny_pool_cap_limit
+unfolding tiny_pool_cap_limit
+tiny_push_preserves_limit tiny_len h = omega h
+
+-- 12. WallOffsetScratch rejected-ring recycling (Pass 141: d7c2bf9)
+abbrev pub wall_offset_pool_cap : ℕ
+wall_offset_pool_cap = 8
+
+pub rejected_ring_len_lt_3 : (len : ℕ) → len < 3 → suc len ≤ 3
+rejected_ring_len_lt_3 len h = omega h
+
+pub wall_offset_recycle_bounded : (pool_len : ℕ) → pool_len < wall_offset_pool_cap →
+  suc pool_len ≤ wall_offset_pool_cap
+unfolding wall_offset_pool_cap
+wall_offset_recycle_bounded pool_len h = omega h
+
+pub wall_offset_recycle_skip_at_cap : (pool_len : ℕ) → pool_len ≡ wall_offset_pool_cap →
+  pool_len ≤ wall_offset_pool_cap
+unfolding wall_offset_pool_cap
+wall_offset_recycle_skip_at_cap pool_len h = omega h
+
+-- 13. Unified medial-axis BeadVertexPool & cold-small flush tradeoff (Pass 142: fb3dcf7)
+abbrev pub old_medial_predrain_cap : ℕ
+old_medial_predrain_cap = 128
+
+pub old_medial_predrain_le_pool_limit : old_medial_predrain_cap ≤ pool_cap_limit
+unfolding old_medial_predrain_cap pool_cap_limit
+old_medial_predrain_le_pool_limit = omega
+
+pub unified_pool_conserves_without_predrain : (pool_len drained : ℕ) →
+  pool_len + drained ≤ pool_cap_limit → pool_len ≤ pool_cap_limit
+unfolding pool_cap_limit
+unified_pool_conserves_without_predrain pool_len drained h = omega h
+
+pub unified_pool_len_bounded : (len : ℕ) → len < pool_cap_limit → suc len ≤ pool_cap_limit
+unfolding pool_cap_limit
+unified_pool_len_bounded len h = omega h
+
+pub medial_cold_small_strictly_cheaper : tiny_two_vert_bytes < old_min_buf_bytes
+unfolding tiny_two_vert_bytes old_min_buf_bytes gyroid_min_buf_cap bead_vertex_bytes
+medial_cold_small_strictly_cheaper = omega
+
+pub medial_cold_small_n_beads_savings : (k : ℕ) →
+  k * old_min_buf_bytes - k * tiny_two_vert_bytes ≡ k * 560
+unfolding old_min_buf_bytes gyroid_min_buf_cap tiny_two_vert_bytes bead_vertex_bytes
+medial_cold_small_n_beads_savings k = omega

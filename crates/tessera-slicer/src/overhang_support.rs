@@ -44,8 +44,11 @@ pub struct ZWaveOverhang {
 /// satisfy [`is_zwave_overhang`]. Empty or skipped layers break continuity.
 pub struct ZWaveOverhangDetector {
     previous_layer_index: Option<u32>,
-    previous_normals: Vec<([usize; 2], f32)>,
-    scratch_normals: Vec<([usize; 2], f32)>,
+    previous_normals: Vec<([u16; 2], f32)>,
+    /// Fixed 220x220 min-nz grid (0.19 MB max for any mesh size), lazily allocated.
+    curr_min: Vec<f32>,
+    /// Unique touched flat cell indices (cx * HORIZON_CELLS + cy < 48,400 <= u16::MAX).
+    curr_cells: Vec<u16>,
     /// CLAIM-1138 sweep-line cursor state (exact, see `observe_layer`):
     /// every caller hands the FULL mesh for observation (the vault window
     /// subslice stays on the `triangles` param for planning and the legacy
@@ -65,7 +68,7 @@ pub struct ZWaveOverhangDetector {
     /// Last cut plane (monotonic guard: a backward jump restarts the cursor).
     sweep_last_z_um: u32,
     /// Indices (into the job slice) with `z_max >= sweep_last_z_um`.
-    sweep_active: Vec<usize>,
+    sweep_active: Vec<u32>,
 }
 
 impl ZWaveOverhangDetector {
@@ -73,7 +76,8 @@ impl ZWaveOverhangDetector {
         Self {
             previous_layer_index: None,
             previous_normals: Vec::new(),
-            scratch_normals: Vec::new(),
+            curr_min: Vec::new(),
+            curr_cells: Vec::new(),
             sweep_job: None,
             sweep_cursor: 0,
             sweep_armed: false,
@@ -121,7 +125,10 @@ impl ZWaveOverhangDetector {
         waves: &mut Vec<ZWaveOverhang>,
     ) {
         waves.clear();
-        self.scratch_normals.clear();
+        self.curr_cells.clear();
+        if self.curr_min.is_empty() {
+            self.curr_min.resize(HORIZON_CELLS * HORIZON_CELLS, f32::INFINITY);
+        }
         if z_mm.is_finite() && z_mm >= 0.0 {
             let z_um = (z_mm * 1000.0) as u32;
             // CLAIM-1138 Stage A (exact): sweep-line candidate maintenance at
@@ -171,7 +178,7 @@ impl ZWaveOverhangDetector {
                             break;
                         }
                         if triangles[self.sweep_cursor].z_max_um() >= z_um {
-                            self.sweep_active.push(self.sweep_cursor);
+                            self.sweep_active.push(self.sweep_cursor as u32);
                         }
                         self.sweep_cursor += 1;
                     }
@@ -180,13 +187,14 @@ impl ZWaveOverhangDetector {
             };
             if sweep {
                 let mut active = core::mem::take(&mut self.sweep_active);
-                active.retain(|&i| triangles[i].z_max_um() >= z_um);
+                active.retain(|&i| triangles[i as usize].z_max_um() >= z_um);
                 for &i in &active {
                     // Bucket admission overshoots exact zmin: same-bin
                     // not-yet-started triangles are admitted early and ride
                     // here until the plane reaches them.
-                    if triangles[i].z_min_um() <= z_um {
-                        Self::accumulate_triangle_normal(&triangles[i], &mut self.scratch_normals);
+                    let idx = i as usize;
+                    if triangles[idx].z_min_um() <= z_um {
+                        Self::accumulate_triangle_normal(&triangles[idx], &mut self.curr_min, &mut self.curr_cells);
                     }
                 }
                 self.sweep_active = active;
@@ -195,24 +203,13 @@ impl ZWaveOverhangDetector {
                     if tri.z_min_um() > z_um || tri.z_max_um() < z_um {
                         continue;
                     }
-                    Self::accumulate_triangle_normal(tri, &mut self.scratch_normals);
+                    Self::accumulate_triangle_normal(tri, &mut self.curr_min, &mut self.curr_cells);
                 }
             }
         }
 
-        // Sort by cell_xy and fold minimum nz per unique cell in-place.
-        self.scratch_normals.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let mut w = 0usize;
-        for r in 0..self.scratch_normals.len() {
-            let (cell, nz) = self.scratch_normals[r];
-            if w > 0 && self.scratch_normals[w - 1].0 == cell {
-                self.scratch_normals[w - 1].1 = self.scratch_normals[w - 1].1.min(nz);
-            } else {
-                self.scratch_normals[w] = (cell, nz);
-                w += 1;
-            }
-        }
-        self.scratch_normals.truncate(w);
+        // Sort only the unique touched flat cells (cx * HORIZON_CELLS + cy == [cx, cy] order).
+        self.curr_cells.sort_unstable();
 
         let consecutive =
             self.previous_layer_index.and_then(|p| p.checked_add(1)) == Some(layer_index);
@@ -220,9 +217,11 @@ impl ZWaveOverhangDetector {
             // O(K) two-pointer merge over sorted cell_xy slices.
             let mut pi = 0usize;
             let mut ci = 0usize;
-            while pi < self.previous_normals.len() && ci < self.scratch_normals.len() {
+            while pi < self.previous_normals.len() && ci < self.curr_cells.len() {
                 let (p_cell, previous_nz) = self.previous_normals[pi];
-                let (c_cell, current_nz) = self.scratch_normals[ci];
+                let flat = self.curr_cells[ci] as usize;
+                let c_cell = [(flat / HORIZON_CELLS) as u16, (flat % HORIZON_CELLS) as u16];
+                let current_nz = self.curr_min[flat];
                 match p_cell.cmp(&c_cell) {
                     core::cmp::Ordering::Less => pi += 1,
                     core::cmp::Ordering::Greater => ci += 1,
@@ -230,7 +229,7 @@ impl ZWaveOverhangDetector {
                         if is_zwave_overhang(previous_nz, current_nz) {
                             waves.push(ZWaveOverhang {
                                 layer_index,
-                                cell_xy: c_cell,
+                                cell_xy: [c_cell[0] as usize, c_cell[1] as usize],
                                 previous_nz,
                                 current_nz,
                             });
@@ -242,7 +241,15 @@ impl ZWaveOverhangDetector {
             }
         }
         self.previous_layer_index = Some(layer_index);
-        core::mem::swap(&mut self.previous_normals, &mut self.scratch_normals);
+        self.previous_normals.clear();
+        self.previous_normals.reserve(self.curr_cells.len().saturating_sub(self.previous_normals.capacity()));
+        for &flat_u16 in &self.curr_cells {
+            let flat = flat_u16 as usize;
+            let c_cell = [(flat / HORIZON_CELLS) as u16, (flat % HORIZON_CELLS) as u16];
+            self.previous_normals.push((c_cell, self.curr_min[flat]));
+            self.curr_min[flat] = f32::INFINITY;
+        }
+        self.curr_cells.clear();
     }
 
     /// Appends one intersecting triangle's `(cell, nz)` sample into the
@@ -252,7 +259,8 @@ impl ZWaveOverhangDetector {
     /// bit-identical maps).
     fn accumulate_triangle_normal(
         tri: &QuantizedTriangleMicron,
-        current_normals: &mut Vec<([usize; 2], f32)>,
+        curr_min: &mut [f32],
+        curr_cells: &mut Vec<u16>,
     ) {
         let point = |v: [u16; 3]| {
             [
@@ -267,11 +275,13 @@ impl ZWaveOverhangDetector {
         let nz = OverhangSupportPass::compute_triangle_normal_nz(p0, p1, p2);
         let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
         let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
-        let cell = [
-            (cx as usize).min(HORIZON_CELLS - 1),
-            (cy as usize).min(HORIZON_CELLS - 1),
-        ];
-        current_normals.push((cell, nz));
+        let cell_x = (cx as usize).min(HORIZON_CELLS - 1);
+        let cell_y = (cy as usize).min(HORIZON_CELLS - 1);
+        let flat = cell_x * HORIZON_CELLS + cell_y;
+        if curr_min[flat] == f32::INFINITY {
+            curr_cells.push(flat as u16);
+        }
+        curr_min[flat] = curr_min[flat].min(nz);
     }
 }
 
@@ -739,7 +749,7 @@ impl OverhangSupportPass {
                 };
 
                 let bead = ExtrusionBeadComponent {
-                    vertices,
+                    vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                     is_closed_loop: true,
                     role_tag: "Support::OverhangPillar",
                 };
@@ -845,7 +855,7 @@ impl OverhangSupportPass {
             };
 
             let bead = ExtrusionBeadComponent {
-                vertices,
+                vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                 is_closed_loop: true,
                 role_tag: "Support::OrganicTree",
             };
@@ -973,7 +983,7 @@ impl OverhangSupportPass {
             }
 
             beads.push(ExtrusionBeadComponent {
-                vertices,
+                vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                 is_closed_loop: true,
                 role_tag: "Support::OrganicTree",
             });
@@ -1036,7 +1046,7 @@ mod tests {
         // The seed (12,5) is 2 mm from the square. Its circumradius must be
         // clamped to distance - clearance = 2.0 - 0.6 = 1.4 mm, not left at
         // the default 4 mm merely because the seed is outside the bbox+0.6.
-        for vertex in &bead.vertices[..8] {
+        for vertex in &bead.vertices.as_slice()[..8] {
             let dx = vertex.x - 12.0;
             let dy = vertex.y - 5.0;
             // Distance is intentionally evaluated through the generator's sqrt_f32.
@@ -1346,7 +1356,7 @@ mod tests {
                     has_lower_neighbor: l > 0,
                 };
                 let bead = ExtrusionBeadComponent {
-                    vertices,
+                    vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                     is_closed_loop: true,
                     role_tag: "Support::OverhangPillar",
                 };

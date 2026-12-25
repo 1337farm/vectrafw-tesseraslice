@@ -108,6 +108,11 @@ impl AdhesionPass {
         // Convert contour vertices to a smooth rubber-band convex hull so the skirt
         // does not trace concave crevices, then offset once to its innermost skirt footprint at D + 0.5 * W.
         let mut footprints = Vec::new();
+        let mut hull_pts_scratch: Vec<[f64; 2]> = Vec::new();
+        let mut hull_contour = PolygonContour2D {
+            vertices: Vec::new(),
+            signed_area_mm2: 0.0,
+        };
         for contour in outermost_contours(contours) {
             if contour.vertices.len() < 3 {
                 continue;
@@ -118,15 +123,16 @@ impl AdhesionPass {
             if contour.signed_area_mm2 <= 0.0 {
                 continue;
             }
-            let hull_pts = crate::polygon_clipper::convex_hull_2d(&contour.vertices);
-            if hull_pts.len() < 3 {
+            crate::polygon_clipper::convex_hull_2d_into(
+                &contour.vertices,
+                &mut hull_pts_scratch,
+                &mut hull_contour.vertices,
+            );
+            if hull_contour.vertices.len() < 3 {
                 continue;
             }
-            let hull_area = PolygonContour2D::compute_signed_area(&hull_pts);
-            let hull_contour = PolygonContour2D {
-                vertices: hull_pts,
-                signed_area_mm2: hull_area,
-            };
+            hull_contour.signed_area_mm2 =
+                PolygonContour2D::compute_signed_area(&hull_contour.vertices);
             let base = offset_polygon_contour(
                 &hull_contour,
                 self.config.skirt_distance_mm + 0.5 * width_mm,
@@ -145,27 +151,27 @@ impl AdhesionPass {
         let hulls = union_outer_hull_bbox_chain(&footprints, width_mm);
 
         // Step 4: loop 0 is the merged hull itself; outer loops expand from it.
+        let mut poly_buf: Vec<[f64; 2]> = Vec::new();
         for hull in &hulls {
             for loop_idx in 0..self.config.skirt_loops {
                 let offset = loop_idx as f64 * width_mm;
-                if let Some(poly) = offset_polygon_contour(hull, offset, 2.0) {
-                    let mut vertices: Vec<BeadVertex> = poly
-                        .vertices
-                        .iter()
-                        .map(|p| BeadVertex {
+                if crate::polygon_clipper::offset_polygon_contour_into(hull, offset, 2.0, &mut poly_buf).is_some() {
+                    let mut vertices = Vec::with_capacity(poly_buf.len() + 1);
+                    for p in &poly_buf {
+                        vertices.push(BeadVertex {
                             x: p[0],
                             y: p[1],
                             z: z_mm,
                             width_mm,
                             height_mm: layer_height_mm,
-                        })
-                        .collect();
+                        });
+                    }
                     if let Some(&first) = vertices.first() {
                         vertices.push(first);
                     }
 
                     beads.push(ExtrusionBeadComponent {
-                        vertices,
+                        vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                         is_closed_loop: true,
                         role_tag: "Adhesion::Skirt",
                     });
@@ -263,13 +269,14 @@ impl AdhesionPass {
 
         let mouse_ear_centers = self.collect_mouse_ear_centers(contours);
         let safe_r2 = self.config.mouse_ear_radius_mm * self.config.mouse_ear_radius_mm;
-        // LEAN: contour bboxes precomputed once; a vertex outside a
-        // contour's bbox is necessarily outside the polygon, so the
-        // O(verts) ray cast is skipped — identical culling decisions.
+        // LEAN: contour bboxes precomputed once per brim pass; a vertex outside a
+        // contour's bbox is necessarily outside the polygon, so the O(verts) ray cast
+        // is skipped — identical culling decisions.
         let boxes: Vec<Option<[f64; 4]>> = contours
             .iter()
             .map(crate::polygon_clipper::contour_bbox_mm)
             .collect();
+        let mut poly_buf: Vec<[f64; 2]> = Vec::new();
 
         for contour in contours {
             // Only outer boundary contours (positive signed area) generate external brim loops.
@@ -281,10 +288,9 @@ impl AdhesionPass {
 
             for loop_idx in 0..self.config.brim_loops {
                 let offset = (loop_idx as f64 + 0.5) * width_mm;
-                if let Some(poly) = offset_polygon_contour(contour, offset, 2.0) {
-                    let mut vertices = Vec::with_capacity(poly.vertices.len() + 1);
-
-                    for p in &poly.vertices {
+                if crate::polygon_clipper::offset_polygon_contour_into(contour, offset, 2.0, &mut poly_buf).is_some() {
+                    let mut vertices = Vec::with_capacity(poly_buf.len() + 1);
+                    for p in &poly_buf {
                         let mut pt = *p;
 
                         // Cull vertices that accidentally overlap the model interior
@@ -331,7 +337,7 @@ impl AdhesionPass {
                             vertices.push(first);
                         }
                         beads.push(ExtrusionBeadComponent {
-                            vertices,
+                            vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                             is_closed_loop: true,
                             role_tag: "Adhesion::Brim",
                         });
@@ -371,7 +377,7 @@ impl AdhesionPass {
         while y <= max_y {
             let (x0, x1) = if flip { (max_x, min_x) } else { (min_x, max_x) };
             beads.push(ExtrusionBeadComponent {
-                vertices: vec![
+                vertices: crate::ecs_world::BeadVertices::Varied(vec![
                     BeadVertex {
                         x: x0,
                         y,
@@ -386,7 +392,7 @@ impl AdhesionPass {
                         width_mm: base_w,
                         height_mm: base_h,
                     },
-                ],
+                ]),
                 is_closed_loop: false,
                 role_tag: "Raft::Base",
             });
@@ -405,7 +411,7 @@ impl AdhesionPass {
         while x <= max_x {
             let (y0, y1) = if flip { (max_y, min_y) } else { (min_y, max_y) };
             beads.push(ExtrusionBeadComponent {
-                vertices: vec![
+                vertices: crate::ecs_world::BeadVertices::Varied(vec![
                     BeadVertex {
                         x,
                         y: y0,
@@ -420,7 +426,7 @@ impl AdhesionPass {
                         width_mm: iface_w,
                         height_mm: iface_h,
                     },
-                ],
+                ]),
                 is_closed_loop: false,
                 role_tag: "Raft::Interface",
             });
@@ -439,7 +445,7 @@ impl AdhesionPass {
         while ys <= max_y {
             let (x0, x1) = if flip { (max_x, min_x) } else { (min_x, max_x) };
             beads.push(ExtrusionBeadComponent {
-                vertices: vec![
+                vertices: crate::ecs_world::BeadVertices::Varied(vec![
                     BeadVertex {
                         x: x0,
                         y: ys,
@@ -454,7 +460,7 @@ impl AdhesionPass {
                         width_mm: surf_w,
                         height_mm: surf_h,
                     },
-                ],
+                ]),
                 is_closed_loop: false,
                 role_tag: "Raft::Surface",
             });
@@ -777,7 +783,7 @@ impl ElephantFootCompensator {
                         vertices.push(first);
                     }
                     brim_beads.push(ExtrusionBeadComponent {
-                        vertices,
+                        vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                         is_closed_loop: true,
                         role_tag: "Adhesion::BrimOuter",
                     });
@@ -805,7 +811,7 @@ impl ElephantFootCompensator {
                         vertices.push(first);
                     }
                     brim_beads.push(ExtrusionBeadComponent {
-                        vertices,
+                        vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                         is_closed_loop: true,
                         role_tag: "Adhesion::BrimInner",
                     });

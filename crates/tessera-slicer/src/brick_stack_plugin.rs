@@ -72,12 +72,21 @@ impl HalfLayerBrickPass {
         &self,
         bead: &mut ExtrusionBeadComponent,
     ) -> ExtrusionBeadComponent {
+        let empty = crate::ecs_world::UniformBeadStyleTable::default();
+        self.execute_terminal_top_styled(bead, &empty)
+    }
+
+    pub fn execute_terminal_top_styled(
+        &self,
+        bead: &mut ExtrusionBeadComponent,
+        styles: &crate::ecs_world::UniformBeadStyleTable,
+    ) -> ExtrusionBeadComponent {
         let mut straddle_bead = bead.clone();
-        for v in &mut bead.vertices {
+        for v in bead.vertices.make_varied_mut(styles) {
             v.height_mm *= 1.0 - self.z_stagger_ratio;
         }
         bead.role_tag = "Perimeter::BrickTopFlushHalf";
-        for v in &mut straddle_bead.vertices {
+        for v in straddle_bead.vertices.make_varied_mut(styles) {
             v.z -= v.height_mm * (1.0 - self.z_stagger_ratio);
         }
         straddle_bead.role_tag = "Perimeter::BrickStaggeredFull";
@@ -266,12 +275,13 @@ impl BrickStackPerimeterPass {
                     // plate (spans [0, ratio*h]). Every same-layer bead stays at or below
                     // the nominal layer plane so the nozzle-cone safety gate (fault 0x301)
                     // never rejects subsequent passes sharing the same 1 mm horizon cell.
-                    for v in &mut bead.vertices {
-                        let h_orig = v.height_mm;
-                        let h_base = h_orig * self.z_stagger_ratio;
-                        v.z -= h_orig - h_base;
-                        v.height_mm = h_base;
-                    }
+                    let ratio = self.z_stagger_ratio;
+                    bead.vertices.map_attributes(&mut world.bead_styles, |z, _w, h| {
+                        let h_orig = *h;
+                        let h_base = h_orig * ratio;
+                        *z -= h_orig - h_base;
+                        *h = h_base;
+                    });
                     bead.role_tag = "Perimeter::BrickBaseHalf";
                 } else if !meta.has_upper_neighbor {
                     // Terminal top layer: the unfinished-layer compensation lives in
@@ -289,17 +299,18 @@ impl BrickStackPerimeterPass {
                         self.measured_top_gap_mm,
                     );
                     if plan.half_course {
-                        straddle_bead = Some(half.execute_terminal_top(bead));
+                        straddle_bead = Some(half.execute_terminal_top_styled(bead, &world.bead_styles));
                     } else {
                         // No partial course warranted: keep the historical flush
                         // cap shape (straddle + half-height cap) for gap≈0, but for
                         // a nonzero sub-half residual raise the cap to full height so
                         // the wall reaches the model top.
-                        straddle_bead = Some(half.execute_terminal_top(bead));
+                        straddle_bead = Some(half.execute_terminal_top_styled(bead, &world.bead_styles));
                         if self.measured_top_gap_mm > 1e-9 {
-                            for v in &mut bead.vertices {
-                                v.height_mm /= 1.0 - self.z_stagger_ratio;
-                            }
+                            let ratio = self.z_stagger_ratio;
+                            bead.vertices.map_attributes(&mut world.bead_styles, |_z, _w, h| {
+                                *h /= 1.0 - ratio;
+                            });
                         }
                     }
                 } else {
@@ -311,9 +322,10 @@ impl BrickStackPerimeterPass {
                     // nozzle-cone safety gate (fault 0x301) still passes. Raising
                     // here (as before) double-staggered with the weaver and left
                     // whole odd columns floating a slab too high.
-                    for v in &mut bead.vertices {
-                        v.z -= v.height_mm * (1.0 - self.z_stagger_ratio);
-                    }
+                    let ratio = self.z_stagger_ratio;
+                    bead.vertices.map_attributes(&mut world.bead_styles, |z, _w, h| {
+                        *z -= *h * (1.0 - ratio);
+                    });
                     bead.role_tag = "Perimeter::BrickStaggeredFull";
                 }
             }
@@ -401,11 +413,12 @@ impl BrickStackPerimeterPass {
         meta: &PerimeterLoopComponent,
         bead: &mut ExtrusionBeadComponent,
     ) -> Option<(PerimeterLoopComponent, ExtrusionBeadComponent)> {
+        let styles = crate::ecs_world::UniformBeadStyleTable::default();
         if meta.concentric_ring_index.is_multiple_of(2) {
             return None;
         }
         if !meta.has_lower_neighbor {
-            for v in &mut bead.vertices {
+            for v in bead.vertices.make_varied_mut(&styles) {
                 let h_orig = v.height_mm;
                 let h_base = h_orig * self.z_stagger_ratio;
                 v.z -= h_orig - h_base;
@@ -414,7 +427,7 @@ impl BrickStackPerimeterPass {
             bead.role_tag = "Perimeter::BrickBaseHalf";
             None
         } else if !meta.has_upper_neighbor {
-            for v in &mut bead.vertices {
+            for v in bead.vertices.make_varied_mut(&styles) {
                 v.height_mm *= 1.0 - self.z_stagger_ratio;
             }
             bead.role_tag = "Perimeter::BrickTopFlushHalf";
@@ -422,7 +435,7 @@ impl BrickStackPerimeterPass {
         } else {
             // Intermediate layer: lower-seam straddle matching `run_pass` —
             // chains onto the odd course below with no unbonded pocket.
-            for v in &mut bead.vertices {
+            for v in bead.vertices.make_varied_mut(&styles) {
                 v.z -= v.height_mm * (1.0 - self.z_stagger_ratio);
             }
             bead.role_tag = "Perimeter::BrickStaggeredFull";
@@ -462,21 +475,24 @@ impl BrickStackPerimeterPass {
                 }
 
                 let layer_is_even = meta.layer_index % 2 == 0;
-                for (v_idx, v) in bead.vertices.iter_mut().enumerate() {
-                    let delta = if layer_is_even {
-                        if v_idx % 2 == 0 {
-                            0.04
-                        } else {
-                            -0.04
+                let (d_even, d_odd) = if layer_is_even {
+                    (0.04, -0.04)
+                } else {
+                    (-0.04, 0.04)
+                };
+                match &mut bead.vertices {
+                    crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
+                        let mut s = world.bead_styles.get(*style_idx);
+                        s.width_mm = (s.width_mm + d_even).clamp(0.25, 0.75);
+                        s.odd_width_mm = (s.odd_width_mm + d_odd).clamp(0.25, 0.75);
+                        *style_idx = world.bead_styles.intern(s);
+                    }
+                    crate::ecs_world::BeadVertices::Varied(verts) => {
+                        for (v_idx, v) in verts.iter_mut().enumerate() {
+                            let delta = if v_idx % 2 == 0 { d_even } else { d_odd };
+                            v.width_mm = (v.width_mm + delta).clamp(0.25, 0.75);
                         }
-                    } else {
-                        if v_idx % 2 == 0 {
-                            -0.04
-                        } else {
-                            0.04
-                        }
-                    };
-                    v.width_mm = (v.width_mm + delta).clamp(0.25, 0.75);
+                    }
                 }
                 modulated += 1;
             }
@@ -520,7 +536,7 @@ mod tests {
                 z,
                 width_mm: 0.42,
                 height_mm: h,
-            }],
+            }].into(),
             is_closed_loop: true,
             role_tag: tag,
         }
@@ -714,7 +730,7 @@ mod tests {
                         width_mm: 0.4,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -738,7 +754,7 @@ mod tests {
                         width_mm: 0.4,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -762,7 +778,7 @@ mod tests {
                         width_mm: 0.4,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -786,7 +802,7 @@ mod tests {
                         width_mm: 0.4,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Infill::Grid",
             },
@@ -801,7 +817,7 @@ mod tests {
                     z: 0.2,
                     width_mm: 0.4,
                     height_mm: 0.2,
-                }],
+                }].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -825,7 +841,7 @@ mod tests {
                         width_mm: 0.4,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::HoleOuter",
             },
@@ -872,7 +888,7 @@ mod tests {
                         width_mm: 0.4,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -934,7 +950,7 @@ mod tests {
                     // plate (spans [0, ratio*h]). Every same-layer bead stays at or below
                     // the nominal layer plane so the nozzle-cone safety gate (fault 0x301)
                     // never rejects subsequent passes sharing the same 1 mm horizon cell.
-                    for v in &mut bead.vertices {
+                    for v in bead.vertices.make_varied_mut(&world.bead_styles) {
                         let h_orig = v.height_mm;
                         let h_base = h_orig * pass.z_stagger_ratio;
                         v.z -= h_orig - h_base;
@@ -946,7 +962,7 @@ mod tests {
                     // part's top surface. Also clone the bead to spawn the lower-seam-straddling
                     // course [(N-2+r)*h, (N-1+r)*h] below it, closing the vertical air gap.
                     straddle_bead = Some(bead.clone());
-                    for v in &mut bead.vertices {
+                    for v in bead.vertices.make_varied_mut(&world.bead_styles) {
                         v.height_mm *= 1.0 - pass.z_stagger_ratio;
                     }
                     bead.role_tag = "Perimeter::BrickTopFlushHalf";
@@ -959,7 +975,7 @@ mod tests {
                     // nozzle-cone safety gate (fault 0x301) still passes. Raising
                     // here (as before) double-staggered with the weaver and left
                     // whole odd columns floating a slab too high.
-                    for v in &mut bead.vertices {
+                    for v in bead.vertices.make_varied_mut(&world.bead_styles) {
                         v.z -= v.height_mm * (1.0 - pass.z_stagger_ratio);
                     }
                     bead.role_tag = "Perimeter::BrickStaggeredFull";

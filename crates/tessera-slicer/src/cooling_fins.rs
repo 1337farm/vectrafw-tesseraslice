@@ -127,7 +127,7 @@ impl CoolingFinPass {
                     }
 
                     fins.push(ExtrusionBeadComponent {
-                        vertices,
+                        vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                         is_closed_loop: true,
                         role_tag: "Fin::AntiWarpMouseEar",
                     });

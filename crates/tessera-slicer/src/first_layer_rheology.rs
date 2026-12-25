@@ -78,43 +78,77 @@ impl FirstLayerRheologyPass {
                 continue;
             };
 
+            if meta.layer_index == 0 {
+                continue;
+            }
             if meta.layer_index == 1 || meta.layer_index == 2 {
-                for v in &mut bead.vertices {
-                    v.width_mm *= self.layer_1_2_desquish_ratio;
-                }
+                let ratio = self.layer_1_2_desquish_ratio;
+                bead.vertices
+                    .map_attributes(&mut world.bead_styles, |_, w, _| {
+                        *w *= ratio;
+                    });
             }
 
             // Guillotine shear wipe is strictly forbidden on layer 0: bed contact must not be disrupted
             // by zero-lift wipes across delicate bottom features (such as engraved text) (CLAIM-221).
             if meta.layer_index >= 1 && bead.is_closed_loop && bead.vertices.len() >= 2 {
-                // Total loop chord length (the closed loop duplicates its first vertex).
-                let mut loop_perimeter_mm = 0.0f64;
-                for w in 0..(bead.vertices.len() - 1) {
-                    let a = bead.vertices[w];
-                    let b = bead.vertices[w + 1];
-                    let dx = b.x - a.x;
-                    let dy = b.y - a.y;
-                    loop_perimeter_mm += vectra_core::math::sqrt_f64(dx * dx + dy * dy);
-                }
-                let first = bead.vertices[0];
-                let second = bead.vertices[1];
-                let dx = second.x - first.x;
-                let dy = second.y - first.y;
-                let first_seg_len = vectra_core::math::sqrt_f64(dx * dx + dy * dy);
-                let wipe_len_mm = self
-                    .guillotine_wipe_length_mm
-                    .min(0.25 * loop_perimeter_mm)
-                    .min(first_seg_len);
-
-                let norm = first_seg_len.max(1e-6);
-                let wipe_vertex = BeadVertex {
-                    x: first.x + (dx / norm) * wipe_len_mm,
-                    y: first.y + (dy / norm) * wipe_len_mm,
-                    z: first.z,    // Zero-lift tangential shear wipe
-                    width_mm: 0.0, // Zero extrusion during guillotine shear wipe
-                    height_mm: first.height_mm,
+                let n = bead.vertices.len();
+                let (wx, wy) = match &bead.vertices {
+                    crate::ecs_world::BeadVertices::Uniform { xy, .. } => {
+                        let mut loop_perimeter_mm = 0.0f64;
+                        for w in 0..(n - 1) {
+                            let dx = xy[w + 1][0] - xy[w][0];
+                            let dy = xy[w + 1][1] - xy[w][1];
+                            loop_perimeter_mm += vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                        }
+                        let dx = xy[1][0] - xy[0][0];
+                        let dy = xy[1][1] - xy[0][1];
+                        let first_seg_len = vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                        let wipe_len_mm = self
+                            .guillotine_wipe_length_mm
+                            .min(0.25 * loop_perimeter_mm)
+                            .min(first_seg_len);
+                        let norm = first_seg_len.max(1e-6);
+                        (xy[0][0] + (dx / norm) * wipe_len_mm, xy[0][1] + (dy / norm) * wipe_len_mm)
+                    }
+                    crate::ecs_world::BeadVertices::Varied(verts) => {
+                        let mut loop_perimeter_mm = 0.0f64;
+                        for w in 0..(n - 1) {
+                            let dx = verts[w + 1].x - verts[w].x;
+                            let dy = verts[w + 1].y - verts[w].y;
+                            loop_perimeter_mm += vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                        }
+                        let first = verts[0];
+                        let second = verts[1];
+                        let dx = second.x - first.x;
+                        let dy = second.y - first.y;
+                        let first_seg_len = vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                        let wipe_len_mm = self
+                            .guillotine_wipe_length_mm
+                            .min(0.25 * loop_perimeter_mm)
+                            .min(first_seg_len);
+                        let norm = first_seg_len.max(1e-6);
+                        (first.x + (dx / norm) * wipe_len_mm, first.y + (dy / norm) * wipe_len_mm)
+                    }
                 };
-                bead.vertices.push(wipe_vertex);
+                match &mut bead.vertices {
+                    crate::ecs_world::BeadVertices::Uniform { xy, style_idx } => {
+                        xy.push([wx, wy]);
+                        let mut s = world.bead_styles.get(*style_idx);
+                        s.last_width_mul = 0.0;
+                        *style_idx = world.bead_styles.intern(s);
+                    }
+                    crate::ecs_world::BeadVertices::Varied(verts) => {
+                        let first = verts[0];
+                        verts.push(BeadVertex {
+                            x: wx,
+                            y: wy,
+                            z: first.z,    // Zero-lift tangential shear wipe
+                            width_mm: 0.0, // Zero extrusion during guillotine shear wipe
+                            height_mm: first.height_mm,
+                        });
+                    }
+                }
             }
         }
     }
@@ -164,7 +198,7 @@ mod tests {
                     z: 0.4,
                     width_mm: 0.42,
                     height_mm: 0.2,
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -202,7 +236,7 @@ mod tests {
                         width_mm: 0.42,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -213,6 +247,6 @@ mod tests {
         assert!((bead.vertices[0].width_mm - 0.42 * 0.94).abs() < 1e-9);
         // wipe vertex appended (width 0)
         assert!(bead.vertices.len() >= 3);
-        assert_eq!(bead.vertices.last().unwrap().width_mm, 0.0);
+        assert_eq!(bead.vertices.last(&world.bead_styles).unwrap().width_mm, 0.0);
     }
 }

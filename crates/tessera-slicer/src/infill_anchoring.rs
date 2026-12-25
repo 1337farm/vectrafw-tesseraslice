@@ -49,17 +49,20 @@ pub fn anchor_infill_ends(beads: &mut [ExtrusionBeadComponent], overlap_mm: f64)
         // line the first and last vertices share a segment, so extending one
         // before measuring the other would double-count the overlap.
         let n = bead.vertices.len();
-        let (sx0, sy0) = (bead.vertices[0].x, bead.vertices[0].y);
-        let (sx1, sy1) = (bead.vertices[1].x, bead.vertices[1].y);
-        let (ex0, ey0) = (bead.vertices[n - 2].x, bead.vertices[n - 2].y);
-        let (ex1, ey1) = (bead.vertices[n - 1].x, bead.vertices[n - 1].y);
+        let [sx0, sy0] = bead.vertices.xy(0);
+        let [sx1, sy1] = bead.vertices.xy(1);
+        let [ex0, ey0] = bead.vertices.xy(n - 2);
+        let [ex1, ey1] = bead.vertices.xy(n - 1);
 
         // Start: step backwards along the first segment.
         let start_len = sqrt_f64((sx1 - sx0) * (sx1 - sx0) + (sy1 - sy0) * (sy1 - sy0));
         if start_len > 1e-6 {
             let step = overlap_mm.min(start_len * 0.5);
-            bead.vertices[0].x = sx0 - (sx1 - sx0) / start_len * step;
-            bead.vertices[0].y = sy0 - (sy1 - sy0) / start_len * step;
+            bead.vertices.set_xy(
+                0,
+                sx0 - (sx1 - sx0) / start_len * step,
+                sy0 - (sy1 - sy0) / start_len * step,
+            );
             moved += 1;
         }
 
@@ -67,8 +70,11 @@ pub fn anchor_infill_ends(beads: &mut [ExtrusionBeadComponent], overlap_mm: f64)
         let end_len = sqrt_f64((ex1 - ex0) * (ex1 - ex0) + (ey1 - ey0) * (ey1 - ey0));
         if end_len > 1e-6 {
             let step = overlap_mm.min(end_len * 0.5);
-            bead.vertices[n - 1].x = ex1 + (ex1 - ex0) / end_len * step;
-            bead.vertices[n - 1].y = ey1 + (ey1 - ey0) / end_len * step;
+            bead.vertices.set_xy(
+                n - 1,
+                ex1 + (ex1 - ex0) / end_len * step,
+                ey1 + (ey1 - ey0) / end_len * step,
+            );
             moved += 1;
         }
     }

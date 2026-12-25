@@ -148,6 +148,23 @@ impl<'a> IslandLocator<'a> {
         Self { contours, outers }
     }
 
+    pub(crate) fn new_with_boxes_buf(
+        contours: &'a [PolygonContour2D],
+        boxes: &[QuantizedAabb],
+        mut outers: Vec<(u32, QuantizedAabb, f64)>,
+    ) -> Self {
+        outers.clear();
+        outers.extend(
+            contours
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.signed_area_mm2 > 0.0 && c.vertices.len() >= 3)
+                .map(|(i, c)| (i as u32, boxes[i], c.signed_area_mm2)),
+        );
+        outers.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(core::cmp::Ordering::Equal));
+        Self { contours, outers }
+    }
+
     pub fn into_buf(self) -> Vec<(u32, QuantizedAabb, f64)> {
         self.outers
     }
@@ -165,6 +182,7 @@ impl<'a> IslandLocator<'a> {
     /// Index of the smallest outer contour containing `p`, using a prebuilt
     /// [`ScanParityIndex`] over the same `contours` slice. Bit-identical to
     /// [`Self::locate`].
+    #[cfg(test)]
     pub(crate) fn locate_with(
         &self,
         p: [f64; 2],
@@ -173,6 +191,19 @@ impl<'a> IslandLocator<'a> {
         self.outers
             .iter()
             .find(|(idx, bb, _)| bb.may_contain(p) && parity.parity_odd(*idx as usize, p[0], p[1]))
+            .map(|(idx, _, _)| *idx)
+    }
+
+    /// Index of the smallest outer contour containing `p`, using a caller-supplied
+    /// odd-parity closure over the same `contours` slice. Bit-identical to [`Self::locate`].
+    #[inline]
+    pub(crate) fn locate_with_fn<F>(&self, p: [f64; 2], mut parity_odd: F) -> Option<u32>
+    where
+        F: FnMut(usize, f64, f64) -> bool,
+    {
+        self.outers
+            .iter()
+            .find(|(idx, bb, _)| bb.may_contain(p) && parity_odd(*idx as usize, p[0], p[1]))
             .map(|(idx, _, _)| *idx)
     }
 }
@@ -217,6 +248,7 @@ pub fn schedule_key(
 
 /// Indexed variant of [`schedule_key`] using a prebuilt [`ScanParityIndex`].
 #[inline]
+#[cfg(test)]
 pub(crate) fn schedule_key_indexed(
     phase: usize,
     first_pt: Option<[f64; 2]>,
@@ -229,6 +261,27 @@ pub(crate) fn schedule_key_indexed(
     }
     first_pt
         .and_then(|p| locator.locate_with(p, parity))
+        .unwrap_or(fallback)
+}
+
+/// Closure-backed variant of [`schedule_key_indexed`] so callers can reuse an
+/// existing layer `ParityIndex` without rebuilding `ScanParityIndex`.
+#[inline]
+pub(crate) fn schedule_key_with_fn<F>(
+    phase: usize,
+    first_pt: Option<[f64; 2]>,
+    fallback: u32,
+    locator: &IslandLocator<'_>,
+    parity_odd: F,
+) -> u32
+where
+    F: FnMut(usize, f64, f64) -> bool,
+{
+    if let Some(k) = schedule_key_phase_override(phase, fallback) {
+        return k;
+    }
+    first_pt
+        .and_then(|p| locator.locate_with_fn(p, parity_odd))
         .unwrap_or(fallback)
 }
 

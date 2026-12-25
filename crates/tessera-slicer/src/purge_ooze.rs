@@ -51,7 +51,7 @@ impl PurgeAndAntiOozePass {
         let z = layer_height_mm;
         vec![
             ExtrusionBeadComponent {
-                vertices: vec![
+                vertices: crate::ecs_world::BeadVertices::Varied(vec![
                     BeadVertex {
                         x: 10.0,
                         y: 2.0,
@@ -66,12 +66,12 @@ impl PurgeAndAntiOozePass {
                         width_mm: 0.80,
                         height_mm: layer_height_mm,
                     },
-                ],
+                ]),
                 is_closed_loop: false,
                 role_tag: "Purge::FrontStrip",
             },
             ExtrusionBeadComponent {
-                vertices: vec![
+                vertices: crate::ecs_world::BeadVertices::Varied(vec![
                     BeadVertex {
                         x: 80.0,
                         y: 2.0,
@@ -86,7 +86,7 @@ impl PurgeAndAntiOozePass {
                         width_mm: 0.25,
                         height_mm: layer_height_mm,
                     },
-                ],
+                ]),
                 is_closed_loop: false,
                 role_tag: "Purge::FrontStrip",
             },
@@ -156,7 +156,7 @@ impl PurgeAndAntiOozePass {
         }
 
         ExtrusionBeadComponent {
-            vertices,
+            vertices: crate::ecs_world::BeadVertices::Varied(vertices),
             is_closed_loop: true,
             role_tag: "Purge::PrimeTower",
         }
@@ -175,9 +175,21 @@ impl PurgeAndAntiOozePass {
             // Taper the final 1 or 2 vertices
             let taper_factor = 1.0 - self.taper_ratio;
             let last_idx = n - 1;
-            bead.vertices[last_idx].width_mm *= taper_factor;
-            if n >= 3 {
-                bead.vertices[last_idx - 1].width_mm *= (1.0 + taper_factor) * 0.5;
+            match &mut bead.vertices {
+                crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
+                    let mut s = world.bead_styles.get(*style_idx);
+                    s.last_width_mul *= taper_factor;
+                    if n >= 3 {
+                        s.prev_width_mul *= (1.0 + taper_factor) * 0.5;
+                    }
+                    *style_idx = world.bead_styles.intern(s);
+                }
+                crate::ecs_world::BeadVertices::Varied(verts) => {
+                    verts[last_idx].width_mm *= taper_factor;
+                    if n >= 3 {
+                        verts[last_idx - 1].width_mm *= (1.0 + taper_factor) * 0.5;
+                    }
+                }
             }
             modified += 1;
         }
@@ -202,9 +214,21 @@ impl PurgeAndAntiOozePass {
                     continue;
                 }
                 let last_idx = n - 1;
-                bead.vertices[last_idx].width_mm *= taper_factor;
-                if n >= 3 {
-                    bead.vertices[last_idx - 1].width_mm *= (1.0 + taper_factor) * 0.5;
+                match &mut bead.vertices {
+                    crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
+                        let mut s = world.bead_styles.get(*style_idx);
+                        s.last_width_mul *= taper_factor;
+                        if n >= 3 {
+                            s.prev_width_mul *= (1.0 + taper_factor) * 0.5;
+                        }
+                        *style_idx = world.bead_styles.intern(s);
+                    }
+                    crate::ecs_world::BeadVertices::Varied(verts) => {
+                        verts[last_idx].width_mm *= taper_factor;
+                        if n >= 3 {
+                            verts[last_idx - 1].width_mm *= (1.0 + taper_factor) * 0.5;
+                        }
+                    }
                 }
                 modified += 1;
             }
@@ -343,7 +367,7 @@ mod tests {
                     z: 0.4,
                     width_mm: 0.5,
                     height_mm: 0.2,
-                }],
+                }].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -382,7 +406,7 @@ mod tests {
                         width_mm: 0.5,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -419,7 +443,7 @@ mod tests {
                         width_mm: 0.5,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -453,7 +477,7 @@ mod tests {
                         width_mm: 0.5,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -481,7 +505,7 @@ mod tests {
                     z: 0.4,
                     width_mm: 0.5,
                     height_mm: 0.2,
-                }],
+                }].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },

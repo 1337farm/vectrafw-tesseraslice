@@ -12,7 +12,7 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ecs_world::ExtrusionBeadComponent;
+use crate::ecs_world::{ExtrusionBeadComponent, UniformBeadStyleTable};
 use crate::gyroid_infill::point_in_polygon;
 use crate::island_schedule::QuantizedAabb;
 use crate::mesh_slicer::PolygonContour2D;
@@ -159,14 +159,14 @@ impl Unit {
     fn first_pt(&self) -> [f64; 2] {
         self.beads
             .first()
-            .and_then(|b| b.vertices.first())
-            .map_or([0.0, 0.0], |v| [v.x, v.y])
+            .and_then(|b| b.vertices.first_xy())
+            .unwrap_or([0.0, 0.0])
     }
     fn last_pt(&self) -> [f64; 2] {
         self.beads
             .last()
-            .and_then(|b| b.vertices.last())
-            .map_or([0.0, 0.0], |v| [v.x, v.y])
+            .and_then(|b| b.vertices.last_xy())
+            .unwrap_or([0.0, 0.0])
     }
     fn entry(&self) -> [f64; 2] {
         self.first_pt()
@@ -256,9 +256,9 @@ impl TravelPlanner {
         let mut total = 0.0f64;
         for i in 0..(beads.len() - 1) {
             if let (Some(last_v), Some(first_v)) =
-                (beads[i].vertices.last(), beads[i + 1].vertices.first())
+                (beads[i].vertices.last_xy(), beads[i + 1].vertices.first_xy())
             {
-                total += Self::dist_2d([last_v.x, last_v.y], [first_v.x, first_v.y]);
+                total += Self::dist_2d(last_v, first_v);
             }
         }
         total
@@ -727,6 +727,21 @@ impl TravelPlanner {
         prebuilt_coverage: Option<&crate::stray_veto::PrebuiltLayerCoverage>,
         start: Option<[f64; 2]>,
     ) -> TravelPlanReport {
+        let empty = UniformBeadStyleTable::default();
+        self.plan_layer_travel_owned_from_with_context_styled(
+            beads, island_perimeters, boxes, prebuilt_coverage, start, &empty,
+        )
+    }
+
+    pub fn plan_layer_travel_owned_from_with_context_styled(
+        &self,
+        beads: Vec<ExtrusionBeadComponent>,
+        island_perimeters: &[PolygonContour2D],
+        boxes: &[QuantizedAabb],
+        prebuilt_coverage: Option<&crate::stray_veto::PrebuiltLayerCoverage>,
+        start: Option<[f64; 2]>,
+        styles: &UniformBeadStyleTable,
+    ) -> TravelPlanReport {
         let initial_travel = Self::eval_total_travel(&beads);
 
         let optimized = if beads.len() <= 1 {
@@ -736,8 +751,8 @@ impl TravelPlanner {
                     && !b.role_tag.starts_with("Bridge::")
                     && Self::bead_reversible(b);
                 if reversible {
-                    let first = b.vertices.first().map_or([0.0, 0.0], |v| [v.x, v.y]);
-                    let last = b.vertices.last().map_or([0.0, 0.0], |v| [v.x, v.y]);
+                    let first = b.vertices.first_xy().unwrap_or([0.0, 0.0]);
+                    let last = b.vertices.last_xy().unwrap_or([0.0, 0.0]);
                     let d_fwd = Self::dist_2d(p, first);
                     let d_rev = Self::dist_2d(p, last);
                     if !d_rev.is_nan() && (d_fwd.is_nan() || d_rev < d_fwd) {
@@ -776,10 +791,10 @@ impl TravelPlanner {
         let mut total_zhops = 0usize;
 
         for i in 0..(optimized.len().saturating_sub(1)) {
-            let Some(last_v) = optimized[i].vertices.last() else {
+            let Some(last_v) = optimized[i].vertices.last(styles) else {
                 continue;
             };
-            let Some(next_v) = optimized[i + 1].vertices.first() else {
+            let Some(next_v) = optimized[i + 1].vertices.first(styles) else {
                 continue;
             };
 
@@ -794,7 +809,7 @@ impl TravelPlanner {
             // 1. Wipe-on-retract: tangent move before unseating
             if needs_retract && self.config.enable_wipe && optimized[i].vertices.len() >= 2 {
                 let n_v = optimized[i].vertices.len();
-                let v_prev = optimized[i].vertices[n_v - 2];
+                let v_prev = optimized[i].vertices.vertex(n_v - 2, styles);
                 let dx = last_v.x - v_prev.x;
                 let dy = last_v.y - v_prev.y;
                 let l = sqrt_f64(dx * dx + dy * dy);
@@ -889,12 +904,12 @@ impl TravelPlanner {
                 !is_perim_chain && !is_bridge_chain && slice.iter().all(Self::bead_reversible);
             let entry = slice
                 .first()
-                .and_then(|b| b.vertices.first())
-                .map_or([0.0, 0.0], |v| [v.x, v.y]);
+                .and_then(|b| b.vertices.first_xy())
+                .unwrap_or([0.0, 0.0]);
             let exit = slice
                 .last()
-                .and_then(|b| b.vertices.last())
-                .map_or([0.0, 0.0], |v| [v.x, v.y]);
+                .and_then(|b| b.vertices.last_xy())
+                .unwrap_or([0.0, 0.0]);
             ranges.push(UnitRange {
                 start: start as u32,
                 end: i as u32,
@@ -1199,6 +1214,7 @@ impl TravelPlanner {
         boxes: &[QuantizedAabb],
         prebuilt_coverage: Option<&crate::stray_veto::PrebuiltLayerCoverage>,
         start: Option<[f64; 2]>,
+        styles: &UniformBeadStyleTable,
         scratch: &mut TravelScratch,
     ) -> f64 {
         if beads.len() <= 1 {
@@ -1207,8 +1223,8 @@ impl TravelPlanner {
                     && !b.role_tag.starts_with("Bridge::")
                     && Self::bead_reversible(b);
                 if reversible {
-                    let first = b.vertices.first().map_or([0.0, 0.0], |v| [v.x, v.y]);
-                    let last = b.vertices.last().map_or([0.0, 0.0], |v| [v.x, v.y]);
+                    let first = b.vertices.first_xy().unwrap_or([0.0, 0.0]);
+                    let last = b.vertices.last_xy().unwrap_or([0.0, 0.0]);
                     let d_fwd = Self::dist_2d(p, first);
                     let d_rev = Self::dist_2d(p, last);
                     if !d_rev.is_nan() && (d_fwd.is_nan() || d_rev < d_fwd) {
@@ -1269,10 +1285,10 @@ impl TravelPlanner {
         let wipe_feed = self.config.travel_speed_mm_s * 0.5;
         let travel_feed = self.config.travel_speed_mm_s;
         for i in 0..(beads.len().saturating_sub(1)) {
-            let Some(last_v) = beads[i].vertices.last() else {
+            let Some(last_v) = beads[i].vertices.last(styles) else {
                 continue;
             };
-            let Some(next_v) = beads[i + 1].vertices.first() else {
+            let Some(next_v) = beads[i + 1].vertices.first(styles) else {
                 continue;
             };
 
@@ -1286,7 +1302,7 @@ impl TravelPlanner {
 
             if needs_retract && self.config.enable_wipe && beads[i].vertices.len() >= 2 {
                 let n_v = beads[i].vertices.len();
-                let v_prev = beads[i].vertices[n_v - 2];
+                let v_prev = beads[i].vertices.vertex(n_v - 2, styles);
                 let dx = last_v.x - v_prev.x;
                 let dy = last_v.y - v_prev.y;
                 let l = sqrt_f64(dx * dx + dy * dy);
@@ -1399,7 +1415,7 @@ mod tests {
                                     width_mm: 0.42,
                                     height_mm: 0.2,
                                 },
-                            ],
+                            ].into(),
                             is_closed_loop: false,
                             role_tag: "Infill::Test",
                         }),
@@ -1452,7 +1468,7 @@ mod tests {
                     width_mm: 0.45,
                     height_mm: 0.20,
                 },
-            ],
+            ].into(),
             is_closed_loop: false,
             role_tag: "Infill::Sparse",
         }

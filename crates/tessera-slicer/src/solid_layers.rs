@@ -60,6 +60,23 @@ impl SolidLayersConfig {
 
 /// `floor` for `f64` (this crate is `no_std`, so `f64::floor` is unavailable).
 #[inline(always)]
+fn sort_f64_small(slice: &mut [f64]) {
+    let n = slice.len();
+    if n <= 16 {
+        for i in 1..n {
+            let key = slice[i];
+            let mut j = i;
+            while j > 0 && slice[j - 1] > key {
+                slice[j] = slice[j - 1];
+                j -= 1;
+            }
+            slice[j] = key;
+        }
+    } else {
+        slice.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+    }
+}
+
 fn floor_to_i64(x: f64) -> i64 {
     let i = x as i64;
     if x < (i as f64) {
@@ -82,13 +99,17 @@ struct PolyBbox {
 impl PolyBbox {
     #[inline]
     fn of(poly: &PolygonContour2D) -> Self {
+        Self::of_verts(&poly.vertices)
+    }
+
+    fn of_verts(verts: &[[f64; 2]]) -> Self {
         let mut b = Self {
             min_x: f64::MAX,
             min_y: f64::MAX,
             max_x: f64::MIN,
             max_y: f64::MIN,
         };
-        for v in &poly.vertices {
+        for v in verts {
             if v[0] < b.min_x {
                 b.min_x = v[0];
             }
@@ -133,7 +154,15 @@ impl EdgeIndex {
         all_band_off: &mut Vec<u32>,
         all_band_edges: &mut Vec<u32>,
     ) -> Self {
-        let n = poly.vertices.len();
+        Self::push_into_verts(&poly.vertices, all_band_off, all_band_edges)
+    }
+
+    fn push_into_verts(
+        verts: &[[f64; 2]],
+        all_band_off: &mut Vec<u32>,
+        all_band_edges: &mut Vec<u32>,
+    ) -> Self {
+        let n = verts.len();
         if n < 3 {
             return Self {
                 origin_y: 0.0,
@@ -144,7 +173,7 @@ impl EdgeIndex {
         }
         let mut min_y = f64::MAX;
         let mut max_y = f64::MIN;
-        for v in &poly.vertices {
+        for v in verts {
             if v[1] < min_y {
                 min_y = v[1];
             }
@@ -162,8 +191,8 @@ impl EdgeIndex {
         {
             let band_off = &mut all_band_off[off_base..off_base + band_count + 1];
             for i in 0..n {
-                let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
-                let b = poly.vertices[i][1];
+                let a = verts[if i == 0 { n - 1 } else { i - 1 }][1];
+                let b = verts[i][1];
                 let first = floor_to_i64(a.min(b) - origin_y).max(0) as usize;
                 let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
                 if first <= last {
@@ -183,8 +212,8 @@ impl EdgeIndex {
             let band_edges = &mut all_band_edges[edges_base..edges_base + total as usize];
             for i in 0..n {
                 // Edge `i` joins vertex `i - 1` to vertex `i`, matching the ray-cast pairing below.
-                let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
-                let b = poly.vertices[i][1];
+                let a = verts[if i == 0 { n - 1 } else { i - 1 }][1];
+                let b = verts[i][1];
                 let first = floor_to_i64(a.min(b) - origin_y).max(0) as usize;
                 let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
                 if first <= last {
@@ -213,11 +242,11 @@ impl EdgeIndex {
     fn contains(
         &self,
         pt: [f64; 2],
-        poly: &PolygonContour2D,
+        verts: &[[f64; 2]],
         all_band_off: &[u32],
         all_band_edges: &[u32],
     ) -> bool {
-        let n = poly.vertices.len();
+        let n = verts.len();
         if n < 3 || self.band_count == 0 {
             return false;
         }
@@ -235,12 +264,15 @@ impl EdgeIndex {
         for &edge in &all_band_edges[start..end] {
             let i = edge as usize;
             let j = if i == 0 { n - 1 } else { i - 1 };
-            let (xi, yi) = (poly.vertices[i][0], poly.vertices[i][1]);
-            let (xj, yj) = (poly.vertices[j][0], poly.vertices[j][1]);
-            let intersect =
-                ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
-            if intersect {
-                inside = !inside;
+            let (xi, yi) = (verts[i][0], verts[i][1]);
+            let (xj, yj) = (verts[j][0], verts[j][1]);
+            if (yi > py) != (yj > py) {
+                if px >= xi.max(xj) {
+                    continue;
+                }
+                if px < xi.min(xj) || px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi {
+                    inside = !inside;
+                }
             }
         }
         inside
@@ -253,19 +285,22 @@ impl EdgeIndex {
         &self,
         a: [f64; 2],
         b: [f64; 2],
-        poly: &PolygonContour2D,
+        verts: &[[f64; 2]],
         all_band_off: &[u32],
         all_band_edges: &[u32],
         out: &mut Vec<f64>,
         _candidates: &mut Vec<u32>,
     ) {
-        let n = poly.vertices.len();
+        let n = verts.len();
         if n < 3 || self.band_count == 0 {
             return;
         }
 
         let path_min_y = a[1].min(b[1]);
         let path_max_y = a[1].max(b[1]);
+        if path_max_y < self.origin_y {
+            return;
+        }
         let first_band = floor_to_i64(path_min_y - self.origin_y).max(0) as usize;
         if first_band >= self.band_count {
             return;
@@ -282,11 +317,6 @@ impl EdgeIndex {
             return;
         }
 
-        // Walk the CSR slice spanning `first_band..=last_band` directly in one
-        // contiguous range and reject each edge by its bounding box before any
-        // intersection math. Candidate order is irrelevant — the caller sorts the
-        // resulting parameters — and duplicate edges across adjacent bands repeat
-        // an identical `t` collapsed by the caller's 1e-10 dedup.
         let off_base = self.off_base as usize;
         let edges_base = self.edges_base as usize;
         let slice_start = edges_base + all_band_off[off_base + first_band] as usize;
@@ -295,8 +325,8 @@ impl EdgeIndex {
             {
                 let i = edge as usize;
                 let j = if i == 0 { n - 1 } else { i - 1 };
-                let p = poly.vertices[j];
-                let q = poly.vertices[i];
+                let p = verts[j];
+                let q = verts[i];
                 if p[0].min(q[0]) > path_max_x
                     || p[0].max(q[0]) < path_min_x
                     || p[1].min(q[1]) > path_max_y
@@ -311,8 +341,17 @@ impl EdgeIndex {
                 let pay = p[1] - a[1];
                 let denom = rx * sy - ry * sx;
                 if denom.abs() > 1e-12 {
-                    let t = (pax * sy - pay * sx) / denom;
-                    let u = (pax * ry - pay * rx) / denom;
+                    let t_num = pax * sy - pay * sx;
+                    let u_num = pax * ry - pay * rx;
+                    if denom > 0.0 {
+                        if u_num < 0.0 || u_num > denom || t_num <= 0.0 || t_num >= denom {
+                            continue;
+                        }
+                    } else if u_num > 0.0 || u_num < denom || t_num >= 0.0 || t_num <= denom {
+                        continue;
+                    }
+                    let t = t_num / denom;
+                    let u = u_num / denom;
                     if t > 1e-12 && t < 1.0 - 1e-12 && (0.0..=1.0).contains(&u) {
                         out.push(t);
                     }
@@ -348,11 +387,32 @@ pub struct LayerCoverageIndex {
 }
 
 impl LayerCoverageIndex {
+    pub const fn empty() -> Self {
+        Self {
+            bounds: Vec::new(),
+            edges: Vec::new(),
+            all_band_off: Vec::new(),
+            all_band_edges: Vec::new(),
+            poly_origin_y: 0.0,
+            poly_band_count: 0,
+            poly_band_off: Vec::new(),
+            poly_band_ids: Vec::new(),
+        }
+    }
+
     pub fn build(polys: &[PolygonContour2D]) -> Self {
-        let bounds: Vec<PolyBbox> = polys.iter().map(PolyBbox::of).collect();
+        let mut idx = Self::empty();
+        idx.rebuild_from_polys(polys);
+        idx
+    }
+
+    pub fn rebuild_from_polys(&mut self, polys: &[PolygonContour2D]) {
+        self.bounds.clear();
+        self.bounds.reserve(polys.len());
+        self.bounds.extend(polys.iter().map(PolyBbox::of));
         let mut total_bands = 0usize;
         let mut total_edges = 0usize;
-        for (poly, b) in polys.iter().zip(&bounds) {
+        for (poly, b) in polys.iter().zip(&self.bounds) {
             let n = poly.vertices.len();
             if n >= 3 && b.min_y.is_finite() && b.max_y.is_finite() && b.min_y <= b.max_y {
                 let oy = floor_to_i64(b.min_y) as f64;
@@ -370,65 +430,101 @@ impl LayerCoverageIndex {
                 }
             }
         }
-        let mut all_band_off = Vec::with_capacity(total_bands);
-        let mut all_band_edges = Vec::with_capacity(total_edges);
-        let mut edges = Vec::with_capacity(polys.len());
+        self.all_band_off.clear();
+        self.all_band_off.reserve(total_bands);
+        self.all_band_edges.clear();
+        self.all_band_edges.reserve(total_edges);
+        self.edges.clear();
+        self.edges.reserve(polys.len());
         for poly in polys {
-            edges.push(EdgeIndex::push_into(
+            self.edges.push(EdgeIndex::push_into(
                 poly,
-                &mut all_band_off,
-                &mut all_band_edges,
+                &mut self.all_band_off,
+                &mut self.all_band_edges,
             ));
         }
-        if polys.len() < POLY_BAND_MIN_POLYS {
-            return Self {
-                bounds,
-                edges,
-                all_band_off,
-                all_band_edges,
-                poly_origin_y: 0.0,
-                poly_band_count: 0,
-                poly_band_off: Vec::new(),
-                poly_band_ids: Vec::new(),
-            };
+        self.rebuild_poly_bands(polys.len());
+    }
+
+    /// Rebuilds the coverage index directly from a flat [`crate::mesh_slicer::ContourSlab`]
+    /// without allocating per-contour `Vec<[f64; 2]>` buffers.
+    pub fn rebuild_from_slab(&mut self, slab: &crate::mesh_slicer::ContourSlab) {
+        self.bounds.clear();
+        self.bounds.reserve(slab.len());
+        self.bounds
+            .extend(slab.iter().map(|(verts, _)| PolyBbox::of_verts(verts)));
+        let mut total_bands = 0usize;
+        let mut total_edges = 0usize;
+        for ((verts, _), b) in slab.iter().zip(&self.bounds) {
+            let n = verts.len();
+            if n >= 3 && b.min_y.is_finite() && b.max_y.is_finite() && b.min_y <= b.max_y {
+                let oy = floor_to_i64(b.min_y) as f64;
+                let bc = (floor_to_i64(b.max_y - oy) as usize).saturating_add(1);
+                let last_band = bc - 1;
+                total_bands += bc + 1;
+                for i in 0..n {
+                    let a = verts[if i == 0 { n - 1 } else { i - 1 }][1];
+                    let bv = verts[i][1];
+                    let first = floor_to_i64(a.min(bv) - oy).max(0) as usize;
+                    let last = (floor_to_i64(a.max(bv) - oy).max(0) as usize).min(last_band);
+                    if first <= last {
+                        total_edges += last - first + 1;
+                    }
+                }
+            }
+        }
+        self.all_band_off.clear();
+        self.all_band_off.reserve(total_bands);
+        self.all_band_edges.clear();
+        self.all_band_edges.reserve(total_edges);
+        self.edges.clear();
+        self.edges.reserve(slab.len());
+        for (verts, _) in slab.iter() {
+            self.edges.push(EdgeIndex::push_into_verts(
+                verts,
+                &mut self.all_band_off,
+                &mut self.all_band_edges,
+            ));
+        }
+        self.rebuild_poly_bands(slab.len());
+    }
+
+    fn rebuild_poly_bands(&mut self, poly_count: usize) {
+        if poly_count < POLY_BAND_MIN_POLYS {
+            self.poly_origin_y = 0.0;
+            self.poly_band_count = 0;
+            self.poly_band_off.clear();
+            self.poly_band_ids.clear();
+            return;
         }
         let mut min_y = f64::INFINITY;
         let mut max_y = f64::NEG_INFINITY;
-        for b in &bounds {
+        for b in &self.bounds {
             if b.min_y.is_finite() && b.max_y.is_finite() && b.min_y <= b.max_y {
                 min_y = min_y.min(b.min_y);
                 max_y = max_y.max(b.max_y);
             }
         }
         if !min_y.is_finite() || !max_y.is_finite() {
-            return Self {
-                bounds,
-                edges,
-                all_band_off,
-                all_band_edges,
-                poly_origin_y: 0.0,
-                poly_band_count: 0,
-                poly_band_off: Vec::new(),
-                poly_band_ids: Vec::new(),
-            };
+            self.poly_origin_y = 0.0;
+            self.poly_band_count = 0;
+            self.poly_band_off.clear();
+            self.poly_band_ids.clear();
+            return;
         }
         let poly_origin_y = min_y;
         let raw_bands = (floor_to_i64((max_y - poly_origin_y) * POLY_BAND_INV) + 1).max(1) as usize;
         if raw_bands > 512 {
-            return Self {
-                bounds,
-                edges,
-                all_band_off,
-                all_band_edges,
-                poly_origin_y: 0.0,
-                poly_band_count: 0,
-                poly_band_off: Vec::new(),
-                poly_band_ids: Vec::new(),
-            };
+            self.poly_origin_y = 0.0;
+            self.poly_band_count = 0;
+            self.poly_band_off.clear();
+            self.poly_band_ids.clear();
+            return;
         }
         let last_band = raw_bands - 1;
-        let mut poly_band_off = alloc::vec![0u32; raw_bands + 1];
-        for b in &bounds {
+        self.poly_band_off.clear();
+        self.poly_band_off.resize(raw_bands + 1, 0);
+        for b in &self.bounds {
             if !b.min_y.is_finite() || !b.max_y.is_finite() || b.min_y > b.max_y {
                 continue;
             }
@@ -436,20 +532,21 @@ impl LayerCoverageIndex {
             let last = (floor_to_i64((b.max_y - poly_origin_y) * POLY_BAND_INV).max(0) as usize)
                 .min(last_band);
             if first <= last {
-                for c in &mut poly_band_off[first + 1..=last + 1] {
+                for c in &mut self.poly_band_off[first + 1..=last + 1] {
                     *c += 1;
                 }
             }
         }
         let mut total = 0u32;
         for i in 0..raw_bands {
-            let c = poly_band_off[i + 1];
-            poly_band_off[i] = total;
+            let c = self.poly_band_off[i + 1];
+            self.poly_band_off[i] = total;
             total += c;
         }
-        poly_band_off[raw_bands] = total;
-        let mut poly_band_ids = alloc::vec![0u32; total as usize];
-        for (idx, b) in bounds.iter().enumerate() {
+        self.poly_band_off[raw_bands] = total;
+        self.poly_band_ids.clear();
+        self.poly_band_ids.resize(total as usize, 0);
+        for (idx, b) in self.bounds.iter().enumerate() {
             if !b.min_y.is_finite() || !b.max_y.is_finite() || b.min_y > b.max_y {
                 continue;
             }
@@ -458,26 +555,18 @@ impl LayerCoverageIndex {
                 .min(last_band);
             if first <= last {
                 let id = idx as u32;
-                for c in &mut poly_band_off[first..=last] {
-                    poly_band_ids[*c as usize] = id;
+                for c in &mut self.poly_band_off[first..=last] {
+                    self.poly_band_ids[*c as usize] = id;
                     *c += 1;
                 }
             }
         }
         for i in (1..=raw_bands).rev() {
-            poly_band_off[i] = poly_band_off[i - 1];
+            self.poly_band_off[i] = self.poly_band_off[i - 1];
         }
-        poly_band_off[0] = 0;
-        Self {
-            bounds,
-            edges,
-            all_band_off,
-            all_band_edges,
-            poly_origin_y,
-            poly_band_count: raw_bands,
-            poly_band_off,
-            poly_band_ids,
-        }
+        self.poly_band_off[0] = 0;
+        self.poly_origin_y = poly_origin_y;
+        self.poly_band_count = raw_bands;
     }
 
 }
@@ -498,15 +587,44 @@ impl<'a> core::ops::Deref for CoverageIndexRef<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LayerPolysRef<'a> {
+    Polys(&'a [PolygonContour2D]),
+    Slab(&'a crate::mesh_slicer::ContourSlab),
+}
+
+impl<'a> LayerPolysRef<'a> {
+    #[inline]
+    fn len(self) -> usize {
+        match self {
+            Self::Polys(p) => p.len(),
+            Self::Slab(s) => s.len(),
+        }
+    }
+
+    #[inline]
+    fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    fn verts(self, i: usize) -> &'a [[f64; 2]] {
+        match self {
+            Self::Polys(p) => &p[i].vertices,
+            Self::Slab(s) => s.vertices(i),
+        }
+    }
+}
+
 pub(crate) struct LayerCoverage<'a> {
-    polys: &'a [PolygonContour2D],
+    polys: LayerPolysRef<'a>,
     index: CoverageIndexRef<'a>,
 }
 
 impl<'a> LayerCoverage<'a> {
     pub(crate) fn new(polys: &'a [PolygonContour2D]) -> Self {
         Self {
-            polys,
+            polys: LayerPolysRef::Polys(polys),
             index: CoverageIndexRef::Owned(LayerCoverageIndex::build(polys)),
         }
     }
@@ -516,7 +634,17 @@ impl<'a> LayerCoverage<'a> {
         index: &'a LayerCoverageIndex,
     ) -> Self {
         Self {
-            polys,
+            polys: LayerPolysRef::Polys(polys),
+            index: CoverageIndexRef::Borrowed(index),
+        }
+    }
+
+    pub(crate) fn from_slab(
+        slab: &'a crate::mesh_slicer::ContourSlab,
+        index: &'a LayerCoverageIndex,
+    ) -> Self {
+        Self {
+            polys: LayerPolysRef::Slab(slab),
             index: CoverageIndexRef::Borrowed(index),
         }
     }
@@ -529,11 +657,16 @@ impl<'a> LayerCoverage<'a> {
     #[cfg(test)]
     #[inline]
     fn contains(&self, pt: [f64; 2]) -> bool {
-        self.polys
-            .iter()
-            .zip(self.index.bounds.iter())
-            .zip(self.index.edges.iter())
-            .any(|((poly, b), index)| b.may_contain(pt) && index.contains(pt, poly, &self.index.all_band_off, &self.index.all_band_edges))
+        (0..self.polys.len()).any(|i| {
+            let b = &self.index.bounds[i];
+            b.may_contain(pt)
+                && self.index.edges[i].contains(
+                    pt,
+                    self.polys.verts(i),
+                    &self.index.all_band_off,
+                    &self.index.all_band_edges,
+                )
+        })
     }
 
     /// Depth-aware coverage: `true` iff `pt` lies in solid material on this
@@ -555,20 +688,30 @@ impl<'a> LayerCoverage<'a> {
             for &id in &self.index.poly_band_ids[start..end] {
                 let i = id as usize;
                 let b = &self.index.bounds[i];
-                if b.may_contain(pt) && self.index.edges[i].contains(pt, &self.polys[i], &self.index.all_band_off, &self.index.all_band_edges) {
+                if b.may_contain(pt)
+                    && self.index.edges[i].contains(
+                        pt,
+                        self.polys.verts(i),
+                        &self.index.all_band_off,
+                        &self.index.all_band_edges,
+                    )
+                {
                     depth += 1;
                 }
             }
             return depth % 2 == 1;
         }
         let mut depth = 0usize;
-        for ((poly, b), index) in self
-            .polys
-            .iter()
-            .zip(self.index.bounds.iter())
-            .zip(self.index.edges.iter())
-        {
-            if b.may_contain(pt) && index.contains(pt, poly, &self.index.all_band_off, &self.index.all_band_edges) {
+        for i in 0..self.polys.len() {
+            let b = &self.index.bounds[i];
+            if b.may_contain(pt)
+                && self.index.edges[i].contains(
+                    pt,
+                    self.polys.verts(i),
+                    &self.index.all_band_off,
+                    &self.index.all_band_edges,
+                )
+            {
                 depth += 1;
             }
         }
@@ -614,12 +757,21 @@ impl<'a> LayerCoverage<'a> {
                             continue;
                         }
                     }
-                    self.index.edges[i].add_segment_intersections(a, b, &self.polys[i], &self.index.all_band_off, &self.index.all_band_edges, out, candidates);
+                    self.index.edges[i].add_segment_intersections(
+                        a,
+                        b,
+                        self.polys.verts(i),
+                        &self.index.all_band_off,
+                        &self.index.all_band_edges,
+                        out,
+                        candidates,
+                    );
                 }
             }
             return;
         }
-        for ((poly, bounds), index) in self.polys.iter().zip(&self.index.bounds).zip(&self.index.edges) {
+        for i in 0..self.polys.len() {
+            let bounds = &self.index.bounds[i];
             if bounds.max_x < min_x
                 || bounds.min_x > max_x
                 || bounds.max_y < min_y
@@ -627,7 +779,15 @@ impl<'a> LayerCoverage<'a> {
             {
                 continue;
             }
-            index.add_segment_intersections(a, b, poly, &self.index.all_band_off, &self.index.all_band_edges, out, candidates);
+            self.index.edges[i].add_segment_intersections(
+                a,
+                b,
+                self.polys.verts(i),
+                &self.index.all_band_off,
+                &self.index.all_band_edges,
+                out,
+                candidates,
+            );
         }
     }
 }
@@ -637,26 +797,102 @@ impl<'a> LayerCoverage<'a> {
 /// The coverage indexes are built once so a caller can ask about many points: the skin
 /// scanlines first, then the pattern infill that fills the remaining core. `kind_at` is the
 /// single source of truth for the region classification both paths use.
-enum CoverageSlot<'a> {
-    Owned(LayerCoverage<'a>),
-    Borrowed(&'a LayerCoverage<'a>),
+enum CoverageList<'a> {
+    Owned(Vec<LayerCoverage<'a>>),
+    BorrowedInline {
+        slots: [Option<&'a LayerCoverage<'a>>; 16],
+        len: usize,
+    },
+    BorrowedVec(Vec<&'a LayerCoverage<'a>>),
 }
 
-impl<'a> core::ops::Deref for CoverageSlot<'a> {
-    type Target = LayerCoverage<'a>;
+impl<'a> CoverageList<'a> {
+    #[inline]
+    fn from_borrowed(slice: &[&'a LayerCoverage<'a>]) -> Self {
+        if slice.len() <= 16 {
+            let mut slots = [None; 16];
+            for (i, &c) in slice.iter().enumerate() {
+                slots[i] = Some(c);
+            }
+            Self::BorrowedInline {
+                slots,
+                len: slice.len(),
+            }
+        } else {
+            Self::BorrowedVec(slice.to_vec())
+        }
+    }
 
     #[inline]
-    fn deref(&self) -> &Self::Target {
+    fn len(&self) -> usize {
         match self {
-            Self::Owned(c) => c,
-            Self::Borrowed(c) => c,
+            Self::Owned(v) => v.len(),
+            Self::BorrowedInline { len, .. } => *len,
+            Self::BorrowedVec(v) => v.len(),
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    fn first(&self) -> Option<&LayerCoverage<'a>> {
+        if self.is_empty() {
+            None
+        } else {
+            Some(&self[0])
+        }
+    }
+
+    #[inline]
+    fn iter(&self) -> CoverageListIter<'_, 'a> {
+        CoverageListIter {
+            list: self,
+            idx: 0,
+            len: self.len(),
+        }
+    }
+}
+
+impl<'a> core::ops::Index<usize> for CoverageList<'a> {
+    type Output = LayerCoverage<'a>;
+
+    #[inline]
+    fn index(&self, idx: usize) -> &Self::Output {
+        match self {
+            Self::Owned(v) => &v[idx],
+            Self::BorrowedInline { slots, .. } => slots[idx].unwrap(),
+            Self::BorrowedVec(v) => v[idx],
+        }
+    }
+}
+
+struct CoverageListIter<'b, 'a> {
+    list: &'b CoverageList<'a>,
+    idx: usize,
+    len: usize,
+}
+
+impl<'b, 'a> Iterator for CoverageListIter<'b, 'a> {
+    type Item = &'b LayerCoverage<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.idx < self.len {
+            let item = &self.list[self.idx];
+            self.idx += 1;
+            Some(item)
+        } else {
+            None
         }
     }
 }
 
 pub struct SolidRegionClassifier<'a> {
-    above: Vec<CoverageSlot<'a>>,
-    below: Vec<CoverageSlot<'a>>,
+    above: CoverageList<'a>,
+    below: CoverageList<'a>,
     solid_layers_top: usize,
     solid_layers_bottom: usize,
     is_bottom_zone: bool,
@@ -671,14 +907,8 @@ impl<'a> SolidRegionClassifier<'a> {
         layer_index: u32,
     ) -> Self {
         Self {
-            above: layers_above
-                .iter()
-                .map(|l| CoverageSlot::Owned(LayerCoverage::new(l)))
-                .collect(),
-            below: layers_below
-                .iter()
-                .map(|l| CoverageSlot::Owned(LayerCoverage::new(l)))
-                .collect(),
+            above: CoverageList::Owned(layers_above.iter().map(|l| LayerCoverage::new(l)).collect()),
+            below: CoverageList::Owned(layers_below.iter().map(|l| LayerCoverage::new(l)).collect()),
             solid_layers_top,
             solid_layers_bottom,
             is_bottom_zone: layer_index < solid_layers_bottom as u32,
@@ -695,14 +925,8 @@ impl<'a> SolidRegionClassifier<'a> {
         layer_index: u32,
     ) -> Self {
         Self {
-            above: layers_above
-                .iter()
-                .map(|&l| CoverageSlot::Owned(LayerCoverage::new(l)))
-                .collect(),
-            below: layers_below
-                .iter()
-                .map(|&l| CoverageSlot::Owned(LayerCoverage::new(l)))
-                .collect(),
+            above: CoverageList::Owned(layers_above.iter().map(|&l| LayerCoverage::new(l)).collect()),
+            below: CoverageList::Owned(layers_below.iter().map(|&l| LayerCoverage::new(l)).collect()),
             solid_layers_top,
             solid_layers_bottom,
             is_bottom_zone: layer_index < solid_layers_bottom as u32,
@@ -719,14 +943,8 @@ impl<'a> SolidRegionClassifier<'a> {
         layer_index: u32,
     ) -> Self {
         Self {
-            above: layers_above
-                .iter()
-                .map(|&c| CoverageSlot::Borrowed(c))
-                .collect(),
-            below: layers_below
-                .iter()
-                .map(|&c| CoverageSlot::Borrowed(c))
-                .collect(),
+            above: CoverageList::from_borrowed(layers_above),
+            below: CoverageList::from_borrowed(layers_below),
             solid_layers_top,
             solid_layers_bottom,
             is_bottom_zone: layer_index < solid_layers_bottom as u32,
@@ -880,7 +1098,7 @@ impl<'a> SolidRegionClassifier<'a> {
             }
             return;
         }
-        breakpoints.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+        sort_f64_small(breakpoints);
         breakpoints.dedup_by(|x, y| (*x - *y).abs() <= 1e-10);
 
         for pair in breakpoints.windows(2) {
@@ -934,7 +1152,7 @@ impl<'a> SolidRegionClassifier<'a> {
             }
             return;
         }
-        breakpoints.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+        sort_f64_small(breakpoints);
         breakpoints.dedup_by(|x, y| (*x - *y).abs() <= 1e-10);
 
         for pair in breakpoints.windows(2) {
@@ -1035,17 +1253,18 @@ pub fn unsupported_run_violations(
         let n = bead.vertices.len();
         let mut has_unsupported_span = false;
 
-        for w in bead.vertices.windows(2) {
-            let (p0, p1) = (&w[0], &w[1]);
-            let dx = p1.x - p0.x;
-            let dy = p1.y - p0.y;
+        for i in 0..n.saturating_sub(1) {
+            let p0 = bead.vertices.xy(i);
+            let p1 = bead.vertices.xy(i + 1);
+            let dx = p1[0] - p0[0];
+            let dy = p1[1] - p0[1];
             let len = sqrt_f64(dx * dx + dy * dy);
 
             // Sample interior points strictly between endpoints
             let steps = ((len / 0.1) as usize).max(3);
             for s in 1..steps {
                 let t = s as f64 / steps as f64;
-                let pt = [p0.x + t * dx, p0.y + t * dy];
+                let pt = [p0[0] + t * dx, p0[1] + t * dy];
                 if !classifier.is_supported(pt) {
                     has_unsupported_span = true;
                     break;
@@ -1060,8 +1279,8 @@ pub fn unsupported_run_violations(
             continue;
         }
 
-        let start_pt = [bead.vertices[0].x, bead.vertices[0].y];
-        let end_pt = [bead.vertices[n - 1].x, bead.vertices[n - 1].y];
+        let start_pt = bead.vertices.xy(0);
+        let end_pt = bead.vertices.xy(n - 1);
 
         let start_ok = classifier.is_supported(start_pt);
         let end_ok = classifier.is_supported(end_pt);
@@ -1115,7 +1334,7 @@ pub(crate) fn mask_solid_regions_iter_into(
     kept: &mut Vec<ExtrusionBeadComponent>,
     scratch: &mut MaskSolidScratch,
 ) {
-    let mut local_pool = Vec::new();
+    let mut local_pool = crate::ecs_world::BeadVertexPool::default();
     mask_solid_regions_iter_with_pool_into(beads, classifier, kept, scratch, &mut local_pool);
 }
 
@@ -1124,7 +1343,7 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
     classifier: &SolidRegionClassifier<'_>,
     kept: &mut Vec<ExtrusionBeadComponent>,
     scratch: &mut MaskSolidScratch,
-    vertex_pool: &mut Vec<Vec<BeadVertex>>,
+    vertex_pool: &mut crate::ecs_world::BeadVertexPool,
 ) {
     if beads.len() == 0 {
         return;
@@ -1138,9 +1357,7 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
 
     for bead in beads {
         if bead.vertices.len() < 2 {
-            if bead.vertices.capacity() > 0 && vertex_pool.len() < 4096 {
-                let mut v = bead.vertices;
-                v.clear();
+            if let crate::ecs_world::BeadVertices::Varied(v) = bead.vertices {
                 vertex_pool.push(v);
             }
             continue;
@@ -1152,12 +1369,14 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
         let segment_count = if bead.is_closed_loop { n } else { n - 1 };
         let mut changed = false;
 
+        let empty_styles = crate::ecs_world::UniformBeadStyleTable::default();
         for i in 0..segment_count {
-            let a = bead.vertices[i];
-            let b = bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
+            let next_i = if i + 1 == n { 0 } else { i + 1 };
+            let a_xy = bead.vertices.xy(i);
+            let b_xy = bead.vertices.xy(next_i);
             classifier.sparse_intervals(
-                [a.x, a.y],
-                [b.x, b.y],
+                a_xy,
+                b_xy,
                 breakpoints,
                 intervals,
                 candidate_edges,
@@ -1166,20 +1385,63 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
             // any of the pieces being solid. Only a missing portion means the bead
             // must be rebuilt.
             let sparse_len: f64 = intervals.iter().map(|(t0, t1)| t1 - t0).sum();
-            if sparse_len < 1.0 - 1e-9 {
+            if !changed {
+                if sparse_len >= 1.0 - 1e-9 {
+                    continue;
+                }
+                // First clipped segment: backfill preceding full segments `0..i`.
                 changed = true;
+                for prev_i in 0..i {
+                    let prev_next = if prev_i + 1 == n { 0 } else { prev_i + 1 };
+                    let start = bead.vertices.vertex(prev_i, &empty_styles);
+                    let end = bead.vertices.vertex(prev_next, &empty_styles);
+                    let joins = current.last().is_some_and(|last| {
+                        let dx = last.x - start.x;
+                        let dy = last.y - start.y;
+                        dx * dx + dy * dy <= 1e-16
+                    });
+                    if !current.is_empty() && !joins {
+                        if current.len() >= 2 {
+                            let len = current.len();
+                            let mut out = if len == 2 {
+                                vertex_pool.pop_tiny().unwrap_or_else(|| Vec::with_capacity(2))
+                            } else {
+                                vertex_pool.pop_fit_or_alloc(len)
+                            };
+                            out.extend_from_slice(current);
+                            runs.push(out);
+                        }
+                        current.clear();
+                    }
+                    if current.is_empty() {
+                        current.push(start);
+                    }
+                    let last = *current.last().expect("just initialized sparse run");
+                    let dx = last.x - end.x;
+                    let dy = last.y - end.y;
+                    if dx * dx + dy * dy > 1e-16 {
+                        current.push(end);
+                    }
+                }
             }
 
             if intervals.is_empty() {
                 if current.len() >= 2 {
-                    let next = vertex_pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
-                    runs.push(core::mem::replace(current, next));
-                } else {
-                    current.clear();
+                    let len = current.len();
+                    let mut out = if len == 2 {
+                        vertex_pool.pop_tiny().unwrap_or_else(|| Vec::with_capacity(2))
+                    } else {
+                        vertex_pool.pop_fit_or_alloc(len)
+                    };
+                    out.extend_from_slice(current);
+                    runs.push(out);
                 }
+                current.clear();
                 continue;
             }
 
+            let a = bead.vertices.vertex(i, &empty_styles);
+            let b = bead.vertices.vertex(next_i, &empty_styles);
             for &(t0, t1) in intervals.iter() {
                 let start = interpolate_vertex(a, b, t0);
                 let end = interpolate_vertex(a, b, t1);
@@ -1190,11 +1452,16 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
                 });
                 if !current.is_empty() && !joins {
                     if current.len() >= 2 {
-                        let next = vertex_pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
-                        runs.push(core::mem::replace(current, next));
-                    } else {
-                        current.clear();
+                        let len = current.len();
+                        let mut out = if len == 2 {
+                            vertex_pool.pop_tiny().unwrap_or_else(|| Vec::with_capacity(2))
+                        } else {
+                            vertex_pool.pop_fit_or_alloc(len)
+                        };
+                        out.extend_from_slice(current);
+                        runs.push(out);
                     }
+                    current.clear();
                 }
                 if current.is_empty() {
                     current.push(start);
@@ -1210,18 +1477,22 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
         }
 
         if !changed {
-            for mut recycled in runs.drain(..) {
-                if recycled.capacity() > 0 && vertex_pool.len() < 4096 {
-                    recycled.clear();
-                    vertex_pool.push(recycled);
-                }
+            for recycled in runs.drain(..) {
+                vertex_pool.push(recycled);
             }
             kept.push(bead);
             continue;
         }
         if current.len() >= 2 {
-            let next = vertex_pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
-            runs.push(core::mem::replace(current, next));
+            let len = current.len();
+            let mut out = if len == 2 {
+                vertex_pool.pop_tiny().unwrap_or_else(|| Vec::with_capacity(2))
+            } else {
+                vertex_pool.pop_fit_or_alloc(len)
+            };
+            out.extend_from_slice(current);
+            runs.push(out);
+            current.clear();
         }
 
         // A closed loop can still reach the rebuild path with a single full-loop
@@ -1233,10 +1504,10 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
         if bead.is_closed_loop {
             if let [run] = runs.as_mut_slice() {
                 if run.len() >= 3 {
-                    let first_point = bead.vertices[0];
+                    let first_point = bead.vertices.xy(0);
                     let near_start = |v: &BeadVertex| {
-                        let dx = v.x - first_point.x;
-                        let dy = v.y - first_point.y;
+                        let dx = v.x - first_point[0];
+                        let dy = v.y - first_point[1];
                         dx * dx + dy * dy <= 1e-16
                     };
                     let starts_at_seam = run.first().is_some_and(near_start);
@@ -1252,39 +1523,37 @@ pub(crate) fn mask_solid_regions_iter_with_pool_into(
         // A closed path may have a sparse fragment on each side of its start vertex.
         // Join those fragments so the seam itself does not create an artificial break.
         if bead.is_closed_loop && !keep_closed && runs.len() > 1 {
-            let first_point = bead.vertices[0];
+            let first_point = bead.vertices.xy(0);
             let joins_at_seam = runs.first().and_then(|run| run.first()).is_some_and(|v| {
-                let dx = v.x - first_point.x;
-                let dy = v.y - first_point.y;
+                let dx = v.x - first_point[0];
+                let dy = v.y - first_point[1];
                 dx * dx + dy * dy <= 1e-16
             }) && runs.last().and_then(|run| run.last()).is_some_and(|v| {
-                let dx = v.x - first_point.x;
-                let dy = v.y - first_point.y;
+                let dx = v.x - first_point[0];
+                let dy = v.y - first_point[1];
                 dx * dx + dy * dy <= 1e-16
             });
             if joins_at_seam {
                 if let Some(mut tail) = runs.pop() {
                     let head = runs.remove(0);
-                    tail.extend(head.into_iter().skip(1));
+                    tail.extend(head.iter().skip(1).copied());
+                    vertex_pool.push(head);
                     runs.insert(0, tail);
                 }
             }
         }
 
-        if bead.vertices.capacity() > 0 && vertex_pool.len() < 4096 {
-            let mut recycled = bead.vertices;
-            recycled.clear();
-            vertex_pool.push(recycled);
+        if let crate::ecs_world::BeadVertices::Varied(v) = bead.vertices {
+            vertex_pool.push(v);
         }
-        for mut vertices in runs.drain(..) {
+        for vertices in runs.drain(..) {
             if vertices.len() >= 2 {
                 kept.push(ExtrusionBeadComponent {
-                    vertices,
+                    vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                     is_closed_loop: keep_closed,
                     role_tag: bead.role_tag,
                 });
-            } else if vertices.capacity() > 0 && vertex_pool.len() < 4096 {
-                vertices.clear();
+            } else {
                 vertex_pool.push(vertices);
             }
         }
@@ -1347,17 +1616,10 @@ pub(crate) struct ClassifiedInfillScratch {
     current_polyline: Vec<[f64; 2]>,
     merged: Vec<SolidSegment>,
     anchored_segments: Vec<SolidSegment>,
-    pub(crate) vertex_pool: Vec<Vec<BeadVertex>>,
+    pub(crate) vertex_pool: crate::ecs_world::BeadVertexPool,
 }
 
 impl ClassifiedInfillScratch {
-    #[inline]
-    pub(crate) fn recycle_vertex_buf(&mut self, mut v: Vec<BeadVertex>) {
-        if v.capacity() > 0 && self.vertex_pool.len() < 4096 {
-            v.clear();
-            self.vertex_pool.push(v);
-        }
-    }
 }
 
 /// Cross-layer solid skin detection pass.
@@ -1701,7 +1963,7 @@ impl SolidLayersPass {
                 }
             }
 
-            s_hits.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            sort_f64_small(s_hits);
             {
                 let mut w = 0usize;
                 for r in 0..s_hits.len() {
@@ -1759,8 +2021,7 @@ impl SolidLayersPass {
                             }
                         }
                     }
-                    hole_s_hits
-                        .sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    sort_f64_small(hole_s_hits);
                     {
                         let mut w = 0usize;
                         for r in 0..hole_s_hits.len() {
@@ -1946,7 +2207,7 @@ impl SolidLayersPass {
             z_mm: f64,
             width_mm: f64,
             layer_height_mm: f64,
-            vertex_pool: &mut Vec<Vec<BeadVertex>>,
+            vertex_pool: &mut crate::ecs_world::BeadVertexPool,
             beads: &mut Vec<ExtrusionBeadComponent>,
         ) {
             if polyline.len() < 2 {
@@ -1954,16 +2215,14 @@ impl SolidLayersPass {
                 return;
             }
             let need = polyline.len();
-            let fit = vertex_pool
-                .iter()
-                .rposition(|b| b.capacity() >= need);
-            let mut vertices = match fit {
-                Some(idx) => {
-                    let mut v = vertex_pool.swap_remove(idx);
-                    v.clear();
-                    v
-                }
-                None => Vec::with_capacity(need.max(16).next_power_of_two()),
+            let mut vertices = if need == 2 {
+                vertex_pool
+                    .pop_tiny()
+                    .unwrap_or_else(|| Vec::with_capacity(2))
+            } else {
+                vertex_pool
+                    .pop_fit(need)
+                    .unwrap_or_else(|| Vec::with_capacity(need.max(16).next_power_of_two()))
             };
             for &pt in polyline.iter() {
                 vertices.push(BeadVertex {
@@ -1976,7 +2235,7 @@ impl SolidLayersPass {
             }
             polyline.clear();
             beads.push(ExtrusionBeadComponent {
-                vertices,
+                vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                 is_closed_loop: false,
                 role_tag: tag,
             });
@@ -2214,7 +2473,7 @@ mod tests {
             let mut all_edges = Vec::new();
             let index = EdgeIndex::push_into(&poly, &mut all_off, &mut all_edges);
             assert_eq!(index.band_count, 0);
-            assert!(!index.contains([0.5, 0.5], &poly, &all_off, &all_edges));
+            assert!(!index.contains([0.5, 0.5], &poly.vertices, &all_off, &all_edges));
         }
     }
 
@@ -2253,7 +2512,7 @@ mod tests {
             for ix in 0..=110 {
                 let pt = [ix as f64 * 0.1 - 0.5, iy as f64 * 0.1 - 0.5];
                 assert_eq!(
-                    index.contains(pt, &poly, &all_off, &all_edges),
+                    index.contains(pt, &poly.vertices, &all_off, &all_edges),
                     point_in_polygon(pt, &poly),
                     "bucketed ray cast disagreed at {pt:?}"
                 );
@@ -2435,7 +2694,7 @@ mod tests {
                     width_mm: 0.4,
                     height_mm: 0.2,
                 },
-            ],
+            ].into(),
             is_closed_loop: false,
             role_tag: "Infill::Grid",
         };
@@ -2516,7 +2775,7 @@ mod tests {
                     width_mm: 0.4,
                     height_mm: 0.2,
                 },
-            ],
+            ].into(),
             is_closed_loop: true,
             role_tag: "Infill::Gyroid",
         };
@@ -2570,7 +2829,7 @@ mod tests {
                     width_mm: 0.4,
                     height_mm: 0.2,
                 },
-            ],
+            ].into(),
             is_closed_loop: false,
             role_tag: "Infill::Grid",
         };
@@ -3302,7 +3561,7 @@ mod tests {
                 });
             }
             beads.push(ExtrusionBeadComponent {
-                vertices,
+                vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                 is_closed_loop: false,
                 role_tag: tag,
             });

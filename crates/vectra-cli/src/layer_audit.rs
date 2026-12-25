@@ -141,9 +141,9 @@ pub fn audit_one_layer(
         }
         let seg_count = if bead.is_closed_loop { n } else { n - 1 };
         for i in 0..seg_count {
-            let a = &bead.vertices[i];
-            let b = &bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
-            let (mx, my) = (0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+            let a = bead.vertices.xy(i);
+            let b = bead.vertices.xy(if i + 1 == n { 0 } else { i + 1 });
+            let (mx, my) = (0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]));
 
             // Parity is undefined on a contour boundary: ignore those midpoints.
             let boundary_dist_sq = contours

@@ -76,6 +76,16 @@ impl FuzzySkinPass {
         bead: &mut ExtrusionBeadComponent,
         layer_index: u32,
     ) -> bool {
+        let empty = crate::ecs_world::UniformBeadStyleTable::default();
+        self.apply_fuzzy_skin_to_bead_styled(bead, layer_index, &empty)
+    }
+
+    pub fn apply_fuzzy_skin_to_bead_styled(
+        &self,
+        bead: &mut ExtrusionBeadComponent,
+        layer_index: u32,
+        styles: &crate::ecs_world::UniformBeadStyleTable,
+    ) -> bool {
         // Enforce invariants:
         // 1. Must be enabled.
         // 2. Strictly NO jitter on Layer 0 (protect bed adhesion).
@@ -99,8 +109,8 @@ impl FuzzySkinPass {
         let mut new_vertices = Vec::with_capacity(orig_len * 2);
 
         for i in 0..n_edges {
-            let v0 = bead.vertices[i];
-            let v1 = bead.vertices[if i + 1 == orig_len { 0 } else { i + 1 }];
+            let v0 = bead.vertices.vertex(i, styles);
+            let v1 = bead.vertices.vertex(if i + 1 == orig_len { 0 } else { i + 1 }, styles);
 
             let dx = v1.x - v0.x;
             let dy = v1.y - v0.y;
@@ -151,7 +161,7 @@ impl FuzzySkinPass {
             new_vertices.push(first);
         }
 
-        bead.vertices = new_vertices;
+        bead.vertices = crate::ecs_world::BeadVertices::Varied(new_vertices);
         true
     }
 }
@@ -211,7 +221,7 @@ mod tests {
                     width_mm: 0.42,
                     height_mm: 0.20,
                 },
-            ],
+            ].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
         }
@@ -333,7 +343,7 @@ mod tests {
                     width_mm: 0.42,
                     height_mm: 0.20,
                 },
-            ],
+            ].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
         };
@@ -362,7 +372,7 @@ mod tests {
                     width_mm: 0.42,
                     height_mm: 0.20,
                 },
-            ],
+            ].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
         };

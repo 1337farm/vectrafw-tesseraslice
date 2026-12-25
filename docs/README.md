@@ -13,6 +13,7 @@
 - [Final Audit Summary](audit/FINAL_AUDIT_SUMMARY.md) - High-level audit findings
 - [Gap Audit Report](audit/GAP_AUDIT_REPORT.md) - Remaining gaps vs standard slicers
 - [Audit & Optimizations](audit/AUDIT_AND_OPTIMIZATIONS.md) - Audit findings and optimizations
+- [Allocation Inversion Playbook](audit/ALLOC_INVERSION_PLAYBOOK.md) - Detecting ops-down/bytes-up pool stealing with `diff_perf_log.py` and AnTT invariants
 - [Hardware Reference](audit/Flashforge%20Adventurer%205M%20(AD5M%20Non-Pro)%20Audited%20Hardware%20Reference%20Report.txt) - Hardware reference report
 
 ### Development

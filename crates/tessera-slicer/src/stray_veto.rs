@@ -67,54 +67,17 @@ pub fn role_prints_off_part_by_design(role_tag: &str) -> bool {
 }
 
 /// One contour of the current layer, with its bounding box for cheap rejects.
-struct ContourIndex {
-    vertices: Vec<[f64; 2]>,
+#[derive(Clone, Copy)]
+struct ContourSpan {
+    start: u32,
+    end: u32,
     min_x: f64,
     min_y: f64,
     max_x: f64,
     max_y: f64,
 }
 
-impl ContourIndex {
-    fn of(c: &PolygonContour2D) -> Self {
-        let mut out = Self {
-            vertices: Vec::with_capacity(c.vertices.len()),
-            min_x: f64::INFINITY,
-            min_y: f64::INFINITY,
-            max_x: f64::NEG_INFINITY,
-            max_y: f64::NEG_INFINITY,
-        };
-        out.refill_from(c);
-        out
-    }
-
-    fn refill_from(&mut self, c: &PolygonContour2D) {
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for v in &c.vertices {
-            if v[0] < min_x {
-                min_x = v[0];
-            }
-            if v[0] > max_x {
-                max_x = v[0];
-            }
-            if v[1] < min_y {
-                min_y = v[1];
-            }
-            if v[1] > max_y {
-                max_y = v[1];
-            }
-        }
-        self.vertices.clear();
-        self.vertices.extend_from_slice(&c.vertices);
-        self.min_x = min_x;
-        self.min_y = min_y;
-        self.max_x = max_x;
-        self.max_y = max_y;
-    }
-
+impl ContourSpan {
     #[inline(always)]
     fn may_contain(&self, x: f64, y: f64) -> bool {
         x >= self.min_x && x <= self.max_x && y >= self.min_y && y <= self.max_y
@@ -142,9 +105,10 @@ impl ContourIndex {
 }
 
 /// Owned per-layer containment index (`LayerCoverage`-like): the layer's
-/// contours plus the subset that are depth-0 (outermost island outlines).
+/// contours packed into a single flat vertex slab plus the depth-0 (outermost) subset.
 pub struct LayerCoverage {
-    contours: Vec<ContourIndex>,
+    all_vertices: Vec<[f64; 2]>,
+    contours: Vec<ContourSpan>,
     /// Indices into `contours` of the depth-0 (outermost) contours.
     outer: Vec<usize>,
 }
@@ -155,6 +119,7 @@ impl LayerCoverage {
     /// rule, multi-island safe: every island's outline is depth-0).
     pub fn from_contours(contours: &[PolygonContour2D]) -> Self {
         let mut out = Self {
+            all_vertices: Vec::new(),
             contours: Vec::with_capacity(contours.len()),
             outer: Vec::new(),
         };
@@ -162,21 +127,53 @@ impl LayerCoverage {
         out
     }
 
-    /// Rebuilds the coverage in place, reusing the `contours` slots, inner
-    /// `vertices` buffers, and `outer` index vector across layers.
+    /// Rebuilds the coverage in place, reusing the flat vertex slab, span table,
+    /// and `outer` index vector across layers with zero per-contour allocations.
     pub fn rebuild_from_contours(&mut self, contours: &[PolygonContour2D]) {
-        let n = contours.len();
-        for (i, c) in contours.iter().enumerate() {
-            if i < self.contours.len() {
-                self.contours[i].refill_from(c);
-            } else {
-                self.contours.push(ContourIndex::of(c));
-            }
+        self.all_vertices.clear();
+        self.contours.clear();
+        let total_verts: usize = contours.iter().map(|c| c.vertices.len()).sum();
+        if self.all_vertices.capacity() < total_verts {
+            self.all_vertices.reserve(total_verts - self.all_vertices.len());
         }
-        self.contours.truncate(n);
+        if self.contours.capacity() < contours.len() {
+            self.contours.reserve(contours.len() - self.contours.len());
+        }
+        for c in contours {
+            let start = self.all_vertices.len() as u32;
+            let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for &v in &c.vertices {
+                if v[0] < min_x {
+                    min_x = v[0];
+                }
+                if v[0] > max_x {
+                    max_x = v[0];
+                }
+                if v[1] < min_y {
+                    min_y = v[1];
+                }
+                if v[1] > max_y {
+                    max_y = v[1];
+                }
+            }
+            self.all_vertices.extend_from_slice(&c.vertices);
+            let end = self.all_vertices.len() as u32;
+            self.contours.push(ContourSpan {
+                start,
+                end,
+                min_x,
+                min_y,
+                max_x,
+                max_y,
+            });
+        }
         let idx = &self.contours;
+        let all_v = &self.all_vertices;
         self.outer.clear();
         for i in 0..idx.len() {
+            let ci = &idx[i];
+            let vi = &all_v[ci.start as usize..ci.end as usize];
             let mut nested = false;
             for j in 0..idx.len() {
                 if i == j {
@@ -184,17 +181,17 @@ impl LayerCoverage {
                 }
                 let cj = &idx[j];
                 // Cheap reject: j can only contain i if j's bbox covers i's bbox.
-                if cj.min_x > idx[i].min_x
-                    || cj.min_y > idx[i].min_y
-                    || cj.max_x < idx[i].max_x
-                    || cj.max_y < idx[i].max_y
+                if cj.min_x > ci.min_x
+                    || cj.min_y > ci.min_y
+                    || cj.max_x < ci.max_x
+                    || cj.max_y < ci.max_y
                 {
                     continue;
                 }
-                if idx[i]
-                    .vertices
+                let vj = &all_v[cj.start as usize..cj.end as usize];
+                if vi
                     .iter()
-                    .all(|v| point_in_polygon_vertices(v[0], v[1], &cj.vertices))
+                    .all(|v| point_in_polygon_vertices(v[0], v[1], vj))
                 {
                     nested = true;
                     break;
@@ -214,13 +211,6 @@ impl LayerCoverage {
     /// midpoint is outside every depth-0 contour (outside the part silhouette)
     /// AND farther than `tol` from every contour boundary, where
     /// `tol = max(wall_width_mm, DEFAULT_OUTER_WALL_WIDTH_MM)/2 + 0.05`.
-    ///
-    /// `wall_width_mm` is the bead's own width: for a ring-0 perimeter that is
-    /// exactly the profile's `outer_wall_width_mm`, whose centerline sits
-    /// `outer_wall_width/2` inside the contour — hence within `tol` of the
-    /// boundary and exempt. Points merely inside a hole are NOT stray (they
-    /// are still inside a depth-0 contour); that is the separate `in_void`
-    /// defect class.
     pub fn segment_is_stray(&self, ax: f64, ay: f64, bx: f64, by: f64, wall_width_mm: f64) -> bool {
         if self.outer.is_empty() {
             // No outermost contour (empty/degenerate layer): never veto.
@@ -228,11 +218,14 @@ impl LayerCoverage {
         }
         let mx = 0.5 * (ax + bx);
         let my = 0.5 * (ay + by);
+        let all_v = &self.all_vertices;
 
         // Inside any depth-0 contour → inside the part silhouette → keep.
         for &i in &self.outer {
             let c = &self.contours[i];
-            if c.may_contain(mx, my) && point_in_polygon_vertices(mx, my, &c.vertices) {
+            if c.may_contain(mx, my)
+                && point_in_polygon_vertices(mx, my, &all_v[c.start as usize..c.end as usize])
+            {
                 return false;
             }
         }
@@ -244,7 +237,9 @@ impl LayerCoverage {
             if c.bbox_dist_sq(mx, my) > tol_sq {
                 continue;
             }
-            if min_dist_sq_to_polygon_boundary(mx, my, &c.vertices) <= tol_sq {
+            if min_dist_sq_to_polygon_boundary(mx, my, &all_v[c.start as usize..c.end as usize])
+                <= tol_sq
+            {
                 return false;
             }
         }
@@ -425,6 +420,7 @@ fn read_active<R>(addr: usize, f: impl Fn(&LayerCoverage) -> R) -> R {
 // A shared empty coverage so `read_active`'s no-coverage path can still call
 // `f` uniformly (it never vetoes: `outer` is empty).
 static EMPTY_COVERAGE: LayerCoverage = LayerCoverage {
+    all_vertices: Vec::new(),
     contours: Vec::new(),
     outer: Vec::new(),
 };
@@ -455,7 +451,7 @@ mod tests {
 
     fn bead(x0: f64, y0: f64, x1: f64, y1: f64, role: &'static str) -> ExtrusionBeadComponent {
         ExtrusionBeadComponent {
-            vertices: vec![bv(x0, y0), bv(x1, y1)],
+            vertices: vec![bv(x0, y0), bv(x1, y1)].into(),
             is_closed_loop: false,
             role_tag: role,
         }

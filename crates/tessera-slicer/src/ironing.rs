@@ -177,7 +177,7 @@ impl IroningPass {
                 };
 
                 beads.push(ExtrusionBeadComponent {
-                    vertices: vec![
+                    vertices: crate::ecs_world::BeadVertices::Varied(vec![
                         BeadVertex {
                             x: from[0],
                             y: from[1],
@@ -192,7 +192,7 @@ impl IroningPass {
                             width_mm: spacing,
                             height_mm: layer_height_mm * self.config.flow_ratio,
                         },
-                    ],
+                    ]),
                     is_closed_loop: false,
                     role_tag: "Ironing::Pass",
                 });
@@ -225,8 +225,10 @@ impl IroningPass {
         let mut acc_mm = 0.0;
         for bead in beads {
             let seg_len_mm = if bead.vertices.len() == 2 {
-                let dx = bead.vertices[1].x - bead.vertices[0].x;
-                let dy = bead.vertices[1].y - bead.vertices[0].y;
+                let p0 = bead.vertices.xy(0);
+                let p1 = bead.vertices.xy(1);
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
                 sqrt_f64(dx * dx + dy * dy)
             } else {
                 0.0

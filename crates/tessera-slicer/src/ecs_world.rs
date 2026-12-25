@@ -27,6 +27,626 @@ pub struct BeadVertex {
     pub height_mm: f64,
 }
 
+/// Constant per-bead extrusion attributes hoisted out of uniform `BeadVertex`
+/// storage so each vertex takes 16 B (`[f64; 2]`) instead of 40 B (`-60%`),
+/// with 100% bit-exact `f64` coordinates and zero MD5 drift.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UniformBeadStyle {
+    pub z: f64,
+    /// Width for even vertex indices (equal to `odd_width_mm` unless brick-stack keyways apply).
+    pub width_mm: f64,
+    /// Width for odd vertex indices (supports zero-alloc alternating brick-stack keyways).
+    pub odd_width_mm: f64,
+    pub height_mm: f64,
+    pub last_width_mul: f64,
+    pub prev_width_mul: f64,
+    pub reversed: bool,
+}
+
+impl UniformBeadStyle {
+    #[inline(always)]
+    pub const fn plain(z: f64, width_mm: f64, height_mm: f64) -> Self {
+        Self {
+            z,
+            width_mm,
+            odd_width_mm: width_mm,
+            height_mm,
+            last_width_mul: 1.0,
+            prev_width_mul: 1.0,
+            reversed: false,
+        }
+    }
+
+    #[inline(always)]
+    pub fn width_at(self, i: usize, len: usize) -> f64 {
+        let mut w = if self.width_mm.to_bits() == self.odd_width_mm.to_bits() {
+            self.width_mm
+        } else {
+            let parity = if self.reversed {
+                (len - 1 - i) & 1
+            } else {
+                i & 1
+            };
+            if parity == 0 {
+                self.width_mm
+            } else {
+                self.odd_width_mm
+            }
+        };
+        if self.last_width_mul == 1.0 && self.prev_width_mul == 1.0 {
+            return w;
+        }
+        if !self.reversed {
+            if i + 1 == len {
+                w *= self.last_width_mul;
+            } else if len >= 3 && i + 2 == len {
+                w *= self.prev_width_mul;
+            }
+        } else if i == 0 {
+            w *= self.last_width_mul;
+        } else if len >= 3 && i == 1 {
+            w *= self.prev_width_mul;
+        }
+        w
+    }
+}
+
+/// Deduplicated table of [`UniformBeadStyle`] entries referenced by `u32`
+/// `style_idx` inside [`BeadVertices::Uniform`], keeping `size_of::<BeadVertices>() <= 32`
+/// so `EntityMap` slots stay compact (`64 B` vs `88 B` with inline metadata).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UniformBeadStyleTable {
+    styles: Vec<UniformBeadStyle>,
+}
+
+impl UniformBeadStyleTable {
+    #[inline]
+    pub fn clear(&mut self) {
+        self.styles.clear();
+    }
+
+    #[inline]
+    pub fn intern(&mut self, style: UniformBeadStyle) -> u32 {
+        let zb = style.z.to_bits();
+        let wb = style.width_mm.to_bits();
+        let ob = style.odd_width_mm.to_bits();
+        let hb = style.height_mm.to_bits();
+        let lb = style.last_width_mul.to_bits();
+        let pb = style.prev_width_mul.to_bits();
+        let rev = style.reversed;
+        if let Some(pos) = self.styles.iter().position(|s| {
+            s.z.to_bits() == zb
+                && s.width_mm.to_bits() == wb
+                && s.odd_width_mm.to_bits() == ob
+                && s.height_mm.to_bits() == hb
+                && s.last_width_mul.to_bits() == lb
+                && s.prev_width_mul.to_bits() == pb
+                && s.reversed == rev
+        }) {
+            return pos as u32;
+        }
+        let idx = u32::try_from(self.styles.len()).expect("UniformBeadStyleTable overflow u32");
+        self.styles.push(style);
+        idx
+    }
+
+    #[inline]
+    pub fn get(&self, style_idx: u32) -> UniformBeadStyle {
+        self.styles[style_idx as usize]
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.styles.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty()
+    }
+}
+
+/// Compact bead vertex storage (`<= 32 B` inline enum):
+/// - `Uniform`: 16 B/vertex (`[f64; 2]`) + `u32` `style_idx` into [`UniformBeadStyleTable`].
+/// - `Varied`: 40 B/vertex fallback for `scarf_seam.rs` (in-place resize on
+///   `ring == 0 && layer_index >= 1`) and `variable_width.rs`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BeadVertices {
+    Uniform {
+        xy: Vec<[f64; 2]>,
+        style_idx: u32,
+    },
+    Varied(Vec<BeadVertex>),
+}
+
+impl BeadVertices {
+    #[inline]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Uniform { xy, .. } => xy.len(),
+            Self::Varied(v) => v.len(),
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn xy(&self, i: usize) -> [f64; 2] {
+        match self {
+            Self::Uniform { xy, .. } => xy[i],
+            Self::Varied(v) => [v[i].x, v[i].y],
+        }
+    }
+
+    #[inline]
+    pub fn set_xy(&mut self, i: usize, x: f64, y: f64) {
+        match self {
+            Self::Uniform { xy, .. } => xy[i] = [x, y],
+            Self::Varied(v) => {
+                v[i].x = x;
+                v[i].y = y;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, i: usize, styles: &UniformBeadStyleTable) -> Option<BeadVertex> {
+        match self {
+            Self::Uniform { xy, style_idx } => xy.get(i).map(|&[x, y]| {
+                let s = styles.get(*style_idx);
+                BeadVertex {
+                    x,
+                    y,
+                    z: s.z,
+                    width_mm: s.width_at(i, xy.len()),
+                    height_mm: s.height_mm,
+                }
+            }),
+            Self::Varied(v) => v.get(i).copied(),
+        }
+    }
+
+    #[inline]
+    pub fn first(&self, styles: &UniformBeadStyleTable) -> Option<BeadVertex> {
+        self.get(0, styles)
+    }
+
+    #[inline]
+    pub fn last(&self, styles: &UniformBeadStyleTable) -> Option<BeadVertex> {
+        let len = self.len();
+        if len == 0 {
+            None
+        } else {
+            self.get(len - 1, styles)
+        }
+    }
+
+    #[inline]
+    pub fn push_xy(&mut self, p: [f64; 2]) {
+        match self {
+            Self::Uniform { xy, .. } => xy.push(p),
+            Self::Varied(v) => {
+                if let Some(&last) = v.last() {
+                    v.push(BeadVertex {
+                        x: p[0],
+                        y: p[1],
+                        ..last
+                    });
+                }
+            }
+        }
+    }
+
+    /// Promotes `Uniform` storage to `Varied` lazily (used only by
+    /// `variable_width.rs` / `scarf_seam.rs` when mutating per-vertex attributes).
+    /// Note: scarfed outer rings (`ring == 0 && layer_index >= 1`) should be
+    /// emitted directly as `Varied` to avoid a cold allocation.
+    pub fn make_varied_mut(&mut self, styles: &UniformBeadStyleTable) -> &mut Vec<BeadVertex> {
+        if let Self::Uniform { xy, style_idx } = self {
+            let s = styles.get(*style_idx);
+            let n = xy.len();
+            let mut varied = Vec::with_capacity(n);
+            for (i, &[x, y]) in xy.iter().enumerate() {
+                varied.push(BeadVertex {
+                    x,
+                    y,
+                    z: s.z,
+                    width_mm: s.width_at(i, n),
+                    height_mm: s.height_mm,
+                });
+            }
+            *self = Self::Varied(varied);
+        }
+        match self {
+            Self::Varied(v) => v,
+            Self::Uniform { .. } => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub fn vertex(&self, i: usize, styles: &UniformBeadStyleTable) -> BeadVertex {
+        match self {
+            Self::Uniform { xy, style_idx } => {
+                let [x, y] = xy[i];
+                let s = styles.get(*style_idx);
+                BeadVertex {
+                    x,
+                    y,
+                    z: s.z,
+                    width_mm: s.width_at(i, xy.len()),
+                    height_mm: s.height_mm,
+                }
+            }
+            Self::Varied(v) => v[i],
+        }
+    }
+
+    #[inline]
+    pub fn byte_len(&self) -> usize {
+        match self {
+            Self::Uniform { xy, .. } => xy.len() * core::mem::size_of::<[f64; 2]>(),
+            Self::Varied(v) => v.len() * core::mem::size_of::<BeadVertex>(),
+        }
+    }
+
+    #[inline]
+    pub fn is_uniform(&self) -> bool {
+        matches!(self, Self::Uniform { .. })
+    }
+
+    /// Transforms uniform style `(z, width_mm, height_mm)` in-place via interning
+    /// so uniform beads stay 16 B/vert without promoting to `Varied` (40 B/vert).
+    #[inline]
+    pub fn map_attributes(
+        &mut self,
+        styles: &mut UniformBeadStyleTable,
+        mut f: impl FnMut(&mut f64, &mut f64, &mut f64),
+    ) {
+        match self {
+            Self::Uniform { style_idx, .. } => {
+                let mut s = styles.get(*style_idx);
+                let had_same_parity = s.width_mm.to_bits() == s.odd_width_mm.to_bits();
+                f(&mut s.z, &mut s.width_mm, &mut s.height_mm);
+                if had_same_parity {
+                    s.odd_width_mm = s.width_mm;
+                } else {
+                    let mut dummy_z = s.z;
+                    let mut dummy_h = s.height_mm;
+                    f(&mut dummy_z, &mut s.odd_width_mm, &mut dummy_h);
+                }
+                *style_idx = styles.intern(s);
+            }
+            Self::Varied(v) => {
+                for pt in v.iter_mut() {
+                    f(&mut pt.z, &mut pt.width_mm, &mut pt.height_mm);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn reverse(&mut self) {
+        match self {
+            Self::Uniform { xy, .. } => xy.reverse(),
+            Self::Varied(v) => v.reverse(),
+        }
+    }
+
+    #[inline]
+    pub fn first_xy(&self) -> Option<[f64; 2]> {
+        match self {
+            Self::Uniform { xy, .. } => xy.first().copied(),
+            Self::Varied(v) => v.first().map(|p| [p.x, p.y]),
+        }
+    }
+
+    #[inline]
+    pub fn last_xy(&self) -> Option<[f64; 2]> {
+        match self {
+            Self::Uniform { xy, .. } => xy.last().copied(),
+            Self::Varied(v) => v.last().map(|p| [p.x, p.y]),
+        }
+    }
+
+    #[inline]
+    pub fn any_xy(&self, mut f: impl FnMut(f64, f64) -> bool) -> bool {
+        match self {
+            Self::Uniform { xy, .. } => xy.iter().any(|&[x, y]| f(x, y)),
+            Self::Varied(v) => v.iter().any(|p| f(p.x, p.y)),
+        }
+    }
+
+    #[inline]
+    pub fn clamp_xy_in_place(&mut self, min_x: f64, max_x: f64, min_y: f64, max_y: f64) {
+        match self {
+            Self::Uniform { xy, .. } => {
+                for p in xy.iter_mut() {
+                    if p[0] < min_x { p[0] = min_x; }
+                    if p[0] > max_x { p[0] = max_x; }
+                    if p[1] < min_y { p[1] = min_y; }
+                    if p[1] > max_y { p[1] = max_y; }
+                }
+            }
+            Self::Varied(v) => {
+                for p in v.iter_mut() {
+                    if p.x < min_x { p.x = min_x; }
+                    if p.x > max_x { p.x = max_x; }
+                    if p.y < min_y { p.y = min_y; }
+                    if p.y > max_y { p.y = max_y; }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn clone_clamped_xy(&self, min_x: f64, max_x: f64, min_y: f64, max_y: f64) -> Self {
+        let mut c = self.clone();
+        c.clamp_xy_in_place(min_x, max_x, min_y, max_y);
+        c
+    }
+
+    #[inline]
+    pub(crate) fn return_to_pools(
+        self,
+        varied: &mut BeadVertexPool,
+        uniform: &mut crate::mesh_slicer::ContourVertexPool,
+    ) {
+        match self {
+            Self::Varied(v) => varied.push(v),
+            Self::Uniform { xy, .. } => uniform.push(xy),
+        }
+    }
+}
+
+impl From<Vec<BeadVertex>> for BeadVertices {
+    #[inline]
+    fn from(v: Vec<BeadVertex>) -> Self {
+        Self::Varied(v)
+    }
+}
+
+impl core::iter::FromIterator<BeadVertex> for BeadVertices {
+    #[inline]
+    fn from_iter<I: IntoIterator<Item = BeadVertex>>(iter: I) -> Self {
+        Self::Varied(iter.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+impl core::ops::Index<usize> for BeadVertices {
+    type Output = BeadVertex;
+    fn index(&self, idx: usize) -> &Self::Output {
+        match self {
+            Self::Varied(v) => &v[idx],
+            Self::Uniform { .. } => panic!("test indexed Uniform BeadVertices; use .vertex(i, &styles)"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl core::ops::IndexMut<usize> for BeadVertices {
+    fn index_mut(&mut self, idx: usize) -> &mut Self::Output {
+        match self {
+            Self::Varied(v) => &mut v[idx],
+            Self::Uniform { .. } => panic!("test mut-indexed Uniform BeadVertices; use .make_varied_mut(&styles)"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl core::ops::Deref for BeadVertices {
+    type Target = Vec<BeadVertex>;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Varied(v) => v,
+            Self::Uniform { .. } => panic!("test deref Uniform BeadVertices; use .vertex(i, &styles)"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl core::ops::DerefMut for BeadVertices {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Varied(v) => v,
+            Self::Uniform { .. } => panic!("test deref_mut Uniform BeadVertices; use .make_varied_mut(&styles)"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<'a> core::iter::IntoIterator for &'a BeadVertices {
+    type Item = &'a BeadVertex;
+    type IntoIter = core::slice::Iter<'a, BeadVertex>;
+    fn into_iter(self) -> Self::IntoIter {
+        match self {
+            BeadVertices::Varied(v) => v.iter(),
+            BeadVertices::Uniform { .. } => panic!("test iterated Uniform BeadVertices; use .vertex(i, &styles)"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<'a> core::iter::IntoIterator for &'a mut BeadVertices {
+    type Item = &'a mut BeadVertex;
+    type IntoIter = core::slice::IterMut<'a, BeadVertex>;
+    fn into_iter(self) -> Self::IntoIter {
+        match self {
+            BeadVertices::Varied(v) => v.iter_mut(),
+            BeadVertices::Uniform { .. } => panic!("test mut-iterated Uniform BeadVertices; use .make_varied_mut(&styles)"),
+        }
+    }
+}
+
+/// O(1) power-of-two bucketed pool of `Vec<BeadVertex>` buffers.
+/// Bucket `b` (`0..16`) holds buffers with capacity in `[16 << b, 32 << b)`
+/// (bucket 15 holds all capacities `>= 16 << 15`).
+pub struct BeadVertexPool {
+    pub(crate) buckets: [Vec<Vec<BeadVertex>>; 16],
+    pub(crate) tiny: Vec<Vec<BeadVertex>>,
+    pub(crate) len: usize,
+    pub(crate) cap_limit: usize,
+}
+
+impl Default for BeadVertexPool {
+    fn default() -> Self {
+        Self {
+            buckets: core::array::from_fn(|_| Vec::new()),
+            tiny: Vec::new(),
+            len: 0,
+            cap_limit: 12288,
+        }
+    }
+}
+
+impl BeadVertexPool {
+    #[inline]
+    pub(crate) fn push_bucket(cap: usize) -> Option<usize> {
+        if cap < 16 {
+            None
+        } else {
+            Some(
+                ((usize::BITS - 1 - cap.leading_zeros()) as usize)
+                    .saturating_sub(4)
+                    .min(15),
+            )
+        }
+    }
+
+    #[inline]
+    pub(crate) fn pop_bucket(need: usize) -> usize {
+        if need <= 16 {
+            0
+        } else {
+            ((usize::BITS - (need - 1).leading_zeros()) as usize)
+                .saturating_sub(4)
+                .min(15)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, mut v: Vec<BeadVertex>) {
+        let cap = v.capacity();
+        if cap >= 2 && cap < 16 {
+            if self.tiny.len() < 4096 {
+                v.clear();
+                self.tiny.push(v);
+            }
+            return;
+        }
+        if self.len >= self.cap_limit {
+            return;
+        }
+        if let Some(b) = Self::push_bucket(cap) {
+            v.clear();
+            self.buckets[b].push(v);
+            self.len += 1;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn pop_fit(&mut self, need: usize) -> Option<Vec<BeadVertex>> {
+        if self.len == 0 {
+            return None;
+        }
+        let start = Self::pop_bucket(need);
+        for b in start..16 {
+            if let Some(mut v) = self.buckets[b].pop() {
+                self.len -= 1;
+                v.clear();
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    /// Pop a tiny (cap 2..15, 80 B) buffer first, falling back to `pop_any()`.
+    #[inline]
+    pub(crate) fn pop_tiny(&mut self) -> Option<Vec<BeadVertex>> {
+        if let Some(mut v) = self.tiny.pop() {
+            v.clear();
+            return Some(v);
+        }
+        self.pop_any()
+    }
+
+    /// Pop from the smallest small-tier buckets (0..=2: cap 16..127), never stealing
+    /// large wall/clip buffers (`cap >= 128`, >= 5 KB) for 2-vertex segments.
+    #[inline]
+    pub(crate) fn pop_any(&mut self) -> Option<Vec<BeadVertex>> {
+        if self.len == 0 {
+            return None;
+        }
+        for b in 0..=2 {
+            if let Some(mut v) = self.buckets[b].pop() {
+                self.len -= 1;
+                v.clear();
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    pub(crate) fn pop_fit_or_alloc(&mut self, need: usize) -> Vec<BeadVertex> {
+        let want = need.max(16);
+        self.pop_fit(want).unwrap_or_else(|| Vec::with_capacity(want))
+    }
+
+    /// Pop preferring the `+1` bucket (2x headroom) to avoid downstream reallocs
+    /// without letting small loops steal giant buffers.
+    #[inline]
+    pub(crate) fn pop_fit_or_alloc_pow2(&mut self, need: usize) -> Vec<BeadVertex> {
+        if self.len > 0 {
+            let start = Self::pop_bucket(need);
+            let preferred = (start + 1).min(15);
+            if let Some(mut v) = self.buckets[preferred].pop() {
+                self.len -= 1;
+                v.clear();
+                return v;
+            }
+            for b in start..16 {
+                if b == preferred {
+                    continue;
+                }
+                if let Some(mut v) = self.buckets[b].pop() {
+                    self.len -= 1;
+                    v.clear();
+                    return v;
+                }
+            }
+        }
+        Vec::with_capacity(need.max(32).next_power_of_two())
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn pop(&mut self) -> Option<Vec<BeadVertex>> {
+        if self.len == 0 {
+            return None;
+        }
+        for b in (0..16).rev() {
+            if let Some(v) = self.buckets[b].pop() {
+                self.len -= 1;
+                return Some(v);
+            }
+        }
+        None
+    }
+}
+
+
 /// `ManifoldSurfaceComponent`: Stores local 3D surface representation ($z(x,y)$ heightfield or planar slice).
 #[derive(Clone, Debug)]
 pub struct ManifoldSurfaceComponent {
@@ -58,7 +678,7 @@ pub struct PerimeterLoopComponent {
 /// `ExtrusionBeadComponent`: Variable-length sequence of 3D `BeadVertex` nodes and structural role tag.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtrusionBeadComponent {
-    pub vertices: Vec<BeadVertex>,
+    pub vertices: BeadVertices,
     pub is_closed_loop: bool,
     pub role_tag: &'static str,
 }
@@ -308,6 +928,7 @@ pub struct SliceWorld {
     pub islands: EntityMap<PolygonIslandComponent>,
     pub perimeters: EntityMap<PerimeterLoopComponent>,
     pub beads: EntityMap<ExtrusionBeadComponent>,
+    pub bead_styles: UniformBeadStyleTable,
     pub order_constraints: Vec<PrintOrderConstraint>,
 }
 
@@ -350,7 +971,7 @@ impl SliceWorld {
             self.next_id += 1;
             let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                 + core::mem::size_of::<ExtrusionBeadComponent>()
-                + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
+                + bead.vertices.byte_len();
             let _ = self.arena_tracker.record_alloc(footprint);
             self.perimeters.insert(id, meta);
             self.beads.insert(id, bead);
@@ -388,7 +1009,7 @@ impl SliceWorld {
         let z_of = |id: &EntityId| -> f64 {
             self.beads
                 .get(id)
-                .and_then(|bd| bd.vertices.first())
+                .and_then(|bd| bd.vertices.first(&self.bead_styles))
                 .map(|v| v.z)
                 .unwrap_or(0.0)
         };
@@ -528,6 +1149,24 @@ impl SliceWorld {
     /// Advances the 16-layer out-of-core sliding window to `new_base_layer`, dropping and
     /// reclaiming all ECS components belonging to layers $< \text{new\_base\_layer}$.
     pub fn advance_sliding_window(&mut self, new_base_layer: u32) -> usize {
+        self.advance_sliding_window_inner(new_base_layer, None, None)
+    }
+
+    pub(crate) fn advance_sliding_window_recycling(
+        &mut self,
+        new_base_layer: u32,
+        vertex_pool: &mut BeadVertexPool,
+        uniform_pool: &mut crate::mesh_slicer::ContourVertexPool,
+    ) -> usize {
+        self.advance_sliding_window_inner(new_base_layer, Some(vertex_pool), Some(uniform_pool))
+    }
+
+    fn advance_sliding_window_inner(
+        &mut self,
+        new_base_layer: u32,
+        mut vertex_pool: Option<&mut BeadVertexPool>,
+        mut uniform_pool: Option<&mut crate::mesh_slicer::ContourVertexPool>,
+    ) -> usize {
         self.active_window_base_layer = new_base_layer;
         self.evicted_ids_buf.clear();
         self.evicted_ids_buf.extend(
@@ -540,13 +1179,20 @@ impl SliceWorld {
         let evicted_count = self.evicted_ids_buf.len();
         for i in 0..evicted_count {
             let id = &self.evicted_ids_buf[i];
-            let v_count = self.beads.get(id).map(|b| b.vertices.len()).unwrap_or(0);
+            let removed_bead = self.beads.remove(id);
+            let v_bytes = removed_bead.as_ref().map(|b| b.vertices.byte_len()).unwrap_or(0);
             let reclaimed = core::mem::size_of::<PerimeterLoopComponent>()
                 + core::mem::size_of::<ExtrusionBeadComponent>()
-                + v_count * core::mem::size_of::<BeadVertex>();
+                + v_bytes;
             self.arena_tracker.record_reclaim(reclaimed);
+            if let (Some(bead), Some(vp), Some(up)) = (
+                removed_bead,
+                vertex_pool.as_deref_mut(),
+                uniform_pool.as_deref_mut(),
+            ) {
+                bead.vertices.return_to_pools(vp, up);
+            }
             self.perimeters.remove(id);
-            self.beads.remove(id);
             self.surfaces.remove(id);
             self.islands.remove(id);
         }
@@ -554,6 +1200,9 @@ impl SliceWorld {
         self.beads.compact_front();
         self.surfaces.compact_front();
         self.islands.compact_front();
+        if self.beads.is_empty() {
+            self.bead_styles.clear();
+        }
         self.order_constraints.retain(|edge| {
             self.perimeters.contains_key(&edge.predecessor)
                 && self.perimeters.contains_key(&edge.successor)
@@ -602,7 +1251,7 @@ mod tests {
                     z: 0.4,
                     width_mm: 0.42,
                     height_mm: 0.2,
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -622,7 +1271,7 @@ mod tests {
                     z: 0.4,
                     width_mm: 0.45,
                     height_mm: 0.2,
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Inner",
             },
@@ -653,7 +1302,7 @@ mod tests {
                     z: 0.2,
                     width_mm: 0.42,
                     height_mm: 0.2,
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -673,7 +1322,7 @@ mod tests {
                     z: 0.4,
                     width_mm: 0.42,
                     height_mm: 0.2,
-                }],
+                }].into(),
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -708,12 +1357,45 @@ mod tests {
                     z: 0.2,
                     width_mm: 0.4,
                     height_mm: 0.2,
-                }],
+                }].into(),
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
         );
         assert!(world.beads.contains_key(&id));
         assert!(world.perimeters.contains_key(&id));
+    }
+
+    #[test]
+    fn bead_vertices_compact_layout_and_bit_exact_roundtrip() {
+        assert!(
+            core::mem::size_of::<BeadVertices>() <= 32,
+            "BeadVertices grew past 32 B: {}",
+            core::mem::size_of::<BeadVertices>()
+        );
+        let mut table = UniformBeadStyleTable::default();
+        let s0 = UniformBeadStyle::plain(0.2, 0.42, 0.2);
+        let id0 = table.intern(s0);
+        let id1 = table.intern(s0);
+        assert_eq!(id0, id1);
+        assert_eq!(table.len(), 1);
+
+        let mut bv = BeadVertices::Uniform {
+            xy: Vec::new(),
+            style_idx: id0,
+        };
+        bv.push_xy([1.25, -3.5]);
+        bv.push_xy([4.75, 2.0]);
+        assert_eq!(bv.len(), 2);
+        let v0 = bv.get(0, &table).unwrap();
+        assert_eq!(v0.x.to_bits(), 1.25_f64.to_bits());
+        assert_eq!(v0.y.to_bits(), (-3.5_f64).to_bits());
+        assert_eq!(v0.z.to_bits(), 0.2_f64.to_bits());
+        assert_eq!(v0.width_mm.to_bits(), 0.42_f64.to_bits());
+        assert_eq!(v0.height_mm.to_bits(), 0.2_f64.to_bits());
+
+        let varied = bv.make_varied_mut(&table);
+        assert_eq!(varied.len(), 2);
+        assert_eq!(varied[1].x.to_bits(), 4.75_f64.to_bits());
     }
 }

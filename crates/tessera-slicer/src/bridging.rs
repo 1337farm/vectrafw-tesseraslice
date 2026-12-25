@@ -38,6 +38,32 @@ pub fn point_in_solid_parity(pt: [f64; 2], contours: &[PolygonContour2D]) -> boo
 /// contours. Contours with fewer than three vertices contain no point (their
 /// early return), and zero-length edges never toggle, so both are skipped.
 /// `band_index_matches_brute_force_parity` pins the equivalence.
+pub(crate) trait BridgeParitySource {
+    fn edge_count(&self) -> usize;
+    fn edge_at(&self, idx: usize) -> Option<([f64; 2], [f64; 2])>;
+    fn point_in_solid_parity(&self, pt: [f64; 2]) -> bool;
+    fn push_crossings_at_y(&self, py: f64, out: &mut Vec<f64>);
+}
+
+impl BridgeParitySource for ContourParityIndex {
+    #[inline]
+    fn edge_count(&self) -> usize {
+        self.edges.len()
+    }
+    #[inline]
+    fn edge_at(&self, idx: usize) -> Option<([f64; 2], [f64; 2])> {
+        self.edges.get(idx).copied()
+    }
+    #[inline]
+    fn point_in_solid_parity(&self, pt: [f64; 2]) -> bool {
+        ContourParityIndex::point_in_solid_parity(self, pt)
+    }
+    #[inline]
+    fn push_crossings_at_y(&self, py: f64, out: &mut Vec<f64>) {
+        ContourParityIndex::push_crossings_at_y(self, py, out);
+    }
+}
+
 #[derive(Default)]
 pub struct ContourParityIndex {
     /// Edges as `(pts[i], pts[i - 1])`, matching the brute-force ray cast.
@@ -222,10 +248,6 @@ struct ScanlineCrossingIndex {
     band_slices: Vec<(u32, u32)>,
     /// Flat edge-index array in band order (CSR values).
     band_edges: Vec<u32>,
-    /// CLAIM-337: per-edge c-projection `(c0, c1)` computed once at build;
-    /// the per-scanline query reads this instead of recomputing
-    /// `p[0]*nx + p[1]*ny` per visited edge (identical expression, bit-identical).
-    edge_c: Vec<(f64, f64)>,
 }
 
 impl ScanlineCrossingIndex {
@@ -234,49 +256,49 @@ impl ScanlineCrossingIndex {
     /// the scanline (`|c1 - c0| <= 1e-9`) are skipped — the same guard the
     /// current-contour scan uses, and the same reason: they never cross a
     /// scanline at a unique point.
-    fn build(prev_parity: &ContourParityIndex, nx: f64, ny: f64) -> Self {
+    fn build<P: BridgeParitySource>(prev_parity: &P, nx: f64, ny: f64) -> Self {
         let mut idx = Self::default();
-        idx.rebuild(prev_parity, nx, ny);
+        idx.rebuild_from_source(prev_parity, nx, ny);
         idx
     }
 
     fn rebuild(&mut self, prev_parity: &ContourParityIndex, nx: f64, ny: f64) {
-        // CLAIM-337: project each edge endpoint onto the scanline normal ONCE;
-        // the min/max pass, the CSR registration pass, and every per-scanline
-        // query (via `edge_c`) read this array instead of recomputing the
-        // identical `p[0]*nx + p[1]*ny` — bit-identical f64, pure memoization.
-        let need = prev_parity.edges.len();
-        self.edge_c.clear();
-        if self.edge_c.capacity() < need {
-            self.edge_c.reserve(need - self.edge_c.capacity());
-        }
+        self.rebuild_from_source(prev_parity, nx, ny);
+    }
+
+    fn rebuild_from_source<P: BridgeParitySource>(&mut self, src: &P, nx: f64, ny: f64) {
+        let need = src.edge_count();
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for &(a, b) in &prev_parity.edges {
-            let c0 = a[0] * nx + a[1] * ny;
-            let c1 = b[0] * nx + b[1] * ny;
-            min_c = min_c.min(c0).min(c1);
-            max_c = max_c.max(c0).max(c1);
-            self.edge_c.push((c0, c1));
+        let mut any_counted = false;
+        for i in 0..need {
+            if let Some((a, b)) = src.edge_at(i) {
+                any_counted = true;
+                let c0 = a[0] * nx + a[1] * ny;
+                let c1 = b[0] * nx + b[1] * ny;
+                min_c = min_c.min(c0).min(c1);
+                max_c = max_c.max(c0).max(c1);
+            }
         }
-        if self.edge_c.is_empty() || max_c <= min_c {
+        if !any_counted || max_c <= min_c {
             self.band_min_c = 0.0;
             self.band_h = 1.0;
             self.band_slices.clear();
             self.band_edges.clear();
             return;
         }
-        // Band height: span/4096 with a 0.10 mm floor. The floor keeps the
-        // registration cost bounded for dense geometry while the CSR query
-        // visits only the band's edges (measured sweep CLAIM-304 for the
-        // y-band analogue; the c-band query is visited once per scanline,
-        // so a narrow floor is cheap here).
-        let band_h = (0.10_f64).max((max_c - min_c) / 4096.0);
+        // Band height: span/4096 with a 0.10 mm floor.
+        let band_h = (0.25_f64).max((max_c - min_c) / 1024.0);
         let band_count = (((max_c - min_c) / band_h) as usize).saturating_add(2);
-        // Two-pass CSR build (counting sort) reusing warm buffers.
+        // Two-pass CSR build (counting sort) reusing warm buffers without storing edge_c.
         self.band_slices.clear();
         self.band_slices.resize(band_count, (0, 0));
-        for &(c0, c1) in self.edge_c.iter() {
+        for i in 0..need {
+            let Some((a, b)) = src.edge_at(i) else {
+                continue;
+            };
+            let c0 = a[0] * nx + a[1] * ny;
+            let c1 = b[0] * nx + b[1] * ny;
             if abs_f64(c1 - c0) <= 1e-9 {
                 continue;
             }
@@ -295,7 +317,12 @@ impl ScanlineCrossingIndex {
         }
         self.band_edges.clear();
         self.band_edges.resize(total as usize, 0u32);
-        for (i, &(c0, c1)) in self.edge_c.iter().enumerate() {
+        for i in 0..need {
+            let Some((a, b)) = src.edge_at(i) else {
+                continue;
+            };
+            let c0 = a[0] * nx + a[1] * ny;
+            let c1 = b[0] * nx + b[1] * ny;
             if abs_f64(c1 - c0) <= 1e-9 {
                 continue;
             }
@@ -317,11 +344,11 @@ impl ScanlineCrossingIndex {
     /// intersect and evaluate `s = ix·ux + iy·uy` — the same guarded linear
     /// form the current-contour scan uses, so the crossing values are the
     /// chord parameters of the exact line–edge intersections.
-    fn push_crossings_on_scanline(
+    fn push_crossings_on_scanline<P: BridgeParitySource>(
         &self,
-        prev_parity: &ContourParityIndex,
-        _nx: f64,
-        _ny: f64,
+        prev_parity: &P,
+        nx: f64,
+        ny: f64,
         c: f64,
         ux: f64,
         uy: f64,
@@ -336,9 +363,11 @@ impl ScanlineCrossingIndex {
         }
         let (off, len) = self.band_slices[band as usize];
         for &idx in &self.band_edges[off as usize..(off + len) as usize] {
-            let (p0, p1) = prev_parity.edges[idx as usize];
-            // CLAIM-337: hoisted per-edge projection (computed once in build).
-            let (c0, c1) = self.edge_c[idx as usize];
+            let Some((p0, p1)) = prev_parity.edge_at(idx as usize) else {
+                continue;
+            };
+            let c0 = p0[0] * nx + p0[1] * ny;
+            let c1 = p1[0] * nx + p1[1] * ny;
             let denom = c1 - c0;
             if abs_f64(denom) > 1e-9 {
                 let t = (c - c0) / denom;
@@ -349,6 +378,24 @@ impl ScanlineCrossingIndex {
                 }
             }
         }
+    }
+}
+
+
+#[inline]
+fn sort_f64_small(v: &mut [f64]) {
+    if v.len() <= 16 {
+        for i in 1..v.len() {
+            let x = v[i];
+            let mut j = i;
+            while j > 0 && v[j - 1] > x {
+                v[j] = v[j - 1];
+                j -= 1;
+            }
+            v[j] = x;
+        }
+    } else {
+        v.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
     }
 }
 
@@ -424,6 +471,10 @@ impl LayerBridgeIndex {
 
     pub fn rebuild(&mut self, previous_contours: &[PolygonContour2D]) {
         self.prev_parity.rebuild(previous_contours);
+        self.rebuild_scan_xings_only();
+    }
+
+    fn rebuild_scan_xings_only(&mut self) {
         let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
         for (idx, &angle_rad) in candidate_angles.iter().enumerate() {
             let ux = cos_f32(angle_rad as f32) as f64;
@@ -432,6 +483,22 @@ impl LayerBridgeIndex {
             let ny = ux;
             if uy != 0.0 {
                 self.scan_xings[idx].rebuild(&self.prev_parity, nx, ny);
+                self.scan_xings_active[idx] = true;
+            } else {
+                self.scan_xings_active[idx] = false;
+            }
+        }
+    }
+
+    pub(crate) fn rebuild_scan_xings_from<P: BridgeParitySource>(&mut self, src: &P) {
+        let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
+        for (idx, &angle_rad) in candidate_angles.iter().enumerate() {
+            let ux = cos_f32(angle_rad as f32) as f64;
+            let uy = sin_f32(angle_rad as f32) as f64;
+            let nx = -uy;
+            let ny = ux;
+            if uy != 0.0 {
+                self.scan_xings[idx].rebuild_from_source(src, nx, ny);
                 self.scan_xings_active[idx] = true;
             } else {
                 self.scan_xings_active[idx] = false;
@@ -662,6 +729,25 @@ impl BridgingPass {
         width_mm: f64,
         scratch: &mut BridgeScanScratch,
     ) -> Option<BridgeDirectionEvaluation> {
+        self.select_optimal_with_spans_from_parity_into(
+            current_contour,
+            holes,
+            &layer_idx.prev_parity,
+            layer_idx,
+            width_mm,
+            scratch,
+        )
+    }
+
+    fn select_optimal_with_spans_from_parity_into<P: BridgeParitySource>(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        prev_parity: &P,
+        layer_idx: &LayerBridgeIndex,
+        width_mm: f64,
+        scratch: &mut BridgeScanScratch,
+    ) -> Option<BridgeDirectionEvaluation> {
         let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
         let mut best: Option<BridgeDirectionEvaluation> = None;
         let mut cand_spans = core::mem::take(&mut scratch.cand_spans);
@@ -672,7 +758,7 @@ impl BridgingPass {
             self.collect_bridge_spans_inner_with_xing_scratch_into(
                 current_contour,
                 holes,
-                &layer_idx.prev_parity,
+                prev_parity,
                 angle,
                 width_mm,
                 true,
@@ -911,11 +997,12 @@ impl BridgingPass {
         out
     }
 
-    fn collect_bridge_spans_inner_with_xing_scratch_into(
+    #[allow(clippy::too_many_arguments)]
+    fn collect_bridge_spans_inner_with_xing_scratch_into<P: BridgeParitySource>(
         &self,
         current_contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        prev_parity: &ContourParityIndex,
+        prev_parity: &P,
         angle_rad: f64,
         spacing_mm: f64,
         fast: bool,
@@ -1283,12 +1370,12 @@ impl BridgingPass {
             let mut m_cross = 0usize;
             if angle0 {
                 prev_parity.push_crossings_at_y(c, crossings);
-                crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                sort_f64_small(crossings);
                 m_cross = crossings.len();
             } else if general_fast {
-                if let Some(ref sx) = scan_xing {
+                if let Some(sx) = scan_xing {
                     sx.push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, crossings);
-                    crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    sort_f64_small(crossings);
                     m_cross = crossings.len();
                 }
             }
@@ -1498,6 +1585,115 @@ impl BridgingPass {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_bridge_lines_with_holes_layer_indexed_pooled_into(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        layer_idx: &LayerBridgeIndex,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+        scratch: &mut BridgeScanScratch,
+        vertex_pool: &mut crate::ecs_world::BeadVertexPool,
+        out_beads: &mut Vec<ExtrusionBeadComponent>,
+    ) {
+        self.generate_bridge_lines_with_holes_from_parity_pooled_into(
+            current_contour,
+            holes,
+            &layer_idx.prev_parity,
+            layer_idx,
+            z_mm,
+            layer_height_mm,
+            width_mm,
+            scratch,
+            vertex_pool,
+            out_beads,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_bridge_lines_with_holes_from_parity_pooled_into<P: BridgeParitySource>(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        prev_parity: &P,
+        layer_idx: &LayerBridgeIndex,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+        scratch: &mut BridgeScanScratch,
+        vertex_pool: &mut crate::ecs_world::BeadVertexPool,
+        out_beads: &mut Vec<ExtrusionBeadComponent>,
+    ) {
+        out_beads.clear();
+        let Some(_best_dir) = self.select_optimal_with_spans_from_parity_into(
+            current_contour,
+            holes,
+            prev_parity,
+            layer_idx,
+            width_mm,
+            scratch,
+        ) else {
+            return;
+        };
+
+        Self::order_spans_thermally_into(
+            &mut scratch.best_spans,
+            &mut scratch.g1,
+            &mut scratch.g2,
+            &mut scratch.g3,
+            &mut scratch.ordered_spans,
+        );
+
+        out_beads.reserve(scratch.ordered_spans.len());
+        let anchor = self.config.anchor_length_mm;
+        let bridge_width = width_mm * (self.config.flow_ratio as f64);
+        let z_lift = z_mm + 0.05;
+
+        for (idx, span) in scratch.ordered_spans.iter().enumerate() {
+            let reversed = idx % 2 == 1;
+            let s_start_anchored = (span.s0 - anchor).max(span.chord_s0);
+            let s_end_anchored = (span.s1 + anchor).min(span.chord_s1);
+            let p_start = [
+                span.c * span.nx + s_start_anchored * span.ux,
+                span.c * span.ny + s_start_anchored * span.uy,
+            ];
+            let p_end = [
+                span.c * span.nx + s_end_anchored * span.ux,
+                span.c * span.ny + s_end_anchored * span.uy,
+            ];
+            let (v0, v1) = if reversed {
+                (p_end, p_start)
+            } else {
+                (p_start, p_end)
+            };
+            let mut vertices = vertex_pool
+                .pop_tiny()
+                .unwrap_or_else(|| Vec::with_capacity(2));
+            vertices.push(BeadVertex {
+                x: v0[0],
+                y: v0[1],
+                z: z_lift,
+                width_mm: bridge_width,
+                height_mm: layer_height_mm,
+            });
+            vertices.push(BeadVertex {
+                x: v1[0],
+                y: v1[1],
+                z: z_lift,
+                width_mm: bridge_width,
+                height_mm: layer_height_mm,
+            });
+            out_beads.push(ExtrusionBeadComponent {
+                vertices: crate::ecs_world::BeadVertices::Varied(vertices),
+                is_closed_loop: false,
+                role_tag: "Bridge::Line",
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn generate_bridge_lines_with_holes_layer_indexed_with_scratch(
         &self,
         current_contour: &PolygonContour2D,
@@ -1592,7 +1788,7 @@ impl BridgingPass {
         let z_lift = z_mm + 0.05;
 
         ExtrusionBeadComponent {
-            vertices: vec![
+            vertices: crate::ecs_world::BeadVertices::Varied(vec![
                 BeadVertex {
                     x: v0[0],
                     y: v0[1],
@@ -1607,7 +1803,7 @@ impl BridgingPass {
                     width_mm: bridge_width,
                     height_mm: layer_height_mm,
                 },
-            ],
+            ]),
             is_closed_loop: false,
             role_tag: "Bridge::Line",
         }

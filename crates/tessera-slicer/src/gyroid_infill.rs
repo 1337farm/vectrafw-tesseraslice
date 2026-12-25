@@ -202,17 +202,10 @@ pub(crate) struct GyroidScratch {
     wave_buf: Vec<[f64; 2]>,
     axis_vals: Vec<f64>,
     angle_vals: Vec<Option<(f64, f64)>>,
-    pub(crate) vertex_pool: Vec<Vec<BeadVertex>>,
+    pub(crate) vertex_pool: crate::ecs_world::BeadVertexPool,
 }
 
 impl GyroidScratch {
-    #[inline]
-    pub(crate) fn recycle_vertex_buf(&mut self, mut v: Vec<BeadVertex>) {
-        if v.capacity() > 0 && self.vertex_pool.len() < 4096 {
-            v.clear();
-            self.vertex_pool.push(v);
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -237,7 +230,7 @@ fn clip_polyline_to_beads(
     splits: &mut Vec<f64>,
     active: &mut Vec<[f64; 2]>,
     cands: &mut Vec<u32>,
-    vertex_pool: &mut Vec<Vec<BeadVertex>>,
+    vertex_pool: &mut crate::ecs_world::BeadVertexPool,
     out_beads: &mut Vec<ExtrusionBeadComponent>,
 ) {
     if pts.len() < 2 || index.band_count == 0 {
@@ -260,17 +253,9 @@ fn clip_polyline_to_beads(
             }
             if len > 0.05 {
                 let need = active.len();
-                let fit = vertex_pool
-                    .iter()
-                    .rposition(|b| b.capacity() >= need);
-                let mut vertices = match fit {
-                    Some(idx) => {
-                        let mut v = vertex_pool.swap_remove(idx);
-                        v.clear();
-                        v
-                    }
-                    None => Vec::with_capacity(need.max(16).next_power_of_two()),
-                };
+                let mut vertices = vertex_pool
+                    .pop_fit(need)
+                    .unwrap_or_else(|| Vec::with_capacity(need.max(16).next_power_of_two()));
                 for &p in active.iter() {
                     let mut v_width = cfg.width_mm;
                     let mut v_z = cfg.z_mm;
@@ -312,7 +297,7 @@ fn clip_polyline_to_beads(
                     out_beads.reserve(16);
                 }
                 out_beads.push(ExtrusionBeadComponent {
-                    vertices,
+                    vertices: crate::ecs_world::BeadVertices::Varied(vertices),
                     is_closed_loop: false,
                     role_tag: "Infill::Gyroid",
                 });

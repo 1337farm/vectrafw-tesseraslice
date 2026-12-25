@@ -125,7 +125,7 @@ impl SlicerPluginHook for NarrowChannelSqueezePlugin {
                 continue;
             };
             let mut touched = false;
-            for v in &mut bead.vertices {
+            for v in bead.vertices.make_varied_mut(&world.bead_styles) {
                 let boost = self.boost_for(v.width_mm);
                 if boost > 1.0 {
                     v.width_mm *= boost;
@@ -198,10 +198,10 @@ impl SlicerPluginHook for ExteriorCrispnessGuardPlugin {
                     continue;
                 }
                 self.checked += 1;
-                let bad = bead
-                    .vertices
-                    .iter()
-                    .any(|v| (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm);
+                let bad = (0..bead.vertices.len()).any(|i| {
+                    let v = bead.vertices.vertex(i, &world.bead_styles);
+                    (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm
+                });
                 if bad {
                     self.violations += 1;
                 }
@@ -212,10 +212,10 @@ impl SlicerPluginHook for ExteriorCrispnessGuardPlugin {
                     continue;
                 }
                 self.checked += 1;
-                let bad = bead
-                    .vertices
-                    .iter()
-                    .any(|v| (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm);
+                let bad = (0..bead.vertices.len()).any(|i| {
+                    let v = bead.vertices.vertex(i, &world.bead_styles);
+                    (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm
+                });
                 if bad {
                     self.violations += 1;
                 }
