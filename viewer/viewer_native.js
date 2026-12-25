@@ -1432,6 +1432,18 @@
       _earlyFpPromise = Promise.resolve(lastCliFp);
       return _earlyFpPromise;
     }
+    if (isStaticPagesHost()) {
+      sliceBackendMode = 'wasm';
+      window.__staticClientMode = true;
+      _earlyFpPromise = fetch('./version.json', { cache: 'no-store' }).then(function (vr) {
+        return (vr && vr.ok) ? vr.json() : null;
+      }).catch(function () { return null; }).then(function (v) {
+        staticBuildTag = (v && (v.build_tag || v.commit)) || staticBuildTag || 'v1';
+        lastCliFp = 'wasm-' + staticBuildTag;
+        return lastCliFp;
+      });
+      return _earlyFpPromise;
+    }
     _earlyFpPromise = fetch('/api/slice/status').then(function (r) {
       if (r && r.ok) return r.json();
       return null;
@@ -2960,7 +2972,7 @@
     }
     showLoading(isInPlace ? ('Updating ' + label + ' (' + gm0 + ')...') : ('Slicing ' + label + '...'));
     var cacheKey = null;
-    (sliceBackendMode === 'wasm'
+    ((sliceBackendMode === 'wasm' || isStaticPagesHost())
       ? Promise.resolve({ __wasmMode: true })
       : fetch('/api/slice/status').then(function (r) {
           if (!r || !r.ok) return { __wasmMode: true };
@@ -3220,6 +3232,7 @@
   function initBenchmarkSuite() {
     // Ported verbatim from legacy main.js: populate the model/engine
     // selects from the server catalog (pure fetch + DOM, no renderer).
+    if (isStaticPagesHost() || window.__staticClientMode) return;
     fetch('/api/slice/models').then(function (res) {
       if (!res.ok) return;
       return res.json();
@@ -3268,6 +3281,12 @@
     if (resCont) resCont.style.display = 'block';
     if (tbody) tbody.innerHTML = '<tr><td colspan="4" style="padding:10px; text-align:center; color:#89b4fa;">Running Tessera Slicer, PrusaSlicer 2.9, and PrusaSlicer 3.0...</td></tr>';
     if (tag) tag.textContent = modelId;
+    if (isStaticPagesHost() || window.__staticClientMode) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Benchmark all slicers'; }
+      if (note) note.textContent = 'Multi-engine benchmark requires local tools/serve.py (PrusaSlicer is not available in static GitHub Pages mode).';
+      if (tbody) tbody.innerHTML = '<tr><td colspan="4" style="padding:10px; text-align:center; color:#cdd6f4;">Unavailable in static GitHub Pages mode &mdash; run locally with <b>python3 tools/serve.py</b>.</td></tr>';
+      return;
+    }
     if (note) note.textContent = 'Measuring server-side execution wall-time with high-resolution timers...';
     fetch('/api/slice/benchmark?model=' + encodeURIComponent(modelId), { method: 'POST' })
       .then(function (res) {
@@ -4195,12 +4214,17 @@
       } catch (_) {}
     }
     try {
-      fetch('/api/version', { cache: 'no-store' }).then(function (r) {
-        if (r && r.ok) return r.json();
-        return fetch('./version.json', { cache: 'no-store' }).then(function (r2) {
-          return (r2 && r2.ok) ? r2.json() : null;
-        }).catch(function () { return null; });
-      }).then(function (v) {
+      (isStaticPagesHost()
+        ? fetch('./version.json', { cache: 'no-store' }).then(function (r2) {
+            return (r2 && r2.ok) ? r2.json() : null;
+          }).catch(function () { return null; })
+        : fetch('/api/version', { cache: 'no-store' }).then(function (r) {
+            if (r && r.ok) return r.json();
+            return fetch('./version.json', { cache: 'no-store' }).then(function (r2) {
+              return (r2 && r2.ok) ? r2.json() : null;
+            }).catch(function () { return null; });
+          })
+      ).then(function (v) {
         if (!v || !v.commit || v.commit === 'unknown') { stampFallback(); return; }
         el.textContent = formatBuildStamp(v);
         if (v.mode === 'static-wasm') {
