@@ -542,14 +542,10 @@ fn stitch_segments_inner(
     // open-addressing chained grids (zero per-key allocations, tail-inserted
     // so per-key visit order is identical). Same candidate sets, same per-key
     // order -> same first-strict-minimum selection.
-    let mut local_scratch = if scratch.is_none() {
-        Some(StitchScratch::default())
-    } else {
-        None
-    };
+    let mut local_scratch = StitchScratch::default();
     let sc = match scratch.as_deref_mut() {
         Some(s) => s,
-        None => local_scratch.as_mut().unwrap(),
+        None => &mut local_scratch,
     };
 
     let map_20um: Option<BTreeMap<(i64, i64), Vec<(usize, u8)>>>;
@@ -610,7 +606,7 @@ fn stitch_segments_inner(
             if legacy_maps {
                 // Legacy: BTreeMap 3x3 neighborhood scans (original code).
                 // 1. Search primary 20um grid in 3x3 neighborhood
-                let maps20 = map_20um.as_ref().unwrap();
+                let Some(maps20) = map_20um.as_ref() else { break; };
                 let (gx20, gy20) = to_grid_20um(curr_end);
                 for dx in -1..=1 {
                     for dy in -1..=1 {
@@ -628,8 +624,7 @@ fn stitch_segments_inner(
                                     // non-negatives; MAX_STITCH_GAP_MM^2 exact in f64).
                                     let dist_sq = d_x * d_x + d_y * d_y;
                                     if dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM
-                                        && (best_candidate.is_none()
-                                            || dist_sq < best_candidate.unwrap().2)
+                                        && (best_candidate.is_none_or(|b| dist_sq < b.2))
                                     {
                                         best_candidate = Some((cand_idx, cand_end, dist_sq));
                                     }
@@ -641,7 +636,7 @@ fn stitch_segments_inner(
 
                 // 2. If not found, search fallback 100um grid in 3x3 neighborhood
                 if best_candidate.is_none() {
-                    let maps100 = map_100um.as_ref().unwrap();
+                    let Some(maps100) = map_100um.as_ref() else { break; };
                     let (gx100, gy100) = to_grid_100um(curr_end);
                     for dx in -1..=1 {
                         for dy in -1..=1 {
@@ -659,8 +654,7 @@ fn stitch_segments_inner(
                                         // non-negatives; MAX_STITCH_GAP_MM^2 exact in f64).
                                         let dist_sq = d_x * d_x + d_y * d_y;
                                         if dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM
-                                            && (best_candidate.is_none()
-                                                || dist_sq < best_candidate.unwrap().2)
+                                            && (best_candidate.is_none_or(|b| dist_sq < b.2))
                                         {
                                             best_candidate = Some((cand_idx, cand_end, dist_sq));
                                         }
@@ -700,8 +694,7 @@ fn stitch_segments_inner(
                                 // non-negatives; MAX_STITCH_GAP_MM^2 exact in f64).
                                 let dist_sq = d_x * d_x + d_y * d_y;
                                 if dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM
-                                    && (best_candidate.is_none()
-                                        || dist_sq < best_candidate.unwrap().2)
+                                    && (best_candidate.is_none_or(|b| dist_sq < b.2))
                                 {
                                     best_candidate = Some((cand_idx, cand_end, dist_sq));
                                 }
@@ -742,8 +735,7 @@ fn stitch_segments_inner(
                                     // non-negatives; MAX_STITCH_GAP_MM^2 exact in f64).
                                     let dist_sq = d_x * d_x + d_y * d_y;
                                     if dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM
-                                        && (best_candidate.is_none()
-                                            || dist_sq < best_candidate.unwrap().2)
+                                        && (best_candidate.is_none_or(|b| dist_sq < b.2))
                                     {
                                         best_candidate = Some((cand_idx, cand_end, dist_sq));
                                     }

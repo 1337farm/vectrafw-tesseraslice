@@ -30,6 +30,39 @@ pub struct OracleReport {
     pub violations: Vec<String>,
 }
 
+#[inline]
+fn read_u32_le(bytes: &[u8], off: usize) -> Result<u32, String> {
+    let end = off.checked_add(4).ok_or_else(|| "offset overflow".to_string())?;
+    let arr: [u8; 4] = bytes
+        .get(off..end)
+        .ok_or_else(|| format!("truncated u32 at offset {off}"))?
+        .try_into()
+        .map_err(|_| format!("invalid u32 slice at offset {off}"))?;
+    Ok(u32::from_le_bytes(arr))
+}
+
+#[inline]
+fn read_u64_le(bytes: &[u8], off: usize) -> Result<u64, String> {
+    let end = off.checked_add(8).ok_or_else(|| "offset overflow".to_string())?;
+    let arr: [u8; 8] = bytes
+        .get(off..end)
+        .ok_or_else(|| format!("truncated u64 at offset {off}"))?
+        .try_into()
+        .map_err(|_| format!("invalid u64 slice at offset {off}"))?;
+    Ok(u64::from_le_bytes(arr))
+}
+
+#[inline]
+fn read_f32_le(bytes: &[u8], off: usize) -> Result<f32, String> {
+    let end = off.checked_add(4).ok_or_else(|| "offset overflow".to_string())?;
+    let arr: [u8; 4] = bytes
+        .get(off..end)
+        .ok_or_else(|| format!("truncated f32 at offset {off}"))?
+        .try_into()
+        .map_err(|_| format!("invalid f32 slice at offset {off}"))?;
+    Ok(f32::from_le_bytes(arr))
+}
+
 pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleReport, String> {
     let mut report = OracleReport::default();
 
@@ -43,8 +76,8 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
 
     let packets = vpb1::decode_vpb1_container(&vir_data)?;
 
-    let layer_count = u32::from_le_bytes(vir_data[8..12].try_into().unwrap()) as usize;
-    let total_packets = u32::from_le_bytes(vir_data[12..16].try_into().unwrap()) as usize;
+    let layer_count = read_u32_le(&vir_data, 8)? as usize;
+    let total_packets = read_u32_le(&vir_data, 12)? as usize;
     report.vir_layers = layer_count;
     report.vir_packets = total_packets;
 
@@ -54,16 +87,8 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
 
     for l_idx in 0..layer_count {
         let entry_offset = 24 + l_idx * 32;
-        let first_pkt = u32::from_le_bytes(
-            vir_data[entry_offset + 4..entry_offset + 8]
-                .try_into()
-                .unwrap(),
-        ) as usize;
-        let pkt_cnt = u32::from_le_bytes(
-            vir_data[entry_offset + 8..entry_offset + 12]
-                .try_into()
-                .unwrap(),
-        ) as usize;
+        let first_pkt = read_u32_le(&vir_data, entry_offset + 4)? as usize;
+        let pkt_cnt = read_u32_le(&vir_data, entry_offset + 8)? as usize;
 
         let mut has_bridge = false;
         let mut last_bridge_idx = None;
@@ -74,7 +99,7 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
             let packet = &packets[p_abs];
 
             let role_code = packet[101];
-            let area0 = f32::from_le_bytes(packet[72..76].try_into().unwrap());
+            let area0 = read_f32_le(packet, 72)?;
             let is_extrude = area0 > 1e-6 && role_code != 0;
 
             if is_extrude {
@@ -82,10 +107,8 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
                 let mut cx = [0.0f32; 6];
                 let mut cy = [0.0f32; 6];
                 for k in 0..6 {
-                    cx[k] = f32::from_le_bytes(packet[k * 4..(k + 1) * 4].try_into().unwrap());
-                    cy[k] = f32::from_le_bytes(
-                        packet[24 + k * 4..24 + (k + 1) * 4].try_into().unwrap(),
-                    );
+                    cx[k] = read_f32_le(packet, k * 4)?;
+                    cy[k] = read_f32_le(packet, 24 + k * 4)?;
                 }
                 let dx = (cx.iter().sum::<f32>() - cx[0]) as f64;
                 let dy = (cy.iter().sum::<f32>() - cy[0]) as f64;
@@ -189,11 +212,7 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
 
     let vir_z_max_mm = if layer_count > 0 {
         let last_entry_offset = 24 + (layer_count - 1) * 32;
-        let z_nm = u64::from_le_bytes(
-            vir_data[last_entry_offset + 16..last_entry_offset + 24]
-                .try_into()
-                .unwrap(),
-        );
+        let z_nm = read_u64_le(&vir_data, last_entry_offset + 16)?;
         z_nm as f64 / 1_000_000.0
     } else {
         0.0
