@@ -1446,24 +1446,39 @@ fn clip_segment_to_solid_sampled(
     depth: u8,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
 ) {
-    let mid = interpolate_vertex(&a, &b, 0.5);
-    let solid_m = region.contains([mid.x, mid.y], honour_band);
+    // Iterative DFS stack: depth is strictly capped at 7, so at most 8 frames
+    // are ever live simultaneously (zero heap allocation).
+    let mut stack: [(BeadVertex, BeadVertex, bool, bool, u8); 16] =
+        [(a, b, solid_a, solid_b, depth); 16];
+    let mut sp = 1usize;
+    while sp > 0 {
+        sp -= 1;
+        let (a, b, solid_a, solid_b, depth) = stack[sp];
+        let mid = interpolate_vertex(&a, &b, 0.5);
+        let solid_m = region.contains([mid.x, mid.y], honour_band);
 
-    if solid_a && solid_b && solid_m {
-        out.push((a, b));
-        return;
-    }
+        if solid_a && solid_b && solid_m {
+            out.push((a, b));
+            continue;
+        }
 
-    let len_sq = (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y);
-    if depth >= 7 || (solid_a && solid_b && len_sq < 1e-6) {
-        if solid_m {
+        let len_sq = (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y);
+        if depth >= 7 || (solid_a && solid_b && len_sq < 1e-6) {
+            if solid_m {
+                out.push((a, b));
+            }
+            continue;
+        }
+
+        if sp + 2 <= stack.len() {
+            // Push right half first so left half pops first (preserves DFS order).
+            stack[sp] = (mid, b, solid_m, solid_b, depth + 1);
+            stack[sp + 1] = (a, mid, solid_a, solid_m, depth + 1);
+            sp += 2;
+        } else if solid_m {
             out.push((a, b));
         }
-        return;
     }
-
-    clip_segment_to_solid_sampled(a, mid, solid_a, solid_m, region, honour_band, depth + 1, out);
-    clip_segment_to_solid_sampled(mid, b, solid_m, solid_b, region, honour_band, depth + 1, out);
 }
 
 #[derive(Default)]

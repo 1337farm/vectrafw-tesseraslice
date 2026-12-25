@@ -364,7 +364,6 @@ async function runViewport(browser, port, vp, host = '127.0.0.1', targetUrl = nu
       browser = await chromium.launch({ args: launchArgs });
     } catch (firstErr) {
       console.error('HARNESS-INFO headless-shell launch failed, trying full chromium: ' + String(firstErr).split('\n')[0].slice(0, 160));
-      const { execSync } = require('child_process');
       try {
         const fullChrome = require('path').join(ROOT, 'tools/playwright/browsers/chromium-1248/chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
         require('fs').accessSync(fullChrome, require('fs').constants.X_OK);
@@ -399,9 +398,9 @@ async function runViewport(browser, port, vp, host = '127.0.0.1', targetUrl = nu
     if (server) server.kill();
   }
   const logDir = path.join(ROOT, 'target', 'logs');
-  fs.mkdirSync(logDir, { recursive: true });
+  await fs.promises.mkdir(logDir, { recursive: true });
   const out = path.join(logDir, `smoke-${Date.now()}.json`);
-  fs.writeFileSync(out, JSON.stringify(summary, null, 1));
+  await fs.promises.writeFile(out, JSON.stringify(summary, null, 1));
   console.log(`${summary.pass ? 'SMOKE-PASS' : 'SMOKE-FAIL'} -> ${path.relative(ROOT, out)}`);
   process.exit(summary.pass ? 0 : 1);
 })();
