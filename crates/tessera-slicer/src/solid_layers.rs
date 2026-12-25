@@ -284,6 +284,68 @@ impl EdgeIndex {
         inside
     }
 
+    /// Bit-identical 3-column variant of `contains` for a shared `py` row.
+    /// Evaluates `(x0, py)`, `(x1, py)`, `(x2, py)` in a single Y-band edge scan,
+    /// computing each Y-straddling edge's X crossing at most once.
+    #[inline]
+    fn contains3(
+        &self,
+        xs: [f64; 3],
+        py: f64,
+        verts: &[[f64; 2]],
+        all_band_off: &[u32],
+        all_band_edges: &[u32],
+    ) -> [bool; 3] {
+        let n = verts.len();
+        if n < 3 || self.band_count == 0 {
+            return [false; 3];
+        }
+        let band = floor_to_i64(py - self.origin_y).max(0) as usize;
+        if band >= self.band_count {
+            return [false; 3];
+        }
+        let off_base = self.off_base as usize;
+        let edges_base = self.edges_base as usize;
+        let start = edges_base + all_band_off[off_base + band] as usize;
+        let end = edges_base + all_band_off[off_base + band + 1] as usize;
+
+        let x_lo_q = xs[0].min(xs[1]).min(xs[2]);
+        let x_hi_q = xs[0].max(xs[1]).max(xs[2]);
+        let mut inside = [false; 3];
+        for &edge in &all_band_edges[start..end] {
+            crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain0, 1);
+            let i = edge as usize;
+            let j = if i == 0 { n - 1 } else { i - 1 };
+            let (xi, yi) = (verts[i][0], verts[i][1]);
+            let (xj, yj) = (verts[j][0], verts[j][1]);
+            if (yi > py) != (yj > py) {
+                let e_max_x = xi.max(xj);
+                if x_lo_q >= e_max_x {
+                    continue;
+                }
+                let e_min_x = xi.min(xj);
+                if x_hi_q < e_min_x {
+                    inside[0] = !inside[0];
+                    inside[1] = !inside[1];
+                    inside[2] = !inside[2];
+                } else {
+                    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
+                    let x_hit = (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi;
+                    if xs[0] < x_hit {
+                        inside[0] = !inside[0];
+                    }
+                    if xs[1] < x_hit {
+                        inside[1] = !inside[1];
+                    }
+                    if xs[2] < x_hit {
+                        inside[2] = !inside[2];
+                    }
+                }
+            }
+        }
+        inside
+    }
+
     /// Adds exact intersection parameters for polygon edges crossing `a`–`b`.
     /// The y buckets restrict the work to edges whose vertical range overlaps the
     /// segment; duplicate candidates from multiple buckets are removed before testing.
@@ -735,6 +797,63 @@ impl<'a> LayerCoverage<'a> {
         depth % 2 == 1
     }
 
+    /// Returns `true` iff any of `(xs[0], py)`, `(xs[1], py)`, `(xs[2], py)`
+    /// lies in solid material (odd contour nesting depth). Bit-identical to
+    /// `contains_solid([xs[0], py]) || contains_solid([xs[1], py]) || contains_solid([xs[2], py])`
+    /// while scanning the Y-band and polygon edges once per row.
+    #[inline]
+    fn contains_solid3_any(&self, xs: [f64; 3], py: f64) -> bool {
+        let mut depth = [0usize; 3];
+        if self.index.poly_band_count != 0 {
+            let raw = floor_to_i64((py - self.index.poly_origin_y) * POLY_BAND_INV);
+            if raw < 0 || raw as usize >= self.index.poly_band_count {
+                return false;
+            }
+            let band = raw as usize;
+            let start = self.index.poly_band_off[band] as usize;
+            let end = self.index.poly_band_off[band + 1] as usize;
+            for &id in &self.index.poly_band_ids[start..end] {
+                let i = id as usize;
+                let b = &self.index.bounds[i];
+                let m0 = b.may_contain([xs[0], py]);
+                let m1 = b.may_contain([xs[1], py]);
+                let m2 = b.may_contain([xs[2], py]);
+                if m0 || m1 || m2 {
+                    let hit = self.index.edges[i].contains3(
+                        xs,
+                        py,
+                        self.polys.verts(i),
+                        &self.index.all_band_off,
+                        &self.index.all_band_edges,
+                    );
+                    if m0 && hit[0] { depth[0] += 1; }
+                    if m1 && hit[1] { depth[1] += 1; }
+                    if m2 && hit[2] { depth[2] += 1; }
+                }
+            }
+            return (depth[0] & 1 == 1) || (depth[1] & 1 == 1) || (depth[2] & 1 == 1);
+        }
+        for i in 0..self.polys.len() {
+            let b = &self.index.bounds[i];
+            let m0 = b.may_contain([xs[0], py]);
+            let m1 = b.may_contain([xs[1], py]);
+            let m2 = b.may_contain([xs[2], py]);
+            if m0 || m1 || m2 {
+                let hit = self.index.edges[i].contains3(
+                    xs,
+                    py,
+                    self.polys.verts(i),
+                    &self.index.all_band_off,
+                    &self.index.all_band_edges,
+                );
+                if m0 && hit[0] { depth[0] += 1; }
+                if m1 && hit[1] { depth[1] += 1; }
+                if m2 && hit[2] { depth[2] += 1; }
+            }
+        }
+        (depth[0] & 1 == 1) || (depth[1] & 1 == 1) || (depth[2] & 1 == 1)
+    }
+
     fn add_segment_intersections(
         &self,
         a: [f64; 2],
@@ -1011,18 +1130,11 @@ impl<'a> SolidRegionClassifier<'a> {
             return true;
         }
         if let Some(first_below) = self.below.first() {
-            if first_below.contains_solid(pt) {
-                return true;
-            }
             let eps = 0.08;
-            first_below.contains_solid([pt[0] + eps, pt[1]])
-                || first_below.contains_solid([pt[0] - eps, pt[1]])
-                || first_below.contains_solid([pt[0], pt[1] + eps])
-                || first_below.contains_solid([pt[0], pt[1] - eps])
-                || first_below.contains_solid([pt[0] + eps, pt[1] + eps])
-                || first_below.contains_solid([pt[0] - eps, pt[1] - eps])
-                || first_below.contains_solid([pt[0] + eps, pt[1] - eps])
-                || first_below.contains_solid([pt[0] - eps, pt[1] + eps])
+            let xs = [pt[0], pt[0] + eps, pt[0] - eps];
+            first_below.contains_solid3_any(xs, pt[1])
+                || first_below.contains_solid3_any(xs, pt[1] + eps)
+                || first_below.contains_solid3_any(xs, pt[1] - eps)
         } else {
             self.is_bottom_zone
         }
