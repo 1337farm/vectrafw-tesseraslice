@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use crate::gyroid_infill::point_in_polygon;
-use crate::infill_patterns::{build_scanline_bands_into, ScanParityIndex};
+use crate::infill_patterns::{build_scanline_bands_from_cvals_into, ScanParityIndex};
 use crate::mesh_slicer::PolygonContour2D;
 use vectra_core::math::{abs_f64, ceil_f64, cos_f32, sin_f32, sqrt_f64};
 
@@ -2192,10 +2192,8 @@ impl SolidLayersPass {
         // greedy dedup below, which depends on insertion order) is identical.
         let start_c = min_c + 0.5 * spacing;
         let n_scan = ceil_f64((max_c - start_c) / spacing).max(0.0) as usize + 1;
-        build_scanline_bands_into(
-            &contour_current.vertices,
-            nx,
-            ny,
+        build_scanline_bands_from_cvals_into(
+            cvals,
             start_c,
             spacing,
             n_scan,
@@ -2214,13 +2212,13 @@ impl SolidLayersPass {
             scratch.hole_cvals.resize_with(holes.len(), Vec::new);
         }
         for (hi, h) in holes.iter().enumerate() {
-            let (ref mut off, ref mut idx) = scratch.hole_bands[hi];
-            build_scanline_bands_into(&h.vertices, nx, ny, start_c, spacing, n_scan, off, idx);
-            // CLAIM-340: per-hole per-vertex c-projection hoisted once, reused by the
-            // per-scanline hole edge test (bit-identical).
+            // CLAIM-340: per-hole per-vertex c-projection hoisted once, reused by
+            // both band construction and the per-scanline hole edge test (bit-identical).
             let cv = &mut scratch.hole_cvals[hi];
             cv.clear();
             cv.extend(h.vertices.iter().map(|v| v[0] * nx + v[1] * ny));
+            let (ref mut off, ref mut idx) = scratch.hole_bands[hi];
+            build_scanline_bands_from_cvals_into(cv, start_c, spacing, n_scan, off, idx);
         }
         let hole_bands = &scratch.hole_bands;
         let hole_cvals = &scratch.hole_cvals;

@@ -311,10 +311,12 @@ pub(crate) fn scanline_k_range(
     spacing: f64,
     n_scan: usize,
 ) -> (usize, usize) {
-    let k_lo = (ceil_f64((clo - start_c) / spacing).max(0.0) as usize).min(n_scan - 1);
+    let q_lo = (clo - start_c) / spacing;
+    let k_lo = (ceil_f64(q_lo).max(0.0) as usize).min(n_scan - 1);
+    let q_hi = (chi - start_c) / spacing;
     let k_hi = {
-        let t = ((chi - start_c) / spacing) as i64;
-        let f = if (chi - start_c) / spacing < 0.0 && (t as f64) != (chi - start_c) / spacing {
+        let t = q_hi as i64;
+        let f = if q_hi < 0.0 && (t as f64) != q_hi {
             t.saturating_sub(1)
         } else {
             t
@@ -328,10 +330,8 @@ pub(crate) fn scanline_k_range(
 /// `idx[off[k]..off[k+1]]` = the edge start indices that can be hit by
 /// scanline `k` (see [`scanline_k_range`]). Contours with < 3 vertices get a
 /// single empty band range. Two allocations per build.
-pub(crate) fn build_scanline_bands_into(
-    vertices: &[[f64; 2]],
-    nx: f64,
-    ny: f64,
+pub(crate) fn build_scanline_bands_from_cvals_into(
+    cvals: &[f64],
     start_c: f64,
     spacing: f64,
     n_scan: usize,
@@ -341,33 +341,31 @@ pub(crate) fn build_scanline_bands_into(
     off.clear();
     off.resize(n_scan + 1, 0u32);
     idx.clear();
-    let n = vertices.len();
+    let n = cvals.len();
     if n < 3 {
         return;
     }
     for i in 0..n {
-        let p0 = vertices[i];
-        let p1 = vertices[if i + 1 == n { 0 } else { i + 1 }];
-        let c0 = p0[0] * nx + p0[1] * ny;
-        let c1 = p1[0] * nx + p1[1] * ny;
+        let c0 = cvals[i];
+        let c1 = cvals[if i + 1 == n { 0 } else { i + 1 }];
         let (k_lo, k_hi) = scanline_k_range(c0.min(c1), c0.max(c1), start_c, spacing, n_scan);
-        for c in &mut off[k_lo + 1..=k_hi + 1] {
-            *c += 1;
+        off[k_lo + 1] = off[k_lo + 1].wrapping_add(1);
+        if k_hi + 2 <= n_scan {
+            off[k_hi + 2] = off[k_hi + 2].wrapping_sub(1);
         }
     }
+    let mut running = 0u32;
     let mut acc = 0u32;
     for k in 0..n_scan {
-        let c = off[k + 1];
+        running = running.wrapping_add(off[k + 1]);
         off[k] = acc;
-        acc += c;
+        acc += running;
     }
     off[n_scan] = acc;
     idx.resize(acc as usize, 0u32);
     for i in 0..n {
-        let p0 = vertices[i];
-        let p1 = vertices[if i + 1 == n { 0 } else { i + 1 }];
-        let c0 = p0[0] * nx + p0[1] * ny;
-        let c1 = p1[0] * nx + p1[1] * ny;
+        let c0 = cvals[i];
+        let c1 = cvals[if i + 1 == n { 0 } else { i + 1 }];
         let (k_lo, k_hi) = scanline_k_range(c0.min(c1), c0.max(c1), start_c, spacing, n_scan);
         for k in k_lo..=k_hi {
             let at = off[k] as usize;
@@ -548,10 +546,8 @@ impl MultiPatternInfillGenerator {
         let n_scan = ceil_f64((max_c - start_c) / spacing_mm).max(0.0) as usize + 1;
         let edge_off = &mut scratch.edge_off;
         let edge_idx = &mut scratch.edge_idx;
-        build_scanline_bands_into(
-            &contour.vertices,
-            nx,
-            ny,
+        build_scanline_bands_from_cvals_into(
+            cvals,
             start_c,
             spacing_mm,
             n_scan,
@@ -582,21 +578,8 @@ impl MultiPatternInfillGenerator {
         if hole_bands.len() < holes.len() {
             hole_bands.resize_with(holes.len(), Default::default);
         }
-        for (hi, hole) in holes.iter().enumerate() {
-            let (off, idx) = &mut hole_bands[hi];
-            build_scanline_bands_into(
-                &hole.vertices,
-                nx,
-                ny,
-                start_c,
-                spacing_mm,
-                n_scan,
-                off,
-                idx,
-            );
-        }
-        // CLAIM-338: per-hole per-vertex c-projection hoisted once, reused by the
-        // per-scanline hole edge test (bit-identical).
+        // CLAIM-338: per-hole per-vertex c-projection hoisted once, reused by
+        // both band construction and the per-scanline hole edge test (bit-identical).
         let hole_cvals = &mut scratch.hole_cvals;
         if hole_cvals.len() < holes.len() {
             hole_cvals.resize_with(holes.len(), Vec::new);
@@ -605,6 +588,15 @@ impl MultiPatternInfillGenerator {
             let hcv = &mut hole_cvals[hi];
             hcv.clear();
             hcv.extend(hole.vertices.iter().map(|v| v[0] * nx + v[1] * ny));
+            let (off, idx) = &mut hole_bands[hi];
+            build_scanline_bands_from_cvals_into(
+                hcv,
+                start_c,
+                spacing_mm,
+                n_scan,
+                off,
+                idx,
+            );
         }
 
         // CLAIM-341: per-scanline scratch buffers hoisted out of the loop and
