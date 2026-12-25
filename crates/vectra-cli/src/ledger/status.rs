@@ -47,8 +47,7 @@ fn resolve_cli(paths: &Paths) -> CmdResult<std::path::PathBuf> {
     ))
 }
 
-fn archived_ids(paths: &Paths) -> BTreeMap<String, String> {
-    let mut out = std::collections::BTreeMap::new();
+fn is_archived(paths: &Paths, id: &str) -> bool {
     let lines = manifest::load(&paths.manifest).unwrap_or_default();
     let mut reverted: Vec<&str> = Vec::new();
     for l in &lines {
@@ -56,15 +55,9 @@ fn archived_ids(paths: &Paths) -> BTreeMap<String, String> {
             reverted.push(r.as_str());
         }
     }
-    for l in &lines {
-        if reverted.contains(&l.run.run.as_str()) {
-            continue;
-        }
-        for m in &l.run.moves {
-            out.insert(m.id.clone(), l.run.run.clone());
-        }
-    }
-    out
+    lines.iter().any(|l| {
+        !reverted.contains(&l.run.run.as_str()) && l.run.moves.iter().any(|m| m.id == id)
+    })
 }
 
 fn load_store(paths: &Paths) -> CmdResult<JsonlStore> {
@@ -131,7 +124,7 @@ pub fn run(paths: &Paths, args: StatusArgs, lock_timeout: std::time::Duration) -
             ));
         }
     }
-    if archived_ids(paths).contains_key(&id) {
+    if is_archived(paths, &id) {
         return Err(CmdError::new(
             1,
             format!(

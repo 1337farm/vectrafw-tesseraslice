@@ -716,7 +716,8 @@ fn jmd_events(
             // only bracket tags ([P]) and/or a short alnum suffix (-WI, -VERIFY);
             // anything else (addendum/VERIFICATION/COLLISION NOTE/prose) is an update
             let plain = head.strip_prefix("CLAIM-").and_then(|rest| {
-                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                let dlen = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+                let digits = &rest[..dlen];
                 if digits.is_empty() {
                     return None;
                 }
@@ -748,23 +749,17 @@ fn jmd_events(
                     cur = Some((true, id, title.to_string()));
                 }
                 None => {
-                    let ids: Vec<&str> = head
-                        .match_indices("CLAIM-")
-                        .map(|(i, _)| &head[i..])
-                        .collect();
-                    if let Some(seg) = ids.first() {
-                        let digits: String = seg[6..]
-                            .chars()
-                            .take_while(|c| c.is_ascii_digit())
-                            .collect();
+                    if let Some(pos) = head.find("CLAIM-") {
+                        let seg = &head[pos + 6..];
+                        let dlen = seg.bytes().take_while(|b| b.is_ascii_digit()).count();
+                        let digits = &seg[..dlen];
                         if !digits.is_empty() {
                             cur = Some((false, format!("CLAIM-{}", digits), String::new()));
                         }
                     } else if head.starts_with("BROKEN-") {
-                        let digits: String = head[7..]
-                            .chars()
-                            .take_while(|c| c.is_ascii_digit())
-                            .collect();
+                        let seg = &head[7..];
+                        let dlen = seg.bytes().take_while(|b| b.is_ascii_digit()).count();
+                        let digits = &seg[..dlen];
                         if !digits.is_empty() {
                             let title = head.splitn(2, ':').nth(1).unwrap_or("").trim();
                             cur = Some((true, format!("BROKEN-{}", digits), title.to_string()));
@@ -1082,13 +1077,13 @@ fn run() {
             }
             // pass 2: updates in file order; a duplicate create (same ID twice
             // in the historical ledger) chains as a revision of the first row
-            let mut seen_create: std::collections::HashSet<String> =
+            let mut seen_create: std::collections::HashSet<&str> =
                 std::collections::HashSet::new();
             for (is_create, id, title, status, date, author, _files, note, _src) in &events {
-                let duplicate_create = *is_create && !seen_create.insert(id.clone());
+                let duplicate_create = *is_create && !seen_create.insert(id.as_str());
                 if (!*is_create || duplicate_create) && (!status.is_empty() || !note.is_empty()) {
-                    let prev = match recs.iter().filter(|r| r.id == *id).last() {
-                        Some(p) => p.clone(),
+                    let prev = match recs.iter().rev().find(|r| r.id == *id) {
+                        Some(p) => p,
                         None => {
                             eprintln!("update for unknown claim {} — skipped", id);
                             continue;

@@ -105,10 +105,9 @@ fn archive_ids(root: &Path) -> BTreeSet<String> {
     let Ok(rd) = fs::read_dir(&dir) else { return set };
     for e in rd.flatten() {
         let p = e.path();
-        let name = p
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
         if !name.starts_with("CLAIMS_LEDGER_ARCHIVE") || !name.ends_with(".md") {
             continue;
         }
@@ -714,14 +713,11 @@ pub fn citations(paths: &Paths, json: bool) -> CmdResult<i32> {
 
     let mut refs = Vec::new();
     for file in files {
+        let rel = file.strip_prefix(&paths.root).unwrap_or(&file).display().to_string();
         let text = fs::read_to_string(&file).unwrap_or_default();
         for (i, line) in text.lines().enumerate() {
             if line.contains(&needle) {
-                refs.push((
-                    file.strip_prefix(&paths.root).unwrap_or(&file).display().to_string(),
-                    i + 1,
-                    line.trim().to_string(),
-                ));
+                refs.push((rel.clone(), i + 1, line.trim().to_string()));
             }
         }
     }

@@ -170,15 +170,35 @@ pub fn audit_one_layer(
                 *summary.outside_hull.entry(bead.role_tag).or_default() += 1;
             }
             if (in_void || outside_hull) && summary.examples.len() < 20 {
-                summary.examples.push(format!(
-                    "layer {} z={:.3}: {} midpoint ({:.2},{:.2}) depth={}",
-                    layer.layer_index, layer.z_mm, bead.role_tag, mx, my, depth
-                ));
+                push_layer_audit_example(
+                    &mut summary.examples,
+                    layer.layer_index,
+                    layer.z_mm,
+                    bead.role_tag,
+                    mx,
+                    my,
+                    depth,
+                );
             }
         }
     }
 
     summary
+}
+
+fn push_layer_audit_example(
+    examples: &mut Vec<String>,
+    layer_index: u32,
+    z_mm: f64,
+    role_tag: &str,
+    mx: f64,
+    my: f64,
+    depth: usize,
+) {
+    examples.push(format!(
+        "layer {} z={:.3}: {} midpoint ({:.2},{:.2}) depth={}",
+        layer_index, z_mm, role_tag, mx, my, depth
+    ));
 }
 
 #[cfg(test)]

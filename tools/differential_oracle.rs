@@ -144,10 +144,7 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
             if let (Some(lb), Some(fs)) = (last_bridge_idx, first_skin_or_infill_idx) {
                 if lb > fs {
                     bridge_precedes_skin_ok = false;
-                    report.violations.push(format!(
-                        "Layer {}: Bridge overhang packet {} printed AFTER solid skin/infill packet {}",
-                        l_idx, lb, fs
-                    ));
+                    push_bridge_violation(&mut report.violations, l_idx, lb, fs);
                 }
             }
         }
@@ -352,4 +349,11 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+fn push_bridge_violation(violations: &mut Vec<String>, l_idx: usize, lb: usize, fs: usize) {
+    violations.push(format!(
+        "Layer {}: Bridge overhang packet {} printed AFTER solid skin/infill packet {}",
+        l_idx, lb, fs
+    ));
 }

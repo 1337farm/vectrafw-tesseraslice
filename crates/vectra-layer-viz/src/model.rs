@@ -68,6 +68,13 @@ pub struct Layer {
 }
 
 impl Layer {
+    fn empty(z: f32, t0: f32) -> Self {
+        Self {
+            z,
+            segs: Vec::with_capacity(16),
+            t0,
+        }
+    }
     pub fn dur(&self) -> f32 {
         self.segs.iter().map(|s| s.dur).sum()
     }
@@ -418,11 +425,7 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
                         last.z = nz;
                     } else if nz > top_z + LAYER_SPLIT_EPS {
                         t0 += last.dur();
-                        layers.push(Layer {
-                            z: nz,
-                            segs: Vec::new(),
-                            t0,
-                        });
+                        layers.push(Layer::empty(nz, t0));
                     }
                     // Extrusion below the current Z joins it (preview-safe).
                 }
@@ -430,11 +433,7 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
         }
         if dxy_sq > 1e-18 || de.abs() > 1e-9 {
             if layers.is_empty() {
-                layers.push(Layer {
-                    z: nz,
-                    segs: Vec::new(),
-                    t0,
-                });
+                layers.push(Layer::empty(nz, t0));
             }
             let dxy = dxy_sq.sqrt();
             let speed = (nf / 60.0).max(1.0);

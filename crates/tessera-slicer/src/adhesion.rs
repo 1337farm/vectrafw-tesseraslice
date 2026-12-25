@@ -282,7 +282,7 @@ impl AdhesionPass {
             for loop_idx in 0..self.config.brim_loops {
                 let offset = (loop_idx as f64 + 0.5) * width_mm;
                 if let Some(poly) = offset_polygon_contour(contour, offset, 2.0) {
-                    let mut vertices = Vec::new();
+                    let mut vertices = Vec::with_capacity(poly.vertices.len() + 1);
 
                     for p in &poly.vertices {
                         let mut pt = *p;
