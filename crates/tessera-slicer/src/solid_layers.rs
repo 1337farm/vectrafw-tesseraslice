@@ -281,7 +281,10 @@ impl EdgeIndex {
     /// Adds exact intersection parameters for polygon edges crossing `a`–`b`.
     /// The y buckets restrict the work to edges whose vertical range overlaps the
     /// segment; duplicate candidates from multiple buckets are removed before testing.
-    fn add_segment_intersections(
+    /// Returns `true` iff no edge crossed, touched an endpoint, or was collinear
+    /// with `[a, b]` (enables sound Jordan-curve hint propagation across
+    /// contiguous polyline segments).
+    fn add_segment_intersections_checked(
         &self,
         a: [f64; 2],
         b: [f64; 2],
@@ -290,20 +293,20 @@ impl EdgeIndex {
         all_band_edges: &[u32],
         out: &mut Vec<f64>,
         _candidates: &mut Vec<u32>,
-    ) {
+    ) -> bool {
         let n = verts.len();
         if n < 3 || self.band_count == 0 {
-            return;
+            return true;
         }
 
         let path_min_y = a[1].min(b[1]);
         let path_max_y = a[1].max(b[1]);
         if path_max_y < self.origin_y {
-            return;
+            return true;
         }
         let first_band = floor_to_i64(path_min_y - self.origin_y).max(0) as usize;
         if first_band >= self.band_count {
-            return;
+            return true;
         }
         let last_band =
             (floor_to_i64(path_max_y - self.origin_y).max(0) as usize).min(self.band_count - 1);
@@ -314,9 +317,10 @@ impl EdgeIndex {
         let path_max_x = a[0].max(b[0]);
         let path_len_sq = rx * rx + ry * ry;
         if path_len_sq <= 1e-24 {
-            return;
+            return false;
         }
 
+        let mut clean = true;
         let off_base = self.off_base as usize;
         let edges_base = self.edges_base as usize;
         let slice_start = edges_base + all_band_off[off_base + first_band] as usize;
@@ -343,18 +347,25 @@ impl EdgeIndex {
                 if denom.abs() > 1e-12 {
                     let t_num = pax * sy - pay * sx;
                     let u_num = pax * ry - pay * rx;
-                    if denom > 0.0 {
-                        if u_num < 0.0 || u_num > denom || t_num <= 0.0 || t_num >= denom {
-                            continue;
-                        }
-                    } else if u_num > 0.0 || u_num < denom || t_num >= 0.0 || t_num <= denom {
+                    let (tn, un, d) = if denom > 0.0 {
+                        (t_num, u_num, denom)
+                    } else {
+                        (-t_num, -u_num, -denom)
+                    };
+                    let lo = -1e-9 * d;
+                    let hi = (1.0 + 1e-9) * d;
+                    if tn >= lo && tn <= hi && un >= lo && un <= hi {
+                        clean = false;
+                    }
+                    if un < 0.0 || un > d || tn <= 0.0 || tn >= d {
                         continue;
                     }
-                    let t = t_num / denom;
+                    let t = tn / d;
                     if t > 1e-12 && t < 1.0 - 1e-12 {
                         out.push(t);
                     }
                 } else if (pax * ry - pay * rx).abs() <= 1e-12 {
+                    clean = false;
                     // Collinear overlap can begin or end at either polygon-edge endpoint.
                     for vertex in [p, q] {
                         let t = ((vertex[0] - a[0]) * rx + (vertex[1] - a[1]) * ry) / path_len_sq;
@@ -365,6 +376,7 @@ impl EdgeIndex {
                 }
             }
         }
+        clean
     }
 }
 
@@ -724,15 +736,26 @@ impl<'a> LayerCoverage<'a> {
         out: &mut Vec<f64>,
         candidates: &mut Vec<u32>,
     ) {
+        let _ = self.add_segment_intersections_checked(a, b, out, candidates);
+    }
+
+    fn add_segment_intersections_checked(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        out: &mut Vec<f64>,
+        candidates: &mut Vec<u32>,
+    ) -> bool {
         let min_x = a[0].min(b[0]);
         let max_x = a[0].max(b[0]);
         let min_y = a[1].min(b[1]);
         let max_y = a[1].max(b[1]);
+        let mut clean = true;
         if self.index.poly_band_count != 0 {
             let first_raw = floor_to_i64((min_y - self.index.poly_origin_y) * POLY_BAND_INV);
             let last_raw = floor_to_i64((max_y - self.index.poly_origin_y) * POLY_BAND_INV);
             if last_raw < 0 || first_raw >= self.index.poly_band_count as i64 {
-                return;
+                return true;
             }
             let first_band = first_raw.max(0) as usize;
             let last_band = (last_raw.max(0) as usize).min(self.index.poly_band_count - 1);
@@ -756,7 +779,7 @@ impl<'a> LayerCoverage<'a> {
                             continue;
                         }
                     }
-                    self.index.edges[i].add_segment_intersections(
+                    clean &= self.index.edges[i].add_segment_intersections_checked(
                         a,
                         b,
                         self.polys.verts(i),
@@ -767,7 +790,7 @@ impl<'a> LayerCoverage<'a> {
                     );
                 }
             }
-            return;
+            return clean;
         }
         for i in 0..self.polys.len() {
             let bounds = &self.index.bounds[i];
@@ -778,7 +801,7 @@ impl<'a> LayerCoverage<'a> {
             {
                 continue;
             }
-            self.index.edges[i].add_segment_intersections(
+            clean &= self.index.edges[i].add_segment_intersections_checked(
                 a,
                 b,
                 self.polys.verts(i),
@@ -788,6 +811,7 @@ impl<'a> LayerCoverage<'a> {
                 candidates,
             );
         }
+        clean
     }
 }
 
@@ -1220,8 +1244,8 @@ impl<'a> SolidRegionClassifier<'a> {
             } else {
                 &self.below[hint_k]
             };
-            layer.add_segment_intersections(a, b, breakpoints, candidates);
-            if breakpoints.len() == 2 {
+            let clean = layer.add_segment_intersections_checked(a, b, breakpoints, candidates);
+            if clean && breakpoints.len() == 2 {
                 if want_solid {
                     intervals.push((0.0, 1.0));
                 }
@@ -1237,13 +1261,15 @@ impl<'a> SolidRegionClassifier<'a> {
         let use_mask = n_top <= 32 && n_bot <= 32;
         let mut active_above = 0u32;
         let mut active_below = 0u32;
+        let mut all_clean = true;
         for k in 0..n_top {
             let layer = &self.above[k];
             let before = breakpoints.len();
-            layer.add_segment_intersections(a, b, breakpoints, candidates);
+            let clean = layer.add_segment_intersections_checked(a, b, breakpoints, candidates);
+            all_clean &= clean;
             if breakpoints.len() == before {
-                if !known_sparse && !layer.contains_solid(midpoint) {
-                    if before == 2 {
+                if !(known_sparse && clean) && !layer.contains_solid(midpoint) {
+                    if clean && before == 2 {
                         *prev_air_layer = Some((true, k));
                     }
                     if want_solid {
@@ -1258,10 +1284,11 @@ impl<'a> SolidRegionClassifier<'a> {
         for k in 0..n_bot {
             let layer = &self.below[k];
             let before = breakpoints.len();
-            layer.add_segment_intersections(a, b, breakpoints, candidates);
+            let clean = layer.add_segment_intersections_checked(a, b, breakpoints, candidates);
+            all_clean &= clean;
             if breakpoints.len() == before {
-                if !known_sparse && !layer.contains_solid(midpoint) {
-                    if before == 2 {
+                if !(known_sparse && clean) && !layer.contains_solid(midpoint) {
+                    if clean && before == 2 {
                         *prev_air_layer = Some((false, k));
                     }
                     if want_solid {
@@ -1275,7 +1302,7 @@ impl<'a> SolidRegionClassifier<'a> {
         }
         if breakpoints.len() == 2 {
             // Every layer had 0 intersections and was verified solid -> point is sparse.
-            *prev_clean_sparse = true;
+            *prev_clean_sparse = all_clean;
             if !want_solid {
                 intervals.push((0.0, 1.0));
             }
