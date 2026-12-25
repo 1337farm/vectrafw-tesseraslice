@@ -274,4 +274,81 @@ mod tests {
         let _second = LedgerLock::acquire(&dir, Duration::from_secs(1)).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn contract_stale_lock_with_dead_pid_is_reclaimed() {
+        let dir = std::env::temp_dir().join(format!(
+            "vectra-ledger-stale-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let lock_path = dir.join(".ledger.lock");
+        // Write a lock owned by a non-existent PID (dead process).
+        fs::write(&lock_path, b"pid=2147483640 ts=1\n").unwrap();
+        let guard = LedgerLock::acquire(&dir, Duration::from_millis(200)).unwrap();
+        let body = fs::read_to_string(&lock_path).unwrap();
+        assert!(
+            body.contains(&format!("pid={}", std::process::id())),
+            "reclaimed lock should record current PID, got: {body}"
+        );
+        drop(guard);
+        assert!(!lock_path.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn contract_malformed_lock_body_is_not_reclaimed_while_fresh() {
+        let dir = std::env::temp_dir().join(format!(
+            "vectra-ledger-malformed-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let lock_path = dir.join(".ledger.lock");
+        // Fresh lock with malformed/unparseable body must NOT be stolen prematurely.
+        fs::write(&lock_path, b"corrupt-lock-header-no-pid\n").unwrap();
+        let err = LedgerLock::acquire(&dir, Duration::from_millis(80)).unwrap_err();
+        assert_eq!(err.code, 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn contract_concurrent_lock_acquire_serializes_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!(
+            "vectra-ledger-race-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_concurrent = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..3 {
+            let d = dir.clone();
+            let a = Arc::clone(&active);
+            let m = Arc::clone(&max_concurrent);
+            handles.push(std::thread::spawn(move || {
+                let _guard = LedgerLock::acquire(&d, Duration::from_secs(3)).unwrap();
+                let cur = a.fetch_add(1, Ordering::SeqCst) + 1;
+                m.fetch_max(cur, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(20));
+                a.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

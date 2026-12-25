@@ -1,10 +1,9 @@
 -- Migrated from lean/SlicerVariableWidth.lean
 -- Arachne variable-width corridor coverage and clamping invariants.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
-from std.Bool use Bool, cond
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.Bool use cond
 from native.Bool use leb
-from std.Path use refl, ◌≡◌
 
 pub record Corridor : Type 0 where
   pub min_w : ℕ

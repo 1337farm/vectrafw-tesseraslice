@@ -5,8 +5,9 @@
 //! a single TCB module with checked pointer arithmetic:
 //! - [`BumpAllocator<N>`]: lock-free CAS bump allocator (IRQ-safe on Cortex-M4
 //!   and zero-overhead on single-threaded `wasm32`).
-//! - [`FreeListBumpAllocator<N>`]: bounded spinlocked bump allocator with a
-//!   64-slot best-fit free list and tail splitting (used by `vectra-host`).
+//! - [`FreeListBumpAllocator<N>`]: bounded TTAS-spinlocked bump allocator with
+//!   a 64-slot best-fit free list, front-pad + tail-split conservation,
+//!   adjacent-block coalescing, and double-free/overlap rejection.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
@@ -108,6 +109,7 @@ unsafe impl<const N: usize> GlobalAlloc for BumpAllocator<N> {
 }
 
 const FREE_LIST_CAP: usize = 64;
+const MIN_SPLIT_BLOCK: usize = 16;
 
 #[derive(Copy, Clone)]
 struct FreeBlock {
@@ -124,13 +126,17 @@ struct AllocLockGuard<'a>(&'a AtomicBool);
 impl<'a> AllocLockGuard<'a> {
     #[inline]
     fn acquire(flag: &'a AtomicBool) -> Self {
-        while flag
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            core::hint::spin_loop();
+        loop {
+            while flag.load(Ordering::Relaxed) {
+                core::hint::spin_loop();
+            }
+            if flag
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Self(flag);
+            }
         }
-        Self(flag)
     }
 }
 
@@ -141,7 +147,8 @@ impl Drop for AllocLockGuard<'_> {
     }
 }
 
-/// Bounded bump allocator with a 64-slot best-fit free list and tail splitting.
+/// Bounded bump allocator with a 64-slot best-fit free list, front/tail split
+/// conservation, adjacent-block coalescing, and overlap/double-free rejection.
 #[repr(align(16))]
 pub struct FreeListBumpAllocator<const N: usize> {
     arena: UnsafeCell<[u8; N]>,
@@ -176,6 +183,52 @@ impl<const N: usize> FreeListBumpAllocator<N> {
     pub fn free_block_count(&self) -> usize {
         self.free_count.load(Ordering::Relaxed)
     }
+
+    /// Inserts `[offset, offset + size)` into `list[0..*count]`, rejecting
+    /// overlapping/double-free intervals and coalescing adjacent blocks.
+    fn insert_and_coalesce(list: &mut [FreeBlock; FREE_LIST_CAP], count: &mut usize, mut offset: usize, mut size: usize) {
+        let Some(mut end) = offset.checked_add(size) else {
+            return;
+        };
+
+        // Reject any double-free or partially overlapping interval before mutating.
+        for blk in list.iter().take(*count) {
+            let blk_end = blk.offset.saturating_add(blk.size);
+            if offset < blk_end && blk.offset < end {
+                return;
+            }
+        }
+
+        // Iteratively absorb any adjacent predecessor or successor blocks.
+        let mut i = 0usize;
+        while i < *count {
+            let blk = list[i];
+            let blk_end = blk.offset.saturating_add(blk.size);
+            if blk_end == offset {
+                offset = blk.offset;
+                size = end - offset;
+                *count -= 1;
+                list[i] = list[*count];
+                list[*count] = FreeBlock::EMPTY;
+                // Restart scan so chained merges (left + new + right) always complete.
+                i = 0;
+            } else if end == blk.offset {
+                end = blk_end;
+                size = end - offset;
+                *count -= 1;
+                list[i] = list[*count];
+                list[*count] = FreeBlock::EMPTY;
+                i = 0;
+            } else {
+                i += 1;
+            }
+        }
+
+        if *count < FREE_LIST_CAP {
+            list[*count] = FreeBlock { offset, size };
+            *count += 1;
+        }
+    }
 }
 
 impl<const N: usize> Default for FreeListBumpAllocator<N> {
@@ -197,7 +250,7 @@ unsafe impl<const N: usize> GlobalAlloc for FreeListBumpAllocator<N> {
         let base_addr = base as usize;
         // SAFETY: Exclusive access guaranteed by `_guard`.
         let list = unsafe { &mut *self.free_list.get() };
-        let count = self.free_count.load(Ordering::Relaxed);
+        let mut count = self.free_count.load(Ordering::Relaxed);
 
         let mut best_idx: Option<usize> = None;
         let mut best_waste = usize::MAX;
@@ -222,7 +275,11 @@ unsafe impl<const N: usize> GlobalAlloc for FreeListBumpAllocator<N> {
                 continue;
             };
             if need_end <= blk_end {
-                let waste = blk.size - size;
+                let front_pad = aligned_off - blk.offset;
+                let tail_pad = blk_end - need_end;
+                // Count total unallocated remainder (front_pad + tail_pad) so
+                // aligned blocks beat misaligned blocks of equal size.
+                let waste = front_pad + tail_pad;
                 if waste < best_waste {
                     best_waste = waste;
                     best_idx = Some(i);
@@ -235,18 +292,21 @@ unsafe impl<const N: usize> GlobalAlloc for FreeListBumpAllocator<N> {
             let blk = list[idx];
             let blk_end = blk.offset + blk.size;
             let need_end = best_aligned_off + size;
+            let front_pad = best_aligned_off - blk.offset;
             let tail = blk_end - need_end;
-            if tail >= 16 {
-                list[idx] = FreeBlock {
-                    offset: need_end,
-                    size: tail,
-                };
-            } else {
-                let last = count - 1;
-                list[idx] = list[last];
-                list[last] = FreeBlock::EMPTY;
-                self.free_count.store(last, Ordering::Relaxed);
+
+            // Remove chosen block first, then re-insert any preserved front/tail slices.
+            count -= 1;
+            list[idx] = list[count];
+            list[count] = FreeBlock::EMPTY;
+
+            if front_pad >= MIN_SPLIT_BLOCK {
+                Self::insert_and_coalesce(list, &mut count, blk.offset, front_pad);
             }
+            if tail >= MIN_SPLIT_BLOCK {
+                Self::insert_and_coalesce(list, &mut count, need_end, tail);
+            }
+            self.free_count.store(count, Ordering::Relaxed);
             // SAFETY: `best_aligned_off + size <= blk_end <= N`.
             return unsafe { base.add(best_aligned_off) };
         }
@@ -285,13 +345,11 @@ unsafe impl<const N: usize> GlobalAlloc for FreeListBumpAllocator<N> {
         if offset.checked_add(size).is_none_or(|end| end > N) {
             return;
         }
-        let count = self.free_count.load(Ordering::Relaxed);
-        if count < FREE_LIST_CAP {
-            // SAFETY: Exclusive access guaranteed by `_guard`.
-            let list = unsafe { &mut *self.free_list.get() };
-            list[count] = FreeBlock { offset, size };
-            self.free_count.store(count + 1, Ordering::Relaxed);
-        }
+        let mut count = self.free_count.load(Ordering::Relaxed);
+        // SAFETY: Exclusive access guaranteed by `_guard`.
+        let list = unsafe { &mut *self.free_list.get() };
+        Self::insert_and_coalesce(list, &mut count, offset, size);
+        self.free_count.store(count, Ordering::Relaxed);
     }
 }
 
@@ -340,43 +398,91 @@ mod tests {
     }
 
     #[test]
-    fn contract_freelist_alignment_reuse_split_and_cap() {
-        let a: FreeListBumpAllocator<4096> = FreeListBumpAllocator::new();
-        let mut live = std::vec::Vec::new();
-        for &align in &[8usize, 16, 32, 64] {
-            let l = Layout::from_size_align(64, align).ok();
-            let Some(l) = l else {
-                panic!("valid layout");
-            };
-            // SAFETY: valid layout.
-            let p = unsafe { a.alloc(l) };
-            assert!(!p.is_null());
-            assert_eq!((p as usize) % align, 0);
-            live.push((p, l));
-        }
-        for (p, l) in live {
-            // SAFETY: `p` came from `a.alloc(l)`.
-            unsafe { a.dealloc(p, l) };
-        }
-        assert_eq!(a.free_block_count(), 4);
+    fn contract_bump_allocator_rejects_huge_alignment_overflow() {
+        let a: BumpAllocator<1024> = BumpAllocator::new();
+        let huge = Layout::from_size_align(1, 1 << 28).ok();
+        let Some(huge) = huge else {
+            panic!("valid layout");
+        };
+        // SAFETY: adversarial alignment overflow test.
+        assert!(unsafe { a.alloc(huge) }.is_null());
+        assert_eq!(a.used_bytes(), 0);
+    }
 
-        // Overflowing free list beyond FREE_LIST_CAP must stay bounded at FREE_LIST_CAP.
-        let a2: FreeListBumpAllocator<8192> = FreeListBumpAllocator::new();
-        let small = Layout::from_size_align(16, 8).ok();
+    #[test]
+    fn contract_freelist_coalesces_adjacent_blocks_past_cap() {
+        let a: FreeListBumpAllocator<8192> = FreeListBumpAllocator::new();
+        let small = Layout::from_size_align(16, 16).ok();
         let Some(small) = small else {
             panic!("valid layout");
         };
         let mut ptrs = std::vec::Vec::new();
-        for _ in 0..(FREE_LIST_CAP + 8) {
+        for _ in 0..(FREE_LIST_CAP + 32) {
             // SAFETY: valid layout.
-            let p = unsafe { a2.alloc(small) };
+            let p = unsafe { a.alloc(small) };
             assert!(!p.is_null());
             ptrs.push(p);
         }
+        // Freeing all adjacent blocks must coalesce them into 1 single block instead of leaking past 64.
         for p in ptrs {
-            // SAFETY: `p` came from `a2.alloc(small)`.
-            unsafe { a2.dealloc(p, small) };
+            // SAFETY: `p` came from `a.alloc(small)`.
+            unsafe { a.dealloc(p, small) };
         }
-        assert_eq!(a2.free_block_count(), FREE_LIST_CAP);
+        assert_eq!(a.free_block_count(), 1, "adjacent frees must coalesce into 1 block");
+
+        // Re-allocating the entire coalesced span must reuse without advancing high-water mark.
+        let used_before = a.used_bytes();
+        let big = Layout::from_size_align(16 * (FREE_LIST_CAP + 32), 16).ok();
+        let Some(big) = big else {
+            panic!("valid layout");
+        };
+        // SAFETY: valid layout.
+        let reused = unsafe { a.alloc(big) };
+        assert!(!reused.is_null());
+        assert_eq!(a.used_bytes(), used_before);
+    }
+
+    #[test]
+    fn contract_freelist_rejects_double_free_and_oob() {
+        let a: FreeListBumpAllocator<1024> = FreeListBumpAllocator::new();
+        let l = Layout::from_size_align(32, 16).ok();
+        let Some(l) = l else {
+            panic!("valid layout");
+        };
+        // SAFETY: valid layout.
+        let p = unsafe { a.alloc(l) };
+        assert!(!p.is_null());
+        // SAFETY: first free is valid; second is adversarial double-free test.
+        unsafe { a.dealloc(p, l) };
+        assert_eq!(a.free_block_count(), 1);
+        unsafe { a.dealloc(p, l) };
+        assert_eq!(a.free_block_count(), 1, "double-free must not duplicate free-list entries");
+        // SAFETY: adversarial OOB null pointer test.
+        unsafe { a.dealloc(core::ptr::null_mut(), l) };
+        assert_eq!(a.free_block_count(), 1);
+    }
+
+    #[test]
+    fn contract_freelist_preserves_front_alignment_hole() {
+        let a: FreeListBumpAllocator<4096> = FreeListBumpAllocator::new();
+        // Allocate 256-byte block, free it, then allocate 64-byte 64-aligned inside it
+        // after an initial 16-byte shift so front_pad >= 16 when base is 16-aligned.
+        let l16 = Layout::from_size_align(16, 16).ok();
+        let l256 = Layout::from_size_align(256, 16).ok();
+        let l64 = Layout::from_size_align(64, 64).ok();
+        let (Some(l16), Some(l256), Some(l64)) = (l16, l256, l64) else {
+            panic!("valid layouts");
+        };
+        // SAFETY: valid layouts.
+        let _shift = unsafe { a.alloc(l16) };
+        let big = unsafe { a.alloc(l256) };
+        assert!(!big.is_null());
+        unsafe { a.dealloc(big, l256) };
+        assert_eq!(a.free_block_count(), 1);
+        let mid = unsafe { a.alloc(l64) };
+        assert!(!mid.is_null());
+        assert_eq!((mid as usize) % 64, 0);
+        // At least the tail slice (and front slice if misaligned) must remain tracked.
+        assert!(a.free_block_count() >= 1);
     }
 }

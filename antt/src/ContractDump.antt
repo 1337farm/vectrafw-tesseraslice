@@ -1,7 +1,6 @@
 -- Migrated from lean/ContractDump.lean
 -- Compile-time contract pins shared between Rust (`vectra-cli`) and AnTT specs.
 
-from Prim.Native.Nat use ℕ
 from std.Path use refl, ◌≡◌
 from tessera_slice.SlicerExport use vir_packet_payload_size, vir_indexed_header_size, vir_indexed_layer_entry_size, vir_footer_size
 from tessera_slice.SlicerVerifyBasic use centre_line_tol_nm, ad5m_microstep_nm, outer_wall_width_nm

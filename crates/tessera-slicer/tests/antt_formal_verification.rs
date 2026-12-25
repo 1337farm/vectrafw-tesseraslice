@@ -74,7 +74,7 @@ fn test_antt_project_and_modules_complete_zero_holes() {
         "Every .antt module in antt/src/ must match `pub mod` in antt/src/Lib.antt"
     );
     assert!(
-        file_mods.len() >= 27,
+        file_mods.len() >= 30,
         "Expected >= 27 AnTT modules (22 lean + 4 slicer_verify + SlicerOptimizations), got {}",
         file_mods.len()
     );
@@ -117,12 +117,50 @@ fn test_antt_project_and_modules_complete_zero_holes() {
         "ring_cache_layer_match",
         "unit_range_flip_involutive",
         "scarf_splice_len_exact",
+        "spin_double_acquire_fails",
+        "freelist_split_conserved",
+        "freelist_coalesce_adjacent",
+        "iwdg_timeout_strictly_lt_20ms",
+        "watchdog_sat_bounded",
+        "peripherals_take_once",
+        "ring_push_occupancy_bound",
+        "idmac_desc_range_in_arena",
+        "flash_iap_word_within_app",
+        "counting_alloc_realloc_grow",
     ];
     for decl in &required_decls {
         assert!(
             all_code.contains(decl),
             "Required AnTT declaration '{}' missing from antt/src/",
             decl
+        );
+    }
+
+    // If the sibling `rattle` AnTT typechecker binary is built on this machine,
+    // execute real live formal verification with zero errors and zero warnings.
+    let antt_bin = antt_root.join("../../rattle/antt/target/release/antt");
+    if antt_bin.is_file() {
+        let out = std::process::Command::new(&antt_bin)
+            .args(["check", "--no-cache", "src"])
+            .current_dir(&antt_root)
+            .output()
+            .expect("failed to invoke antt typechecker");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.status.success(),
+            "antt check failed:
+{}",
+            combined
+        );
+        assert!(
+            !combined.contains("warning:"),
+            "antt check emitted warnings:
+{}",
+            combined
         );
     }
 }

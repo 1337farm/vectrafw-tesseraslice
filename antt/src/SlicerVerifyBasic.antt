@@ -1,9 +1,7 @@
 -- Migrated from slicer_verify/SlicerVerify/Basic.lean
 -- Fixed-point micron (1 mm = 1000 µm) geometry primitives & AD5M precision constants.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
-from std.Bool use Bool, cond, false, true
-from native.Bool use leb
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌≤◌
 from std.Path use refl, ◌≡◌
 
 -- Coordinates in nanometres (1 mm = 1_000_000 nm, 1 µm = 1_000 nm)
@@ -45,8 +43,8 @@ pub half_width_exact : 2 * bead_half_width_nm ≡ outer_wall_width_nm
 unfolding bead_half_width_nm outer_wall_width_nm
 half_width_exact = refl
 
-abbrev pub pt_in_bbox_xy (p : Pt2) (b : BBox) : Type 0
+abbrev pub pt_in_bbox_xy : (p : Pt2) → (b : BBox) → Type 0
 pt_in_bbox_xy p b = (b.min_x ≤ p.x) × (p.x ≤ b.max_x) × (b.min_y ≤ p.y) × (p.y ≤ b.max_y)
 
-abbrev pub sample_centre_line_in_bbox (s : SamplePt) (b : BBox) : Type 0
+abbrev pub sample_centre_line_in_bbox : (s : SamplePt) → (b : BBox) → Type 0
 sample_centre_line_in_bbox s b = pt_in_bbox_xy s.pos b

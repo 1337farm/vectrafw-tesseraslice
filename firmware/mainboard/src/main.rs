@@ -5,11 +5,7 @@ extern crate alloc;
 
 
 use vectra_mcu_main::protocol_executive::{ntc3950_adc12_to_celsius, MainboardMcuExecutive};
-use vectra_mcu_main::registers::{
-    init_144mhz_clock_tree_and_gpio_pinmux, Adc1RegisterBlock, AfioRegisterBlock,
-    Dma1RegisterBlock, GpioRegisterBlock, IwdgRegisterBlock, RccRegisterBlock, Tim1RegisterBlock,
-    UartRegisterBlock, GPIOD_BASE,
-};
+use vectra_mcu_main::registers::{init_144mhz_clock_tree_and_gpio_pinmux, Peripherals};
 use vectra_mcu_main::step_dma::PersistentStepDdsState;
 use vectra_mcu_main::thermal_fans::MainboardThermalFanController;
 use vectra_mcu_main::tmc2209::{analytical_ad5m_chopper_seed, encode_write_datagram, REG_CHOPCONF};
@@ -20,18 +16,16 @@ use vectra_motion::vfa_compensator::{SpatialHarmonic, VfaAxisCompensator};
 use vectra_core::bump_alloc::BumpAllocator;
 
 #[global_allocator]
-static ALLOCATOR: BumpAllocator<32768> = BumpAllocator {
-    arena: core::cell::UnsafeCell::new([0u8; 32768]),
-    offset: AtomicUsize::new(0),
-};
+static ALLOCATOR: BumpAllocator<32768> = BumpAllocator::new();
 
 /// Hardware safety panic handler: immediately kills heated bed and steppers, then halts.
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     // 1. FIRST kill heated bed (PB9 low) and pull stepper enables HIGH (active-low steppers disabled)
     unsafe {
-        let gpioa = GpioRegisterBlock::gpioa();
-        let gpiob = GpioRegisterBlock::gpiob();
+        let p = Peripherals::steal();
+        let gpioa = p.gpioa.as_ref();
+        let gpiob = p.gpiob.as_ref();
         gpioa
             .pbsc
             .write(PvdBrownoutDetector::GPIOA_DISABLE_STEPPERS_MASK);
@@ -54,26 +48,31 @@ pub extern "C" fn app_main() -> ! {
     // Reference boot module symbol to guarantee the linker includes the vector table
     let _table_size = vectra_mcu_main::boot::VECTOR_TABLE_SIZE;
 
-    // 1. Initialize hardware IWDG watchdog (20 ms safety timeout)
+    // 1. Claim one-shot singleton peripherals
+    let Some(p) = Peripherals::take() else {
+        loop {
+            #[cfg(target_arch = "arm")]
+            unsafe {
+                core::arch::asm!("wfi");
+            }
+        }
+    };
+    let iwdg_block = p.iwdg.as_ref();
+    let rcc = p.rcc.as_ref();
+    let afio = p.afio.as_ref();
+    let gpioa = p.gpioa.as_ref();
+    let gpiob = p.gpiob.as_ref();
+    let gpioc = p.gpioc.as_ref();
+    let gpiod = p.gpiod.as_ref();
+    let tim1 = p.tim1.as_ref();
+    let adc1 = p.adc1.as_ref();
+    let uart5 = p.uart5.as_ref();
+    let _dma1 = p.dma1.as_ref();
+
+    // 2. Initialize hardware IWDG watchdog (20 ms safety timeout) & 144 MHz HSE PLL clock tree
     let mut iwdg = IwdgSafetyManager::new();
-    let iwdg_block = unsafe { IwdgRegisterBlock::iwdg() };
     iwdg.init(iwdg_block);
-
-    // 2. Initialize N32G455 register blocks & configure 144 MHz HSE PLL clock tree
-    let rcc = unsafe { RccRegisterBlock::rcc() };
-    let afio = unsafe { AfioRegisterBlock::afio() };
-    let gpioa = unsafe { GpioRegisterBlock::gpioa() };
-    let gpiob = unsafe { GpioRegisterBlock::gpiob() };
-    let gpioc = unsafe { GpioRegisterBlock::gpioc() };
-    let gpiod = unsafe { GpioRegisterBlock::from_base(GPIOD_BASE) };
-    let tim1 = unsafe { Tim1RegisterBlock::tim1() };
-    let adc1 = unsafe { Adc1RegisterBlock::adc1() };
-    let uart5 = unsafe { UartRegisterBlock::uart5() };
-    let _dma1 = unsafe { Dma1RegisterBlock::dma1() };
-
-    unsafe {
-        init_144mhz_clock_tree_and_gpio_pinmux(rcc, gpioa, gpiob, gpioc, gpiod, afio);
-    }
+    init_144mhz_clock_tree_and_gpio_pinmux(rcc, gpioa, gpiob, gpioc, gpiod, afio);
 
     // 3. Initialize TMC2209 single-wire UART driver sequences & SpreadCycle analytical seed (41.67 kHz)
     let mut executive = MainboardMcuExecutive::new();

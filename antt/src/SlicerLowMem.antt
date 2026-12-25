@@ -2,7 +2,6 @@
 -- Out-of-core / low-memory streaming heap budget constants and sizing invariants.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
-from std.Path use refl, ◌≡◌
 
 abbrev pub lowmem_max_heap : ℕ
 lowmem_max_heap = 33554432
@@ -22,7 +21,7 @@ tri_bytes = 50
 abbrev pub packet_bytes : ℕ
 packet_bytes = 88
 
-abbrev pub estimate_heap (tris pkts : ℕ) : ℕ
+abbrev pub estimate_heap : (tris pkts : ℕ) → ℕ
 estimate_heap tris pkts = tris * tri_bytes + pkts * packet_bytes + lowmem_out_buf
 
 pub cube_heap_fits : estimate_heap 12 200 ≤ lowmem_max_heap

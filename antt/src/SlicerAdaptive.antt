@@ -1,10 +1,9 @@
 -- Migrated from lean/SlicerAdaptive.lean
 -- Adaptive layer height clamping, strict Z monotonicity, and layer count bounds.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
-from std.Bool use Bool, cond
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use cond
 from native.Bool use leb
-from std.Path use refl, ◌≡◌
 
 unfoldable pub clamp_height : ℕ → ℕ → ℕ → ℕ
 clamp_height lo hi h = cond (leb h lo) lo (cond (leb hi h) hi h)

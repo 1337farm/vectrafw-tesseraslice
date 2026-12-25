@@ -2,8 +2,8 @@
   "name": "tessera_slice",
   "edition": "1",
   "mounts": {
-    "std": "../rattle/antt/lib",
-    "native": "../rattle/antt/lib/native"
+    "std": "../../rattle/antt/lib",
+    "native": "../../rattle/antt/lib/native"
   },
   "native-extensions": ["nat"]
 }

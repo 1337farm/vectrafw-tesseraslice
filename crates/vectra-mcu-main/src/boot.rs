@@ -228,7 +228,8 @@ mod bare_metal {
 
     #[no_mangle]
     pub unsafe extern "C" fn EXTI4_IRQHandler() {
-        let exti = ExtiRegisterBlock::exti();
+        let p = crate::registers::Peripherals::steal();
+        let exti = p.exti.as_ref();
         exti.pr.write(1 << 4);
         // Read latched step count and call dispatcher
         (*core::ptr::addr_of_mut!(MAINBOARD_DISPATCHER)).on_exti4_pb4_irq(0, 208);
@@ -236,8 +237,9 @@ mod bare_metal {
 
     #[no_mangle]
     pub unsafe extern "C" fn EXTI15_10_IRQHandler() {
-        let exti = ExtiRegisterBlock::exti();
-        let gpiob = GpioRegisterBlock::gpiob();
+        let p = crate::registers::Peripherals::steal();
+        let exti = p.exti.as_ref();
+        let gpiob = crate::registers::Peripherals::steal().gpiob.as_ref();
         let pr = exti.pr.read();
 
         // EXTI Line 15: PB15 physical Z limit switch (bottom travel at Z=220mm)
@@ -256,8 +258,8 @@ mod bare_metal {
 
     #[no_mangle]
     pub unsafe extern "C" fn PVD_IRQHandler() {
-        let gpioa = GpioRegisterBlock::gpioa();
-        let gpiob = GpioRegisterBlock::gpiob();
+        let gpioa = crate::registers::Peripherals::steal().gpioa.as_ref();
+        let gpiob = crate::registers::Peripherals::steal().gpiob.as_ref();
         (*core::ptr::addr_of_mut!(MAINBOARD_DISPATCHER)).on_pvd_brownout_irq(gpioa, gpiob);
     }
 
@@ -269,8 +271,8 @@ mod bare_metal {
     #[no_mangle]
     pub unsafe extern "C" fn HardFault_Handler() -> ! {
         // Emergency hardware shutdown: cut heated bed and disable steppers
-        let gpioa = GpioRegisterBlock::gpioa();
-        let gpiob = GpioRegisterBlock::gpiob();
+        let gpioa = crate::registers::Peripherals::steal().gpioa.as_ref();
+        let gpiob = crate::registers::Peripherals::steal().gpiob.as_ref();
         (*core::ptr::addr_of_mut!(MAINBOARD_DISPATCHER)).on_pvd_brownout_irq(gpioa, gpiob);
         loop {
             core::arch::asm!("wfi");

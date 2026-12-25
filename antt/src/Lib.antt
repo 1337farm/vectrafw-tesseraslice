@@ -29,3 +29,6 @@ pub mod SlicerVerifyTravelMoves
 pub mod SlicerVerifyWallOffset
 pub mod SlicerWallWinding
 pub mod TesseraSliceSpec
+pub mod FirmwareTcb
+pub mod PeripheralsSingleton
+pub mod LedgerSafety

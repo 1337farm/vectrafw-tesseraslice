@@ -475,7 +475,7 @@ mod tests {
 
         // 1. Port D GPIO Register Block
         assert_eq!(size_of::<PortDRegisterBlock>(), 36);
-        let portd = PortDRegisterBlock::default();
+        let mut portd = PortDRegisterBlock::default();
         portd.configure_pd0_pd25_lcd_af2();
         assert_eq!(portd.pd_cfg0.read(), 0x2222_2222);
         assert_eq!(portd.pd_cfg1.read(), 0x2222_2222);

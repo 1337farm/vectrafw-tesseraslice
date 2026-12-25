@@ -77,7 +77,7 @@ impl ToolheadWatchdog {
         gpioa: &ToolGpioRegisterBlock,
         gpiob: &ToolGpioRegisterBlock,
     ) -> bool {
-        self.ticks_since_last_uart1_rx += 1;
+        self.ticks_since_last_uart1_rx = self.ticks_since_last_uart1_rx.saturating_add(1);
         if self.ticks_since_last_uart1_rx >= self.max_link_silence_ticks {
             self.cut_hotend_power_gate_pb7_and_pa8(gpioa, gpiob);
             return true;
@@ -105,5 +105,31 @@ impl ToolheadWatchdog {
 impl Default for ToolheadWatchdog {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ToolheadWatchdog;
+    use crate::registers::ToolGpioRegisterBlock;
+
+    #[test]
+    fn contract_toolhead_link_watchdog_kills_at_200_and_saturates() {
+        let mut wd = ToolheadWatchdog::new();
+        let gpioa = ToolGpioRegisterBlock::default();
+        let gpiob = ToolGpioRegisterBlock::default();
+        for _ in 0..199 {
+            assert!(!wd.tick_10khz_link_watchdog(&gpioa, &gpiob));
+        }
+        assert!(!wd.hotend_killed);
+        assert!(wd.tick_10khz_link_watchdog(&gpioa, &gpiob));
+        assert!(wd.hotend_killed);
+        assert_eq!(gpioa.pbsc.read(), ToolheadWatchdog::GPIOA_HOTEND_PWM_CLEAR_MASK);
+        assert_eq!(gpiob.pbsc.read(), ToolheadWatchdog::GPIOB_HOTEND_GATE_CLEAR_MASK);
+
+        // Saturating arithmetic: u32::MAX must never wrap back to 0.
+        wd.ticks_since_last_uart1_rx = u32::MAX;
+        assert!(wd.tick_10khz_link_watchdog(&gpioa, &gpiob));
+        assert_eq!(wd.ticks_since_last_uart1_rx, u32::MAX);
     }
 }

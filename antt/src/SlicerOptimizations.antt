@@ -4,9 +4,8 @@
 -- scan, ring-cached LayerCoverageIndex, flat CSR OrderGroups, SpatialCellGrid
 -- touched_slots reset, UnitRange flip involution, and scarf in-place splice.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
-from std.Bool use Bool, cond, false, true
-from native.Bool use leb
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, false, true
 from std.Path use refl, ◌≡◌
 
 -- 1. 96-byte WorkOp clock-free dominance partial order
@@ -33,7 +32,7 @@ pub workop_size_is_96 : workop_size_bytes ≡ 96
 unfolding workop_size_bytes
 workop_size_is_96 = refl
 
-abbrev pub workop_dominates (a b : WorkOp) : Type 0
+abbrev pub workop_dominates : (a b : WorkOp) → Type 0
 workop_dominates a b =
   (a.alloc_ops ≤ b.alloc_ops)
   × (a.alloc_bytes ≤ b.alloc_bytes)

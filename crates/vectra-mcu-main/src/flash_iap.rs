@@ -89,17 +89,7 @@ pub struct FlashRegisterBlock {
 
 pub const FLASH_REG_BASE: usize = 0x4002_2000;
 
-impl FlashRegisterBlock {
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
-    /// reference to the same registers is live for `'a`, and that the peripheral clock
-    /// and pin mux are already configured for the access to be meaningful.
-    pub unsafe fn flash_regs<'a>() -> &'a Self {
-        &*(FLASH_REG_BASE as *const Self)
-    }
-}
+
 
 impl Default for FlashRegisterBlock {
     fn default() -> Self {
@@ -245,7 +235,7 @@ impl N32G455FlashIapController {
     }
 
     /// Executes the hardware Flash unlock sequence by writing `KEY1` and `KEY2` to `FLASH_KEY`.
-    pub fn unlock(&mut self, regs: &FlashRegisterBlock) -> Result<(), FlashIapError> {
+    pub fn unlock(&mut self, regs: &mut FlashRegisterBlock) -> Result<(), FlashIapError> {
         regs.key.write(FLASH_KEY1);
         regs.key.write(FLASH_KEY2);
 
@@ -262,7 +252,7 @@ impl N32G455FlashIapController {
     }
 
     /// Locks the Flash controller to prevent spurious writes or erases.
-    pub fn lock(&mut self, regs: &FlashRegisterBlock) {
+    pub fn lock(&mut self, regs: &mut FlashRegisterBlock) {
         regs.ctrl.modify(|v| v | flash_ctrl_bits::LOCK);
         self.is_unlocked = false;
         self.state = FlashIapState::Locked;
@@ -278,7 +268,7 @@ impl N32G455FlashIapController {
     pub fn erase_page(
         &mut self,
         page_addr: u32,
-        regs: &FlashRegisterBlock,
+        regs: &mut FlashRegisterBlock,
     ) -> Result<(), FlashIapError> {
         if !self.is_unlocked {
             return Err(FlashIapError::FlashLocked);
@@ -303,7 +293,12 @@ impl N32G455FlashIapController {
         // 3. Set STRT bit in CTRL to trigger page erase
         regs.ctrl.modify(|v| v | flash_ctrl_bits::STRT);
 
-        // 4. Check hardware status
+        // 4. Wait for hardware BUSY flag to clear (bounded on host mock)
+        while (regs.sts.read() & flash_sts_bits::BUSY) != 0 {
+            core::hint::spin_loop();
+        }
+
+        // 5. Check hardware status
         let sts = regs.sts.read();
         if (sts & flash_sts_bits::WRPRTERR) != 0 {
             regs.sts.write(flash_sts_bits::WRPRTERR);
@@ -341,7 +336,7 @@ impl N32G455FlashIapController {
         &mut self,
         addr: u32,
         word: u32,
-        regs: &FlashRegisterBlock,
+        regs: &mut FlashRegisterBlock,
     ) -> Result<(), FlashIapError> {
         if !self.is_unlocked {
             return Err(FlashIapError::FlashLocked);
@@ -361,11 +356,23 @@ impl N32G455FlashIapController {
         // 1. Set PG bit in CTRL
         regs.ctrl.modify(|v| v | flash_ctrl_bits::PG);
 
-        // 2. Perform write
+        // 2. Record target address and perform halfword/word flash write on bare-metal ARM
         regs.addr.write(addr);
-        regs.reserved.write(word);
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        // SAFETY: `addr` was validated 4-byte aligned and strictly inside application
+        // Flash `[APP_VECTOR_TABLE_BASE, FLASH_END - 4]` with PG enabled.
+        unsafe {
+            core::ptr::write_volatile(addr as *mut u32, word);
+        }
+        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+        let _ = word;
 
-        // 3. Check status
+        // 3. Wait for BUSY flag to clear
+        while (regs.sts.read() & flash_sts_bits::BUSY) != 0 {
+            core::hint::spin_loop();
+        }
+
+        // 4. Check status
         let sts = regs.sts.read();
         if (sts & flash_sts_bits::WRPRTERR) != 0 {
             regs.sts.write(flash_sts_bits::WRPRTERR);
@@ -391,7 +398,7 @@ impl N32G455FlashIapController {
         &mut self,
         start_addr: u32,
         words: &[u32],
-        regs: &FlashRegisterBlock,
+        regs: &mut FlashRegisterBlock,
     ) -> Result<(), FlashIapError> {
         let mut curr_addr = start_addr;
         for &w in words {

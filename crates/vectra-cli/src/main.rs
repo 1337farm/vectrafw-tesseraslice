@@ -27,7 +27,10 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
         let new_ptr = std::alloc::System.realloc(ptr, layout, new_size);
         if !new_ptr.is_null() && !tessera_slicer::lean_profile::is_profiler_active() {
-            tessera_slicer::lean_profile::record_alloc(new_size as u64);
+            let growth = new_size.saturating_sub(layout.size());
+            if growth > 0 {
+                tessera_slicer::lean_profile::record_alloc(growth as u64);
+            }
         }
         new_ptr
     }

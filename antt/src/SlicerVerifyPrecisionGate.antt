@@ -1,7 +1,7 @@
 -- Migrated from slicer_verify/SlicerVerify/PrecisionGate.lean
 -- Unconditional 0.004 mm (4 µm) centre-line precision gate over sample lists.
 
-from Prim.Native.Nat use ℕ, ◌≤◌
+from Prim.Native.Nat use ℕ
 from std.Bool use Bool, cond, false, true
 from native.Bool use leb
 from std.List use List, [], ◌∷◌

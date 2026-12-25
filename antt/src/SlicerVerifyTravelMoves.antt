@@ -1,7 +1,7 @@
 -- Migrated from slicer_verify/SlicerVerify/TravelMoves.lean
 -- Travel move retraction & island-containment validity invariants.
 
-from Prim.Native.Nat use ℕ, ◌≤◌
+from Prim.Native.Nat use ℕ
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌

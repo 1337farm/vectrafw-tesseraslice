@@ -1,7 +1,7 @@
 -- Migrated from lean/SlicerInfill.lean
 -- Scanline interval pairing, even-odd parity constancy between crossings, and bridge span predicates.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌<◌
 from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌
 

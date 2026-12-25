@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Dual-Core Asymmetric Multiprocessing (AMP) System Executive (`executive.rs`).
 //!
 //! Binds together the complete `VectraFW` and `TesseraSlice` control stack across the
@@ -497,6 +498,7 @@ pub struct VectraHostExecutive {
     pub event_log: EventLog<64>,
     pub job_manager: JobManager,
     pub exclude_objects: ExcludeObjects,
+    pub msgbox: Option<crate::dsp_msgbox::HardwareMsgBox>,
 }
 
 impl VectraHostExecutive {
@@ -510,6 +512,7 @@ impl VectraHostExecutive {
             event_log: EventLog::new(),
             job_manager: JobManager::new(),
             exclude_objects: ExcludeObjects::new(),
+            msgbox: None,
         }
     }
 
@@ -525,10 +528,9 @@ impl VectraHostExecutive {
             .dsp_rls
             .update_rls_sample([mid[0], mid[1]], [110.0, 110.0], fx, fy);
 
-        #[cfg(not(test))]
-        unsafe {
+        if let Some(msgbox) = self.msgbox.as_mut() {
             let msg = crate::dsp_msgbox::HiFi4DspRlsTracker::pack_msgbox_word(fx, fy);
-            crate::dsp_msgbox::HiFi4DspRlsTracker::write_hardware_msgbox(msg);
+            let _ = crate::dsp_msgbox::HiFi4DspRlsTracker::try_write_hardware_msgbox(msgbox, msg);
         }
 
         // Check if modal frequency shifted by > 1.5 Hz to trigger 20 ms Hann crossfade

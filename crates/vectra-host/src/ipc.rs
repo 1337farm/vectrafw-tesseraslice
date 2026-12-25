@@ -6,10 +6,12 @@
 //! physical address `0x4044_4000`.
 //! Cache line thrashing (false sharing) is eliminated by enforcing 64-byte alignment
 //! (`#[repr(C, align(64))]`) matching the ARM Cortex-A7 L1 data cache line size, paired
-//! with Release/Acquire atomic ordering and hardware `dmb sy` memory barriers.
+//! with Release/Acquire atomic ordering and per-slot raw pointer reads/writes
+//! (zero whole-array `&mut [T; N]` / `&[T; N]` aliasing UB).
 
 use crate::boot::memory_barrier_dmb;
 use core::cell::UnsafeCell;
+use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 
@@ -108,8 +110,7 @@ impl SharedTrajectoryQueue {
         if head.wrapping_sub(tail) >= RING_CAPACITY {
             return Err(SpscPushError::Full);
         }
-        self.buffer[head % RING_CAPACITY] = segment;
-        memory_barrier_dmb();
+        self.buffer[head & (RING_CAPACITY - 1)] = segment;
         self.head.0.store(head.wrapping_add(1), Ordering::Release);
         Ok(())
     }
@@ -122,8 +123,7 @@ impl SharedTrajectoryQueue {
         if tail == head {
             return None;
         }
-        let segment = self.buffer[tail % RING_CAPACITY];
-        memory_barrier_dmb();
+        let segment = self.buffer[tail & (RING_CAPACITY - 1)];
         self.tail.0.store(tail.wrapping_add(1), Ordering::Release);
         Some(segment)
     }
@@ -138,8 +138,10 @@ impl SharedTrajectoryQueue {
 
 /// Lockless Single-Producer Single-Consumer (SPSC) Ring Buffer for `VectraIrQuinticSplinePacket`s.
 ///
-/// Supports bulk zero-copy batch push and pop operations with a single `dmb_sy()` barrier
-/// to minimize ARM Cortex-A7 L1 cache-coherency bus stalls.
+/// Requires power-of-two `N` so wrapping `usize` indices remain exact across
+/// `usize::MAX -> 0` rollovers, and accesses strictly disjoint slots via raw
+/// element pointers (`addr_of_mut!` / `addr_of!`) to prevent whole-array
+/// Stacked/Tree Borrows aliasing UB.
 #[repr(C, align(64))]
 pub struct VectraIrRingBuffer<const N: usize> {
     buffer: UnsafeCell<[VectraIrQuinticSplinePacket; N]>,
@@ -147,11 +149,20 @@ pub struct VectraIrRingBuffer<const N: usize> {
     tail: CacheAlignedAtomicUsize, // Written by Consumer (Core 1)
 }
 
+// SAFETY: SPSC protocol guarantees the producer only writes slots in
+// `[head, tail + N)` and the consumer only reads slots in `[tail, head)`,
+// synchronized via `Acquire`/`Release` on `head` and `tail`.
 unsafe impl<const N: usize> Sync for VectraIrRingBuffer<N> {}
 unsafe impl<const N: usize> Send for VectraIrRingBuffer<N> {}
 
 impl<const N: usize> VectraIrRingBuffer<N> {
     pub const fn new() -> Self {
+        const {
+            assert!(
+                N > 0 && N.is_power_of_two(),
+                "VectraIrRingBuffer capacity N must be a non-zero power of two"
+            );
+        }
         Self {
             buffer: UnsafeCell::new([ZERO_VECTRA_IR_PACKET; N]),
             head: CacheAlignedAtomicUsize(AtomicUsize::new(0)),
@@ -185,17 +196,20 @@ impl<const N: usize> VectraIrRingBuffer<N> {
     /// Returns ring occupancy in per-mille (`0..=1000`) for dynamic flow control and PLL clock pacing.
     #[inline(always)]
     pub fn utilization_per_mille(&self) -> u16 {
-        if N == 0 {
-            return 0;
-        }
         let length = self.len().min(N);
         ((length as u64 * 1000) / (N as u64)) as u16
     }
 
-    /// Pushes as many packets as fit in a single bulk write before issuing a single `dmb_sy()` barrier,
-    /// minimizing Cortex-A7 L1 cache-coherency bus stalls.
+    /// Pushes as many packets as fit in a single bulk write using per-slot raw pointers
+    /// and a single `Release` store on `head`.
     pub fn push_batch_slice(&self, packets: &[VectraIrQuinticSplinePacket]) -> usize {
-        if N == 0 || packets.is_empty() {
+        const {
+            assert!(
+                N > 0 && N.is_power_of_two(),
+                "VectraIrRingBuffer capacity N must be a non-zero power of two"
+            );
+        }
+        if packets.is_empty() {
             return 0;
         }
         let head = self.head.0.load(Ordering::Relaxed);
@@ -210,22 +224,34 @@ impl<const N: usize> VectraIrRingBuffer<N> {
             return 0;
         }
 
-        let buf = unsafe { &mut *self.buffer.get() };
+        let mask = N - 1;
+        let base_ptr = self.buffer.get();
         for (i, &packet) in packets.iter().take(to_push).enumerate() {
-            let slot = head.wrapping_add(i) % N;
-            buf[slot] = packet;
+            let slot = head.wrapping_add(i) & mask;
+            // SAFETY: `slot < N` because `N` is a power of two; `slot` lies strictly
+            // in the producer-owned free window `[head, tail + N)`, disjoint from any
+            // slot the consumer can read before the `Release` store below.
+            unsafe {
+                addr_of_mut!((*base_ptr)[slot]).write(packet);
+            }
         }
 
-        dmb_sy();
         self.head
             .0
             .store(head.wrapping_add(to_push), Ordering::Release);
         to_push
     }
 
-    /// Pops up to `out_buf.len()` packets in a single bulk read with one `dmb_sy()` barrier.
+    /// Pops up to `out_buf.len()` packets in a single bulk read using per-slot raw pointers
+    /// and a single `Release` store on `tail`.
     pub fn pop_batch_slice(&self, out_buf: &mut [VectraIrQuinticSplinePacket]) -> usize {
-        if N == 0 || out_buf.is_empty() {
+        const {
+            assert!(
+                N > 0 && N.is_power_of_two(),
+                "VectraIrRingBuffer capacity N must be a non-zero power of two"
+            );
+        }
+        if out_buf.is_empty() {
             return 0;
         }
         let tail = self.tail.0.load(Ordering::Relaxed);
@@ -239,13 +265,16 @@ impl<const N: usize> VectraIrRingBuffer<N> {
             return 0;
         }
 
-        let buf = unsafe { &*self.buffer.get() };
+        let mask = N - 1;
+        let base_ptr = self.buffer.get() as *const [VectraIrQuinticSplinePacket; N];
         for (i, out) in out_buf.iter_mut().take(to_pop).enumerate() {
-            let slot = tail.wrapping_add(i) % N;
-            *out = buf[slot];
+            let slot = tail.wrapping_add(i) & mask;
+            // SAFETY: `slot < N` because `N` is a power of two; `slot` lies strictly
+            // in the consumer-owned published window `[tail, head)`, disjoint from any
+            // slot the producer can write before the `Release` store below.
+            *out = unsafe { addr_of!((*base_ptr)[slot]).read() };
         }
 
-        dmb_sy();
         self.tail
             .0
             .store(tail.wrapping_add(to_pop), Ordering::Release);
@@ -275,5 +304,34 @@ impl<const N: usize> VectraIrRingBuffer<N> {
 impl<const N: usize> Default for VectraIrRingBuffer<N> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VectraIrRingBuffer, ZERO_VECTRA_IR_PACKET};
+    use core::sync::atomic::Ordering;
+
+    #[test]
+    fn contract_ring_buffer_handles_usize_max_wraparound_without_corruption() {
+        let ring: VectraIrRingBuffer<8> = VectraIrRingBuffer::new();
+        // Seed head & tail near usize::MAX to test exact power-of-two rollover.
+        let near_max = usize::MAX - 2;
+        ring.head.0.store(near_max, Ordering::Relaxed);
+        ring.tail.0.store(near_max, Ordering::Relaxed);
+
+        let mut batch = [ZERO_VECTRA_IR_PACKET; 6];
+        for (i, pkt) in batch.iter_mut().enumerate() {
+            pkt.duration_ticks = (i as u32) + 100;
+        }
+        assert_eq!(ring.push_batch_slice(&batch), 6);
+        assert_eq!(ring.len(), 6);
+
+        let mut out = [ZERO_VECTRA_IR_PACKET; 6];
+        assert_eq!(ring.pop_batch_slice(&mut out), 6);
+        assert!(ring.is_empty());
+        for (i, pkt) in out.iter().enumerate() {
+            assert_eq!(pkt.duration_ticks, (i as u32) + 100);
+        }
     }
 }

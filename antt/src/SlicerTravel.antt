@@ -2,9 +2,9 @@
 -- Travel planner squared-distance symmetry, 2-opt gain positivity, and order-lock tags.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
-from std.Path use refl, ◌≡◌
+from std.Path use ◌≡◌
 
-abbrev pub dist_sq_2d (dx dy : ℕ) : ℕ
+abbrev pub dist_sq_2d : (dx dy : ℕ) → ℕ
 dist_sq_2d dx dy = dx * dx + dy * dy
 
 pub dist_sq_comm : (dx dy : ℕ) → dist_sq_2d dx dy ≡ dist_sq_2d dy dx

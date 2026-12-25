@@ -1,11 +1,19 @@
-//! Strongly typed MMIO register blocks for the Allwinner T113-S3 Host Application SoC.
+//! Strongly typed MMIO register blocks and one-shot `Peripherals::take()` singleton
+//! for the Allwinner T113-S3 Host Application SoC.
 //!
 //! Maps ARM Generic Interrupt Controller v2 (`GIC-400` Distributor at `0x0302_1000` &
 //! CPU Interface at `0x0302_2000`), DesignWare 16550 UART (`UART1` at `0x0250_0400` &
-//! `UART5` at `0x0250_1400`), and Hardware Watchdog (`0x0205_00B0`) layouts.
+//! `UART5` at `0x0250_1400`), Hardware Watchdog (`0x0205_00B0`), Display/USB/eMMC
+//! controllers, CCU clock registers, and HiFi4 `MSGBOX`.
 
+use crate::dsp_msgbox::HardwareMsgBox;
+use crate::peripherals::{
+    De2RegisterBlock, EhciOperationalRegisters, PortDRegisterBlock, TconLcdRegisterBlock,
+    EHCI_OPERATIONAL_BASE, PORTD_BASE,
+};
+use core::sync::atomic::{AtomicBool, Ordering};
 use vectra_core::hardware_map::t113_s3::*;
-use vectra_core::mmio::VolatileRegister;
+use vectra_core::mmio::{MmioBlock, MmioReg, ReadOnly, ReadWrite, VolatileRegister};
 
 /// GIC-400 Distributor Register Block (`GICD` at `0x0302_1000`).
 #[repr(C)]
@@ -41,27 +49,6 @@ pub struct GicDistributorBlock {
 
 pub const GICD_BASE: usize = 0x0302_1000;
 
-impl GicDistributorBlock {
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// `base` must be the MMIO base address of this register block, mapped and accessible
-    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
-    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
-        &*(base as *const Self)
-    }
-
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
-    /// reference to the same registers is live for `'a`, and that the peripheral clock
-    /// and pin mux are already configured for the access to be meaningful.
-    pub unsafe fn gicd<'a>() -> &'a Self {
-        Self::from_base(GICD_BASE)
-    }
-}
-
 /// GIC-400 CPU Interface Register Block (`GICC` at `0x0302_2000`).
 #[repr(C)]
 pub struct GicCpuInterfaceBlock {
@@ -84,27 +71,6 @@ pub struct GicCpuInterfaceBlock {
 pub const GICC_BASE: usize = 0x0302_2000;
 pub const GICC_IAR_ADDR: usize = 0x0302_200C;
 pub const GICC_EOIR_ADDR: usize = 0x0302_2010;
-
-impl GicCpuInterfaceBlock {
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// `base` must be the MMIO base address of this register block, mapped and accessible
-    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
-    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
-        &*(base as *const Self)
-    }
-
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
-    /// reference to the same registers is live for `'a`, and that the peripheral clock
-    /// and pin mux are already configured for the access to be meaningful.
-    pub unsafe fn gicc<'a>() -> &'a Self {
-        Self::from_base(GICC_BASE)
-    }
-}
 
 impl Default for GicCpuInterfaceBlock {
     fn default() -> Self {
@@ -139,37 +105,6 @@ pub struct T113UartRegisterBlock {
     pub msr: VolatileRegister<u32>,
     /// Scratchpad Register (`0x1C`)
     pub sch: VolatileRegister<u32>,
-}
-
-impl T113UartRegisterBlock {
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// `base` must be the MMIO base address of this register block, mapped and accessible
-    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
-    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
-        &*(base as *const Self)
-    }
-
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
-    /// reference to the same registers is live for `'a`, and that the peripheral clock
-    /// and pin mux are already configured for the access to be meaningful.
-    pub unsafe fn uart1<'a>() -> &'a Self {
-        Self::from_base(UART1_BASE)
-    }
-
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
-    /// reference to the same registers is live for `'a`, and that the peripheral clock
-    /// and pin mux are already configured for the access to be meaningful.
-    pub unsafe fn uart5<'a>() -> &'a Self {
-        Self::from_base(UART5_BASE)
-    }
 }
 
 impl Default for T113UartRegisterBlock {
@@ -215,25 +150,6 @@ impl T113WatchdogBlock {
     pub const MODE_ENABLE: u32 = 1 << 0;
     /// Watchdog IRQ enable bit (Bit 0).
     pub const IRQ_ENABLE: u32 = 1 << 0;
-
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// `base` must be the MMIO base address of this register block, mapped and accessible
-    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
-    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
-        &*(base as *const Self)
-    }
-
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
-    /// reference to the same registers is live for `'a`, and that the peripheral clock
-    /// and pin mux are already configured for the access to be meaningful.
-    pub unsafe fn watchdog<'a>() -> &'a Self {
-        Self::from_base(T113_WATCHDOG_BASE)
-    }
 }
 
 impl Default for T113WatchdogBlock {
@@ -244,6 +160,134 @@ impl Default for T113WatchdogBlock {
             ctrl: VolatileRegister::new(0),
             cfg: VolatileRegister::new(0),
             mode: VolatileRegister::new(0),
+        }
+    }
+}
+
+static PERIPHERALS_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// One-shot owned singleton of all Allwinner T113-S3 Host SoC MMIO peripherals.
+pub struct Peripherals {
+    pub gicd: MmioBlock<GicDistributorBlock, GICD_BASE>,
+    pub gicc_core0: MmioBlock<GicCpuInterfaceBlock, GICC_BASE>,
+    pub gicc_core1: MmioBlock<GicCpuInterfaceBlock, GICC_BASE>,
+    pub uart1: MmioBlock<T113UartRegisterBlock, UART1_BASE>,
+    pub uart5: MmioBlock<T113UartRegisterBlock, UART5_BASE>,
+    pub watchdog: MmioBlock<T113WatchdogBlock, T113_WATCHDOG_BASE>,
+    pub portd: MmioBlock<PortDRegisterBlock, PORTD_BASE>,
+    pub tcon_lcd: MmioBlock<TconLcdRegisterBlock, TCON_LCD_BASE>,
+    pub de2: MmioBlock<De2RegisterBlock, DE2_BASE>,
+    pub ehci: MmioBlock<EhciOperationalRegisters, EHCI_OPERATIONAL_BASE>,
+    pub ccu_apb2: MmioReg<u32, APB2_CLK_REG, ReadWrite>,
+    pub ccu_smhc2_clk: MmioReg<u32, SMHC2_CLK_REG, ReadWrite>,
+    pub ccu_smhc_bgr: MmioReg<u32, SMHC_BGR_REG, ReadWrite>,
+    pub msgbox: HardwareMsgBox,
+}
+
+/// Core 0 (Non-RT Host / UI / Storage / DSP) disjoint peripheral partition.
+pub struct Core0Peripherals {
+    pub gicd: MmioBlock<GicDistributorBlock, GICD_BASE>,
+    pub gicc: MmioBlock<GicCpuInterfaceBlock, GICC_BASE>,
+    pub portd: MmioBlock<PortDRegisterBlock, PORTD_BASE>,
+    pub tcon_lcd: MmioBlock<TconLcdRegisterBlock, TCON_LCD_BASE>,
+    pub de2: MmioBlock<De2RegisterBlock, DE2_BASE>,
+    pub ehci: MmioBlock<EhciOperationalRegisters, EHCI_OPERATIONAL_BASE>,
+    pub ccu_apb2: MmioReg<u32, APB2_CLK_REG, ReadWrite>,
+    pub ccu_smhc2_clk: MmioReg<u32, SMHC2_CLK_REG, ReadWrite>,
+    pub ccu_smhc_bgr: MmioReg<u32, SMHC_BGR_REG, ReadWrite>,
+    pub msgbox: HardwareMsgBox,
+}
+
+/// Core 1 (Hard-RT 4 kHz Motion / UART Links / Watchdog) disjoint peripheral partition.
+pub struct Core1Peripherals {
+    pub gicc: MmioBlock<GicCpuInterfaceBlock, GICC_BASE>,
+    pub uart1: MmioBlock<T113UartRegisterBlock, UART1_BASE>,
+    pub uart5: MmioBlock<T113UartRegisterBlock, UART5_BASE>,
+    pub watchdog: MmioBlock<T113WatchdogBlock, T113_WATCHDOG_BASE>,
+}
+
+impl Peripherals {
+    /// Atomically claims the T113-S3 peripheral singleton at most once per boot.
+    ///
+    /// Note: `GICC` (`0x0302_2000`) is banked per-CPU by the ARM GIC-400 hardware,
+    /// so `gicc_core0` and `gicc_core1` refer to distinct hardware banks on Core 0
+    /// and Core 1 respectively.
+    pub fn take() -> Option<Self> {
+        if PERIPHERALS_TAKEN
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return None;
+        }
+        // SAFETY: `PERIPHERALS_TAKEN` transitioned `false -> true` atomically, so
+        // this constructor runs at most once per program execution; every base
+        // address is compile-time verified non-null and aligned by `MmioBlock`/`MmioReg`.
+        unsafe {
+            Some(Self {
+                gicd: MmioBlock::from_const_base(),
+                gicc_core0: MmioBlock::from_const_base(),
+                gicc_core1: MmioBlock::from_const_base(),
+                uart1: MmioBlock::from_const_base(),
+                uart5: MmioBlock::from_const_base(),
+                watchdog: MmioBlock::from_const_base(),
+                portd: MmioBlock::from_const_base(),
+                tcon_lcd: MmioBlock::from_const_base(),
+                de2: MmioBlock::from_const_base(),
+                ehci: MmioBlock::from_const_base(),
+                ccu_apb2: MmioReg::from_const_addr(),
+                ccu_smhc2_clk: MmioReg::from_const_addr(),
+                ccu_smhc_bgr: MmioReg::from_const_addr(),
+                msgbox: HardwareMsgBox {
+                    fifo_status: MmioReg::<u32, { MSGBOX_BASE + crate::dsp_msgbox::MSGBOX_FIFO_STATUS_OFFSET }, ReadOnly>::from_const_addr(),
+                    msg_status: MmioReg::<u32, { MSGBOX_BASE + crate::dsp_msgbox::MSGBOX_MSG_STATUS_OFFSET }, ReadOnly>::from_const_addr(),
+                    msg_reg: MmioReg::<u32, { MSGBOX_BASE + crate::dsp_msgbox::MSGBOX_MSG_REG_OFFSET }, ReadWrite>::from_const_addr(),
+                },
+            })
+        }
+    }
+
+    /// Statically partitions peripherals into disjoint Core 0 and Core 1 sets for AMP boot.
+    pub fn split_for_amp(self) -> (Core0Peripherals, Core1Peripherals) {
+        (
+            Core0Peripherals {
+                gicd: self.gicd,
+                gicc: self.gicc_core0,
+                portd: self.portd,
+                tcon_lcd: self.tcon_lcd,
+                de2: self.de2,
+                ehci: self.ehci,
+                ccu_apb2: self.ccu_apb2,
+                ccu_smhc2_clk: self.ccu_smhc2_clk,
+                ccu_smhc_bgr: self.ccu_smhc_bgr,
+                msgbox: self.msgbox,
+            },
+            Core1Peripherals {
+                gicc: self.gicc_core1,
+                uart1: self.uart1,
+                uart5: self.uart5,
+                watchdog: self.watchdog,
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Peripherals;
+
+    #[test]
+    fn contract_peripherals_take_is_one_shot_and_splits_disjoint_amp() {
+        let p = Peripherals::take();
+        assert!(p.is_some(), "first Peripherals::take() must succeed");
+        assert!(
+            Peripherals::take().is_none(),
+            "second Peripherals::take() must return None"
+        );
+        if let Some(p) = p {
+            let (c0, c1) = p.split_for_amp();
+            assert_ne!(c0.gicd.base_addr(), c1.uart1.base_addr());
+            assert_ne!(c1.uart1.base_addr(), c1.uart5.base_addr());
+            assert_ne!(c0.portd.base_addr(), c0.de2.base_addr());
         }
     }
 }

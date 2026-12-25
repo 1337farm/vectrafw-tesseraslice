@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Allwinner T113-S3 Bare-Metal Peripheral Drivers (`peripherals.rs`):
 //! - Storage: `SMHC2` eMMC 5.0 8-bit SDR @ 50 MHz (`0x0402_2000`) & `USB_EHCI` Bulk-Only Transport (`0x0410_1000`).
 //! - Networking: `EMAC` 10/100M RMII (`0x0450_0000`) & `SMHC1` Realtek 4-bit SDIO Wi-Fi (`0x0402_1000`).
@@ -212,35 +213,33 @@ impl Smhc2EmmcController {
     pub const CMD18_READ_MULTIPLE_BLOCK: u8 = 18;
     pub const CMD25_WRITE_MULTIPLE_BLOCK: u8 = 25;
 
-    /// # Safety
-    ///
-    /// Must be called once during single-threaded boot, before any other core or interrupt
-    /// handler touches these registers, and never concurrently with peripheral initialisation.
-    pub unsafe fn init() {
-        use core::ptr::{read_volatile, write_volatile};
-        let ccu_base = vectra_core::hardware_map::t113_s3::CCU_BASE as *mut u32;
-
-        // Use the explicit offsets as requested in the issue (0x0838 and 0x084C)
-        let smhc2_clk = ccu_base.byte_add(0x0838);
-        write_volatile(smhc2_clk, read_volatile(smhc2_clk) | (1 << 31)); // Enable clock
-
-        // Ungate the bus using bits 2 and 18
-        let smhc_bgr = ccu_base.byte_add(0x084C);
-        write_volatile(smhc_bgr, read_volatile(smhc_bgr) | (1 << 2) | (1 << 18));
-
-        // eMMC on SMHC2 at 0x04022000
-        let _smhc2_base = vectra_core::hardware_map::t113_s3::SMHC2_EMMC_BASE as *mut u32;
+    /// Configures the T113-S3 CCU SMHC2 clock (`0x0200_1838`) and bus-gating/reset
+    /// register (`0x0200_184C`) using owned singleton `MmioReg` tokens.
+    pub fn init_emmc(
+        smhc2_clk: &mut vectra_core::mmio::MmioReg<
+            u32,
+            { vectra_core::hardware_map::t113_s3::SMHC2_CLK_REG },
+            vectra_core::mmio::ReadWrite,
+        >,
+        smhc_bgr: &mut vectra_core::mmio::MmioReg<
+            u32,
+            { vectra_core::hardware_map::t113_s3::SMHC_BGR_REG },
+            vectra_core::mmio::ReadWrite,
+        >,
+    ) {
+        use vectra_core::hardware_map::t113_s3;
+        smhc2_clk.write(0x8100_000B);
+        smhc_bgr.modify(|val| val | t113_s3::SMHC2_GATE_BIT | t113_s3::SMHC2_RST_BIT);
     }
 
-    /// Builds a contiguous scatter-gather IDMAC descriptor chain inside the Uncached DMA Arena
-    /// for multi-block `CMD18`/`CMD25` transfers of 4096-byte pages.
-    pub fn init_emmc(&self) {
+    /// Register-level SMHC2 clock/reset sequence for host mock testing.
+    pub fn init_emmc_regs(
+        smhc2_clk: &mut VolatileRegister<u32>,
+        smhc_bgr: &mut VolatileRegister<u32>,
+    ) {
         use vectra_core::hardware_map::t113_s3;
-        use vectra_core::mmio::VolatileRegister;
-        let clk = VolatileRegister::<u32>::new(t113_s3::SMHC2_CLK_REG as u32);
-        let bgr = VolatileRegister::<u32>::new(t113_s3::SMHC_BGR_REG as u32);
-        clk.write(0x8100_000B);
-        bgr.modify(|val| val | t113_s3::SMHC2_GATE_BIT | t113_s3::SMHC2_RST_BIT);
+        smhc2_clk.write(0x8100_000B);
+        smhc_bgr.modify(|val| val | t113_s3::SMHC2_GATE_BIT | t113_s3::SMHC2_RST_BIT);
     }
 
     pub fn build_idmac_chain(
@@ -458,27 +457,8 @@ pub struct PortDRegisterBlock {
 pub const PORTD_BASE: usize = 0x0200_0090;
 
 impl PortDRegisterBlock {
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// `base` must be the MMIO base address of this register block, mapped and accessible
-    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
-    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
-        &*(base as *const Self)
-    }
-
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
-    /// reference to the same registers is live for `'a`, and that the peripheral clock
-    /// and pin mux are already configured for the access to be meaningful.
-    pub unsafe fn portd<'a>() -> &'a Self {
-        Self::from_base(PORTD_BASE)
-    }
-
     /// Sets `PD0..PD25` to Alternate Function 2 (`0x2222_2222`) for the 480x272 parallel RGB TTL panel.
-    pub fn configure_pd0_pd25_lcd_af2(&self) {
+    pub fn configure_pd0_pd25_lcd_af2(&mut self) {
         // PD0..PD7 -> AF2 (0x2222_2222)
         self.pd_cfg0.write(0x2222_2222);
         // PD8..PD15 -> AF2 (0x2222_2222)
@@ -522,30 +502,9 @@ pub struct TconLcdRegisterBlock {
 impl TconLcdRegisterBlock {
     pub const TCON_LCD_BASE_ADDR: usize = TCON_LCD_BASE;
 
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// `base` must be the MMIO base address of this register block, mapped and accessible
-    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
-    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
-        &*(base as *const Self)
-    }
-
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
-    /// reference to the same registers is live for `'a`, and that the peripheral clock
-    /// and pin mux are already configured for the access to be meaningful.
-    pub unsafe fn tcon_lcd<'a>() -> &'a Self {
-        Self::from_base(TCON_LCD_BASE)
-    }
-
     /// Swaps the active scanout framebuffer DMA address between `0x47E0_0000` (`fb0`) and `0x47E9_0000` (`fb1`).
-    pub fn swap_vblank_framebuffer(&self, use_fb1: bool) {
-        unsafe {
-            De2RegisterBlock::de2().swap_vblank_framebuffer(use_fb1);
-        }
+    pub fn swap_vblank_framebuffer(&self, de2: &De2RegisterBlock, use_fb1: bool) {
+        de2.swap_vblank_framebuffer(use_fb1);
     }
 }
 
@@ -572,25 +531,6 @@ pub struct De2RegisterBlock {
 
 impl De2RegisterBlock {
     pub const DE2_BASE_ADDR: usize = DE2_BASE;
-
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// `base` must be the MMIO base address of this register block, mapped and accessible
-    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
-    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
-        &*(base as *const Self)
-    }
-
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
-    /// reference to the same registers is live for `'a`, and that the peripheral clock
-    /// and pin mux are already configured for the access to be meaningful.
-    pub unsafe fn de2<'a>() -> &'a Self {
-        Self::from_base(DE2_BASE)
-    }
 
     /// Switches the active scanout DMA address atomically between `0x47E0_0000` (`fb0`) and `0x47E9_0000` (`fb1`).
     #[inline(always)]
@@ -667,26 +607,7 @@ pub struct EhciOperationalRegisters {
 
 pub const EHCI_OPERATIONAL_BASE: usize = 0x0410_1010;
 
-impl EhciOperationalRegisters {
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// `base` must be the MMIO base address of this register block, mapped and accessible
-    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
-    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
-        &*(base as *const Self)
-    }
 
-    #[inline(always)]
-    /// # Safety
-    ///
-    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
-    /// reference to the same registers is live for `'a`, and that the peripheral clock
-    /// and pin mux are already configured for the access to be meaningful.
-    pub unsafe fn ehci<'a>() -> &'a Self {
-        Self::from_base(EHCI_OPERATIONAL_BASE)
-    }
-}
 
 impl Default for EhciOperationalRegisters {
     fn default() -> Self {
@@ -701,5 +622,47 @@ impl Default for EhciOperationalRegisters {
             configflag: VolatileRegister::new(0),
             portsc: VolatileRegister::new(0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EmacDmaDesc, Smhc2EmmcController, SmhcDmaDesc, UNCACHED_DMA_ARENA_BASE, UNCACHED_DMA_ARENA_END};
+    use vectra_core::hardware_map::t113_s3;
+    use vectra_core::mmio::VolatileRegister;
+
+    #[test]
+    fn contract_emmc_init_sets_clock_and_preserves_bgr_bits() {
+        let mut clk = VolatileRegister::new(0u32);
+        let mut bgr = VolatileRegister::new(0x0001_0001u32);
+        Smhc2EmmcController::init_emmc_regs(&mut clk, &mut bgr);
+        assert_eq!(clk.read(), 0x8100_000B);
+        assert_eq!(
+            bgr.read(),
+            0x0001_0001 | t113_s3::SMHC2_GATE_BIT | t113_s3::SMHC2_RST_BIT
+        );
+    }
+
+    #[test]
+    fn contract_emac_dma_arena_boundaries() {
+        assert!(EmacDmaDesc::is_in_uncached_dma_arena(UNCACHED_DMA_ARENA_BASE));
+        assert!(EmacDmaDesc::is_in_uncached_dma_arena(UNCACHED_DMA_ARENA_END - 1));
+        assert!(!EmacDmaDesc::is_in_uncached_dma_arena(UNCACHED_DMA_ARENA_BASE - 1));
+        assert!(!EmacDmaDesc::is_in_uncached_dma_arena(UNCACHED_DMA_ARENA_END));
+        assert!(!EmacDmaDesc::is_in_uncached_dma_arena(0));
+    }
+
+    #[test]
+    fn contract_idmac_chain_flags_and_termination() {
+        let mut descs = [SmhcDmaDesc::new_transfer(0, 0, 0, false, false); 4];
+        let count = Smhc2EmmcController::build_idmac_chain(&mut descs, 0x47E0_0000, 0x47E1_0000, 4097);
+        assert_eq!(count, 2);
+        assert_ne!(descs[0].config & SmhcDmaDesc::DES_FIRST, 0);
+        assert_eq!(descs[0].config & SmhcDmaDesc::DES_LAST, 0);
+        assert_eq!(descs[0].buf_size, 4096);
+        assert_eq!(descs[1].config & SmhcDmaDesc::DES_FIRST, 0);
+        assert_ne!(descs[1].config & SmhcDmaDesc::DES_LAST, 0);
+        assert_eq!(descs[1].buf_size, 1);
+        assert_eq!(descs[1].next_desc_addr, 0);
     }
 }

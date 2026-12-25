@@ -304,7 +304,7 @@ mod bare_metal {
 
     #[no_mangle]
     pub unsafe extern "C" fn EXTI1_IRQHandler() {
-        let exti = ExtiRegisterBlock::exti();
+        let exti = crate::registers::Peripherals::steal().exti.as_ref();
         // Clear EXTI line 1 pending bit by writing 1 to PR bit 1
         exti.pr.write(1 << 1);
         (*core::ptr::addr_of_mut!(TOOLHEAD_DISPATCHER)).on_exti1_pa1_fifo_watermark_irq();
@@ -319,7 +319,7 @@ mod bare_metal {
     #[no_mangle]
     pub unsafe extern "C" fn SPI1_DMA_IRQHandler() {
         // Clear DMA1 Channel 2 Transfer Complete flag (bit 5 in intclr)
-        let dma = ToolDma1RegisterBlock::dma1();
+        let dma = crate::registers::Peripherals::steal().dma1.as_ref();
         dma.intclr.write(1 << 5);
 
         // Receive real 96-byte raw sample burst from DMA buffer (16 samples * 6 bytes)
@@ -353,16 +353,16 @@ mod bare_metal {
 
     #[no_mangle]
     pub unsafe extern "C" fn USART1_IRQHandler() {
-        let gpioa = ToolGpioRegisterBlock::gpioa();
-        let gpiob = ToolGpioRegisterBlock::gpiob();
+        let gpioa = crate::registers::Peripherals::steal().gpioa.as_ref();
+        let gpiob = crate::registers::Peripherals::steal().gpiob.as_ref();
         (*core::ptr::addr_of_mut!(TOOLHEAD_DISPATCHER)).on_usart1_watchdog_timeout_irq(gpioa, gpiob);
     }
 
     #[no_mangle]
     pub unsafe extern "C" fn HardFault_Handler() -> ! {
         // Emergency heater kill on toolhead
-        let gpioa = ToolGpioRegisterBlock::gpioa();
-        let gpiob = ToolGpioRegisterBlock::gpiob();
+        let gpioa = crate::registers::Peripherals::steal().gpioa.as_ref();
+        let gpiob = crate::registers::Peripherals::steal().gpiob.as_ref();
         (*core::ptr::addr_of_mut!(TOOLHEAD_DISPATCHER)).on_usart1_watchdog_timeout_irq(gpioa, gpiob);
         loop {
             core::arch::asm!("wfi");

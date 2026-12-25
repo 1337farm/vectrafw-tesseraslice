@@ -1,10 +1,10 @@
 -- Migrated from lean/SlicerSupports.lean
 -- Support pillar vertical range, bed-contact grounding, and solid-exclusion invariants.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from std.Bool use Bool, cond, false, true
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.Bool use Bool, false, true
 from native.Bool use ltb
-from std.Path use refl, ◌≡◌
+from std.Path use ◌≡◌
 
 unfoldable pub pillar_on_layer : ℕ → ℕ → Bool
 pillar_on_layer l overhang_layer = ltb l overhang_layer

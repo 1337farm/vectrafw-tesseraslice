@@ -40,16 +40,16 @@ path = "test_support_minvoid.rs"
 
 [dependencies]
 vectra-core = { path = "../crates/vectra-core" }
-vectra-host = { path = "../crates/vectra-host" }
 vectra-motion = { path = "../crates/vectra-motion" }
+
+[dev-dependencies]
+vectra-cli = { path = "../crates/vectra-cli" }
+vectra-host = { path = "../crates/vectra-host" }
 vectra-safety = { path = "../crates/vectra-safety" }
 vectra-mcu-main = { path = "../crates/vectra-mcu-main" }
 vectra-mcu-tool = { path = "../crates/vectra-mcu-tool" }
 tessera-slicer = { path = "../crates/tessera-slicer" }
 tessera-export = { path = "../crates/tessera-export" }
-
-[dev-dependencies]
-vectra-cli = { path = "../crates/vectra-cli" }
 
 [lints]
 workspace = true

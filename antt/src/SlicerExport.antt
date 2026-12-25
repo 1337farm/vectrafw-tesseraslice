@@ -2,7 +2,6 @@
 -- Vectra IR (.vir) indexed & streaming container byte-layout constants and offset invariants.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
-from std.Path use refl, ◌≡◌
 
 abbrev pub vir_packet_payload_size : ℕ
 vir_packet_payload_size = 88
@@ -31,7 +30,7 @@ vir_stream_layer_entry_size = 24
 abbrev pub layer_table_offset_indexed : ℕ
 layer_table_offset_indexed = vir_indexed_header_size
 
-abbrev pub packet_area_offset_indexed (num_layers : ℕ) : ℕ
+abbrev pub packet_area_offset_indexed : (num_layers : ℕ) → ℕ
 packet_area_offset_indexed num_layers =
   layer_table_offset_indexed + num_layers * vir_indexed_layer_entry_size
 

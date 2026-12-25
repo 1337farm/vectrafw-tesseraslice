@@ -208,8 +208,8 @@ mod tests {
         assert_eq!(iwdg_mgr.kick_count, 1);
 
         let mut pvd = PvdBrownoutDetector::new();
-        let pwr = PwrRegisterBlock::default();
-        pvd.init(&pwr);
+        let mut pwr = PwrRegisterBlock::default();
+        pvd.init(&mut pwr);
         assert!(pvd.initialized);
         assert_eq!(
             pwr.ctrl.read()
@@ -421,42 +421,42 @@ mod tests {
 
         // 2. Controller unlock and safety sector boundary protection
         let mut ctrl = N32G455FlashIapController::new();
-        let regs = FlashRegisterBlock::default();
+        let mut regs = FlashRegisterBlock::default();
         assert_eq!(ctrl.state, FlashIapState::Locked);
 
         // Erase fails when locked
         assert_eq!(
-            ctrl.erase_page(0x0800_A000, &regs),
+            ctrl.erase_page(0x0800_A000, &mut regs),
             Err(FlashIapError::FlashLocked)
         );
 
         // Unlock controller
-        assert!(ctrl.unlock(&regs).is_ok());
+        assert!(ctrl.unlock(&mut regs).is_ok());
         assert!(ctrl.is_unlocked);
         assert_eq!(ctrl.state, FlashIapState::Ready);
 
         // Bootloader sector (0x0800_0000 .. 0x0800_A000) is strictly protected!
         assert_eq!(
-            ctrl.erase_page(BOOTLOADER_BASE, &regs),
+            ctrl.erase_page(BOOTLOADER_BASE, &mut regs),
             Err(FlashIapError::ProtectedBootloaderSector(BOOTLOADER_BASE))
         );
         assert_eq!(
-            ctrl.erase_page(0x0800_8000, &regs),
+            ctrl.erase_page(0x0800_8000, &mut regs),
             Err(FlashIapError::ProtectedBootloaderSector(0x0800_8000))
         );
         assert_eq!(
-            ctrl.program_word(0x0800_2000, 0x1234_5678, &regs),
+            ctrl.program_word(0x0800_2000, 0x1234_5678, &mut regs),
             Err(FlashIapError::ProtectedBootloaderSector(0x0800_2000))
         );
 
         // Erase application page (Page 20 at 0x0800_A000)
-        assert!(ctrl.erase_page(APP_VECTOR_TABLE_BASE, &regs).is_ok());
+        assert!(ctrl.erase_page(APP_VECTOR_TABLE_BASE, &mut regs).is_ok());
         assert!(ctrl.is_page_erased(20));
         assert_eq!(ctrl.pages_erased_count, 1);
 
         // Program word in application space
         assert!(ctrl
-            .program_word(APP_VECTOR_TABLE_BASE, 0x2001_8000, &regs)
+            .program_word(APP_VECTOR_TABLE_BASE, 0x2001_8000, &mut regs)
             .is_ok());
         assert_eq!(ctrl.words_programmed_count, 1);
 

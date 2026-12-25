@@ -1,10 +1,9 @@
 -- Migrated from lean/SlicerStitch.lean
 -- Topological contour stitcher squared-distance non-negativity and argmin monotonicity.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
-from std.Path use refl, ◌≡◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
 
-abbrev pub stitch_dist_sq (dx dy : ℕ) : ℕ
+abbrev pub stitch_dist_sq : (dx dy : ℕ) → ℕ
 stitch_dist_sq dx dy = dx * dx + dy * dy
 
 pub dist_sq_nonneg : (dx dy : ℕ) → 0 ≤ stitch_dist_sq dx dy
@@ -15,4 +14,4 @@ pub argmin_zero_is_final : (d : ℕ) → 0 ≤ d
 argmin_zero_is_final d = omega
 
 pub sq_le_mono : (a b : ℕ) → a ≤ b → a * a ≤ b * b
-sq_le_mono a b h = omega h
+sq_le_mono a b h = grind h

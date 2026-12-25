@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn test_volatile_register_read_write_modify() {
-        let reg = super::mmio::VolatileRegister::new(0x1234_5678u32);
+        let mut reg = super::mmio::VolatileRegister::new(0x1234_5678u32);
         assert_eq!(reg.read(), 0x1234_5678);
 
         reg.write(0xDEAD_BEEF);

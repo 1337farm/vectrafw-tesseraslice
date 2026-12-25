@@ -100,7 +100,7 @@ impl PvdBrownoutDetector {
     }
 
     /// Configures the Power Voltage Detector for a $2.9\text{V}$ threshold and enables it.
-    pub fn init(&mut self, pwr: &PwrRegisterBlock) {
+    pub fn init(&mut self, pwr: &mut PwrRegisterBlock) {
         pwr.ctrl
             .modify(|v| (v & !0xE0) | Self::PWR_CTRL_PVDE | Self::PWR_CTRL_PLS_2_9V);
         self.initialized = true;
@@ -133,5 +133,37 @@ impl PvdBrownoutDetector {
 impl Default for PvdBrownoutDetector {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IwdgSafetyManager, PvdBrownoutDetector};
+    use crate::registers::{GpioRegisterBlock, IwdgRegisterBlock, PwrRegisterBlock};
+
+    #[test]
+    fn contract_iwdg_init_sequence_under_20ms() {
+        let mut mgr = IwdgSafetyManager::new();
+        let iwdg = IwdgRegisterBlock::default();
+        mgr.init(&iwdg);
+        assert!(mgr.initialized);
+        assert_eq!(iwdg.predv.read(), IwdgSafetyManager::PRESCALER_DIV64);
+        assert_eq!(iwdg.relv.read(), IwdgSafetyManager::RELOAD_20MS);
+        assert_eq!(iwdg.key.read(), IwdgSafetyManager::KEY_ENABLE);
+        // 12 ticks * 1600 us = 19,200 us < 20,000 us
+        assert!(IwdgSafetyManager::RELOAD_20MS * 1600 < 20_000);
+    }
+
+    #[test]
+    fn contract_pvd_emergency_shutdown_writes_atomic_pbsc() {
+        let mut pvd = PvdBrownoutDetector::new();
+        let mut pwr = PwrRegisterBlock::default();
+        pvd.init(&mut pwr);
+        assert!(pvd.initialized);
+        let gpioa = GpioRegisterBlock::default();
+        let gpiob = GpioRegisterBlock::default();
+        pvd.execute_emergency_shutdown(&gpioa, &gpiob);
+        assert_eq!(gpioa.pbsc.read(), PvdBrownoutDetector::GPIOA_DISABLE_STEPPERS_MASK);
+        assert_eq!(gpiob.pbsc.read(), PvdBrownoutDetector::GPIOB_DISABLE_Z_CUT_BED_MASK);
     }
 }

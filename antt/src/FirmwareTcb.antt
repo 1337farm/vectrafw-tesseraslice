@@ -1,0 +1,53 @@
+-- Formal AnTT specs for no_std TCB primitives (SpinCell, FreeListBumpAllocator, Watchdogs).
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from native.Bool use ltb
+from std.Path use refl, ◌≡◌
+
+-- 1. SpinCell TTAS / one-shot acquisition transition (false = free, true = held)
+unfoldable pub acquire_next : Bool → Bool
+acquire_next false = true
+acquire_next true = true
+
+unfoldable pub acquire_ok : Bool → Bool
+acquire_ok false = true
+acquire_ok true = false
+
+pub spin_double_acquire_fails : (s : Bool) → acquire_ok (acquire_next s) ≡ false
+unfolding acquire_ok acquire_next
+spin_double_acquire_fails false = refl
+spin_double_acquire_fails true = refl
+
+-- 2. FreeListBumpAllocator split conservation (front_pad + size + tail == blk_size)
+pub freelist_split_conserved :
+  (blk_off aligned size blk_end : ℕ) →
+  blk_off ≤ aligned →
+  aligned + size ≤ blk_end →
+  (aligned - blk_off) + size + (blk_end - (aligned + size)) ≡ blk_end - blk_off
+freelist_split_conserved blk_off aligned size blk_end h1 h2 = omega (h1, h2)
+
+pub freelist_coalesce_adjacent :
+  (off1 sz1 off2 sz2 : ℕ) →
+  off1 + sz1 ≡ off2 →
+  (off2 + sz2) - off1 ≡ sz1 + sz2
+freelist_coalesce_adjacent off1 sz1 off2 sz2 h = omega h
+
+-- 3. IWDG timeout strictly under 20 ms (12 * 1600 us = 19200 us < 20000 us)
+abbrev pub iwdg_reload_ticks : ℕ
+iwdg_reload_ticks = 12
+
+abbrev pub iwdg_tick_us : ℕ
+iwdg_tick_us = 1600
+
+pub iwdg_timeout_strictly_lt_20ms : iwdg_reload_ticks * iwdg_tick_us < 20000
+iwdg_timeout_strictly_lt_20ms = omega
+
+-- 4. ToolheadWatchdog saturating tick stays <= timeout
+unfoldable pub sat_inc : ℕ → ℕ → ℕ
+sat_inc t max = cond (ltb t max) (suc t) max
+
+pub watchdog_sat_bounded :
+  (t max : ℕ) → t ≤ max → sat_inc t max ≤ max
+unfolding sat_inc
+watchdog_sat_bounded t max h = grind h

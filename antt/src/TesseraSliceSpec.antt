@@ -1,8 +1,8 @@
 -- Migrated from lean/TesseraSliceSpec.lean
 -- Core mechanized invariants for TesseraSlice (27 required theorems, zero holes, zero axioms).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
-from std.Bool use Bool, cond, false, true
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, false, true
 from std.Path use refl, ◌≡◌
 
 -- §1. Commuted ray-cast short-circuit & AABB filtering
@@ -17,7 +17,7 @@ commuted_ray_cast_short_circuit_sound false true = refl
 commuted_ray_cast_short_circuit_sound true false = refl
 commuted_ray_cast_short_circuit_sound true true = refl
 
-abbrev pub in_interval (x lo hi : ℕ) : Type 0
+abbrev pub in_interval : (x lo hi : ℕ) → Type 0
 in_interval x lo hi = (lo ≤ x) × (x ≤ hi)
 
 pub aabb_filter_preserves_intersections : (x lo hi min_b max_b : ℕ) → min_b ≤ lo → hi ≤ max_b → in_interval x lo hi → in_interval x min_b max_b

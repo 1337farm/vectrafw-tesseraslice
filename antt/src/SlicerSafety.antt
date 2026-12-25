@@ -1,7 +1,7 @@
 -- Migrated from lean/SlicerSafety.lean
 -- Flashforge AD5M build-volume safety envelope (220 x 220 x 220 mm in micrometres).
 
-from Prim.Native.Nat use ℕ, ◌≤◌
+from Prim.Native.Nat use ℕ
 from std.Bool use Bool, cond, false, true
 from native.Bool use leb
 from std.Path use refl, ◌≡◌

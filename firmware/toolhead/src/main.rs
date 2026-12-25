@@ -8,10 +8,7 @@ use vectra_mcu_tool::adxl345_lockin::{
     AccelEllipsoidCal, Adxl345EboardSpiConfig, SpatialLockInDemodulator,
 };
 use vectra_mcu_tool::luenberger_observer::HotendLuenbergerObserver;
-use vectra_mcu_tool::registers::{
-    init_toolhead_clock_tree_and_gpio_pinmux, ToolAdcRegisterBlock, ToolGpioRegisterBlock,
-    ToolIwdgRegisterBlock, ToolRccRegisterBlock, ToolTim1RegisterBlock,
-};
+use vectra_mcu_tool::registers::{init_toolhead_clock_tree_and_gpio_pinmux, Peripherals};
 use vectra_mcu_tool::sensors::hotend_adc12_to_celsius_b4267;
 use vectra_mcu_tool::tool_executive::ToolheadMcuExecutive;
 use vectra_mcu_tool::watchdog_brownout::ToolheadWatchdog;
@@ -20,18 +17,16 @@ use vectra_mcu_tool::watchdog_brownout::ToolheadWatchdog;
 use vectra_core::bump_alloc::BumpAllocator;
 
 #[global_allocator]
-static ALLOCATOR: BumpAllocator<32768> = BumpAllocator {
-    arena: core::cell::UnsafeCell::new([0u8; 32768]),
-    offset: AtomicUsize::new(0),
-};
+static ALLOCATOR: BumpAllocator<32768> = BumpAllocator::new();
 
 /// Hardware safety panic handler: immediately kills hotend power gate (PB7) and PWM (PA8), then halts.
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     // 1. FIRST kill hotend power gate (PB7) and PWM (PA8) low via atomic PBSC writes
     unsafe {
-        let gpioa = ToolGpioRegisterBlock::gpioa();
-        let gpiob = ToolGpioRegisterBlock::gpiob();
+        let p = Peripherals::steal();
+        let gpioa = p.gpioa.as_ref();
+        let gpiob = p.gpiob.as_ref();
         gpioa
             .pbsc
             .write(ToolheadWatchdog::GPIOA_HOTEND_PWM_CLEAR_MASK);
@@ -54,21 +49,26 @@ pub extern "C" fn app_main() -> ! {
     // Reference boot module symbol to guarantee the linker includes the vector table
     let _table_size = vectra_mcu_tool::boot::VECTOR_TABLE_SIZE;
 
-    // 1. Initialize toolhead hardware watchdog
+    // 1. Claim one-shot singleton peripherals
+    let Some(p) = Peripherals::take() else {
+        loop {
+            #[cfg(target_arch = "arm")]
+            unsafe {
+                core::arch::asm!("wfi");
+            }
+        }
+    };
+    let iwdg = p.iwdg.as_ref();
+    let rcc = p.rcc.as_ref();
+    let gpioa = p.gpioa.as_ref();
+    let gpiob = p.gpiob.as_ref();
+    let adc1 = p.adc1.as_ref();
+    let tim1 = p.tim1.as_ref();
+
+    // 2. Initialize toolhead hardware watchdog & 144 MHz clock tree
     let mut watchdog = ToolheadWatchdog::new();
-    let iwdg = unsafe { ToolIwdgRegisterBlock::iwdg() };
     watchdog.init(iwdg);
-
-    // 2. Initialize GPIO & peripheral register blocks and configure 144 MHz clock tree
-    let rcc = unsafe { ToolRccRegisterBlock::rcc() };
-    let gpioa = unsafe { ToolGpioRegisterBlock::gpioa() };
-    let gpiob = unsafe { ToolGpioRegisterBlock::gpiob() };
-    let adc1 = unsafe { ToolAdcRegisterBlock::adc1() };
-    let tim1 = unsafe { ToolTim1RegisterBlock::tim1() };
-
-    unsafe {
-        init_toolhead_clock_tree_and_gpio_pinmux(rcc, gpioa, gpiob);
-    }
+    init_toolhead_clock_tree_and_gpio_pinmux(rcc, gpioa, gpiob);
 
     // 3. Initialize complete Toolhead E-Board executive (endstops, hotend Luenberger observer, 3.2 kHz ADXL345 lock-in)
     let mut executive = ToolheadMcuExecutive::new();

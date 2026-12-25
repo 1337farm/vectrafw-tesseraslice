@@ -1,0 +1,21 @@
+-- Formal AnTT specs for ClaimsLedger batch ID monotonicity and CountingAlloc realloc delta.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- 1. ClaimsLedger batch append assigns strictly increasing IDs [base+1 .. base+k]
+pub claim_batch_first_gt_prev : (prev_max : ℕ) → prev_max < suc prev_max
+claim_batch_first_gt_prev prev_max = omega
+
+pub claim_batch_next_base_disjoint :
+  (prev_max batch_len : ℕ) → 1 ≤ batch_len → prev_max + 1 ≤ prev_max + batch_len
+claim_batch_next_base_disjoint prev_max batch_len h = omega h
+
+-- 2. CountingAlloc::realloc delta conservation
+pub counting_alloc_realloc_grow :
+  (live old_sz new_sz : ℕ) → old_sz ≤ live → old_sz ≤ new_sz → (live - old_sz) + new_sz ≡ live + (new_sz - old_sz)
+counting_alloc_realloc_grow live old_sz new_sz h1 h2 = omega (h1, h2)
+
+pub counting_alloc_realloc_shrink :
+  (live old_sz new_sz : ℕ) → old_sz ≤ live → new_sz ≤ old_sz → (live - old_sz) + new_sz ≤ live
+counting_alloc_realloc_shrink live old_sz new_sz h1 h2 = omega (h1, h2)

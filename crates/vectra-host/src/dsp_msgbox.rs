@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Cadence HiFi4 DSP (@ 600 MHz) `MSGBOX` (`0x0300_3000`) & Closed-Loop RLS Resonance Tracker (`dsp_msgbox.rs`).
 //!
 //! Hardware Audit Invariant: The Allwinner T113-S3 bonds out a single Cadence HiFi4 DSP
@@ -11,14 +12,27 @@
 //! belt tension relaxes over thermal cycles.
 
 use core::f32::consts::PI;
-use core::ptr::{read_volatile, write_volatile};
 use vectra_core::hardware_map::t113_s3::MSGBOX_BASE;
 use vectra_core::math::cos_f32;
+use vectra_core::mmio::{MmioReg, ReadOnly, ReadWrite};
 
 /// `MSGBOX` FIFO Status & Message Register Offsets (`0x0300_3000`).
 pub const MSGBOX_FIFO_STATUS_OFFSET: usize = 0x0050;
 pub const MSGBOX_MSG_STATUS_OFFSET: usize = 0x0070;
 pub const MSGBOX_MSG_REG_OFFSET: usize = 0x0074;
+
+/// Error returned when the HiFi4 DSP `MSGBOX` TX FIFO is full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MsgBoxFull;
+
+/// Owned singleton handle for Allwinner T113-S3 hardware `MSGBOX` channel 0.
+///
+/// Constructed exclusively inside `crate::registers::Peripherals::take()`.
+pub struct HardwareMsgBox {
+    pub fifo_status: MmioReg<u32, { MSGBOX_BASE + MSGBOX_FIFO_STATUS_OFFSET }, ReadOnly>,
+    pub msg_status: MmioReg<u32, { MSGBOX_BASE + MSGBOX_MSG_STATUS_OFFSET }, ReadOnly>,
+    pub msg_reg: MmioReg<u32, { MSGBOX_BASE + MSGBOX_MSG_REG_OFFSET }, ReadWrite>,
+}
 
 /// Cadence HiFi4 DSP Uncached Shared Memory Carve-Out Base (`0x47F8_0000`, 512 KB).
 pub const HIFI4_DSP_UNCACHED_CARVEOUT_BASE: usize = 0x47F8_0000;
@@ -96,24 +110,23 @@ impl HiFi4DspRlsTracker {
         ((fx_chz as f32) * 0.01, (fy_chz as f32) * 0.01)
     }
 
-    /// Writes a 32-bit message word to hardware `MSGBOX` channel 0 (`0x0300_3074`).
-    ///
-    /// # Safety
-    /// Performs volatile write to `MSGBOX_BASE`.
-    pub unsafe fn write_hardware_msgbox(word: u32) {
-        let msg_reg = (MSGBOX_BASE + MSGBOX_MSG_REG_OFFSET) as *mut u32;
-        write_volatile(msg_reg, word);
+    /// Writes a 32-bit message word to hardware `MSGBOX` channel 0 (`0x0300_3074`)
+    /// after verifying the TX FIFO is not full (`FIFO_STATUS[0] == 0`).
+    pub fn try_write_hardware_msgbox(
+        msgbox: &mut HardwareMsgBox,
+        word: u32,
+    ) -> Result<(), MsgBoxFull> {
+        if (msgbox.fifo_status.read() & 0x01) != 0 {
+            return Err(MsgBoxFull);
+        }
+        msgbox.msg_reg.write(word);
+        Ok(())
     }
 
     /// Polls hardware `MSGBOX` channel 0 and reads a pending 32-bit word from the HiFi4 DSP if available.
-    ///
-    /// # Safety
-    /// Performs volatile reads from `MSGBOX_BASE`.
-    pub unsafe fn poll_hardware_msgbox() -> Option<u32> {
-        let status_reg = (MSGBOX_BASE + MSGBOX_MSG_STATUS_OFFSET) as *const u32;
-        let msg_reg = (MSGBOX_BASE + MSGBOX_MSG_REG_OFFSET) as *const u32;
-        if (read_volatile(status_reg) & 0x07) != 0 {
-            Some(read_volatile(msg_reg))
+    pub fn poll_hardware_msgbox(msgbox: &HardwareMsgBox) -> Option<u32> {
+        if (msgbox.msg_status.read() & 0x07) != 0 {
+            Some(msgbox.msg_reg.read())
         } else {
             None
         }

@@ -2,9 +2,9 @@
 -- Quintic spline boundary evaluation, tolerance gate shape, and bead width bounds.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
-from std.Bool use Bool, cond
+from std.Bool use cond
 from native.Bool use leb
-from std.Path use refl, ◌≡◌
+from std.Path use ◌≡◌
 
 pub record Quintic : Type 0 where
   pub c0 : ℕ

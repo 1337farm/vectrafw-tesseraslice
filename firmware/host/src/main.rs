@@ -3,7 +3,7 @@
 
 extern crate alloc;
 
-use core::sync::atomic::Ordering;
+use vectra_core::spin_cell::SpinCell;
 
 use vectra_host::boot::boot_core1;
 use vectra_host::executive::{Core1RealTimeExecutive, VectraHostExecutive};
@@ -14,10 +14,11 @@ use vectra_host::interrupts::{
 };
 use vectra_host::ipc::SharedTrajectoryQueue;
 use vectra_host::mmu::init_mmu;
-use vectra_host::registers::{GicCpuInterfaceBlock, GicDistributorBlock, T113UartRegisterBlock};
+use vectra_host::registers::{Core1Peripherals, GicCpuInterfaceBlock, GicDistributorBlock, Peripherals};
 
 /// Lockless 64-byte cacheline-aligned SPSC trajectory queue shared across Core 0 and Core 1.
 static mut SHARED_TRAJECTORY_QUEUE: SharedTrajectoryQueue = SharedTrajectoryQueue::new();
+static CORE1_PERIPHERALS: SpinCell<Option<Core1Peripherals>> = SpinCell::new(None);
 
 #[global_allocator]
 static ALLOCATOR: vectra_host::bounded_alloc::BumpAllocator<524288> =
@@ -52,8 +53,7 @@ static L1_PAGE_TABLE_CORE1: PageTableContainer = PageTableContainer {
 };
 
 /// Initializes GIC-400 Interrupt Distributor for Allwinner T113-S3 real-time peripherals.
-unsafe fn init_gic_distributor() {
-    let gicd = GicDistributorBlock::gicd();
+fn init_gic_distributor(gicd: &GicDistributorBlock) {
     // Disable distributor during configuration
     gicd.ctlr.write(0);
 
@@ -87,8 +87,7 @@ unsafe fn init_gic_distributor() {
 }
 
 /// Initializes GIC-400 CPU Interface on the current core.
-unsafe fn init_gic_cpu_interface() {
-    let gicc = GicCpuInterfaceBlock::gicc();
+fn init_gic_cpu_interface(gicc: &GicCpuInterfaceBlock) {
     // Unmask all priority levels
     gicc.pmr.write(0xFF);
     // Binary point register = 0 (all 8 priority bits compared)
@@ -103,19 +102,33 @@ pub extern "C" fn rust_core0_entry() -> ! {
     // Reference ACTLR_SMP_BIT from boot module to ensure linker pulls vector table
     let _smp_bit = vectra_host::boot::ACTLR_SMP_BIT;
 
+    let Some(periphs) = Peripherals::take() else {
+        loop {
+            #[cfg(target_arch = "arm")]
+            unsafe {
+                core::arch::asm!("wfi");
+            }
+        }
+    };
+    let (core0_p, core1_p) = periphs.split_for_amp();
+    CORE1_PERIPHERALS.with(|slot| *slot = Some(core1_p));
+
     // 1. Initialize ARMv7-A Short-Descriptor L1 Page Table & Carve-Out MMU
     unsafe {
         let pt0 = &mut (*L1_PAGE_TABLE_CORE0.table.get()).0;
         init_mmu(pt0);
-        // 2. Configure GIC-400 Distributor & Core 0 CPU interface
-        init_gic_distributor();
-        init_gic_cpu_interface();
-        // 3. Release Core 1 from reset and vector to rust_core1_entry
+    }
+    // 2. Configure GIC-400 Distributor & Core 0 CPU interface safely via owned tokens
+    init_gic_distributor(core0_p.gicd.as_ref());
+    init_gic_cpu_interface(core0_p.gicc.as_ref());
+    // 3. Release Core 1 from reset and vector to rust_core1_entry
+    unsafe {
         boot_core1(rust_core1_entry);
     }
 
-    // 4. Instantiate Dual-Core AMP VectraHostExecutive
+    // 4. Instantiate Dual-Core AMP VectraHostExecutive with owned MSGBOX handle
     let mut host_executive = VectraHostExecutive::new();
+    host_executive.msgbox = Some(core0_p.msgbox);
 
     // 5. Core 0 Application & UI loop
     loop {
@@ -131,18 +144,28 @@ pub extern "C" fn rust_core0_entry() -> ! {
 /// Core 1 entry point branched to by `boot_core1` cold-boot handshake in `boot.rs`.
 #[no_mangle]
 pub extern "C" fn rust_core1_entry() -> ! {
-    // 1. Initialize MMU for Core 1
+    // 1. Claim disjoint Core 1 peripherals transferred by Core 0 before boot_core1()
+    let Some(core1_p) = CORE1_PERIPHERALS.with(|slot| slot.take()) else {
+        loop {
+            #[cfg(target_arch = "arm")]
+            unsafe {
+                core::arch::asm!("wfi");
+            }
+        }
+    };
+
+    // 2. Initialize MMU for Core 1
     unsafe {
         let pt1 = &mut (*L1_PAGE_TABLE_CORE1.table.get()).0;
         init_mmu(pt1);
-        // 2. Enable GIC-400 CPU Interface for Core 1
-        init_gic_cpu_interface();
     }
+    // 3. Enable GIC-400 CPU Interface for Core 1 safely via owned token
+    init_gic_cpu_interface(core1_p.gicc.as_ref());
 
-    // 3. Initialize Core 1 Motion Executive & Hardware UARTs
+    // 4. Initialize Core 1 Motion Executive & Hardware UARTs
     let mut core1 = Core1RealTimeExecutive::new();
-    let uart1 = unsafe { T113UartRegisterBlock::uart1() };
-    let uart5 = unsafe { T113UartRegisterBlock::uart5() };
+    let uart1 = core1_p.uart1.as_ref();
+    let uart5 = core1_p.uart5.as_ref();
 
     // 4. Core 1 Hard Real-Time 4 kHz Kinodynamic Control Loop
     loop {

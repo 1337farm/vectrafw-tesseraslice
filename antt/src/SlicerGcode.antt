@@ -2,7 +2,6 @@
 -- G-code layer Z strict monotonicity and extruder E non-decreasing invariants.
 
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
-from std.Path use refl, ◌≡◌
 
 pub record GLine : Type 0 where
   pub z_um : ℕ
