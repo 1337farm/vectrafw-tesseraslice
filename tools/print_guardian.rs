@@ -450,6 +450,25 @@ pub fn check_layer_overhangs(
     violations
 }
 
+#[inline]
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    let end = off.checked_add(4)?;
+    let arr: [u8; 4] = bytes.get(off..end)?.try_into().ok()?;
+    Some(u32::from_le_bytes(arr))
+}
+
+#[inline]
+fn read_f32_le(bytes: &[u8], off: usize) -> Option<f32> {
+    let end = off.checked_add(4)?;
+    let arr: [u8; 4] = bytes.get(off..end)?.try_into().ok()?;
+    Some(f32::from_le_bytes(arr))
+}
+
+#[inline]
+fn invalid_data(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
 pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<GuardianReport> {
     audit_vir_file_with_config(path, filter_layer, &OverhangConfig::disabled())
 }
@@ -466,8 +485,10 @@ pub fn audit_vir_file_with_config(
     let packets = vpb1::decode_vpb1_container(&data)
         .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
 
-    let layer_count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
-    let total_packets = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
+    let layer_count = read_u32_le(&data, 8)
+        .ok_or_else(|| invalid_data("VIR header truncated reading layer_count"))? as usize;
+    let total_packets = read_u32_le(&data, 12)
+        .ok_or_else(|| invalid_data("VIR header truncated reading total_packets"))? as usize;
 
     let mut report = GuardianReport {
         total_layers: layer_count,
@@ -492,9 +513,17 @@ pub fn audit_vir_file_with_config(
         if off + 32 > data.len() {
             break;
         }
-        let l_idx = u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
-        let first_pkt = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap()) as usize;
-        let pkt_cnt = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap()) as usize;
+        let Some(l_idx) = read_u32_le(&data, off) else {
+            break;
+        };
+        let Some(first_pkt_u32) = read_u32_le(&data, off + 4) else {
+            break;
+        };
+        let Some(pkt_cnt_u32) = read_u32_le(&data, off + 8) else {
+            break;
+        };
+        let first_pkt = first_pkt_u32 as usize;
+        let pkt_cnt = pkt_cnt_u32 as usize;
 
         let mut extrude_count = 0;
         let mut extruded_volume = 0.0f64;
@@ -502,7 +531,8 @@ pub fn audit_vir_file_with_config(
         for p in 0..pkt_cnt {
             let p_abs = first_pkt + p;
             let packet = &packets[p_abs];
-            let area0 = f32::from_le_bytes(packet[72..76].try_into().unwrap());
+            let area0 = read_f32_le(packet, 72)
+                .ok_or_else(|| invalid_data("VIR packet truncated reading area0"))?;
             let role_code = packet[101];
 
             if area0 > 1e-6 && role_code != 0 {
@@ -510,19 +540,26 @@ pub fn audit_vir_file_with_config(
                 let mut cx_sum = 0.0f64;
                 let mut cy_sum = 0.0f64;
                 let mut cz_sum = 0.0f64;
+                let mut x0 = 0.0f64;
+                let mut y0 = 0.0f64;
+                let mut z0 = 0.0f64;
                 for k in 0..6 {
-                    cx_sum +=
-                        f32::from_le_bytes(packet[k * 4..(k + 1) * 4].try_into().unwrap()) as f64;
-                    cy_sum += f32::from_le_bytes(
-                        packet[24 + k * 4..24 + (k + 1) * 4].try_into().unwrap(),
-                    ) as f64;
-                    cz_sum += f32::from_le_bytes(
-                        packet[48 + k * 4..48 + (k + 1) * 4].try_into().unwrap(),
-                    ) as f64;
+                    let base = k * 4;
+                    let vx = read_f32_le(packet, base)
+                        .ok_or_else(|| invalid_data("VIR packet truncated reading cx"))? as f64;
+                    let vy = read_f32_le(packet, 24 + base)
+                        .ok_or_else(|| invalid_data("VIR packet truncated reading cy"))? as f64;
+                    let vz = read_f32_le(packet, 48 + base)
+                        .ok_or_else(|| invalid_data("VIR packet truncated reading cz"))? as f64;
+                    if k == 0 {
+                        x0 = vx;
+                        y0 = vy;
+                        z0 = vz;
+                    }
+                    cx_sum += vx;
+                    cy_sum += vy;
+                    cz_sum += vz;
                 }
-                let x0 = f32::from_le_bytes(packet[0..4].try_into().unwrap()) as f64;
-                let y0 = f32::from_le_bytes(packet[24..28].try_into().unwrap()) as f64;
-                let z0 = f32::from_le_bytes(packet[48..52].try_into().unwrap()) as f64;
 
                 let dx = cx_sum - x0;
                 let dy = cy_sum - y0;
@@ -564,19 +601,19 @@ pub fn audit_vir_file_with_config(
     let mut prev_layer_idx: Option<u32> = None;
     let mut prev_support_segs: Vec<Seg2D> = Vec::new();
     let mut support_below_tmp: Vec<Seg2D> = Vec::new();
+    let mut segments: Vec<VirSegment> = Vec::new();
+    let mut overhang_pkts: Vec<OverhangPacket> = Vec::new();
+    let mut cur_support_segs: Vec<Seg2D> = Vec::new();
 
     for (l_idx, first_pkt, pkt_cnt) in layer_specs {
-        let mut segments: Vec<VirSegment> = Vec::with_capacity(pkt_cnt);
-        let mut overhang_pkts: Vec<OverhangPacket> = if overhang_cfg.enabled {
-            Vec::with_capacity(pkt_cnt)
-        } else {
-            Vec::new()
-        };
-        let mut cur_support_segs: Vec<Seg2D> = if overhang_cfg.enabled {
-            Vec::with_capacity(pkt_cnt * 2)
-        } else {
-            Vec::new()
-        };
+        segments.clear();
+        segments.reserve(pkt_cnt);
+        overhang_pkts.clear();
+        cur_support_segs.clear();
+        if overhang_cfg.enabled {
+            overhang_pkts.reserve(pkt_cnt);
+            cur_support_segs.reserve(pkt_cnt * 2);
+        }
         for p in 0..pkt_cnt {
             let p_abs = first_pkt + p;
             let packet = &packets[p_abs];
@@ -585,16 +622,17 @@ pub fn audit_vir_file_with_config(
             let mut cy = [0.0f32; 6];
             let mut cz = [0.0f32; 6];
             for k in 0..6 {
-                cx[k] = f32::from_le_bytes(packet[k * 4..(k + 1) * 4].try_into().unwrap());
-                cy[k] = f32::from_le_bytes(
-                    packet[24 + k * 4..24 + (k + 1) * 4].try_into().unwrap(),
-                );
-                cz[k] = f32::from_le_bytes(
-                    packet[48 + k * 4..48 + (k + 1) * 4].try_into().unwrap(),
-                );
+                let base = k * 4;
+                cx[k] = read_f32_le(packet, base)
+                    .ok_or_else(|| invalid_data("VIR packet truncated reading cx"))?;
+                cy[k] = read_f32_le(packet, 24 + base)
+                    .ok_or_else(|| invalid_data("VIR packet truncated reading cy"))?;
+                cz[k] = read_f32_le(packet, 48 + base)
+                    .ok_or_else(|| invalid_data("VIR packet truncated reading cz"))?;
             }
 
-            let area0 = f32::from_le_bytes(packet[72..76].try_into().unwrap());
+            let area0 = read_f32_le(packet, 72)
+                .ok_or_else(|| invalid_data("VIR packet truncated reading area0"))?;
             let role_code = packet[101];
 
             let x0 = cx[0] as f64;
@@ -777,18 +815,18 @@ pub fn audit_vir_file_with_config(
                     support_below_tmp.reserve(pc * 2);
                     for p in 0..pc {
                         let packet = &packets[pf + p];
-                        let area0 = f32::from_le_bytes(packet[72..76].try_into().unwrap());
+                        let area0 = read_f32_le(packet, 72)
+                            .ok_or_else(|| invalid_data("VIR packet truncated reading area0"))?;
                         let role_code = packet[101];
                         if area0 > 1e-6 && role_code != 0 {
                             let mut cx = [0.0f32; 6];
                             let mut cy = [0.0f32; 6];
                             for k in 0..6 {
-                                cx[k] = f32::from_le_bytes(
-                                    packet[k * 4..(k + 1) * 4].try_into().unwrap(),
-                                );
-                                cy[k] = f32::from_le_bytes(
-                                    packet[24 + k * 4..24 + (k + 1) * 4].try_into().unwrap(),
-                                );
+                                let base = k * 4;
+                                cx[k] = read_f32_le(packet, base)
+                                    .ok_or_else(|| invalid_data("VIR packet truncated reading cx"))?;
+                                cy[k] = read_f32_le(packet, 24 + base)
+                                    .ok_or_else(|| invalid_data("VIR packet truncated reading cy"))?;
                             }
                             let s = packet_support_segs(&cx, &cy);
                             support_below_tmp.push(s[0]);
@@ -827,7 +865,7 @@ pub fn audit_vir_file_with_config(
 
         if overhang_cfg.enabled {
             prev_layer_idx = Some(l_idx);
-            prev_support_segs = cur_support_segs;
+            std::mem::swap(&mut prev_support_segs, &mut cur_support_segs);
         }
     }
 
