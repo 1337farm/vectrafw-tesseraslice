@@ -2343,12 +2343,12 @@ impl TesseraStreamingPipeline {
                 }
                 if let Some(ids) = clipped_ids {
                     for piece in scratch.out_beads.drain(..) {
-                        let id = world.spawn_perimeter(meta.clone(), piece);
+                        let id = world.spawn_perimeter(meta, piece);
                         ids.insert(id);
                     }
                 } else {
                     for piece in scratch.out_beads.drain(..) {
-                        world.spawn_perimeter(meta.clone(), piece);
+                        world.spawn_perimeter(meta, piece);
                     }
                 }
                 true
@@ -2584,7 +2584,9 @@ impl TesseraStreamingPipeline {
                 });
             for id in groups.into_iter().flatten() {
                 if let Some(bead) = self.world.beads.get(&id) {
-                    self.last_ordered_layer_beads.push(bead.clone());
+                    if self.retain_ordered_layer_beads {
+                        self.last_ordered_layer_beads.push(bead.clone());
+                    }
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }

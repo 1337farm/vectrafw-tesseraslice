@@ -13,7 +13,7 @@ pub struct ClaimsLedger {
 }
 
 impl ClaimsLedger {
-    pub fn new(path: String) -> Arc<Self> {
+    pub fn new(path: String) -> anyhow::Result<Arc<Self>> {
         // Ensure parent directory exists
         if let Some(parent) = Path::new(&path).parent() {
             std::fs::create_dir_all(parent).ok();
@@ -23,12 +23,11 @@ impl ClaimsLedger {
         let file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&path)
-            .expect("Failed to open claims ledger");
+            .open(&path)?;
 
         let writer = Mutex::new(BufWriter::new(file));
 
-        Arc::new(Self { path, writer })
+        Ok(Arc::new(Self { path, writer }))
     }
 
     /// Append a new claim to the ledger

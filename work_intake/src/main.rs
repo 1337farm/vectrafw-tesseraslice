@@ -79,7 +79,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Initialize components
     let queue = Arc::new(WorkQueue::new(pool.clone()));
-    let ledger = ClaimsLedger::new(args.ledger_path.clone());
+    let ledger = ClaimsLedger::new(args.ledger_path.clone())?;
     let llm_agent = Arc::new(LLMAgent::new(args.llm_endpoint, args.llm_model));
 
     let state = AppState {
@@ -190,7 +190,7 @@ async fn process_queue(
 
         // Mark as processing
         queue.mark_processing(&item.id).await?;
-        check_in_tasks(&queue, &format!("mark_processing {}", item.id)).await;
+        check_in_tasks(&queue, "mark_processing", &item.id).await;
 
         // Decompose with LLM
         match llm.decompose(&item).await {
@@ -200,13 +200,13 @@ async fn process_queue(
                     ledger.append_claim(claim).await?;
                 }
                 queue.mark_completed(&item.id).await?;
-                check_in_tasks(&queue, &format!("mark_completed {}", item.id)).await;
+                check_in_tasks(&queue, "mark_completed", &item.id).await;
                 info!("Successfully decomposed work item: {}", item.id);
             }
             Err(e) => {
                 error!("Failed to decompose {}: {}", item.id, e);
                 queue.mark_failed(&item.id, &e.to_string()).await?;
-                check_in_tasks(&queue, &format!("mark_failed {}", item.id)).await;
+                check_in_tasks(&queue, "mark_failed", &item.id).await;
             }
         }
     }
@@ -217,10 +217,10 @@ async fn process_queue(
 /// completed. Logs the verification error (which enumerates the incomplete
 /// task IDs) when any task is still open — the workflow must not treat the
 /// batch as done in that case.
-async fn check_in_tasks(queue: &WorkQueue, context: &str) {
+async fn check_in_tasks(queue: &WorkQueue, op: &str, item_id: &impl std::fmt::Display) {
     match queue.verify_all_completed().await {
-        Ok(true) => info!("Task check-in after {}: all tasks completed", context),
-        Ok(false) => error!("Task check-in after {}: incomplete tasks remain", context),
-        Err(e) => error!("Task check-in after {} failed: {}", context, e),
+        Ok(true) => info!("Task check-in after {} {}: all tasks completed", op, item_id),
+        Ok(false) => error!("Task check-in after {} {}: incomplete tasks remain", op, item_id),
+        Err(e) => error!("Task check-in after {} {} failed: {}", op, item_id, e),
     }
 }

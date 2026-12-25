@@ -971,9 +971,9 @@ fn run() {
             let known = text.lines().any(|l| match l.strip_prefix("### ") {
                 Some(subject) => {
                     let subject = subject.trim();
-                    subject == target
-                        || subject.starts_with(&format!("{}:", target))
-                        || subject.starts_with(&format!("{} ", target))
+                    subject
+                        .strip_prefix(target.as_str())
+                        .is_some_and(|r| r.is_empty() || r.starts_with(':') || r.starts_with(' '))
                 }
                 None => false,
             });
