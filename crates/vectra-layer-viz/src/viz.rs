@@ -675,7 +675,9 @@ impl GpuPassTimer {
                 let mut vals = [0u64; TS_QUERY_COUNT as usize];
                 let mapped_ok = if let Ok(view) = buf.slice(0..bytes).get_mapped_range() {
                     for (dst, chunk) in vals[..count].iter_mut().zip(view.chunks_exact(8)) {
-                        *dst = u64::from_le_bytes(chunk.try_into().unwrap());
+                        if let Ok(arr) = <[u8; 8]>::try_from(chunk) {
+                            *dst = u64::from_le_bytes(arr);
+                        }
                     }
                     true
                 } else {
@@ -2986,7 +2988,9 @@ fn encode_editor_gtao(
         g.queue.write_buffer(&g.blur_ubos[slot], 0, bytemuck::bytes_of(&blur_u));
         dispatches.push((slot, dx, dy));
     }
-    let et = g.editor_targets.as_ref().expect("editor targets initialized");
+    let Some(et) = g.editor_targets.as_ref() else {
+        return false;
+    };
     let qs = record_ts.then(|| g.gpu_timer.as_ref().map(|t| &t.query_set)).flatten();
     {
         let mut gb = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3063,7 +3067,9 @@ fn ensure_realistic_targets(g: &mut VizGpu, tw: u32, th: u32) {
     if g.realistic_targets.as_ref().is_some_and(|t| t.size == (tw, th)) {
         return;
     }
-    let et = g.editor_targets.as_ref().expect("editor targets initialized");
+    let Some(et) = g.editor_targets.as_ref() else {
+        return;
+    };
     let extent = wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 };
     let make_tex = |label: &str, format: wgpu::TextureFormat, samples: u32, usage: wgpu::TextureUsages| {
         g.device
@@ -3624,7 +3630,9 @@ fn encode_realistic_post_inner(
             g.post_ubo_bytes[slot] = Some(post_bytes);
         }
     }
-    let rt = g.realistic_targets.as_ref().expect("realistic targets");
+    let Some(rt) = g.realistic_targets.as_ref() else {
+        return;
+    };
     let qs = record_ts.then(|| g.gpu_timer.as_ref().map(|t| &t.query_set)).flatten();
     let read_idx = g.pt.read_idx.min(1);
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3770,7 +3778,12 @@ pub fn encode_v2_frame(
     let (tw, th) = (target_size.0.max(1), target_size.1.max(1));
     let (color_view, resolve_target, depth_view) = match aa {
         Some((c, d)) => (c, Some(target), d),
-        None => (target, None, depth.expect("1x depth view required when aa is None")),
+        None => {
+            let Some(d) = depth else {
+                return;
+            };
+            (target, None, d)
+        }
     };
     let realistic_on = panels.iter().any(|p| {
         p.viewport.2 >= 1.0
@@ -3878,8 +3891,9 @@ pub fn encode_v2_frame(
                 g.last_shadow_rebuilt = true;
                 pass_mask |= crate::pacing::PASS_SHADOW;
             }
-            let et = g.editor_targets.as_ref().expect("editor targets");
-            let rt = g.realistic_targets.as_ref().expect("realistic targets");
+            let (Some(et), Some(rt)) = (g.editor_targets.as_ref(), g.realistic_targets.as_ref()) else {
+                continue;
+            };
             let qs = record_ts.then(|| g.gpu_timer.as_ref().map(|t| &t.query_set)).flatten();
             let real_bg = if run_gtao { &et.real_bg } else { &g.real_dummy_bg };
             let is_last = i == last_active;
@@ -3908,15 +3922,13 @@ pub fn encode_v2_frame(
                 rp_ts(qs, TS_MAIN),
                 "layer-viz-realistic-hdr",
             );
-            let (bg_pipe, plate_pipe, swept_pipe) = if scaled {
+            let (bg_pipe, plate_pipe, swept_pipe) = if let (true, Some(fp)) = (scaled, g.fast_pipelines.as_ref()) {
                 let sr = scaled_panel_rect(p.viewport, tw, th, sw, sh);
                 pass.set_viewport(sr[0], sr[1], sr[2] - sr[0], sr[3] - sr[1], 0.0, 1.0);
                 pass.set_scissor_rect(sr[0] as u32, sr[1] as u32, (sr[2] - sr[0]) as u32, (sr[3] - sr[1]) as u32);
-                let fp = g.fast_pipelines.as_ref().expect("fast pipelines");
                 (&fp.real_bg, &fp.real_plate, &fp.real_swept)
-            } else if use_1x {
+            } else if let (true, Some(fp)) = (use_1x, g.fast_pipelines.as_ref()) {
                 pass.set_viewport(x, y, w, h, 0.0, 1.0);
-                let fp = g.fast_pipelines.as_ref().expect("fast pipelines");
                 (&fp.real_bg, &fp.real_plate, &fp.real_swept)
             } else {
                 pass.set_viewport(x, y, w, h, 0.0, 1.0);
@@ -3972,7 +3984,9 @@ pub fn encode_v2_frame(
             // upscale straight into `target` with zero `surface.configure()`.
             ensure_fast_pipelines(g);
             ensure_fast_targets(g, tw, th);
-            let (sw, sh) = g.fast_targets.as_ref().expect("fast targets").scale_size;
+            let Some((sw, sh)) = g.fast_targets.as_ref().map(|ft| ft.scale_size) else {
+                return;
+            };
             let mut cleared = false;
             for (i, p) in panels.iter().enumerate() {
                 if p.viewport.2 < 1.0 || p.viewport.3 < 1.0 {
@@ -3990,8 +4004,9 @@ pub fn encode_v2_frame(
                     g.last_shadow_rebuilt = true;
                     pass_mask |= crate::pacing::PASS_SHADOW;
                 }
-                let fp = g.fast_pipelines.as_ref().expect("fast pipelines");
-                let ft = g.fast_targets.as_ref().expect("fast targets");
+                let (Some(fp), Some(ft)) = (g.fast_pipelines.as_ref(), g.fast_targets.as_ref()) else {
+                    continue;
+                };
                 let qs = record_ts.then(|| g.gpu_timer.as_ref().map(|t| &t.query_set)).flatten();
                 let is_first = !cleared;
                 cleared = true;
@@ -4027,6 +4042,9 @@ pub fn encode_v2_frame(
                     pass.draw(0..3, 0..1);
                 }
             }
+            let Some(ft) = g.fast_targets.as_ref() else {
+                return;
+            };
             let mut bpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("layer-viz-v2-blit"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4043,7 +4061,6 @@ pub fn encode_v2_frame(
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let ft = g.fast_targets.as_ref().expect("fast targets");
             bpass.set_pipeline(&g.blit_pipeline);
             bpass.set_bind_group(0, &ft.blit_bg, &[]);
             bpass.draw(0..3, 0..1);
@@ -4086,7 +4103,7 @@ pub fn encode_v2_frame(
             }
         }
         let editor_bg = if editor_on && run_gtao {
-            &g.editor_targets.as_ref().expect("editor targets").editor_recv_bg
+            g.editor_targets.as_ref().map_or(&g.editor_dummy_bg, |et| &et.editor_recv_bg)
         } else {
             &g.editor_dummy_bg
         };
@@ -4141,7 +4158,7 @@ pub fn encode_v2_frame(
             // Front-to-back: draw shared Voronoi PEI plate and backdrop (Equal 0.0)
             // after beads so Early-Z rejects pixels covered by the print.
             let real_bg = if run_gtao {
-                &g.editor_targets.as_ref().expect("editor targets").real_bg
+                g.editor_targets.as_ref().map_or(&g.real_dummy_bg, |et| &et.real_bg)
             } else {
                 &g.real_dummy_bg
             };

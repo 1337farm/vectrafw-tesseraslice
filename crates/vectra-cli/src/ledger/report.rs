@@ -1,6 +1,7 @@
 //! Read-only analysis (`audit`, `clean`) and derived-index generation
 //! (`organize`, `citations`).
 
+use std::fmt::Write as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -75,20 +76,24 @@ fn count_lines(data: &[u8]) -> usize {
 
 fn analyze_lines(data: &[u8]) -> (usize, usize, usize, Vec<(usize, String)>) {
     let text = String::from_utf8_lossy(data);
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
     let mut non_blank = 0usize;
     for line in text.lines() {
         if line.trim().is_empty() {
             continue;
         }
         non_blank += 1;
-        *counts.entry(line.to_string()).or_insert(0) += 1;
+        *counts.entry(line).or_insert(0) += 1;
     }
     let unique = counts.len();
     let repeated = non_blank.saturating_sub(unique);
-    let mut top: Vec<(usize, String)> = counts.into_iter().map(|(k, v)| (v, k)).collect();
-    top.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    top.truncate(5);
+    let mut top_refs: Vec<(usize, &str)> = counts.into_iter().map(|(k, v)| (v, k)).collect();
+    top_refs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    top_refs.truncate(5);
+    let top: Vec<(usize, String)> = top_refs
+        .into_iter()
+        .map(|(v, k)| (v, k.to_owned()))
+        .collect();
     let blank = text.lines().filter(|l| l.trim().is_empty()).count();
     (blank, repeated, unique, top)
 }
@@ -133,15 +138,14 @@ pub fn audit(paths: &Paths) -> CmdResult<Audit> {
         ..Default::default()
     };
 
-    let mut create_ids: HashMap<String, usize> = HashMap::new();
-    let mut all_ids: BTreeSet<String> = BTreeSet::new();
+    let mut create_ids: HashMap<&str, usize> = HashMap::new();
+    let mut all_ids: BTreeSet<&str> = BTreeSet::new();
     for s in &sections {
         match s.kind {
             SectionKind::Claim => {
                 a.claim_creates += 1;
                 if let Some(id) = &s.id {
-                    *create_ids.entry(id.clone()).or_insert(0) += 1;
-                    all_ids.insert(id.clone());
+                    *create_ids.entry(id.as_str()).or_insert(0) += 1;
                 }
                 if s.status.is_none() {
                     a.missing_status.push(s.id.clone().unwrap_or_default());
@@ -162,16 +166,14 @@ pub fn audit(paths: &Paths) -> CmdResult<Audit> {
             }
             SectionKind::Broken => {
                 a.broken_creates += 1;
-                if let Some(id) = &s.id {
-                    all_ids.insert(id.clone());
-                }
+                // inserted below for every SectionKind
             }
             SectionKind::Verification => a.verifications += 1,
             SectionKind::Update => a.update_sections += 1,
             SectionKind::Other => a.other_sections += 1,
         }
-        if let Some(id) = &s.id {
-            all_ids.insert(id.clone());
+        if let Some(id) = s.id.as_deref() {
+            all_ids.insert(id);
         }
     }
 
@@ -184,7 +186,7 @@ pub fn audit(paths: &Paths) -> CmdResult<Audit> {
     a.duplicate_ids = create_ids
         .iter()
         .filter(|(_, n)| **n > 1)
-        .map(|(id, _)| (*id).clone())
+        .map(|(id, _)| (*id).to_owned())
         .collect();
     a.unique_ids = create_ids.len();
 
@@ -225,13 +227,13 @@ pub fn audit(paths: &Paths) -> CmdResult<Audit> {
     // `CLAIMS_LEDGER_ARCHIVE*.md` are expected to be absent from the active
     // ledger and are not "missing".
     let archived_pre = archive_ids(&paths.root);
-    for id in &all_ids {
+    for &id in &all_ids {
         if !jsonl.current.contains_key(id) {
-            a.unmirrored.push(id.clone());
+            a.unmirrored.push(id.to_owned());
         }
     }
     for id in jsonl.current.keys() {
-        if !all_ids.contains(id)
+        if !all_ids.contains(id.as_str())
             && !a.manifest.archived_ids.contains_key(id)
             && !archived_pre.contains(id)
         {
@@ -255,7 +257,7 @@ pub fn audit(paths: &Paths) -> CmdResult<Audit> {
         }
     }
 
-    let max_id = model::max_id(all_ids.iter().map(|s| s.as_str()));
+    let max_id = model::max_id(all_ids.iter().copied());
     a.max_id = max_id;
     a.next_id = max_id.map(|m| m + 1);
 
@@ -388,7 +390,7 @@ pub fn render_audit(a: &Audit, json: bool) -> String {
     ));
     for (n, line) in a.top_repeated.iter().take(3) {
         let short: String = line.chars().take(60).collect();
-        s.push_str(&format!("    x{} {}\n", n, short));
+        let _ = writeln!(s, "    x{} {}", n, short);
     }
     if !a.unmirrored.is_empty() {
         s.push_str(&format!("  Markdown-only IDs: {}\n", a.unmirrored.join(", ")));
@@ -450,13 +452,14 @@ pub fn render_audit(a: &Audit, json: bool) -> String {
         a.manifest.reverts
     ));
     for e in a.manifest.errors.iter().take(5) {
-        s.push_str(&format!("    manifest error: {}\n", e));
+        let _ = writeln!(s, "    manifest error: {}", e);
     }
-    if a.max_id.is_some() {
-        s.push_str(&format!(
-            "  highest claim ID: CLAIM-{:03} (kept by the allocator invariant)\n",
-            a.max_id.unwrap()
-        ));
+    if let Some(m) = a.max_id {
+        let _ = writeln!(
+            s,
+            "  highest claim ID: CLAIM-{:03} (kept by the allocator invariant)",
+            m
+        );
     }
     if a.next_id.is_some() {
         s.push_str(&format!("  next free claim ID: CLAIM-{:03}\n", a.next_id.unwrap()));
@@ -531,7 +534,7 @@ pub fn clean(paths: &Paths, apply: bool, json: bool) -> CmdResult<i32> {
             }
             keep.extend_from_slice(&data[cursor..*start]);
             let body = &data[*start..*end];
-            out.push_str(&format!("## {}\n\n", heading));
+            let _ = write!(out, "## {}\n\n", heading);
             out.push_str(&String::from_utf8_lossy(body));
             if !body.ends_with(b"\n") {
                 out.push('\n');
@@ -561,11 +564,11 @@ pub fn clean(paths: &Paths, apply: bool, json: bool) -> CmdResult<i32> {
 pub fn render_index(paths: &Paths, a: &Audit) -> String {
     let data = fs::read(&paths.ledger).unwrap_or_default();
     let sections = model::scan(&data);
-    let mut creates: BTreeMap<String, &Section> = BTreeMap::new();
+    let mut creates: BTreeMap<&str, &Section> = BTreeMap::new();
     for s in &sections {
         if s.is_create {
-            if let Some(id) = &s.id {
-                creates.insert(id.clone(), s);
+            if let Some(id) = s.id.as_deref() {
+                creates.insert(id, s);
             }
         }
     }
@@ -577,23 +580,26 @@ pub fn render_index(paths: &Paths, a: &Audit) -> String {
             if matches!(p.as_str(), "VERIFIED" | "SUPERSEDED") {
                 continue;
             }
-            let sec = creates.get(id);
-            let title = sec.and_then(|s| s.title.clone()).unwrap_or_else(|| r.title.clone());
-            let loc = sec
-                .map(|s| format!("{}-{}", s.line_start, s.line_end))
-                .unwrap_or_else(|| "-".into());
-            active.push((id.clone(), p, r.date.clone(), format!("{} | {}", title, loc)));
+            let sec = creates.get(id.as_str()).copied();
+            let title = sec
+                .and_then(|s| s.title.as_deref())
+                .unwrap_or(r.title.as_str());
+            let detail = match sec {
+                Some(s) => format!("{} | {}-{}", title, s.line_start, s.line_end),
+                None => format!("{} | -", title),
+            };
+            active.push((id.clone(), p, r.date.clone(), detail));
         }
     }
     for id in &a.unmirrored {
-        if let Some(s) = creates.get(id) {
+        if let Some(s) = creates.get(id.as_str()).copied() {
             active.push((
                 id.clone(),
                 s.status_prefix(),
                 s.date.clone().unwrap_or_default(),
                 format!(
                     "{} | {}-{}",
-                    s.title.clone().unwrap_or_default(),
+                    s.title.as_deref().unwrap_or(""),
                     s.line_start,
                     s.line_end
                 ),
@@ -617,7 +623,7 @@ pub fn render_index(paths: &Paths, a: &Audit) -> String {
     s.push_str("| ID | Status | Date | Title / ledger lines |\n|---|---|---|---|\n");
     for (id, st, date, rest) in &active {
         let title = rest.replace('|', "\\|");
-        s.push_str(&format!("| {} | {} | {} | {} |\n", id, st, date, title));
+        let _ = writeln!(s, "| {} | {} | {} | {} |", id, st, date, title);
     }
     s.push_str("\n## Archive runs\n\n");
     s.push_str("| Run | Sections | Bytes | Archive | Manifest |\n|---|---|---|---|---|\n");
@@ -625,14 +631,15 @@ pub fn render_index(paths: &Paths, a: &Audit) -> String {
         if line.revert_of.is_some() {
             continue;
         }
-        s.push_str(&format!(
-            "| {} | {} | {} | `{}` | `{}` |\n",
+        let _ = writeln!(
+            s,
+            "| {} | {} | {} | `{}` | `{}` |",
             line.run.run,
             line.run.moves.len(),
             line.run.archive.bytes,
             line.run.archive.path,
             paths.manifest.display()
-        ));
+        );
     }
     s
 }
