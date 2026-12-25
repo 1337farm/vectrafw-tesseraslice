@@ -106,15 +106,19 @@ BUILD_VERSION = _build_version()
 VIEWER_STAMP_FILES = ("viewer/index.html", "viewer/viewer_native.js")
 
 
+def _hash_stamp_file(h, rel):
+    p = os.path.join(REPO, rel)
+    with open(p, "rb") as f:
+        h.update(f.read())
+    return os.path.getmtime(p)
+
+
 def _viewer_version():
     try:
         newest = 0.0
         h = hashlib.sha256()
         for rel in VIEWER_STAMP_FILES:
-            p = os.path.join(REPO, rel)
-            with open(p, "rb") as f:
-                h.update(f.read())
-            mt = os.path.getmtime(p)
+            mt = _hash_stamp_file(h, rel)
             if mt > newest:
                 newest = mt
         stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(newest))
@@ -318,7 +322,7 @@ def _prusa_env_for(bin_path):
 
 _print_lock = threading.Lock()
 _jobs = {}
-_jobs_lock = threading.Lock()
+_jobs_lock = threading.Condition()
 # SECURITY (WEB-01): bound concurrent slice jobs and reap stale ones so the
 # job dict / tmpdirs / subprocesses cannot grow without limit.
 JOB_SEMAPHORE = threading.BoundedSemaphore(2)
@@ -932,6 +936,7 @@ def _run_job(job):
                             "vir_bytes": len(raw_bytes),
                             "cached": True,
                         })
+                        _jobs_lock.notify_all()
                     log("job %s cache HIT (%d bytes, %s)" % (job["id"], len(raw_bytes), intent))
                     return
             except OSError:
@@ -956,6 +961,7 @@ def _run_job(job):
                 ev = _vpb1_layer_event(ev)
                 with _jobs_lock:
                     job["events"].append(ev)
+                    _jobs_lock.notify_all()
             try:
                 rc = proc.wait(timeout=SLICE_TIMEOUT_S)
             except subprocess.TimeoutExpired:
@@ -983,11 +989,13 @@ def _run_job(job):
                                           "format": "vir", "mesh": job.get("mesh"),
                                           "vir_bytes": os.path.getsize(job["vir_path"]),
                                           "cached": False})
+                    _jobs_lock.notify_all()
             else:
                 with _jobs_lock:
                     job["status"] = "error"
                     job["error"] = "vectra-cli exited %d: %s" % (rc, err_tail)
                     job["events"].append({"event": "error", "error": job["error"]})
+                    _jobs_lock.notify_all()
         elif slicer in ("prusa29", "prusa30"):
             cfg_path, env_var, exit_label = (
                 (PRUSA29_INI, "$PRUSA29_BIN", "prusa-slicer (2.9)")
@@ -1000,6 +1008,7 @@ def _run_job(job):
                     job["status"] = "error"
                     job["error"] = "no usable PrusaSlicer binary for %s (set %s)" % (slicer, env_var)
                     job["events"].append({"event": "error", "error": job["error"]})
+                    _jobs_lock.notify_all()
                 return
             prusa_env = _prusa_env_for(prusa_bin)
             cmd = [prusa_bin, "--export-gcode", "--load", cfg_path, "-o", job["out_path"], job["stl_path"]]
@@ -1017,6 +1026,7 @@ def _run_job(job):
                     ev = {"event": "log", "line": line[:500]}
                 with _jobs_lock:
                     job["events"].append(ev)
+                    _jobs_lock.notify_all()
             try:
                 rc = proc.wait(timeout=SLICE_TIMEOUT_S)
             except subprocess.TimeoutExpired:
@@ -1037,21 +1047,25 @@ def _run_job(job):
                     job["status"] = "error"
                     job["error"] = "%s exited %d" % (exit_label, rc)
                     job["events"].append({"event": "error", "error": job["error"]})
+                _jobs_lock.notify_all()
         else:
             with _jobs_lock:
                 job["status"] = "error"
                 job["error"] = "unknown slicer engine: %s" % slicer
                 job["events"].append({"event": "error", "error": job["error"]})
+                _jobs_lock.notify_all()
     except subprocess.TimeoutExpired:
         with _jobs_lock:
             job["status"] = "error"
             job["error"] = "slice timed out after %ds" % SLICE_TIMEOUT_S
             job["events"].append({"event": "error", "error": job["error"]})
+            _jobs_lock.notify_all()
     except FileNotFoundError:
         with _jobs_lock:
             job["status"] = "error"
             job["error"] = cli_unavailable_error()
             job["events"].append({"event": "error", "error": job["error"]})
+            _jobs_lock.notify_all()
     except Exception as e:  # noqa: BLE001
         with _jobs_lock:
             job["status"] = "error"
@@ -1059,6 +1073,7 @@ def _run_job(job):
             job["events"].append({"event": "error", "error": str(e)})
 
 
+            _jobs_lock.notify_all()
 def start_job(stl_path, name, slicer="tessera", gyroid_mode="standard", copy_stl=True):
     tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")
                               if os.path.isdir(os.path.join(REPO, "target")) else None)
@@ -1651,12 +1666,17 @@ class Handler(SimpleHTTPRequestHandler):
                 with _jobs_lock:
                     evs = job["events"][sent:]
                     terminal = job["status"] != "running"
+                    if not evs and not terminal:
+                        rem = deadline - time.time()
+                        if rem > 0:
+                            _jobs_lock.wait(timeout=min(0.5, rem))
+                        evs = job["events"][sent:]
+                        terminal = job["status"] != "running"
                 for ev in evs:
                     write_event(ev)
                     sent += 1
                 if terminal:
                     break
-                time.sleep(0.05)
             if not terminal:
                 write_event({"event": "error", "error": "progress timeout"})
             if compressor:

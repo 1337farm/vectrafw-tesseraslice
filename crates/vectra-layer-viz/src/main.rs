@@ -10,27 +10,17 @@
 //!        [--heat 0..7] [--amb 25] [--noz 215]
 
 use std::future::Future;
-use std::pin::Pin;
-use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use std::task::{Context, Poll, Waker};
 use vectra_layer_viz::model::load_file;
 use vectra_layer_viz::viz::{self, Panel};
 use wgpu::util::DeviceExt;
 
 mod recovery;
 
-fn dummy_raw_waker() -> RawWaker {
-    fn no_op(_: *const ()) {}
-    fn clone(_: *const ()) -> RawWaker {
-        dummy_raw_waker()
-    }
-    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, no_op, no_op, no_op);
-    RawWaker::new(std::ptr::null(), &VTABLE)
-}
-
-fn block_on<F: Future>(mut f: F) -> F::Output {
-    let w = unsafe { Waker::from_raw(dummy_raw_waker()) };
-    let mut cx = Context::from_waker(&w);
-    let mut f = unsafe { Pin::new_unchecked(&mut f) };
+fn block_on<F: Future>(f: F) -> F::Output {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(w);
+    let mut f = std::pin::pin!(f);
     loop {
         match f.as_mut().poll(&mut cx) {
             Poll::Ready(o) => return o,

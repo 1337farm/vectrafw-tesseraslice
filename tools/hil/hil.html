@@ -623,19 +623,13 @@ function getTelem() {
   return new Float32Array(WasmModule.memory.buffer, WasmModule.emu_telemetry_ptr(), 64);
 }
 
+function _escHtml(v) {
+  return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 function updateTable(rows) {
   const tbody = document.getElementById('tbl-body');
-  tbody.innerHTML = '';
-  for (const r of rows) {
-    const tr = document.createElement('tr');
-    const td1 = document.createElement('td');
-    const td2 = document.createElement('td');
-    td1.textContent = r[0];
-    td2.textContent = r[1];
-    tr.appendChild(td1);
-    tr.appendChild(td2);
-    tbody.appendChild(tr);
-  }
+  tbody.innerHTML = rows.map(r => '<tr><td>' + _escHtml(r[0]) + '</td><td>' + _escHtml(r[1]) + '</td></tr>').join('');
 }
 
 // Load and instantiate WebAssembly

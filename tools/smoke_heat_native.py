@@ -77,11 +77,16 @@ def main():
         print(f"report: {path}")
         return rc
 
+    def _render_mode(m, out):
+        return subprocess.run(
+            [BIN, fixture, "--layer", str(layer), "--heat", str(m),
+             "--no-resume", "--out", out],
+            env=env, capture_output=True, text=True, timeout=300,
+        )
+
     for m in MODES:
         out = os.path.join(logdir, f"heat-native-{m}.ppm")
-        p = subprocess.run([BIN, fixture, "--layer", str(layer), "--heat", str(m),
-                            "--no-resume", "--out", out],
-                           env=env, capture_output=True, text=True, timeout=300)
+        p = _render_mode(m, out)
         if p.returncode == 2:
             report["hostBlocked"] = True
             report["verdict"] = "HOST-BLOCKED"

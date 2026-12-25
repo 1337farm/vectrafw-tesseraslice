@@ -203,15 +203,20 @@ async function runViewport(browser, port, vp, host = '127.0.0.1', targetUrl = nu
       ];
       const testSpeeds = ['1x', '0.5x', '2.5x', '10x'];
 
+      const isBarStable = () => {
+        const rBar = bar.getBoundingClientRect();
+        const rBtn = btn.getBoundingClientRect();
+        return Math.abs(rBar.width - baseBarRect.width) <= 0.5
+          && Math.abs(rBar.left - baseBarRect.left) <= 0.5
+          && Math.abs(rBtn.left - baseBtnRect.left) <= 0.5;
+      };
+      const isBadgeWithinBounds = (feat) => !feat || paf.scrollHeight <= feat.clientHeight + 2;
+
       for (const roleText of testRoles) {
         for (const spd of testSpeeds) {
           paf.textContent = roleText;
           speedBtn.textContent = spd;
-          const rBar = bar.getBoundingClientRect();
-          const rBtn = btn.getBoundingClientRect();
-          if (Math.abs(rBar.width - baseBarRect.width) > 0.5) return false;
-          if (Math.abs(rBar.left - baseBarRect.left) > 0.5) return false;
-          if (Math.abs(rBtn.left - baseBtnRect.left) > 0.5) return false;
+          if (!isBarStable()) return false;
         }
       }
 
@@ -228,12 +233,7 @@ async function runViewport(browser, port, vp, host = '127.0.0.1', targetUrl = nu
           paf.textContent = 'slicing\n' + name.replace(/\s*\(server default\)$/i, '').replace(/\.stl$/i, '').replace(/ /g, '\u00A0');
           if (typeof window.updateOverflowFade === 'function') window.updateOverflowFade(paf);
         }
-        if (pafFeature && paf.scrollHeight > pafFeature.clientHeight + 2) return false;
-        const rBar = bar.getBoundingClientRect();
-        const rBtn = btn.getBoundingClientRect();
-        if (Math.abs(rBar.width - baseBarRect.width) > 0.5) return false;
-        if (Math.abs(rBar.left - baseBarRect.left) > 0.5) return false;
-        if (Math.abs(rBtn.left - baseBtnRect.left) > 0.5) return false;
+        if (!isBadgeWithinBounds(pafFeature) || !isBarStable()) return false;
       }
 
       // Also test loop toggle stability
