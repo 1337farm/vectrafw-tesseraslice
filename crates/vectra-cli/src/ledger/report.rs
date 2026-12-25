@@ -356,13 +356,13 @@ pub fn render_audit(a: &Audit, json: bool) -> String {
     }
 
     let mut s = String::new();
-    s.push_str(&format!("ledger audit: {}\n", a.ledger.display()));
-    s.push_str(&format!(
+    let _ = write!(s, "ledger audit: {}\n", a.ledger.display());
+    let _ = write!(s, 
         "  size {} B, {} lines, {} sections ({} claim creates, {} BROKEN, {} updates, {} VERIFICATION, {} other)\n",
         a.ledger_bytes, a.ledger_lines, a.sections, a.claim_creates, a.broken_creates,
         a.update_sections, a.verifications, a.other_sections
-    ));
-    s.push_str(&format!(
+    );
+    let _ = write!(s, 
         "  unique claim IDs: {} (duplicates: {})\n",
         a.unique_ids,
         if a.duplicate_ids.is_empty() {
@@ -370,33 +370,33 @@ pub fn render_audit(a: &Audit, json: bool) -> String {
         } else {
             a.duplicate_ids.join(", ")
         }
-    ));
-    s.push_str(&format!(
+    );
+    let _ = write!(s, 
         "  JSONL: {} records, {} rows, chain {}\n",
         a.jsonl_records,
         a.jsonl_rows,
         if a.chain_ok { "OK" } else { "FAIL" }
-    ));
+    );
     if let Some(e) = &a.chain_error {
-        s.push_str(&format!("    chain error: {}\n", e));
+        let _ = write!(s, "    chain error: {}\n", e);
     }
-    s.push_str(&format!(
+    let _ = write!(s, 
         "  blank lines: {} ({}), repeated: {} ({}), unique: {}\n",
         a.blank_lines,
         pct(a.blank_lines as u64, a.ledger_lines as u64),
         a.repeated_lines,
         pct(a.repeated_lines as u64, a.ledger_lines as u64),
         a.unique_lines
-    ));
+    );
     for (n, line) in a.top_repeated.iter().take(3) {
         let short: String = line.chars().take(60).collect();
         let _ = writeln!(s, "    x{} {}", n, short);
     }
     if !a.unmirrored.is_empty() {
-        s.push_str(&format!("  Markdown-only IDs: {}\n", a.unmirrored.join(", ")));
+        let _ = write!(s, "  Markdown-only IDs: {}\n", a.unmirrored.join(", "));
     }
     if !a.missing_markdown.is_empty() {
-        s.push_str(&format!(
+        let _ = write!(s, 
             "  JSONL-only IDs ({}): {}\n",
             a.missing_markdown.len(),
             a.missing_markdown
@@ -405,52 +405,52 @@ pub fn render_audit(a: &Audit, json: bool) -> String {
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(", ")
-        ));
+        );
     }
     if !a.drift.is_empty() {
-        s.push_str(&format!(
+        let _ = write!(s, 
             "  Markdown vs JSONL status drift: {} claims (informational; JSONL is current)\n",
             a.drift.len()
-        ));
+        );
     }
     if !a.missing_status.is_empty() {
-        s.push_str(&format!(
+        let _ = write!(s, 
             "  missing **Status**: {} claim(s)\n",
             a.missing_status.len()
-        ));
+        );
     }
     if !a.bad_dates.is_empty() {
-        s.push_str(&format!("  bad/missing dates: {}\n", a.bad_dates.len()));
+        let _ = write!(s, "  bad/missing dates: {}\n", a.bad_dates.len());
     }
     if !a.free_text_status.is_empty() {
-        s.push_str(&format!(
+        let _ = write!(s, 
             "  free-text statuses: {} (classified by first token)\n",
             a.free_text_status.len()
-        ));
+        );
     }
     if a.marker_lines > 0 {
-        s.push_str(&format!(
+        let _ = write!(s, 
             "  EOF markers: {} (kept in place; not moved)\n",
             a.marker_lines
-        ));
+        );
     }
-    s.push_str(&format!(
+    let _ = write!(s, 
         "  compaction potential: {} sections, {} lines, {} B ({} of file)\n",
         a.movable_sections,
         a.movable_lines,
         a.movable_bytes,
         pct(a.movable_bytes, a.ledger_bytes)
-    ));
-    s.push_str(&format!(
+    );
+    let _ = write!(s, 
         "  projected after compaction: {} lines, {} B\n",
         a.projected_lines, a.projected_bytes
-    ));
-    s.push_str(&format!(
+    );
+    let _ = write!(s, 
         "  manifest: {} ({} active runs, {} reverts)\n",
         if a.manifest_ok { "OK" } else { "FAIL" },
         a.manifest.active_runs,
         a.manifest.reverts
-    ));
+    );
     for e in a.manifest.errors.iter().take(5) {
         let _ = writeln!(s, "    manifest error: {}", e);
     }
@@ -523,7 +523,7 @@ pub fn clean(paths: &Paths, apply: bool, json: bool) -> CmdResult<i32> {
         let qpath = dir.join(format!("CLAIMS_LEDGER_QUARANTINE-{}.md", run));
         let mut out = String::new();
         out.push_str("# Quarantined ledger sections\n\n");
-        out.push_str(&format!("Run `{}` — moved verbatim by `vectra-cli ledger clean`.\n\n", run));
+        let _ = write!(out, "Run `{}` — moved verbatim by `vectra-cli ledger clean`.\n\n", run);
         let mut ranges: Vec<(usize, usize, String)> = candidates;
         ranges.sort_by_key(|(s, _, _)| *s);
         let mut keep = Vec::with_capacity(data.len());
@@ -612,13 +612,13 @@ pub fn render_index(paths: &Paths, a: &Audit) -> String {
     s.push_str("# Claims Index (derived — do not edit)\n\n");
     s.push_str("Generated by `vectra-cli ledger organize` from `CLAIMS_LEDGER.md` and `claims/claims.jsonl`.\n");
     s.push_str("This file is a navigation aid. The ledger and JSONL store are authoritative.\n\n");
-    s.push_str(&format!("- Ledger: `{}`\n", paths.ledger.display()));
-    s.push_str(&format!("- JSONL: `{}`\n", paths.jsonl.display()));
-    s.push_str(&format!("- Manifest: `{}`\n\n", paths.manifest.display()));
-    s.push_str(&format!(
+    let _ = write!(s, "- Ledger: `{}`\n", paths.ledger.display());
+    let _ = write!(s, "- JSONL: `{}`\n", paths.jsonl.display());
+    let _ = write!(s, "- Manifest: `{}`\n\n", paths.manifest.display());
+    let _ = write!(s, 
         "**Counts**: {} sections; {} claim creates; {} active claims; {} archived runs.\n\n",
         a.sections, a.claim_creates, active.len(), a.manifest.active_runs
-    ));
+    );
     s.push_str("## Active claims (not yet VERIFIED/SUPERSEDED)\n\n");
     s.push_str("| ID | Status | Date | Title / ledger lines |\n|---|---|---|---|\n");
     for (id, st, date, rest) in &active {

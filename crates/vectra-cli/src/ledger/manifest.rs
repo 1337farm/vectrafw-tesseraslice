@@ -194,8 +194,8 @@ impl ManifestReport {
 pub fn verify(path: &Path, ledger_path: &Path) -> CmdResult<ManifestReport> {
     let lines = load(path)?;
     let mut report = ManifestReport::default();
-    let mut last_hash = GENESIS.to_string();
-    let mut reverted: Vec<String> = Vec::new();
+    let mut last_hash: &str = GENESIS;
+    let mut reverted: Vec<&str> = Vec::new();
 
     for (i, line) in lines.iter().enumerate() {
         let n = i + 1;
@@ -211,14 +211,15 @@ pub fn verify(path: &Path, ledger_path: &Path) -> CmdResult<ManifestReport> {
                 .push(format!("line {}: run hash mismatch (tampered)", n));
         }
         if let Some(revert) = &line.revert_of {
-            reverted.push(revert.clone());
+            reverted.push(revert.as_str());
         }
-        last_hash = line.hash.clone();
+        last_hash = line.hash.as_str();
     }
 
     let ledger_text = fs::read_to_string(ledger_path).unwrap_or_default();
+    let mut heading_buf = String::new();
     for line in &lines {
-        if reverted.contains(&line.run.run) {
+        if reverted.contains(&line.run.run.as_str()) {
             continue;
         }
         report.runs += 1;
@@ -257,8 +258,12 @@ pub fn verify(path: &Path, ledger_path: &Path) -> CmdResult<ManifestReport> {
                     line.run.run, m.id
                 ));
             }
-            if ledger_text.contains(&format!("### {}:", m.id))
-                || ledger_text.contains(&format!("### {} ", m.id))
+            heading_buf.clear();
+            let _ = std::fmt::Write::write_fmt(&mut heading_buf, format_args!("### {}:", m.id));
+            let has_colon = ledger_text.contains(&heading_buf);
+            heading_buf.clear();
+            let _ = std::fmt::Write::write_fmt(&mut heading_buf, format_args!("### {} ", m.id));
+            if has_colon || ledger_text.contains(&heading_buf)
             {
                 report.errors.push(format!(
                     "run {}: {} is archived but still present in {}",
