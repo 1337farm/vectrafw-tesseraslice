@@ -1335,10 +1335,15 @@ pub fn outermost_contours(contours: &[PolygonContour2D]) -> Vec<PolygonContour2D
             }
         }
         if !contained {
-            out.push(ci.clone());
+            push_contour_copy(&mut out, ci);
         }
     }
     out
+}
+
+#[inline]
+fn push_contour_copy(dst: &mut Vec<PolygonContour2D>, src: &PolygonContour2D) {
+    dst.push(src.clone());
 }
 
 /// Path-compression root lookup for the union-find inside
@@ -1420,7 +1425,7 @@ pub fn union_outer_hull_bbox_chain(
 
     for members in group_members {
         if members.len() == 1 {
-            hull.push(footprints[members[0]].clone());
+            push_contour_copy(&mut hull, &footprints[members[0]]);
             continue;
         }
         // Merged loop = bbox hull over the members' actual (unexpanded) bboxes.
@@ -1461,7 +1466,7 @@ pub fn union_outer_hull_bbox_chain(
         } else {
             // Degenerate merged bbox: keep per-member loops instead.
             for &m in &members {
-                hull.push(footprints[m].clone());
+                push_contour_copy(&mut hull, &footprints[m]);
             }
         }
     }

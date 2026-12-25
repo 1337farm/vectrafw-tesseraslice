@@ -68,6 +68,10 @@ pub fn status_from_label(label: &str) -> Option<WorkStatus> {
 /// - `Err(VerificationError)` when any task is not completed; the error's
 ///   `incomplete` field (and its `Display` message) lists each incomplete
 ///   task identifier, so gating callers cannot proceed silently.
+fn push_incomplete_id(incomplete: &mut Vec<String>, id: &str) {
+    incomplete.push(id.to_string());
+}
+
 pub fn verify_statuses<'a, I, S>(tasks: I) -> Result<bool, VerificationError>
 where
     I: IntoIterator<Item = (S, Option<WorkStatus>)>,
@@ -80,7 +84,7 @@ where
             Some(WorkStatus::Completed) | Some(WorkStatus::Archived)
         );
         if !completed {
-            incomplete.push(id.as_ref().to_string());
+            push_incomplete_id(&mut incomplete, id.as_ref());
         }
     }
     if incomplete.is_empty() {

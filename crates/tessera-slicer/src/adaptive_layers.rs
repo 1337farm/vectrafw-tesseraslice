@@ -229,7 +229,7 @@ impl AdaptiveLayerPlanner {
                 || !next_z.is_finite()
                 || next_z <= current_z
             {
-                return Vec::new();
+                return Default::default();
             }
 
             current_z = next_z;
@@ -278,7 +278,7 @@ impl AdaptiveLayerPlanner {
                     || !smoothed_h_f32.is_finite()
                     || smoothed_h_f32 <= 0.0
                 {
-                    return Vec::new();
+                    return Default::default();
                 }
 
                 current_z = next_z;
@@ -339,7 +339,7 @@ impl AdaptiveLayerPlanner {
                     || !next_z.is_finite()
                     || next_z <= current_z
                 {
-                    return Vec::new();
+                    return Default::default();
                 }
 
                 current_z = next_z;

@@ -101,9 +101,9 @@ async fn main() -> anyhow::Result<()> {
                 break;
             }
             if let Err(e) = process_queue(
-                processor_queue.clone(),
-                processor_ledger.clone(),
-                processor_llm.clone(),
+                &processor_queue,
+                &processor_ledger,
+                &processor_llm,
             )
             .await
             {
@@ -178,19 +178,20 @@ async fn shutdown_signal() {
 }
 
 async fn process_queue(
-    queue: Arc<WorkQueue>,
-    ledger: Arc<ClaimsLedger>,
-    llm: Arc<LLMAgent>,
+    queue: &WorkQueue,
+    ledger: &ClaimsLedger,
+    llm: &LLMAgent,
 ) -> anyhow::Result<()> {
     // Get pending work items
     let items = queue.get_pending().await?;
+    let mut err_buf = String::new();
 
     for item in items {
         info!("Processing work item: {} - {}", item.id, item.title);
 
         // Mark as processing
         queue.mark_processing(&item.id).await?;
-        check_in_tasks(&queue, "mark_processing", &item.id).await;
+        check_in_tasks(queue, "mark_processing", &item.id).await;
 
         // Decompose with LLM
         match llm.decompose(&item).await {
@@ -200,13 +201,15 @@ async fn process_queue(
                     ledger.append_claim(claim).await?;
                 }
                 queue.mark_completed(&item.id).await?;
-                check_in_tasks(&queue, "mark_completed", &item.id).await;
+                check_in_tasks(queue, "mark_completed", &item.id).await;
                 info!("Successfully decomposed work item: {}", item.id);
             }
             Err(e) => {
                 error!("Failed to decompose {}: {}", item.id, e);
-                queue.mark_failed(&item.id, &e.to_string()).await?;
-                check_in_tasks(&queue, "mark_failed", &item.id).await;
+                err_buf.clear();
+                let _ = std::fmt::Write::write_fmt(&mut err_buf, format_args!("{}", e));
+                queue.mark_failed(&item.id, &err_buf).await?;
+                check_in_tasks(queue, "mark_failed", &item.id).await;
             }
         }
     }

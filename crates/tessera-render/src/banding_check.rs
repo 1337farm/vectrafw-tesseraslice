@@ -814,7 +814,7 @@ pub fn check_all_ripple_blob_rules(
 ) -> Result<Vec<(&'static str, RippleBlobReport)>, String> {
     let mut results = Vec::with_capacity(rules.len());
     let mut errors = Vec::new();
-    let mut fails = Vec::new();
+    let mut fails = String::new();
     for rule in rules {
         let t = rule.thresholds;
         let r = detect_ripple_blobs(
@@ -828,21 +828,33 @@ pub fn check_all_ripple_blob_rules(
         );
         fails.clear();
         if r.ripple_blob_count > t.max_ripple_blobs {
-            fails.push(format!("blobs={} > {}", r.ripple_blob_count, t.max_ripple_blobs));
+            let _ = core::fmt::Write::write_fmt(
+                &mut fails,
+                format_args!("blobs={} > {}", r.ripple_blob_count, t.max_ripple_blobs),
+            );
         }
         if r.total_ripple_area > t.max_total_area {
-            fails.push(format!("area={}px > {}px", r.total_ripple_area, t.max_total_area));
+            if !fails.is_empty() {
+                fails.push_str(", ");
+            }
+            let _ = core::fmt::Write::write_fmt(
+                &mut fails,
+                format_args!("area={}px > {}px", r.total_ripple_area, t.max_total_area),
+            );
         }
         if r.dog_p95 > t.max_dog_p95 {
-            fails.push(format!("dog_p95={:.2} > {:.2}", r.dog_p95, t.max_dog_p95));
+            if !fails.is_empty() {
+                fails.push_str(", ");
+            }
+            let _ = core::fmt::Write::write_fmt(
+                &mut fails,
+                format_args!("dog_p95={:.2} > {:.2}", r.dog_p95, t.max_dog_p95),
+            );
         }
         if fails.is_empty() {
             results.push((rule.roi.name, r));
         } else {
-            errors.push(format!(
-                "RIPPLE BLOBS DETECTED in '{}' [{}:{}, {}:{}]: {} (full: {:?})",
-                rule.roi.name, rule.roi.y0, rule.roi.y1, rule.roi.x0, rule.roi.x1, fails.join(", "), r
-            ));
+            push_ripple_error(&mut errors, &rule.roi, &fails, &r);
         }
     }
     if errors.is_empty() {
@@ -1166,4 +1178,16 @@ mod tests {
         assert!(clean_over < 30.0, "clean rim should stay low, got {clean_over}");
         assert!(halo_over > 50.0, "synthetic bullseye halo must trip detector, got {halo_over}");
     }
+}
+
+fn push_ripple_error(
+    errors: &mut Vec<String>,
+    roi: &PatchRoi,
+    fails: &str,
+    r: &RippleBlobReport,
+) {
+    errors.push(format!(
+        "RIPPLE BLOBS DETECTED in '{}' [{}:{}, {}:{}]: {} (full: {:?})",
+        roi.name, roi.y0, roi.y1, roi.x0, roi.x1, fails, r
+    ));
 }

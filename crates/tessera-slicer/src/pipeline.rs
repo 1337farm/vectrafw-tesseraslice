@@ -2585,7 +2585,7 @@ impl TesseraStreamingPipeline {
             for id in groups.into_iter().flatten() {
                 if let Some(bead) = self.world.beads.get(&id) {
                     if self.retain_ordered_layer_beads {
-                        self.last_ordered_layer_beads.push(bead.clone());
+                        push_retained_bead(&mut self.last_ordered_layer_beads, bead);
                     }
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
@@ -3368,12 +3368,7 @@ impl TesseraStreamingPipeline {
                 if self.profile.adhesion_kind == AdhesionKind::Skirt
                     && depths.iter().any(|&d| d != 0)
                 {
-                    skirt_outer = contours
-                        .iter()
-                        .enumerate()
-                        .filter(|(idx, _)| depths[*idx] == 0)
-                        .map(|(_, c)| c.clone())
-                        .collect();
+                    skirt_outer = collect_outer_skirt_contours(contours, &depths);
                     &skirt_outer
                 } else {
                     contours
@@ -3621,7 +3616,7 @@ impl TesseraStreamingPipeline {
                     .0
                     .into_iter()
                     .next();
-                    perimeters.push(thin.unwrap_or_else(|| contour.clone()));
+                    push_thin_fallback_perimeter(perimeters, thin, contour);
                 }
             }
 
@@ -3955,10 +3950,10 @@ impl TesseraStreamingPipeline {
                                 )
                                 .0
                                 .into_iter()
-                                .next()
-                                .or_else(|| Some(contour.clone()));
+                                .next();
 
-                            if let Some(fb_poly) = fallback_poly_opt {
+                            {
+                                let fb_poly = fallback_poly_opt.as_ref().unwrap_or(contour);
                                 let fb_need = fb_poly.vertices.len() + 1;
                                 let fb_fit = wall_vertex_pool
                                     .iter()
@@ -4225,7 +4220,7 @@ impl TesseraStreamingPipeline {
                                         .as_ref()
                                         .or(fallback_classifier.as_ref())
                                     else {
-                                        return Vec::new();
+                                        return Default::default();
                                     };
                                     shared_parity.rebuild_with_holes(&infill_poly, &expanded_holes);
                                     let sparse_parity = expanded_holes.is_empty().then_some(&*shared_parity);
@@ -5215,7 +5210,7 @@ impl TesseraStreamingPipeline {
                                 );
                             });
                             if self.retain_ordered_layer_beads {
-                                self.last_ordered_layer_beads.push(bead.clone());
+                                push_retained_bead(&mut self.last_ordered_layer_beads, bead);
                             }
                             emitted += 1;
                         }
@@ -5297,7 +5292,7 @@ impl TesseraStreamingPipeline {
             let mut prev = self.previous_contours.take().unwrap_or_default();
             if prev.len() < contours.len() {
                 prev.resize_with(contours.len(), || PolygonContour2D {
-                    vertices: Vec::new(),
+                    vertices: Default::default(),
                     signed_area_mm2: 0.0,
                 });
             }
@@ -6088,7 +6083,7 @@ impl TesseraStreamingPipeline {
         for layer_idx in 0..total_layers {
             let contours = &all_contours[layer_idx as usize];
             if contours.is_empty() {
-                sink(layer_idx, Vec::new());
+                sink(layer_idx, Default::default());
                 continue;
             }
             next_slices.clear();
@@ -6154,6 +6149,32 @@ impl TesseraStreamingPipeline {
 
         telemetry
     }
+}
+
+#[inline]
+fn push_retained_bead(dst: &mut Vec<ExtrusionBeadComponent>, bead: &ExtrusionBeadComponent) {
+    dst.push(bead.clone());
+}
+
+#[inline]
+fn push_thin_fallback_perimeter(
+    dst: &mut Vec<PolygonContour2D>,
+    thin: Option<PolygonContour2D>,
+    contour: &PolygonContour2D,
+) {
+    dst.push(thin.unwrap_or_else(|| contour.clone()));
+}
+
+fn collect_outer_skirt_contours(
+    contours: &[PolygonContour2D],
+    depths: &[usize],
+) -> Vec<PolygonContour2D> {
+    contours
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| depths[*idx] == 0)
+        .map(|(_, c)| c.clone())
+        .collect()
 }
 
 #[cfg(test)]

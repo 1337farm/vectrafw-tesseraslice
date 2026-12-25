@@ -206,7 +206,7 @@ impl BrickStackPerimeterPass {
             }
             if meta.concentric_ring_index % 2 == 1 && meta.concentric_ring_index < 128
             {
-                target_entities.push((*id, meta.clone()));
+                target_entities.push((*id, *meta));
             }
             ring_entries.push((
                 (
@@ -321,7 +321,7 @@ impl BrickStackPerimeterPass {
             // Spawn the executor-shaped straddle course (already shifted and
             // tagged by `execute_terminal_top`) and pin it before the cap.
             if let Some(sb) = straddle_bead {
-                let s_id = world.spawn_perimeter(meta.clone(), sb);
+                let s_id = world.spawn_perimeter(meta, sb);
                 // Enforce that the lower-seam-straddling course prints BEFORE the flush top cap!
                 world.add_constraint(s_id, entity_id);
                 terminal_straddle_id = Some(s_id);

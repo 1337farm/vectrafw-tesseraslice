@@ -1273,6 +1273,7 @@ where
     // is capped at active_indices.len() each plane and reused via clear().
     horizon.reserve(triangles.len());
     let mut plane_segs = Vec::with_capacity(horizon.active_indices.capacity());
+    let mut layer_event = String::with_capacity(256);
     let mut stitch_scratch = tessera_slicer::mesh_slicer::StitchScratch::default();
     let mut free_contour_vecs: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(2);
     let empty_cov = tessera_slicer::solid_layers::LayerCoverageIndex::build(&[]);
@@ -1352,9 +1353,13 @@ where
             }
             if let Some(ref mut cb) = stage_callback {
                 let packets_b64 = base64_encode(&tessera_export::encode_packet_block(&[]));
-                let layer_event = format!(
-                    "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":0.00,\"cumulative_time_s\":{:.2},\"filament_mm\":0.00,\"packet_encoding\":\"vir-plane-v1\",\"packets_b64\":\"{}\"}}\n",
-                    layer_idx, total_layers, z_layer, cumulative_time_us as f64 / 1_000_000.0, packets_b64
+                layer_event.clear();
+                let _ = std::fmt::Write::write_fmt(
+                    &mut layer_event,
+                    format_args!(
+                        "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":0.00,\"cumulative_time_s\":{:.2},\"filament_mm\":0.00,\"packet_encoding\":\"vir-plane-v1\",\"packets_b64\":\"{}\"}}\n",
+                        layer_idx, total_layers, z_layer, cumulative_time_us as f64 / 1_000_000.0, packets_b64
+                    ),
                 );
                 cb(&layer_event);
             }
@@ -1494,9 +1499,13 @@ where
                 // Every layer, including an empty one, carries exactly one complete
                 // VPB1 block with its count/length/CRC header intact.
                 let packets_b64 = base64_encode(&tessera_export::encode_packet_block(&layer_packets));
-                let layer_event = format!(
-                    "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"packet_encoding\":\"vir-plane-v1\",\"packets_b64\":\"{}\"}}\n",
-                    layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, pipeline.last_layer_filament_mm as f64, packets_b64
+                layer_event.clear();
+                let _ = std::fmt::Write::write_fmt(
+                    &mut layer_event,
+                    format_args!(
+                        "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"packet_encoding\":\"vir-plane-v1\",\"packets_b64\":\"{}\"}}\n",
+                        layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, pipeline.last_layer_filament_mm as f64, packets_b64
+                    ),
                 );
                 cb(&layer_event);
             }
@@ -1504,9 +1513,13 @@ where
             {
                 // Client-side WASM worker receives the complete .vir container at end of slice;
                 // skip per-layer base64 packet encoding to avoid wasted CPU/RAM in browser workers.
-                let layer_event = format!(
-                    "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3}}}\n",
-                    layer_idx, total_layers, z_layer
+                layer_event.clear();
+                let _ = std::fmt::Write::write_fmt(
+                    &mut layer_event,
+                    format_args!(
+                        "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3}}}\n",
+                        layer_idx, total_layers, z_layer
+                    ),
                 );
                 cb(&layer_event);
             }
@@ -2042,7 +2055,7 @@ pub fn render_all_7_ui_screens_to_ppm() -> Vec<(UiScreenId, Vec<u8>)> {
         let mut fb = FramebufferRgb565::new();
         router.render_active_screen(&mut fb, &state);
 
-        let mut ppm_bytes = Vec::new();
+        let mut ppm_bytes = Vec::with_capacity(480 * 320 * 3 + 32);
         export_rgb565_to_ppm(&fb, &mut ppm_bytes);
         rendered.push((screen, ppm_bytes));
     }

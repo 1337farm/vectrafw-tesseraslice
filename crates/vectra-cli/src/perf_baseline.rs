@@ -206,17 +206,33 @@ pub fn compare(
         let actual_ms = actual_ns as f64 / 1e6;
         let limit_ms = baseline.stage_limit_ms(stage_base);
         if actual_ms > limit_ms {
-            out.regressions.push(Regression {
-                kind: "stage",
-                name: name.clone(),
+            push_stage_regression(
+                &mut out.regressions,
+                name,
                 actual_ms,
-                baseline_ms: stage_base.ns as f64 / 1e6,
+                stage_base.ns as f64 / 1e6,
                 limit_ms,
-            });
+            );
         }
     }
 
     out
+}
+
+fn push_stage_regression(
+    regressions: &mut Vec<Regression>,
+    name: &str,
+    actual_ms: f64,
+    baseline_ms: f64,
+    limit_ms: f64,
+) {
+    regressions.push(Regression {
+        kind: "stage",
+        name: name.to_string(),
+        actual_ms,
+        baseline_ms,
+        limit_ms,
+    });
 }
 
 /// Conventional committed baseline path for a fixture stem, relative to the
