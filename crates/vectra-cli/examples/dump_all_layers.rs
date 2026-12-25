@@ -7,17 +7,17 @@
 
 use std::fs;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Full bead sample for every layer (bounded-sample default would hide most layers).
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
     let a: Vec<String> = std::env::args().collect();
-    let stl = fs::read(&a[1]).expect("read stl");
+    let stl = fs::read(&a[1])?;
     let intent = a
         .get(2)
         .map(|s| s.as_str())
         .unwrap_or("fast prototype, structural");
     let gbnf = vectra_cli::SlmGbnfCompiler::compile_natural_language_to_json(intent);
-    let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf).expect("intent");
+    let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf).map_err(|e| format!("intent: {e:?}"))?;
     eprintln!(
         "profile: layer_h={:.3} outer_w={:.2} inner_w={:.2} perimeters={} solid_top={} solid_bottom={}",
         profile.layer_height_mm,
@@ -28,7 +28,7 @@ fn main() {
         profile.solid_layers_bottom
     );
     let r = vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(&stl, intent, None::<fn(&str)>)
-        .expect("slice");
+        ?;
     eprintln!(
         "layers={} layer_beads={}",
         r.layer_count,
@@ -53,4 +53,5 @@ fn main() {
             );
         }
     }
+    Ok(())
 }

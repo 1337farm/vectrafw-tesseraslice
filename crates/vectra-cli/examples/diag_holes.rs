@@ -13,17 +13,17 @@ use tessera_slicer::polygon_clipper::{
     point_in_polygon_vertices,
 };
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Request the full bead stream so any layer can be diagnosed; without this
     // only the first 16 layers plus the final one are retained.
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
     let args: Vec<String> = std::env::args().collect();
-    let stl_bytes = fs::read(&args[1]).expect("read STL");
-    let want: u32 = args[2].parse().unwrap();
+    let stl_bytes = fs::read(&args[1])?;
+    let want: u32 = args[2].parse()?;
 
     let report =
         vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural")
-            .expect("slice");
+            ?;
     // With VECTRA_FULL_LAYER_BEADS=1 every sliced layer is present; a miss means
     // the layer genuinely has no toolpaths. Do not interpolate Z: the old
     // neighbour-interpolation silently drifted with adaptive heights.
@@ -39,7 +39,7 @@ fn main() {
     };
     println!("layer {want} z={z}");
 
-    let (mut triangles, _) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).expect("ingest");
+    let (mut triangles, _) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes)?;
     triangles.sort_unstable_by_key(|t| t.z_min_um());
     let mut horizon = ActiveSweepPlaneHorizon::new();
     let segments = horizon.advance_and_slice(&triangles, z);
@@ -211,4 +211,5 @@ fn main() {
             );
         }
     }
+    Ok(())
 }

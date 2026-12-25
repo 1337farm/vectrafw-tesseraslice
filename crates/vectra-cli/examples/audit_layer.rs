@@ -15,10 +15,10 @@ use std::{env, fs};
 
 use vectra_cli::layer_audit::{audit_stl, is_off_part_role};
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
-    let stl_bytes = fs::read(&args[1]).expect("read STL");
-    let want = args.get(2).expect("layer number or 'all'").clone();
+    let stl_bytes = fs::read(&args[1])?;
+    let want = args.get(2).ok_or("layer number or 'all'")?.clone();
     let intent = args
         .get(3)
         .map(|s| s.as_str())
@@ -29,12 +29,12 @@ fn main() {
     } else {
         Some(
             want.parse::<u32>()
-                .expect("layer must be a number or 'all'"),
+                .map_err(|_| "layer must be a number or 'all'")?,
         )
     };
     let all = only.is_none();
 
-    let summary = audit_stl(&stl_bytes, intent, only).expect("slice + audit");
+    let summary = audit_stl(&stl_bytes, intent, only)?;
 
     println!(
         "layers_audited={} in_void={:?} outside_hull={:?}",
@@ -56,7 +56,7 @@ fn main() {
     }
 
     if !all {
-        return;
+        return Ok(());
     }
 
     let (in_void, outside) = summary.model_totals();
@@ -66,4 +66,5 @@ fn main() {
         println!("BROKEN-005-AUDIT FAIL model_midpoints_in_void={in_void} outside_hull={outside}");
         std::process::exit(1);
     }
+    Ok(())
 }

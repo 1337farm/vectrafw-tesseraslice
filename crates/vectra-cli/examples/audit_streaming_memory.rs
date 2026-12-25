@@ -76,7 +76,7 @@ fn main() -> ExitCode {
     }
 
     let report = vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(Path::new(&model), &intent)
-        .expect("slice model");
+        .unwrap_or_else(|e| { eprintln!("slice model failed: {e}"); std::process::exit(1); });
 
     let final_retained = report.retained_bytes() as u64;
     let final_rss = rss_bytes();

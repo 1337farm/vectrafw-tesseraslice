@@ -59,14 +59,14 @@ fn main() -> ExitCode {
     let target: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(16);
     let intent = "fast prototype, structural";
 
-    let stl_bytes = std::fs::read(stl_path).expect("read stl");
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).expect("slice job");
+    let stl_bytes = match std::fs::read(stl_path) { Ok(v) => v, Err(e) => { eprintln!("read stl: {e}"); return ExitCode::FAILURE; } };
+    let report = match vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, intent) { Ok(v) => v, Err(e) => { eprintln!("slice job: {e}"); return ExitCode::FAILURE; } };
     let (mut triangles, _offset) =
-        vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).expect("ingest");
+        match vectra_cli::ingest_and_autocenter_mesh(&stl_bytes) { Ok(v) => v, Err(e) => { eprintln!("ingest: {e}"); return ExitCode::FAILURE; } };
     triangles.sort_unstable_by_key(|t| t.z_min_um());
 
     let gbnf = vectra_cli::SlmGbnfCompiler::compile_natural_language_to_json(intent);
-    let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf).expect("intent");
+    let (_iv, profile) = match vectra_cli::TwoStageIntentSolver::solve(&gbnf) { Ok(v) => v, Err(e) => { eprintln!("intent: {e:?}"); return ExitCode::FAILURE; } };
     let h_mm = (profile.layer_height_mm as f64).max(0.1);
     let n_top = profile.solid_layers_top as usize;
     let n_bottom = profile.solid_layers_bottom as usize;

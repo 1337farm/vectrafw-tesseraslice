@@ -153,13 +153,13 @@ fn parse_gcode_layer_bboxes(gcode_path: &Path) -> Result<(Bbox2D, BTreeMap<i64, 
     Ok((global, by_z))
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().skip(1).any(|a| a == "-h" || a == "--help") {
         println!(
             "Usage: vir_gcode_diff [stl_path] [gcode_path] [--max-delta-mm <f64>] [--max-z-gap-mm <f64>]"
         );
-        return;
+        return Ok(());
     }
 
     let mut positional: Vec<String> = Vec::new();
@@ -172,14 +172,14 @@ fn main() {
                 max_delta_limit = Some(
                     args[i + 1]
                         .parse::<f64>()
-                        .expect("--max-delta-mm must be a number"),
+                        .map_err(|_| "--max-delta-mm must be a number")?,
                 );
                 i += 2;
             }
             "--max-z-gap-mm" if i + 1 < args.len() => {
                 max_z_gap_mm = args[i + 1]
                     .parse::<f64>()
-                    .expect("--max-z-gap-mm must be a number");
+                    .map_err(|_| "--max-z-gap-mm must be a number")?;
                 i += 2;
             }
             other => {
@@ -203,14 +203,14 @@ fn main() {
         Path::new(&stl),
         "fast prototype, structural",
     )
-    .expect("slice must succeed");
+    ?;
 
     let (gcode_global, gcode_by_z) =
-        parse_gcode_layer_bboxes(Path::new(&gcode)).expect("parse gcode");
+        parse_gcode_layer_bboxes(Path::new(&gcode))?;
     assert!(gcode_global.is_valid(), "G-code contains no extrusions");
 
     let (tris, _) =
-        vectra_cli::ingest_and_autocenter_mesh_from_path(Path::new(&stl)).expect("ingest mesh");
+        vectra_cli::ingest_and_autocenter_mesh_from_path(Path::new(&stl))?;
     let mut mesh_bb = Bbox2D::empty();
     for tri in &tris {
         for v in [tri.v0, tri.v1, tri.v2] {
@@ -271,7 +271,7 @@ fn main() {
                 (gz, shifted, vir_bb.max_edge_delta(&shifted))
             })
             .min_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
-            .unwrap();
+            ?;
         matched += 1;
         if d_nearest > nearest_max_delta {
             nearest_max_delta = d_nearest;
@@ -313,6 +313,7 @@ fn main() {
             process::exit(1);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

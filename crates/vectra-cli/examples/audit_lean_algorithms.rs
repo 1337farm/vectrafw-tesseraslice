@@ -91,7 +91,7 @@ fn parse_args() -> Args {
     }
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse_args();
 
     println!(
@@ -112,6 +112,7 @@ fn main() {
         println!("LEAN-ALGO-AUDIT FAIL ({failures} violations)");
         std::process::exit(1);
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -121,11 +122,11 @@ fn main() {
 /// Slices the fixture once with the ledger enabled and prints the per-stage share.
 /// Returns the measured end-to-end slice wall time in seconds.
 fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
-    let bytes = fs::read(&args.fixture).expect("read STL");
+    let Ok(bytes) = fs::read(&args.fixture) else { eprintln!("read STL: {}", args.fixture.display()); *failures += 1; return 0.0; };
     lean_profile::reset();
 
     let started = Instant::now();
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, &args.intent).expect("slice");
+    let Ok(report) = vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, &args.intent) else { eprintln!("slice failed"); *failures += 1; return 0.0; };
     let wall_s = started.elapsed().as_secs_f64();
 
     let snap = lean_profile::snapshot();
@@ -592,9 +593,9 @@ fn circle(radius: f64, vertices: usize) -> PolygonContour2D {
 fn audit_output_waste(fixture: &PathBuf, intent: &str, wall_s: f64, failures: &mut usize) {
     // Full bead stream, not the bounded 16-layer report sample.
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
-    let bytes = fs::read(fixture).expect("read STL");
+    let Ok(bytes) = fs::read(fixture) else { eprintln!("failed to read STL: {}", fixture.display()); std::process::exit(1); };
     let started = Instant::now();
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, intent).expect("slice");
+    let Ok(report) = vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, intent) else { eprintln!("slice failed"); std::process::exit(1); };
     let full_s = started.elapsed().as_secs_f64();
 
     let mut beads = 0usize;

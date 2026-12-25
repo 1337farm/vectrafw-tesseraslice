@@ -41,7 +41,7 @@ use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon,
 };
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let Some(stl_path) = args.next() else {
         eprintln!("usage: audit_print <stl> [intent]");
@@ -53,7 +53,7 @@ fn main() {
     let stl_path = std::path::Path::new(&stl_path);
 
     let gbnf = vectra_cli::SlmGbnfCompiler::compile_natural_language_to_json(&intent);
-    let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf).expect("intent");
+    let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf).map_err(|e| format!("intent: {e:?}"))?;
     let h = profile.layer_height_mm as f64;
     let solid_top = profile.solid_layers_top as usize;
     let solid_bottom = profile.solid_layers_bottom as usize;
@@ -70,10 +70,10 @@ fn main() {
     );
 
     let report =
-        vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(stl_path, &intent).expect("slice job");
+        vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(stl_path, &intent)?;
 
     let (mut triangles, _) =
-        vectra_cli::ingest_and_autocenter_mesh_from_path(stl_path).expect("ingest");
+        vectra_cli::ingest_and_autocenter_mesh_from_path(stl_path)?;
     triangles.sort_unstable_by_key(|t| t.z_min_um());
     let mut horizon = ActiveSweepPlaneHorizon::new();
 
@@ -322,4 +322,5 @@ fn main() {
         "deck-solid invariant: PASS {}/{} layers",
         ds_checked, ds_checked
     );
+    Ok(())
 }

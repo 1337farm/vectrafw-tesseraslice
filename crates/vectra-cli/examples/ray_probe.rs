@@ -492,7 +492,7 @@ fn usage() -> &'static str {
     "usage: ray_probe <stl> [--dir +x|-x|+y|-y|+z|-z] [--column] [--dist] [queries...]\n       queries: `x,y,z` (parity) or `x,y` with --column; `--dist` prints signed mesh distance; else stdin lines"
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let mut positional: Vec<String> = Vec::new();
     let mut dir = RayDir {
@@ -526,7 +526,7 @@ fn main() {
             pending_dir = true;
         } else if a == "--help" || a == "-h" {
             eprintln!("{}", usage());
-            return;
+            return Ok(());
         } else if stl_path.is_none() && !a.starts_with('-') {
             stl_path = Some(a);
         } else {
@@ -563,10 +563,10 @@ fn main() {
         };
     }
 
-    let stl_bytes = std::fs::read(&stl_path).expect("read STL");
+    let stl_bytes = std::fs::read(&stl_path)?;
     // SAME ingest the slice job uses, so the autocentering offset baked into
     // these triangles matches sliced/bead coordinates.
-    let (triangles, _offset) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).expect("ingest");
+    let (triangles, _offset) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes)?;
     let tris: Vec<TriProj> = triangles
         .iter()
         .map(|t| TriProj::from_quantized(t, dir.axis))
@@ -600,7 +600,7 @@ fn main() {
     if lines.is_empty() {
         let stdin = std::io::stdin();
         for line in stdin.lock().lines() {
-            let line = line.expect("stdin");
+            let line = line?;
             let line = line.trim().to_string();
             if !line.is_empty() && !line.starts_with('#') {
                 lines.push(line);
@@ -650,7 +650,8 @@ fn main() {
                 std::process::exit(2);
             }
             let p = [nums[0], nums[1], nums[2]];
-            let d = mesh_dist(&tris, grid3.as_ref().expect("grid3"), p);
+            let Some(g3) = grid3.as_ref() else { continue; };
+            let d = mesh_dist(&tris, g3, p);
             let inside = ray_hits(&tris, &grid, &dir, p).len() % 2 == 1;
             println!(
                 "{:.3} {:.3} {:.3} {:.4}",
@@ -677,4 +678,5 @@ fn main() {
             );
         }
     }
+    Ok(())
 }

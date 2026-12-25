@@ -712,7 +712,7 @@ impl SliceAnalyzer {
                 report.push_str(&format!(
                     "- Prusa deposited: {:.2} mm² (coverage: {:.1}%)\n",
                     prusa_dep,
-                    layer.prusa_coverage.unwrap() * 100.0
+                    layer.prusa_coverage.unwrap_or(0.0) * 100.0
                 ));
             }
 

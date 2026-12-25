@@ -342,7 +342,7 @@ fn check_segment(
     worst
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Return ALL layers' beads in report.layer_beads (not just the bounded sample).
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
     let wall_start = Instant::now();
@@ -356,15 +356,15 @@ fn main() {
         .next()
         .unwrap_or_else(|| "fast prototype, structural".to_string());
 
-    let stl_bytes = std::fs::read(&stl_path).expect("read STL");
+    let stl_bytes = std::fs::read(&stl_path)?;
     let report =
-        vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, &intent).expect("slice job");
+        vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, &intent)?;
     // SAME ingest entry point the slice job uses internally, so the auto-centering
     // offset baked into these quantized triangles matches the sliced world frame.
-    let (triangles, offset) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).expect("ingest");
+    let (triangles, offset) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes)?;
 
     let gbnf = vectra_cli::SlmGbnfCompiler::compile_natural_language_to_json(&intent);
-    let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf).expect("intent");
+    let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf).map_err(|e| format!("intent: {e:?}"))?;
     // Walls sit ON the surface (half a wall width of slack), plus slope slack:
     // on a sloped face the slice plane z can be up to ~1 layer height away from
     // the surface at the bead's (x,y), and the 3D distance scales by ~sqrt(2) on
@@ -635,4 +635,5 @@ fn main() {
         "SEGMENT-VS-MESH: PASS ({} segments checked, 0 model-role violations, {} non-model segments in air by design)",
         checked, v
     );
+    Ok(())
 }

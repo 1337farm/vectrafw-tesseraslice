@@ -49,7 +49,7 @@ fn main() -> ExitCode {
 
     let model_bytes = fs::metadata(&model).map(|m| m.len()).unwrap_or(0);
     let report = vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(Path::new(&model), &intent)
-        .expect("slice model");
+        .unwrap_or_else(|e| { eprintln!("slice model failed: {e}"); std::process::exit(1); });
 
     let retained = report.retained_bytes() as f64;
     let current_rss = status_kb("VmRSS:") * 1024.0;
