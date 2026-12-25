@@ -309,14 +309,14 @@ fn parse_corrections(text: &str) -> Vec<(String, String)> {
 
 fn append_claim(path: &Path, claim: &Claim) -> std::io::Result<()> {
     let mut block = String::new();
-    block.push_str(&format!("### {}: {}\n", claim.id, claim.title));
-    block.push_str(&format!("**Status**: {}\n", claim.status));
-    block.push_str(&format!("**Date**: {}\n", claim.date));
+    let _ = std::fmt::Write::write_fmt(&mut block, format_args!("### {}: {}\n", claim.id, claim.title));
+    let _ = std::fmt::Write::write_fmt(&mut block, format_args!("**Status**: {}\n", claim.status));
+    let _ = std::fmt::Write::write_fmt(&mut block, format_args!("**Date**: {}\n", claim.date));
     if let Some(a) = &claim.author {
-        block.push_str(&format!("**Author**: {}\n", a));
+        let _ = std::fmt::Write::write_fmt(&mut block, format_args!("**Author**: {}\n", a));
     }
     if let Some(files) = &claim.files {
-        block.push_str(&format!("**Files**: {}\n", files));
+        let _ = std::fmt::Write::write_fmt(&mut block, format_args!("**Files**: {}\n", files));
     }
     append_before_marker(path, &block)
 }
@@ -930,14 +930,14 @@ fn run() {
                 return;
             }
             let mut block = String::new();
-            block.push_str(&format!("### VERIFICATION: {} on {}\n", id, date));
+            let _ = std::fmt::Write::write_fmt(&mut block, format_args!("### VERIFICATION: {} on {}\n", id, date));
             if !note.is_empty() {
-                block.push_str(&format!("**Note**: {}\n", note));
+                let _ = std::fmt::Write::write_fmt(&mut block, format_args!("**Note**: {}\n", note));
             }
             // Optional provenance line (claim.sh record): which upstream
             // commit the entry was verified against.
             if !refn.is_empty() {
-                block.push_str(&format!("**Verified-against**: {}\n", refn));
+                let _ = std::fmt::Write::write_fmt(&mut block, format_args!("**Verified-against**: {}\n", refn));
             }
             block.push_str("**Verified**: true\n");
             if let Err(e) = append_before_marker(&ledger_path, &block) {
@@ -985,12 +985,12 @@ fn run() {
                 std::process::exit(1);
             }
             let mut block = String::new();
-            block.push_str(&format!("#### CORRECTION: {} on {}\n", target, date));
-            block.push_str(&format!("**Corrects**: {}\n", target));
-            block.push_str(&format!("**Resolves**: {}\n", kind));
-            block.push_str(&format!("**Corrected-on**: {}\n", date));
+            let _ = std::fmt::Write::write_fmt(&mut block, format_args!("#### CORRECTION: {} on {}\n", target, date));
+            let _ = std::fmt::Write::write_fmt(&mut block, format_args!("**Corrects**: {}\n", target));
+            let _ = std::fmt::Write::write_fmt(&mut block, format_args!("**Resolves**: {}\n", kind));
+            let _ = std::fmt::Write::write_fmt(&mut block, format_args!("**Corrected-on**: {}\n", date));
             if !note.is_empty() {
-                block.push_str(&format!("**Note**: {}\n", note));
+                let _ = std::fmt::Write::write_fmt(&mut block, format_args!("**Note**: {}\n", note));
             }
             if let Err(e) = append_before_marker(&ledger_path, &block) {
                 eprintln!("Failed to append: {}", e);

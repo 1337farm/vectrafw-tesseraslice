@@ -5016,7 +5016,7 @@ impl TesseraStreamingPipeline {
                         }
                         let (mut sx, mut sy, mut n) = (0.0f64, 0.0f64, 0usize);
                         for r in ranges {
-                            for id in &grouped_ids[r.clone()] {
+                            for id in &grouped_ids[r.start..r.end] {
                                 if let Some(v) =
                                     self.world.beads.get(id).and_then(|b| b.vertices.first())
                                 {
@@ -5078,7 +5078,7 @@ impl TesseraStreamingPipeline {
         let travel_group = &mut ls.travel_group;
         let travel_scratch = &mut ls.travel_scratch;
         for &(group_idx, phase) in &ls.order_scratch.schedule {
-            let range = flat_groups[group_idx].1[phase].clone();
+            let range = flat_groups[group_idx].1[phase].start..flat_groups[group_idx].1[phase].end;
             if range.is_empty() {
                 continue;
             }
