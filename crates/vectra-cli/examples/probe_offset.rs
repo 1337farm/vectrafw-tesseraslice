@@ -4,21 +4,20 @@ use tessera_slicer::mesh_slicer::{
 };
 use tessera_slicer::polygon_clipper::{generate_multiwall_perimeters, offset_polygon_contour};
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().collect();
-    let stl = std::fs::read(&a[1]).unwrap();
-    let layer: u32 = a[2].parse().unwrap();
-    let h: f64 = a[3].parse().unwrap();
+    let stl = std::fs::read(a.get(1).ok_or("missing stl arg")?)?;
+    let layer: u32 = a.get(2).ok_or("missing layer arg")?.parse()?;
+    let h: f64 = a.get(3).ok_or("missing h arg")?.parse()?;
     if a.len() > 4 {
-        let txt = std::fs::read_to_string(&a[4]).unwrap();
+        let txt = std::fs::read_to_string(&a[4])?;
         let v: Vec<[f64; 2]> = txt
             .lines()
-            .map(|l| {
+            .filter_map(|l| {
                 let mut it = l.split(' ');
-                [
-                    it.next().unwrap().parse().unwrap(),
-                    it.next().unwrap().parse().unwrap(),
-                ]
+                let x = it.next()?.parse().ok()?;
+                let y = it.next()?.parse().ok()?;
+                Some([x, y])
             })
             .collect();
         let n = v.len();
@@ -63,11 +62,11 @@ fn main() {
             let r = offset_polygon_contour(&c, -(k as f64 + 0.5) * 0.42, 2.5);
             println!("exact contour offset k={k}: {}", r.is_some());
         }
-        return;
+        return Ok(());
     }
-    let (mut tris, _) = vectra_cli::ingest_and_autocenter_mesh(&stl).unwrap();
+    let (mut tris, _) = vectra_cli::ingest_and_autocenter_mesh(&stl)?;
     tris.sort_unstable_by_key(|t| t.z_min_um());
-    let zmin = tris.iter().map(|t| t.z_min_um()).min().unwrap() as f64 / 1000.0;
+    let zmin = tris.iter().map(|t| t.z_min_um()).min().ok_or("empty mesh")? as f64 / 1000.0;
     let mut hz = ActiveSweepPlaneHorizon::new();
     for l in 0..=layer {
         let z = zmin + (l as f64 + 1.0) * h;
@@ -99,4 +98,5 @@ fn main() {
             }
         }
     }
+    Ok(())
 }

@@ -420,12 +420,14 @@ fn sync_inst_buf(
         *inst_buf = Some(buf);
         *inst_cap = cap;
     } else if *dirty_from < need {
-        let start = *dirty_from;
-        gpu.queue.write_buffer(
-            inst_buf.as_ref().expect("inst buf"),
-            (start * stride) as u64,
-            bytemuck::cast_slice(&instances[start..]),
-        );
+        if let Some(buf) = inst_buf.as_ref() {
+            let start = *dirty_from;
+            gpu.queue.write_buffer(
+                buf,
+                (start * stride) as u64,
+                bytemuck::cast_slice(&instances[start..]),
+            );
+        }
     }
     *dirty_from = usize::MAX;
     inst_buf.clone()
@@ -539,7 +541,9 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
         } else {
             // Camera/bg/viewport-only frame: true O(1) in-place refresh —
             // zero Vec<ToolpathSegmentInstance> clones!
-            let p = app.panels[slot].as_mut().expect("cached panel");
+            let Some(p) = app.panels[slot].as_mut() else {
+                continue;
+            };
             viz::refresh_camera(p, vp, &app.gpu.camera);
             p.bg = viz::panel_bg(tint, app.bg_f);
             // CLAIM-1154: stamp live display state (uniform-only toggle —
@@ -547,7 +551,9 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
             p.feature_mask = app.feature_mask;
             p.render_flags = app.render_flags;
         }
-        let p: &Panel = app.panels[slot].as_ref().expect("cached panel");
+        let Some(p) = app.panels[slot].as_ref() else {
+            continue;
+        };
         let vp_rz = app.gpu.camera.v2_matrices(vp.2 / vp.3.max(1.0)).view_proj;
         let bed_z = if shared_stage_active(app) {
             viz::model_bed_z(app.models[slot].as_ref())
@@ -558,13 +564,19 @@ fn build_panels(app: &mut App) -> (Vec<PanelDraw>, Vec<wgpu::BindGroup>) {
         if realistic_active(app) {
             globals.color_mode[3] = app.gpu.defects.shift_u16() as u32;
         }
+        let (Some(gbuf), Some(gbg)) = (
+            app.globals_bufs[slot].as_ref(),
+            app.globals_bgs[slot].as_ref(),
+        ) else {
+            continue;
+        };
         app.gpu.queue.write_buffer(
-            app.globals_bufs[slot].as_ref().expect("globals buf"),
+            gbuf,
             0,
             bytemuck::cast_slice(&[globals]),
         );
         panels.push(p.draw_spec());
-        gbs.push(app.globals_bgs[slot].as_ref().expect("globals bg").clone());
+        gbs.push(gbg.clone());
     }
     (panels, gbs)
 }
@@ -846,7 +858,9 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                     None => false,
                 };
                 if reuse_ok {
-                    let c = app.swept_cache[slot].as_mut().unwrap();
+                    let Some(c) = app.swept_cache[slot].as_mut() else {
+                        continue;
+                    };
                     app.gpu.queue.write_buffer(&c.vb_hot, 0, hot_bytes);
                     app.gpu.queue.write_buffer(&c.vb_cold, 0, cold_bytes);
                     app.gpu.queue.write_buffer(&c.ib, 0, ib_bytes);
@@ -995,7 +1009,9 @@ fn render(app: &mut App) -> Result<(), JsValue> {
                                     && c.ib_cap_bytes >= ib_b.len()
                             });
                         if reuse {
-                            let sc = app.suffix_defects[slot].as_mut().unwrap();
+                            let Some(sc) = app.suffix_defects[slot].as_mut() else {
+                                continue;
+                            };
                             app.gpu.queue.write_buffer(&sc.vb_hot, 0, hot_b);
                             app.gpu.queue.write_buffer(&sc.vb_cold, 0, cold_b);
                             app.gpu.queue.write_buffer(&sc.ib, 0, ib_b);
