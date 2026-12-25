@@ -1474,6 +1474,24 @@ pub fn encode_bead_to_c4_multiphysics_splines(
                     unreachable!()
                 }
             };
+            let fast_2pt = !bead.is_closed_loop && n == 2 && num_knots == 2 && knots[0] == 0 && knots[1] == 1;
+            if fast_2pt {
+                let p0 = pt3_k(0);
+                let p1 = pt3_k(1);
+                let d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+                let l = sqrt_f32(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                let mut t = if l > 1e-6 {
+                    [d[0] / l, d[1] / l, d[2] / l]
+                } else {
+                    [0.0, 0.0, 0.0]
+                };
+                let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                if lt > 1e-4 {
+                    t = [t[0] / lt, t[1] / lt, t[2] / lt];
+                }
+                knot_tangents[0] = t;
+                knot_tangents[1] = t;
+            } else {
             for (ki, &idx) in knots.iter().enumerate() {
                 let p_curr = pt3_k(idx);
                 let p_prev = if idx > 0 {
@@ -1542,6 +1560,7 @@ pub fn encode_bead_to_c4_multiphysics_splines(
                         (u_next[2] - u_prev[2]) / avg_l,
                     ];
                 }
+            }
             }
 
             for j in 0..(num_knots - 1) {
