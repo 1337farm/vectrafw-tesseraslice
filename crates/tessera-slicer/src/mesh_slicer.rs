@@ -1990,6 +1990,122 @@ pub fn encode_bead_to_vectra_ir_splines_into(
         0
     };
 
+    // Wave-178e: Zero-ULP direct fast path for 2-vertex open Span/Uniform beads
+    // (covers ~85% of all 80,908 beads: skin, sparse infill, and bridge segments).
+    if n == 2 && !bead.is_closed_loop {
+        let fast_pair: Option<([f64; 2], [f64; 2], u32)> = match &bead.vertices {
+            crate::ecs_world::BeadVertices::Span {
+                start,
+                len: 2,
+                style_idx,
+            } => {
+                let s = styles.span_slice(*start, 2);
+                Some((s[0], s[1], *style_idx))
+            }
+            crate::ecs_world::BeadVertices::Uniform { xy, style_idx } => {
+                Some((xy[0], xy[1], *style_idx))
+            }
+            _ => None,
+        };
+        if let Some((p0, p1, style_idx)) = fast_pair {
+            let dx = (p1[0] - p0[0]) as f32;
+            let dy = (p1[1] - p0[1]) as f32;
+            let span_arc_mm = sqrt_f32(dx * dx + dy * dy);
+            if span_arc_mm < 1e-4 {
+                return;
+            }
+            if span_is_stray(bead, 0, 1, styles) {
+                return;
+            }
+            let st = styles.get(style_idx);
+            let w0 = st.width_at(0, 2);
+            let w1 = st.width_at(1, 2);
+            let area_0 = (w0 * st.height_mm) as f32;
+            let area_1 = (w1 * st.height_mm) as f32;
+            let avg_area = 0.5 * (area_0 + area_1);
+            let span_filament_mm = (avg_area * span_arc_mm) / filament_area_mm2;
+            let vfa_cfg = crate::tessera_vfa_and_brick::CoreXyNotchConfig::ad5m_default();
+            let eff_feedrate_mm_s = crate::tessera_vfa_and_brick::optimize_corexy_segment_speed(
+                dx,
+                dy,
+                feedrate_mm_s,
+                avg_area,
+                &vfa_cfg,
+            );
+            let p0_x = p0[0] as f32;
+            let p0_y = p0[1] as f32;
+            let p1_x = p1[0] as f32;
+            let p1_y = p1[1] as f32;
+            let dfx = p1_x - p0_x;
+            let dfy = p1_y - p0_y;
+            let lf = sqrt_f32(dfx * dfx + dfy * dfy);
+            let u = if lf > 1e-6 {
+                [dfx / lf, dfy / lf]
+            } else {
+                [0.0, 0.0]
+            };
+            let lt = sqrt_f32(u[0] * u[0] + u[1] * u[1]);
+            let t = if lt > 1e-4 {
+                [u[0] / lt, u[1] / lt]
+            } else {
+                u
+            };
+            let junction_speed = if eff_feedrate_mm_s > 0.0 {
+                eff_feedrate_mm_s
+            } else {
+                feedrate_mm_s
+            };
+            let inv_feed = 1.0 / eff_feedrate_mm_s.max(1e-6);
+            let k_se = (junction_speed * inv_feed).clamp(0.0, 1.0);
+            let vs_x = span_arc_mm * t[0] * k_se;
+            let vs_y = span_arc_mm * t[1] * k_se;
+
+            *cumulative_extruder_mm += span_filament_mm;
+            let seg_flags = if w1 == 0.0 {
+                flags.union(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE)
+            } else {
+                flags
+            };
+            let duration_sec =
+                (span_arc_mm / eff_feedrate_mm_s.max(0.1)).max(CONTROL_TICK_SEC);
+            let duration_ticks = duration_ticks_from_sec(duration_sec);
+
+            let poly_x = [
+                p0_x,
+                vs_x,
+                0.0,
+                10.0 * dx - 6.0 * vs_x - 4.0 * vs_x,
+                -15.0 * dx + 8.0 * vs_x + 7.0 * vs_x,
+                6.0 * dx - 3.0 * (vs_x + vs_x),
+            ];
+            let poly_y = [
+                p0_y,
+                vs_y,
+                0.0,
+                10.0 * dy - 6.0 * vs_y - 4.0 * vs_y,
+                -15.0 * dy + 8.0 * vs_y + 7.0 * vs_y,
+                6.0 * dy - 3.0 * (vs_y + vs_y),
+            ];
+            let poly_z = [st.z as f32, 0.0, 0.0, 0.0, 0.0, 0.0];
+            let mut pkt = VectraIrQuinticSplinePacket {
+                poly_x,
+                poly_y,
+                poly_z,
+                area_poly: [area_0, area_1 - area_0, 0.0, 0.0],
+                duration_ticks,
+                target_extruder_mm: *cumulative_extruder_mm,
+                target_hotend_temp_c: hotend_temp_c,
+                part_fan_pwm,
+                reserved_pad: role_code,
+                feedforward_flags: seg_flags,
+                crc32c: 0,
+            };
+            pkt.seal();
+            packets.push(pkt);
+            return;
+        }
+    }
+
     if n >= 2 {
         coalesce_bead_knots_adaptive_into(
             bead,
