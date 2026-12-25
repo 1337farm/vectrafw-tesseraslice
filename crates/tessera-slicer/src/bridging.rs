@@ -520,10 +520,8 @@ impl LayerBridgeIndex {
 #[derive(Default)]
 pub struct BridgeScanScratch {
     s_hits: Vec<f64>,
-    kept: Vec<f64>,
     base_intervals: Vec<(f64, f64)>,
     hole_s_hits: Vec<f64>,
-    hole_kept: Vec<f64>,
     next_intervals: Vec<(f64, f64)>,
     current_sub: Vec<(f64, f64)>,
     split: Vec<(f64, f64)>,
@@ -1163,10 +1161,8 @@ impl BridgingPass {
         // clear()ed per iteration — same push order, so bit-identical contents,
         // but no per-scanline allocation churn.
         let s_hits = &mut scratch.s_hits;
-        let kept = &mut scratch.kept;
         let base_intervals = &mut scratch.base_intervals;
         let hole_s_hits = &mut scratch.hole_s_hits;
-        let hole_kept = &mut scratch.hole_kept;
         let next_intervals = &mut scratch.next_intervals;
         let current_sub = &mut scratch.current_sub;
         let split = &mut scratch.split;
@@ -1174,10 +1170,8 @@ impl BridgingPass {
 
         while c < max_c {
             s_hits.clear();
-            kept.clear();
             base_intervals.clear();
             hole_s_hits.clear();
-            hole_kept.clear();
             crossings.clear();
 
             let band = (((c - min_c) / band_w) as usize).min(n_bands - 1);
@@ -1210,21 +1204,18 @@ impl BridgingPass {
             // applied during collection (after sorting, prev <= s, so only
             // kept hits in (s-1e-4, s) matter). Must run BEFORE the parity
             // check, exactly like the original inline dedup did.
-            s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            sort_f64_small(s_hits);
             {
-                kept.clear();
-                let mut w0 = 0usize;
-                for &s in s_hits.iter() {
-                    while w0 < kept.len() && kept[w0] <= s - 1e-4 {
-                        w0 += 1;
-                    }
-                    if w0 < kept.len() {
+                let mut w = 0usize;
+                for r in 0..s_hits.len() {
+                    let s = s_hits[r];
+                    if w > 0 && !(s_hits[w - 1] <= s - 1e-4) {
                         continue; // within 1e-4 of an earlier kept hit
                     }
-                    kept.push(s);
+                    s_hits[w] = s;
+                    w += 1;
                 }
-                // CLAIM-343: swap instead of move; `kept` is clear()ed next iteration.
-                core::mem::swap(s_hits, kept);
+                s_hits.truncate(w);
             }
 
             if s_hits.len() % 2 != 0 {
@@ -1245,7 +1236,7 @@ impl BridgingPass {
                         continue;
                     }
                     hole_s_hits.clear();
-                    let hband = (((c - min_c) / band_w) as usize).min(n_bands - 1);
+                    let hband = band;
                     for &ei in &h_bands.1[h_bands.0[hband] as usize..h_bands.0[hband + 1] as usize] {
                         let i = ei as usize;
                         let j = if i + 1 == h_verts { 0 } else { i + 1 };
@@ -1267,22 +1258,18 @@ impl BridgingPass {
                             }
                         }
                     }
-                    hole_s_hits
-                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    sort_f64_small(hole_s_hits);
                     {
-                        hole_kept.clear();
-                        let mut w0 = 0usize;
-                        for &s in hole_s_hits.iter() {
-                            while w0 < hole_kept.len() && hole_kept[w0] <= s - 1e-4 {
-                                w0 += 1;
-                            }
-                            if w0 < hole_kept.len() {
+                        let mut w = 0usize;
+                        for r in 0..hole_s_hits.len() {
+                            let s = hole_s_hits[r];
+                            if w > 0 && !(hole_s_hits[w - 1] <= s - 1e-4) {
                                 continue;
                             }
-                            hole_kept.push(s);
+                            hole_s_hits[w] = s;
+                            w += 1;
                         }
-                        // CLAIM-343: swap instead of move.
-                        core::mem::swap(hole_s_hits, hole_kept);
+                        hole_s_hits.truncate(w);
                     }
                     if hole_s_hits.len() % 2 != 0 {
                         continue;
