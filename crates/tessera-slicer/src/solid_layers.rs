@@ -845,14 +845,6 @@ impl<'a> CoverageList<'a> {
         }
     }
 
-    #[inline]
-    fn iter(&self) -> CoverageListIter<'_, 'a> {
-        CoverageListIter {
-            list: self,
-            idx: 0,
-            len: self.len(),
-        }
-    }
 }
 
 impl<'a> core::ops::Index<usize> for CoverageList<'a> {
@@ -864,27 +856,6 @@ impl<'a> core::ops::Index<usize> for CoverageList<'a> {
             Self::Owned(v) => &v[idx],
             Self::BorrowedInline { slots, .. } => slots[idx].unwrap(),
             Self::BorrowedVec(v) => v[idx],
-        }
-    }
-}
-
-struct CoverageListIter<'b, 'a> {
-    list: &'b CoverageList<'a>,
-    idx: usize,
-    len: usize,
-}
-
-impl<'b, 'a> Iterator for CoverageListIter<'b, 'a> {
-    type Item = &'b LayerCoverage<'a>;
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.idx < self.len {
-            let item = &self.list[self.idx];
-            self.idx += 1;
-            Some(item)
-        } else {
-            None
         }
     }
 }
@@ -1082,35 +1053,60 @@ impl<'a> SolidRegionClassifier<'a> {
         breakpoints.push(0.0);
         breakpoints.push(1.0);
         let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
-        let mut above_iter = self.above.iter().take(self.solid_layers_top);
-        if let Some(above0) = above_iter.next() {
+        let n_top = self.solid_layers_top.min(self.above.len());
+        let n_bot = self.solid_layers_bottom.min(self.below.len());
+        let use_mask = n_top <= 32 && n_bot <= 32;
+        let mut active_above = 0u32;
+        let mut active_below = 0u32;
+        let mut const_solid_top = false;
+        let mut const_solid_bottom = false;
+
+        if n_top > 0 {
+            let above0 = &self.above[0];
             above0.add_segment_intersections(a, b, breakpoints, candidates);
-            if breakpoints.len() == 2 && !above0.contains_solid(midpoint) {
-                intervals.push((0.0, 1.0, InfillRegionKind::TopSurface));
-                return;
+            if breakpoints.len() == 2 {
+                if !above0.contains_solid(midpoint) {
+                    intervals.push((0.0, 1.0, InfillRegionKind::TopSurface));
+                    return;
+                }
+            } else if use_mask {
+                active_above |= 1u32;
+            }
+            for k in 1..n_top {
+                let layer = &self.above[k];
+                let before = breakpoints.len();
+                layer.add_segment_intersections(a, b, breakpoints, candidates);
+                if breakpoints.len() == before {
+                    if !const_solid_top && !layer.contains_solid(midpoint) {
+                        if breakpoints.len() == 2 {
+                            intervals.push((0.0, 1.0, InfillRegionKind::SolidTop));
+                            return;
+                        }
+                        const_solid_top = true;
+                    }
+                } else if use_mask {
+                    active_above |= 1u32 << k;
+                }
             }
         }
-        for layer in above_iter {
+        for k in 0..n_bot {
+            let layer = &self.below[k];
             let before = breakpoints.len();
             layer.add_segment_intersections(a, b, breakpoints, candidates);
-            if breakpoints.len() == 2 && before == 2 && !layer.contains_solid(midpoint) {
-                intervals.push((0.0, 1.0, InfillRegionKind::SolidTop));
-                return;
-            }
-        }
-        for layer in self.below.iter().take(self.solid_layers_bottom) {
-            let before = breakpoints.len();
-            layer.add_segment_intersections(a, b, breakpoints, candidates);
-            if breakpoints.len() == 2 && before == 2 && !layer.contains_solid(midpoint) {
-                intervals.push((0.0, 1.0, InfillRegionKind::SolidBottom));
-                return;
+            if breakpoints.len() == before {
+                if !const_solid_top && !const_solid_bottom && !layer.contains_solid(midpoint) {
+                    if breakpoints.len() == 2 {
+                        intervals.push((0.0, 1.0, InfillRegionKind::SolidBottom));
+                        return;
+                    }
+                    const_solid_bottom = true;
+                }
+            } else if use_mask {
+                active_below |= 1u32 << k;
             }
         }
         if breakpoints.len() == 2 {
-            let k = self.kind_at(midpoint);
-            if k != InfillRegionKind::SparseInternal {
-                intervals.push((0.0, 1.0, k));
-            }
+            // Every layer had 0 intersections and was already verified solid above.
             return;
         }
         sort_f64_small(breakpoints);
@@ -1122,8 +1118,43 @@ impl<'a> SolidRegionClassifier<'a> {
                 continue;
             }
             let t_mid = 0.5 * (t0 + t1);
-            let midpoint = [a[0] + (b[0] - a[0]) * t_mid, a[1] + (b[1] - a[1]) * t_mid];
-            let k = self.kind_at(midpoint);
+            let pt = [a[0] + (b[0] - a[0]) * t_mid, a[1] + (b[1] - a[1]) * t_mid];
+            let k = if use_mask {
+                if (active_above & 1) != 0 && !self.above[0].contains_solid(pt) {
+                    InfillRegionKind::TopSurface
+                } else if const_solid_top {
+                    InfillRegionKind::SolidTop
+                } else {
+                    let mut res = InfillRegionKind::SparseInternal;
+                    let mut ma = active_above >> 1;
+                    while ma != 0 {
+                        let bit = ma.trailing_zeros() as usize;
+                        ma &= ma - 1;
+                        if !self.above[bit + 1].contains_solid(pt) {
+                            res = InfillRegionKind::SolidTop;
+                            break;
+                        }
+                    }
+                    if res == InfillRegionKind::SparseInternal {
+                        if const_solid_bottom {
+                            res = InfillRegionKind::SolidBottom;
+                        } else {
+                            let mut mb = active_below;
+                            while mb != 0 {
+                                let bit = mb.trailing_zeros() as usize;
+                                mb &= mb - 1;
+                                if !self.below[bit].contains_solid(pt) {
+                                    res = InfillRegionKind::SolidBottom;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    res
+                }
+            } else {
+                self.kind_at(pt)
+            };
             if k != InfillRegionKind::SparseInternal {
                 intervals.push((t0, t1, k));
             }
@@ -1153,23 +1184,44 @@ impl<'a> SolidRegionClassifier<'a> {
         breakpoints.push(0.0);
         breakpoints.push(1.0);
         let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
-        for layer in self
-            .above
-            .iter()
-            .take(self.solid_layers_top)
-            .chain(self.below.iter().take(self.solid_layers_bottom))
-        {
+        let n_top = self.solid_layers_top.min(self.above.len());
+        let n_bot = self.solid_layers_bottom.min(self.below.len());
+        let use_mask = n_top <= 32 && n_bot <= 32;
+        let mut active_above = 0u32;
+        let mut active_below = 0u32;
+        for k in 0..n_top {
+            let layer = &self.above[k];
             let before = breakpoints.len();
             layer.add_segment_intersections(a, b, breakpoints, candidates);
-            if breakpoints.len() == before && !layer.contains_solid(midpoint) {
-                if want_solid {
-                    intervals.push((0.0, 1.0));
+            if breakpoints.len() == before {
+                if !layer.contains_solid(midpoint) {
+                    if want_solid {
+                        intervals.push((0.0, 1.0));
+                    }
+                    return;
                 }
-                return;
+            } else if use_mask {
+                active_above |= 1u32 << k;
+            }
+        }
+        for k in 0..n_bot {
+            let layer = &self.below[k];
+            let before = breakpoints.len();
+            layer.add_segment_intersections(a, b, breakpoints, candidates);
+            if breakpoints.len() == before {
+                if !layer.contains_solid(midpoint) {
+                    if want_solid {
+                        intervals.push((0.0, 1.0));
+                    }
+                    return;
+                }
+            } else if use_mask {
+                active_below |= 1u32 << k;
             }
         }
         if breakpoints.len() == 2 {
-            if self.is_solid(midpoint) == want_solid {
+            // Every layer had 0 intersections and was verified solid -> point is sparse.
+            if !want_solid {
                 intervals.push((0.0, 1.0));
             }
             return;
@@ -1183,8 +1235,34 @@ impl<'a> SolidRegionClassifier<'a> {
                 continue;
             }
             let t_mid = 0.5 * (t0 + t1);
-            let midpoint = [a[0] + (b[0] - a[0]) * t_mid, a[1] + (b[1] - a[1]) * t_mid];
-            if self.is_solid(midpoint) == want_solid {
+            let pt = [a[0] + (b[0] - a[0]) * t_mid, a[1] + (b[1] - a[1]) * t_mid];
+            let solid = if use_mask {
+                let mut is_s = false;
+                let mut ma = active_above;
+                while ma != 0 {
+                    let bit = ma.trailing_zeros() as usize;
+                    ma &= ma - 1;
+                    if !self.above[bit].contains_solid(pt) {
+                        is_s = true;
+                        break;
+                    }
+                }
+                if !is_s {
+                    let mut mb = active_below;
+                    while mb != 0 {
+                        let bit = mb.trailing_zeros() as usize;
+                        mb &= mb - 1;
+                        if !self.below[bit].contains_solid(pt) {
+                            is_s = true;
+                            break;
+                        }
+                    }
+                }
+                is_s
+            } else {
+                self.is_solid(pt)
+            };
+            if solid == want_solid {
                 intervals.push((t0, t1));
             }
         }
@@ -2085,14 +2163,16 @@ impl SolidLayersPass {
                 let c0 = cvals[i];
                 let c1 = cvals[j];
 
-                let denom = c1 - c0;
-                if abs_f64(denom) > 1e-9 {
-                    let t = (c - c0) / denom;
-                    if (0.0..=1.0).contains(&t) {
-                        let ix = p0[0] + t * (p1[0] - p0[0]);
-                        let iy = p0[1] + t * (p1[1] - p0[1]);
-                        let s = ix * ux + iy * uy;
-                        s_hits.push(s);
+                if (c0 <= c && c <= c1) || (c1 <= c && c <= c0) {
+                    let denom = c1 - c0;
+                    if abs_f64(denom) > 1e-9 {
+                        let t = (c - c0) / denom;
+                        if (0.0..=1.0).contains(&t) {
+                            let ix = p0[0] + t * (p1[0] - p0[0]);
+                            let iy = p0[1] + t * (p1[1] - p0[1]);
+                            let s = ix * ux + iy * uy;
+                            s_hits.push(s);
+                        }
                     }
                 }
             }
@@ -2144,14 +2224,16 @@ impl SolidLayersPass {
                         // CLAIM-340: hoisted per-vertex projection.
                         let hc0 = hcv[i];
                         let hc1 = hcv[j];
-                        let hdenom = hc1 - hc0;
-                        if abs_f64(hdenom) > 1e-9 {
-                            let ht = (c - hc0) / hdenom;
-                            if (0.0..=1.0).contains(&ht) {
-                                let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
-                                let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
-                                let hs = hix * ux + hiy * uy;
-                                hole_s_hits.push(hs);
+                        if (hc0 <= c && c <= hc1) || (hc1 <= c && c <= hc0) {
+                            let hdenom = hc1 - hc0;
+                            if abs_f64(hdenom) > 1e-9 {
+                                let ht = (c - hc0) / hdenom;
+                                if (0.0..=1.0).contains(&ht) {
+                                    let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
+                                    let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
+                                    let hs = hix * ux + hiy * uy;
+                                    hole_s_hits.push(hs);
+                                }
                             }
                         }
                     }
