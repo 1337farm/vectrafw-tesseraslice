@@ -745,6 +745,9 @@
         lastBucketGpuMs = rep.gpu || 0;
       }
       if ((rep.flush || gestureDirty) && !playing) {
+        // Clear any pending 120 ms WAIT_GPU watchdog so onGpuDone wakes immediately
+        // instead of being dropped by `if (gestureTimer) return;` (~8.3 FPS cap).
+        if (gestureTimer) { clearTimeout(gestureTimer); gestureTimer = 0; }
         scheduleGestureRender();
       } else if (rep.matched && rep.bucket === 13 && ptActiveLoop && ptStepFn && !playing && activePointers === 0 && isRenderMode()) {
         // Chain next PT tile immediately on GPU completion (yield 0ms so UI touches preempt).
