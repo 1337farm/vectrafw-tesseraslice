@@ -5827,6 +5827,7 @@ impl TesseraStreamingPipeline {
                             }
                             self.last_ordered_layer_beads.push(saved);
                         }
+                        emitted += 1;
                     }
                 }
             }

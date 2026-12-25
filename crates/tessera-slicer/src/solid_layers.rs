@@ -2317,10 +2317,13 @@ impl SolidLayersPass {
                     if h_verts < 3 {
                         continue;
                     }
-                    hole_s_hits.clear();
                     // CLAIM-329: only the hole edges banded into this scanline.
                     let k = line_idx.min(n_scan - 1);
                     let (off, idx) = &hole_bands[hole_idx];
+                    if off[k] == off[k + 1] {
+                        continue;
+                    }
+                    hole_s_hits.clear();
                     let hcv = &hole_cvals[hole_idx];
                     for &i in &idx[off[k] as usize..off[k + 1] as usize] {
                         let i = i as usize;
@@ -2353,6 +2356,9 @@ impl SolidLayersPass {
                             }
                         }
                         hole_s_hits.truncate(w);
+                    }
+                    if hole_s_hits.len() < 2 {
+                        continue;
                     }
 
                     next_intervals.clear();
