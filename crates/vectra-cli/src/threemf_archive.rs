@@ -186,6 +186,7 @@ fn extract_entry(bytes: &[u8], entry: Entry<'_>) -> Result<Vec<u8>, &'static str
 
 fn relationship_target(xml: &[u8]) -> Result<String, &'static str> {
     let text = std::str::from_utf8(xml).map_err(|_| "Invalid OPC relationships XML")?;
+    let mut found: Option<&str> = None;
     for tag in text.split('<').skip(1) {
         if !tag.starts_with("Relationship ") {
             continue;
@@ -202,9 +203,12 @@ fn relationship_target(xml: &[u8]) -> Result<String, &'static str> {
         let target = attribute(tag, "Target").ok_or("Missing 3MF relationship target")?;
         let target = target.trim_start_matches('/');
         validate_part_name(target)?;
-        return Ok(target.to_string());
+        found = Some(target);
+        break;
     }
-    Err("No 3MF model relationship found")
+    found
+        .map(str::to_string)
+        .ok_or("No 3MF model relationship found")
 }
 
 fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {

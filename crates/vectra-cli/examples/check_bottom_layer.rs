@@ -190,7 +190,7 @@ fn pass(v: &Verdict) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let mut path = None;
+    let mut path: Option<&str> = None;
     let mut layer = 0u32;
     let mut json = false;
     let mut i = 1;
@@ -208,7 +208,7 @@ fn main() {
                 println!("usage: check_bottom_layer <file.vir> [--layer N] [--json]");
                 exit(0);
             }
-            s if path.is_none() => path = Some(s.to_string()),
+            s if path.is_none() => path = Some(s),
             _ => {
                 eprintln!("error: unexpected argument {:?}", args[i]);
                 exit(2);

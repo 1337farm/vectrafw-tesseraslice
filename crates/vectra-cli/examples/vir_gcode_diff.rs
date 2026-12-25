@@ -162,7 +162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let mut positional: Vec<String> = Vec::new();
+    let mut positional: Vec<&str> = Vec::new();
     let mut max_delta_limit: Option<f64> = None;
     let mut max_z_gap_mm: f64 = 0.35;
     let mut i = 1;
@@ -183,7 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 i += 2;
             }
             other => {
-                positional.push(other.to_string());
+                positional.push(other);
                 i += 1;
             }
         }
@@ -191,11 +191,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let stl = positional
         .first()
-        .cloned()
+        .map(|s| (*s).to_string())
         .unwrap_or_else(|| "tests/fixtures/3d_benchy.stl".to_string());
     let gcode = positional
         .get(1)
-        .cloned()
+        .map(|s| (*s).to_string())
         .unwrap_or_else(|| "tests/fixtures/3d_benchy_prusa_no_skirt.gcode".to_string());
 
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
@@ -270,8 +270,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let shifted = bb.shifted(dx, dy);
                 (gz, shifted, vir_bb.max_edge_delta(&shifted))
             })
-            .min_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
-            ?;
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .ok_or("no bracketing gcode layer")?;
         matched += 1;
         if d_nearest > nearest_max_delta {
             nearest_max_delta = d_nearest;

@@ -28,15 +28,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("short edge {i}: {d:.5} at {:?}", p);
             }
         }
-        let c = tessera_slicer::mesh_slicer::PolygonContour2D {
+        let mut cc = tessera_slicer::mesh_slicer::PolygonContour2D {
             vertices: v,
             signed_area_mm2: 0.0,
         };
         for area in [0.0, 580.12, -580.12] {
-            let cc = tessera_slicer::mesh_slicer::PolygonContour2D {
-                vertices: c.vertices.clone(),
-                signed_area_mm2: area,
-            };
+            cc.signed_area_mm2 = area;
             let (w, i) = generate_multiwall_perimeters(&cc, 4, 0.42);
             println!(
                 "stored area {area}: multiwall -> walls={} infill={}",
@@ -59,7 +56,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         for k in 0..5 {
-            let r = offset_polygon_contour(&c, -(k as f64 + 0.5) * 0.42, 2.5);
+            cc.signed_area_mm2 = 0.0;
+            let r = offset_polygon_contour(&cc, -(k as f64 + 0.5) * 0.42, 2.5);
             println!("exact contour offset k={k}: {}", r.is_some());
         }
         return Ok(());
