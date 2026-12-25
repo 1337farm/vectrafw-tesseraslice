@@ -13,12 +13,6 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct AppState {
     pub queue: Arc<WorkQueue>,
-    /// Held for the background processor; no route handler reads it.
-    #[allow(dead_code)]
-    pub ledger: Arc<crate::claims_ledger::ClaimsLedger>,
-    /// Held for the background processor; no route handler reads it.
-    #[allow(dead_code)]
-    pub llm_agent: Arc<crate::llm_agent::LLMAgent>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {

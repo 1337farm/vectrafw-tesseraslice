@@ -42,7 +42,6 @@ impl std::error::Error for VerificationError {}
 ///
 /// Returns `None` for missing/empty/unknown labels; callers must treat `None`
 /// as *not* completed. Recognized labels are matched case-insensitively.
-#[allow(dead_code)] // used by tests only
 pub fn status_from_label(label: &str) -> Option<WorkStatus> {
     match label.trim().to_ascii_lowercase().as_str() {
         "pending" | "new" | "open" | "queued" => Some(WorkStatus::Pending),
@@ -114,7 +113,6 @@ pub fn verify_all_completed(tasks: &[WorkItem]) -> Result<bool, VerificationErro
 /// Verify a collection of labeled statuses, e.g. raw `(id, status_string)`
 /// pairs from a JSON payload. Unknown or missing labels map to `None` and
 /// are treated as incomplete.
-#[allow(dead_code)] // used by tests only
 pub fn verify_labels<'a, I, S>(tasks: I) -> Result<bool, VerificationError>
 where
     I: IntoIterator<Item = (S, Option<&'a str>)>,

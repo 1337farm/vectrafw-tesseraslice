@@ -178,7 +178,6 @@ pub fn emit_cobs_telemetry_batch(
 // ============================================================================
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-#[allow(static_mut_refs)]
 mod bare_metal {
     use super::*;
     use crate::interrupts::ToolheadIsrDispatcher;
@@ -308,13 +307,13 @@ mod bare_metal {
         let exti = ExtiRegisterBlock::exti();
         // Clear EXTI line 1 pending bit by writing 1 to PR bit 1
         exti.pr.write(1 << 1);
-        TOOLHEAD_DISPATCHER.on_exti1_pa1_fifo_watermark_irq();
+        (*core::ptr::addr_of_mut!(TOOLHEAD_DISPATCHER)).on_exti1_pa1_fifo_watermark_irq();
     }
 
     #[no_mangle]
     pub unsafe extern "C" fn TIM2_IRQHandler() {
         // Sample X/Y endstops
-        let _ = TOOLHEAD_DISPATCHER.on_tim2_10khz_endstop_irq(false, false);
+        let _ = (*core::ptr::addr_of_mut!(TOOLHEAD_DISPATCHER)).on_tim2_10khz_endstop_irq(false, false);
     }
 
     #[no_mangle]
@@ -324,8 +323,8 @@ mod bare_metal {
         dma.intclr.write(1 << 5);
 
         // Receive real 96-byte raw sample burst from DMA buffer (16 samples * 6 bytes)
-        let sample_burst = core::ptr::read_volatile(&SPI1_DMA_RX_BUFFER);
-        let _ = SPI1_DMA_PING_PONG.swap_and_get_ready_buffer();
+        let sample_burst = core::ptr::read_volatile(core::ptr::addr_of!(SPI1_DMA_RX_BUFFER));
+        let _ = (*core::ptr::addr_of_mut!(SPI1_DMA_PING_PONG)).swap_and_get_ready_buffer();
 
         static mut BATCH_SEQ: u8 = 0;
         let batch = pack_spi1_dma_batch(BATCH_SEQ, 0, &sample_burst);
@@ -348,15 +347,15 @@ mod bare_metal {
         let raw_z = i16::from_le_bytes([sample_burst[4], sample_burst[5]]);
         let cal = AccelEllipsoidCal::identity();
         let acc_mms2 = cal.transform_to_mms2([raw_x, raw_y, raw_z]);
-        ADXL345_LOCKIN_DEMODULATOR.push_sample(0.0, acc_mms2[0], 25_000.0);
-        let _ = TOOLHEAD_DISPATCHER.on_spi1_dma_rx_irq(sample);
+        (*core::ptr::addr_of_mut!(ADXL345_LOCKIN_DEMODULATOR)).push_sample(0.0, acc_mms2[0], 25_000.0);
+        let _ = (*core::ptr::addr_of_mut!(TOOLHEAD_DISPATCHER)).on_spi1_dma_rx_irq(sample);
     }
 
     #[no_mangle]
     pub unsafe extern "C" fn USART1_IRQHandler() {
         let gpioa = ToolGpioRegisterBlock::gpioa();
         let gpiob = ToolGpioRegisterBlock::gpiob();
-        TOOLHEAD_DISPATCHER.on_usart1_watchdog_timeout_irq(gpioa, gpiob);
+        (*core::ptr::addr_of_mut!(TOOLHEAD_DISPATCHER)).on_usart1_watchdog_timeout_irq(gpioa, gpiob);
     }
 
     #[no_mangle]
@@ -364,7 +363,7 @@ mod bare_metal {
         // Emergency heater kill on toolhead
         let gpioa = ToolGpioRegisterBlock::gpioa();
         let gpiob = ToolGpioRegisterBlock::gpiob();
-        TOOLHEAD_DISPATCHER.on_usart1_watchdog_timeout_irq(gpioa, gpiob);
+        (*core::ptr::addr_of_mut!(TOOLHEAD_DISPATCHER)).on_usart1_watchdog_timeout_irq(gpioa, gpiob);
         loop {
             core::arch::asm!("wfi");
         }

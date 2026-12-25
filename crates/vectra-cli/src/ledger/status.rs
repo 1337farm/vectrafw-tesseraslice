@@ -5,7 +5,6 @@
 //! code path as `tools/claim.sh record`. This module never writes either store
 //! itself.
 
-use std::collections::BTreeMap;
 use std::process::Command;
 
 use super::manifest;

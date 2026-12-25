@@ -6,3 +6,6 @@ description = "Core bare-metal primitives, audited AD5M silicon/pinout maps, Vec
 
 [lib]
 path = "src/lib.rs"
+
+[lints]
+workspace = true

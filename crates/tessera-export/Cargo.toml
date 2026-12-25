@@ -7,3 +7,6 @@ description = "TesseraExport: trapezoidal print time/filament estimator and inde
 [dependencies]
 vectra-core = { path = "../vectra-core" }
 tessera-slicer = { path = "../tessera-slicer" }
+
+[lints]
+workspace = true

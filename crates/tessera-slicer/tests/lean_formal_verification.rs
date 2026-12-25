@@ -503,7 +503,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
     pass.run_pass(&mut world_term, 0.2);
 
     // Find the spawned straddle entity and top-cap entity
-    let all_entities: Vec<_> = world_term.perimeters.keys().copied().collect();
+    let all_entities: Vec<_> = world_term.perimeters.iter().map(|(&k, _)| k).collect();
     let sorted_term = world_term.topological_sort_entities(&all_entities);
 
     let pos_r0 = sorted_term.iter().position(|&x| x == r0_term).unwrap();

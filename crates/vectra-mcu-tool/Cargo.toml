@@ -6,3 +6,6 @@ description = "Toolhead E-Board MCU firmware: NEMA 14 pancake extruder driver, 5
 
 [dependencies]
 vectra-core = { path = "../vectra-core" }
+
+[lints]
+workspace = true

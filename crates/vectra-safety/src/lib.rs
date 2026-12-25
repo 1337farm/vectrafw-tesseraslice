@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `vectra-safety`: Hard Real-Time Deterministic Safety Gatekeeper (`SafetyKernel`)
 //! and Luenberger Thermal State Observer.
 

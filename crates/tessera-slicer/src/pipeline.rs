@@ -59,8 +59,7 @@ use alloc::vec::Vec;
 /// This is deliberately the rounded `0.7071` rather than `FRAC_1_SQRT_2`: the
 /// strict `<` comparison is calibrated so that faces sitting at exactly 45° still
 /// count as overhang.
-#[allow(clippy::approx_constant)]
-const OVERHANG_NORMAL_Z_THRESHOLD: f32 = -0.7071;
+const OVERHANG_NORMAL_Z_THRESHOLD: f32 = -core::f32::consts::FRAC_1_SQRT_2;
 
 /// Classifies contour nesting for a slice plane.
 ///
@@ -1435,7 +1434,6 @@ fn clip_segment_to_solid(
 /// solid sub-segments. Splitting at the midpoint recovers narrow solids/voids that
 /// a single midpoint test would miss. Endpoint containment flags are passed down
 /// to avoid re-probing already-tested vertices at each recursion level.
-#[allow(clippy::too_many_arguments)]
 fn clip_segment_to_solid_sampled(
     a: BeadVertex,
     b: BeadVertex,
@@ -2619,7 +2617,7 @@ impl TesseraStreamingPipeline {
     /// This is the geometric safety net for narrow engravings and wall offsets that
     /// fold into a void or cross an enclosing boundary: only solid material is printed.
     #[cfg(test)]
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn clip_layer_beads_to_solid(
         &mut self,
         layer_index: u32,
@@ -2629,6 +2627,7 @@ impl TesseraStreamingPipeline {
         self.clip_layer_beads_to_solid_with_skip(layer_index, contours, region, None);
     }
 
+    #[cfg(test)]
     #[cfg(test)]
     fn clip_layer_beads_to_solid_with_skip(
         &mut self,
@@ -3084,7 +3083,6 @@ impl TesseraStreamingPipeline {
     /// Executes a layer borrowing pre-built [`crate::solid_layers::LayerCoverageIndex`]
     /// entries for its lookahead/lookbehind slices so each layer's coverage index is
     /// built once in the caller's ring buffer instead of `N_top + N_bottom` times.
-    #[allow(clippy::too_many_arguments)]
     pub fn execute_full_layer_with_infill_supports_and_indexed_lookahead<'a>(
         &mut self,
         contours: &[PolygonContour2D],
@@ -3129,7 +3127,6 @@ impl TesseraStreamingPipeline {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn execute_full_layer_with_infill_supports_and_indexed_lookahead_into<'a>(
         &mut self,
         contours: &[PolygonContour2D],
@@ -3237,7 +3234,6 @@ impl TesseraStreamingPipeline {
         packets
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn execute_full_layer_with_infill_supports_and_lookahead_inner_into<'a>(
         &mut self,
         contours: &[PolygonContour2D],

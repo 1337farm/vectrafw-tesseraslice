@@ -3,6 +3,9 @@ name = "vectra-e2e-tests"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+path = "common/mod.rs"
+
 [[test]]
 name = "e2e_requirements_test"
 path = "e2e_requirements_test.rs"
@@ -44,4 +47,9 @@ vectra-mcu-main = { path = "../crates/vectra-mcu-main" }
 vectra-mcu-tool = { path = "../crates/vectra-mcu-tool" }
 tessera-slicer = { path = "../crates/tessera-slicer" }
 tessera-export = { path = "../crates/tessera-export" }
+
+[dev-dependencies]
 vectra-cli = { path = "../crates/vectra-cli" }
+
+[lints]
+workspace = true

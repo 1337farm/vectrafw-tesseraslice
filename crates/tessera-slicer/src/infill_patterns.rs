@@ -1100,7 +1100,6 @@ impl MultiPatternInfillGenerator {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn generate_monotonic_solid_skin_with_holes_scratch(
         contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
@@ -1136,7 +1135,6 @@ impl MultiPatternInfillGenerator {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn generate_monotonic_solid_skin_with_holes_scratch_into(
         contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
@@ -1240,7 +1238,6 @@ impl MultiPatternInfillGenerator {
     }
 
     /// Generates sparse internal infill toolpaths with an explicit `GyroidSaddleMode`.
-    #[allow(clippy::too_many_arguments)]
     pub fn generate_sparse_infill_with_mode(
         kind: InfillPatternKind,
         contour: &PolygonContour2D,
@@ -1266,7 +1263,6 @@ impl MultiPatternInfillGenerator {
 
     /// Variant of [`Self::generate_sparse_infill_with_mode`] that reuses a
     /// caller-supplied [`ScanParityIndex`] built over `[contour]` when supported.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn generate_sparse_infill_with_mode_and_parity(
         kind: InfillPatternKind,
         contour: &PolygonContour2D,
@@ -1293,7 +1289,6 @@ impl MultiPatternInfillGenerator {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn generate_sparse_infill_with_mode_and_parity_with_scanline_scratch_into(
         kind: InfillPatternKind,
         contour: &PolygonContour2D,
@@ -1387,7 +1382,6 @@ impl MultiPatternInfillGenerator {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn generate_sparse_infill_with_mode_and_parity_scratch(
         kind: InfillPatternKind,
         contour: &PolygonContour2D,
@@ -2139,7 +2133,6 @@ mod tests {
     /// Pre-CLAIM-328 full-scan reference: verbatim body of
     /// `generate_parallel_scanlines_with_holes` at the staked HEAD, with
     /// `point_in_polygon` inlined as `pip`.
-    #[allow(clippy::too_many_lines)]
     fn ref_scanlines_with_holes(
         contour: &PolygonContour2D,
         holes: &[PolygonContour2D],

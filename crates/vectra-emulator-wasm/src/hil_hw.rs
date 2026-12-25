@@ -3,11 +3,8 @@
 //! homing with UART5 interrupt latency, under-bed strain-gauge probing (!PB4) and H7 snag monitor.
 //! Constants marked "assumption" are emulator choices, not values from vfa.md/air.md.
 use crate::hil_ext::{PbscDecoder, STEPS_PER_MM};
-use vectra_core::hardware_map::n32g455_mainboard::{
-    PROBE_TRIGGER_MAX_GRAMS, PROBE_TRIGGER_MIN_GRAMS,
-};
 use vectra_core::vectra_ir::HomingSwitchId;
-use vectra_mcu_main::bed_leveling::{BedProbingState, UnderBedStrainLevelingController};
+use vectra_mcu_main::bed_leveling::{UnderBedStrainLevelingController};
 use vectra_mcu_main::step_dma::{flush_dma_buffers_for_homing_halt, PersistentStepDdsState};
 use vectra_mcu_main::thermal_fans::MainboardThermalFanController;
 use vectra_mcu_main::thermistor_table::{
@@ -290,8 +287,4 @@ pub fn snag_monitor_check() -> (bool, bool, u32, u8) {
     let mut fr = [0u8; 5];
     c.serialize_uart5_telemetry_frame(&mut fr);
     (benign, spike, ms, fr[3])
-}
-#[allow(dead_code)]
-fn _u(_: BedProbingState) -> (u16, u16) {
-    (PROBE_TRIGGER_MIN_GRAMS, PROBE_TRIGGER_MAX_GRAMS)
 }

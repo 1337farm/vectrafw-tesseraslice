@@ -171,7 +171,6 @@ fn fnv1a(data: &str) -> String {
     format!("{:016x}", h)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn jline(
     seq: u64,
     id: &str,

@@ -9,7 +9,9 @@ pub mod hil_ext;
 pub mod hil_hw;
 use vectra_mcu_tool::luenberger_observer::ThermalInputs;
 use vectra_mcu_tool::{HotendLuenbergerObserver, SpatialLockInDemodulator};
-use vectra_motion::{fast_cos, fast_sin, SpatialHarmonic, VfaAxisCompensator};
+use core::sync::atomic::{AtomicU32, Ordering};
+use vectra_core::spin_cell::SpinCell;
+use vectra_motion::{fast_sin, SpatialHarmonic, VfaAxisCompensator};
 
 pub const ODR_HZ: f32 = 3200.0; // vfa.md: ADXL345 3200 Hz
 pub const WAVELENGTHS_MM: [f32; 5] = [2.0, 1.0, 0.8, 0.4, 0.2]; // vfa.md harmonics
@@ -30,17 +32,6 @@ fn atan2(y: f32, x: f32) -> f32 {
     } else {
         a - pi
     }
-}
-
-fn wrap_pi(mut a: f32) -> f32 {
-    let pi = TAU / 2.0;
-    while a > pi {
-        a -= TAU;
-    }
-    while a < -pi {
-        a += TAU;
-    }
-    a
 }
 
 /// Hidden mechanical truth the firmware must discover.
@@ -216,113 +207,118 @@ fn sqrt(x: f32) -> f32 {
     g
 }
 
-#[allow(dead_code)]
-fn _use(_: f32) -> f32 {
-    fast_cos(0.0) + wrap_pi(0.0)
+// ---------- WASM C ABI (100% safe, zero `static mut`, zero `unsafe`) ----------
+static EMU: SpinCell<Option<Emulator>> = SpinCell::new(None);
+static TELEM: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+static RIG: SpinCell<Option<hil_ext::StepRig>> = SpinCell::new(None);
+static BED: SpinCell<hil_ext::BedPlant> = SpinCell::new(hil_ext::BedPlant::new());
+static BEDLOOP: SpinCell<Option<hil_hw::BedLoop>> = SpinCell::new(None);
+static FAULTSIM: SpinCell<Option<fault_sim::InteractiveFaultSim>> = SpinCell::new(None);
+
+#[inline]
+fn set_telem(idx: usize, val: f32) {
+    TELEM[idx].store(val.to_bits(), Ordering::Release);
 }
 
-// ---------- WASM C ABI ----------
-static mut EMU: Option<Emulator> = None;
-static mut TELEM: [f32; 64] = [0.0; 64];
-
-#[allow(static_mut_refs)]
-fn emu() -> &'static mut Emulator {
-    unsafe {
-        EMU.get_or_insert_with(|| Emulator::new(1))
+fn flush_fault_telem(sim: &fault_sim::InteractiveFaultSim) {
+    let mut buf = [0.0f32; 64];
+    for (slot, atom) in buf.iter_mut().zip(TELEM.iter()) {
+        *slot = f32::from_bits(atom.load(Ordering::Acquire));
+    }
+    sim.fill_telemetry(&mut buf);
+    for (i, &val) in buf.iter().enumerate() {
+        set_telem(i, val);
     }
 }
 
 #[no_mangle]
 pub extern "C" fn emu_reset(seed: u32) {
-    unsafe {
-        EMU = Some(Emulator::new(seed));
-    }
+    EMU.with(|slot| *slot = Some(Emulator::new(seed)));
 }
 
 /// Runs calibration, fills telemetry: [0..5]=est amp um, [5]=rms before um, [6]=rms after um,
 /// [7]=ARR min, [8]=ARR max.
 #[no_mangle]
 pub extern "C" fn emu_calibrate(v: f32, n: u32) {
-    let e = emu();
-    let amps = e.calibrate(v, n);
-    let (b, _, _) = e.residual_rms_mm(v, 40.0, false);
-    let (a, lo, hi) = e.residual_rms_mm(v, 40.0, true);
-    unsafe {
-        for i in 0..5 {
-            TELEM[i] = amps[i] * 1000.0;
-        }
-        TELEM[5] = b * 1000.0;
-        TELEM[6] = a * 1000.0;
-        TELEM[7] = lo as f32;
-        TELEM[8] = hi as f32;
+    let (amps, b, a, lo, hi) = EMU.with(|slot| {
+        let e = slot.get_or_insert_with(|| Emulator::new(1));
+        let amps = e.calibrate(v, n);
+        let (b, _, _) = e.residual_rms_mm(v, 40.0, false);
+        let (a, lo, hi) = e.residual_rms_mm(v, 40.0, true);
+        (amps, b, a, lo, hi)
+    });
+    for (i, &amp) in amps.iter().enumerate() {
+        set_telem(i, amp * 1000.0);
     }
+    set_telem(5, b * 1000.0);
+    set_telem(6, a * 1000.0);
+    set_telem(7, lo as f32);
+    set_telem(8, hi as f32);
 }
 
 #[no_mangle]
 pub extern "C" fn emu_thermal(target: f32, flow: f32, fan: f32, dt: f32, steps: u32) {
-    let e = emu();
-    e.target_c = target;
-    e.flow_mm3s = flow;
-    e.fan_duty = fan;
-    for _ in 0..steps {
-        e.thermal_step(dt);
-    }
-    unsafe {
-        TELEM[9] = e.t_block;
-        TELEM[10] = e.t_melt;
-        TELEM[11] = e.obs.t_block_c;
-        TELEM[12] = e.obs.t_melt_c;
-        TELEM[13] = e.power_w;
-    }
+    let (tb, tm, ob, om, pw) = EMU.with(|slot| {
+        let e = slot.get_or_insert_with(|| Emulator::new(1));
+        e.target_c = target;
+        e.flow_mm3s = flow;
+        e.fan_duty = fan;
+        for _ in 0..steps {
+            e.thermal_step(dt);
+        }
+        (e.t_block, e.t_melt, e.obs.t_block_c, e.obs.t_melt_c, e.power_w)
+    });
+    set_telem(9, tb);
+    set_telem(10, tm);
+    set_telem(11, ob);
+    set_telem(12, om);
+    set_telem(13, pw);
 }
 
 #[no_mangle]
 pub extern "C" fn emu_telemetry_ptr() -> *const f32 {
-    core::ptr::addr_of!(TELEM) as *const f32
+    // AtomicU32 is #[repr(transparent)] over u32 (bit-identical to f32::to_bits).
+    TELEM.as_ptr() as *const f32
 }
-
-static mut RIG: Option<hil_ext::StepRig> = None;
-static mut BED: hil_ext::BedPlant = hil_ext::BedPlant::new();
 
 /// Step rig: runs X at v mm/s for n frames; [16]=pin steps, [17]=MSCNT via UART, [18]=min/frame, [19]=max/frame, [20]=ideal steps.
 #[no_mangle]
-#[allow(static_mut_refs)]
 pub extern "C" fn emu_steps(v: f32, n: u32) {
-    unsafe {
-        let r = RIG.get_or_insert_with(hil_ext::StepRig::new);
+    let (s, mscnt, lo, hi) = RIG.with(|slot| {
+        let r = slot.get_or_insert_with(hil_ext::StepRig::new);
         let s = r.run_x(v, n);
-        TELEM[16] = s as f32;
-        TELEM[17] = r.read_mscnt().map(|m| m as f32).unwrap_or(-1.0);
-        TELEM[18] = r.min_frame_steps as f32;
-        TELEM[19] = r.max_frame_steps as f32;
-        TELEM[20] = v * hil_ext::STEPS_PER_MM * 250.0e-6 * n as f32;
-    }
+        let mscnt = r.read_mscnt().map(|m| m as f32).unwrap_or(-1.0);
+        (s, mscnt, r.min_frame_steps, r.max_frame_steps)
+    });
+    set_telem(16, s as f32);
+    set_telem(17, mscnt);
+    set_telem(18, lo as f32);
+    set_telem(19, hi as f32);
+    set_telem(20, v * hil_ext::STEPS_PER_MM * 250.0e-6 * n as f32);
 }
 
 /// Bed heater: [21]=temp, [22]=power W.
 #[no_mangle]
-#[allow(static_mut_refs)]
 pub extern "C" fn emu_bed(target: f32, dt: f32, steps: u32) {
-    unsafe {
+    let (temp_c, power_w) = BED.with(|b| {
         for _ in 0..steps {
-            BED.step(target, dt);
+            b.step(target, dt);
         }
-        TELEM[21] = BED.temp_c;
-        TELEM[22] = BED.power_w;
-    }
+        (b.temp_c, b.power_w)
+    });
+    set_telem(21, temp_c);
+    set_telem(22, power_w);
 }
 
 /// Homing X from start_mm: [23]=final steps, [24]=overshoot steps.
 #[no_mangle]
 pub extern "C" fn emu_home(start_mm: f32, v: f32) {
     let (p, o) = hil_ext::home_x(start_mm, v);
-    unsafe {
-        TELEM[23] = p as f32;
-        TELEM[24] = o as f32;
-    }
+    set_telem(23, p as f32);
+    set_telem(24, o as f32);
 }
 
-/// 5x5 probe: [25]=max |interp - truth| in um over a 9x9 check grid, [26..51) unused.
+/// 5x5 probe: [25]=max |interp - truth| in um over a 9x9 check grid.
 #[no_mangle]
 pub extern "C" fn emu_probe() {
     let g = hil_ext::probe_mesh_5x5();
@@ -336,68 +332,57 @@ pub extern "C" fn emu_probe() {
             }
         }
     }
-    unsafe {
-        TELEM[25] = worst * 1000.0;
-    }
+    set_telem(25, worst * 1000.0);
 }
 
 /// Multi-axis: [26..29]=X,Y,Z pin steps, [29]=E steps (60/40/10 mm/s, E 500 steps/s, 4000 frames).
 #[no_mangle]
 pub extern "C" fn emu_axes() {
     let (s, e) = hil_hw::run_axes([60.0, 40.0, 10.0], 500.0, 4000);
-    unsafe {
-        TELEM[26] = s[0] as f32;
-        TELEM[27] = s[1] as f32;
-        TELEM[28] = s[2] as f32;
-        TELEM[29] = e as f32;
-    }
+    set_telem(26, s[0] as f32);
+    set_telem(27, s[1] as f32);
+    set_telem(28, s[2] as f32);
+    set_telem(29, e as f32);
 }
 
 /// Chopper tune: [30]=seed score, [31]=tuned score, [32]=f_chop Hz, [33]=packed CHOPCONF (as f32 bits).
 #[no_mangle]
 pub extern "C" fn emu_chopper() {
     let (a, b, f, c) = hil_hw::tune_chopper();
-    unsafe {
-        TELEM[30] = a;
-        TELEM[31] = b;
-        TELEM[32] = f as f32;
-        TELEM[33] = f32::from_bits(c.pack());
-    }
+    set_telem(30, a);
+    set_telem(31, b);
+    set_telem(32, f as f32);
+    set_telem(33, f32::from_bits(c.pack()));
 }
 
 /// Firmware bed loop for `secs` seconds at target: [34]=temp, [35]=PWM duty (0..255), [36]=fault code (0 none).
-static mut BEDLOOP: Option<hil_hw::BedLoop> = None;
 #[no_mangle]
-#[allow(static_mut_refs)]
 pub extern "C" fn emu_bed_fw(target: f32, secs: u32, open_circuit: u32) {
-    unsafe {
-        let b = BEDLOOP.get_or_insert_with(hil_hw::BedLoop::new);
+    let (temp_c, duty, fault) = BEDLOOP.with(|slot| {
+        let b = slot.get_or_insert_with(hil_hw::BedLoop::new);
         b.open_circuit = open_circuit != 0;
         for _ in 0..secs * 10 {
             b.tick(target);
         }
-        TELEM[34] = b.temp_c;
-        TELEM[35] = b.duty as f32;
-        TELEM[36] = if b.fault.is_some() { 1.0 } else { 0.0 };
-    }
+        (b.temp_c, b.duty, b.fault.is_some())
+    });
+    set_telem(34, temp_c);
+    set_telem(35, duty as f32);
+    set_telem(36, if fault { 1.0 } else { 0.0 });
 }
 
 /// Hotend stuck-sensor guard: [37]=seconds to fault (-1 none).
 #[no_mangle]
 pub extern "C" fn emu_runaway() {
-    unsafe {
-        TELEM[37] = hil_hw::hotend_stuck_sensor_trip_time(30.0).unwrap_or(-1.0);
-    }
+    set_telem(37, hil_hw::hotend_stuck_sensor_trip_time(30.0).unwrap_or(-1.0));
 }
 
 /// Real-time homing X(0)/Y(1): [38]=overshoot steps, [39]=switch id in interrupt frame.
 #[no_mangle]
 pub extern "C" fn emu_home_rt(axis: u32, v: f32, latency_us: u32) {
     let (o, id) = hil_hw::home_axis_realtime(axis as usize, 30.0, v, latency_us);
-    unsafe {
-        TELEM[38] = o as f32;
-        TELEM[39] = id as f32;
-    }
+    set_telem(38, o as f32);
+    set_telem(39, id as f32);
 }
 
 /// Controller probe: [40]=mesh err um, [41]=nodes latched, [42]=snag benign ok, [43]=spike trips, [44]=sustained trip ms, [45]=UART5 status.
@@ -405,82 +390,71 @@ pub extern "C" fn emu_home_rt(axis: u32, v: f32, latency_us: u32) {
 pub extern "C" fn emu_probe_fw() {
     let (_c, r) = hil_hw::probe_with_controller(hil_ext::bed_surface_mm);
     let (b, sp, ms, st) = hil_hw::snag_monitor_check();
-    unsafe {
-        TELEM[40] = r.mesh_err_um;
-        TELEM[41] = r.nodes_latched as f32;
-        TELEM[42] = b as u8 as f32;
-        TELEM[43] = sp as u8 as f32;
-        TELEM[44] = ms as f32;
-        TELEM[45] = st as f32;
-    }
+    set_telem(40, r.mesh_err_um);
+    set_telem(41, r.nodes_latched as f32);
+    set_telem(42, b as u8 as f32);
+    set_telem(43, sp as u8 as f32);
+    set_telem(44, ms as f32);
+    set_telem(45, st as f32);
 }
-
-static mut FAULTSIM: Option<fault_sim::InteractiveFaultSim> = None;
 
 /// Initializes or resets the interactive fault simulator with pre-warmed steady-state extrusion.
 #[no_mangle]
-#[allow(static_mut_refs)]
 pub extern "C" fn emu_fault_init(seed: u32, fault_kind: u32) {
-    unsafe {
+    FAULTSIM.with(|slot| {
         let mut sim = fault_sim::InteractiveFaultSim::new_prewarmed(seed);
         if fault_kind > 0 {
             sim.inject_fault(fault_sim::FaultKind::from_u32(fault_kind));
         }
-        sim.fill_telemetry(&mut TELEM);
-        FAULTSIM = Some(sim);
-    }
+        flush_fault_telem(&sim);
+        *slot = Some(sim);
+    });
 }
 
 /// Injects or clears a simulated hardware fault (nozzle jam, PTFE break, runout, grinding).
 #[no_mangle]
-#[allow(static_mut_refs)]
 pub extern "C" fn emu_fault_inject(fault_kind: u32) {
-    unsafe {
-        let sim = FAULTSIM.get_or_insert_with(|| fault_sim::InteractiveFaultSim::new_prewarmed(1));
+    FAULTSIM.with(|slot| {
+        let sim = slot.get_or_insert_with(|| fault_sim::InteractiveFaultSim::new_prewarmed(1));
         sim.inject_fault(fault_sim::FaultKind::from_u32(fault_kind));
-        sim.fill_telemetry(&mut TELEM);
-    }
+        flush_fault_telem(sim);
+    });
 }
 
 /// Advances the interactive physical plant and closed-loop firmware safety detector.
 #[no_mangle]
-#[allow(static_mut_refs)]
 pub extern "C" fn emu_fault_tick(dt_sec: f32, steps: u32) {
-    unsafe {
-        let sim = FAULTSIM.get_or_insert_with(|| fault_sim::InteractiveFaultSim::new_prewarmed(1));
+    FAULTSIM.with(|slot| {
+        let sim = slot.get_or_insert_with(|| fault_sim::InteractiveFaultSim::new_prewarmed(1));
         for _ in 0..steps {
             sim.tick(dt_sec);
         }
-        sim.fill_telemetry(&mut TELEM);
-    }
+        flush_fault_telem(sim);
+    });
 }
 
 /// Simulates operator reload of fresh filament, un-halting extruder and restoring 220°C target.
 #[no_mangle]
-#[allow(static_mut_refs)]
 pub extern "C" fn emu_fault_reload_recover() {
-    unsafe {
-        if let Some(ref mut sim) = FAULTSIM {
+    FAULTSIM.with(|slot| {
+        if let Some(ref mut sim) = slot {
             sim.reload_and_recover();
-            sim.fill_telemetry(&mut TELEM);
+            flush_fault_telem(sim);
         }
-    }
+    });
 }
 
 /// Batch execution of an entire fault scenario from cold boot to shutdown.
 #[no_mangle]
-#[allow(static_mut_refs)]
 pub extern "C" fn emu_fault_run_scenario(fault_kind: u32) {
     let mut rig = fault_sim::HotendRig::new(11);
     let outcome = rig.run(fault_sim::FaultKind::from_u32(fault_kind));
-    unsafe {
-        TELEM[48] = outcome.peak_block_c;
-        TELEM[49] = if outcome.false_alarm { 1.0 } else { 0.0 };
-        TELEM[50] = outcome.detect_s.unwrap_or(-1.0);
-        TELEM[51] = outcome.verdict as u8 as f32;
-        TELEM[52] = outcome.verdict.action() as u8 as f32;
-        TELEM[53] = outcome.feed_after_verdict_mm;
-    }
+    set_telem(48, outcome.peak_block_c);
+    set_telem(49, if outcome.false_alarm { 1.0 } else { 0.0 });
+    set_telem(50, outcome.detect_s.unwrap_or(-1.0));
+    set_telem(51, outcome.verdict as u8 as f32);
+    set_telem(52, outcome.verdict.action() as u8 as f32);
+    set_telem(53, outcome.feed_after_verdict_mm);
 }
 
 #[cfg(all(target_arch = "wasm32", not(test)))]
@@ -767,25 +741,8 @@ mod tests {
     }
 }
 
-/// Minimal never-free bump allocator for the wasm build (a dependency links `alloc`).
+/// Unified overflow-safe bump allocator for the wasm build (reuses vectra-core TCB).
 #[cfg(all(target_arch = "wasm32", not(test)))]
-mod wasm_alloc {
-    use core::alloc::{GlobalAlloc, Layout};
-    use core::cell::UnsafeCell;
-    struct Bump(UnsafeCell<([u8; 1 << 20], usize)>);
-    unsafe impl Sync for Bump {}
-    unsafe impl GlobalAlloc for Bump {
-        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-            let s = &mut *self.0.get();
-            let start = (s.1 + l.align() - 1) & !(l.align() - 1);
-            if start + l.size() > s.0.len() {
-                return core::ptr::null_mut();
-            }
-            s.1 = start + l.size();
-            s.0.as_mut_ptr().add(start)
-        }
-        unsafe fn dealloc(&self, _: *mut u8, _: Layout) {}
-    }
-    #[global_allocator]
-    static A: Bump = Bump(UnsafeCell::new(([0; 1 << 20], 0)));
-}
+#[global_allocator]
+static A: vectra_core::bump_alloc::BumpAllocator<{ 1 << 20 }> =
+    vectra_core::bump_alloc::BumpAllocator::new();

@@ -173,33 +173,32 @@ impl Gic400InterruptDispatcher {
 }
 
 /// Global static GIC-400 dispatcher instance for bare-metal runtime
-pub static mut GLOBAL_GIC_DISPATCHER: Gic400InterruptDispatcher = Gic400InterruptDispatcher::new();
+pub static GLOBAL_GIC_DISPATCHER: vectra_core::spin_cell::SpinCell<Gic400InterruptDispatcher> =
+    vectra_core::spin_cell::SpinCell::new(Gic400InterruptDispatcher::new());
 
 /// Dispatches an acknowledged GIC IRQ to the global dispatcher.
 #[no_mangle]
 pub extern "C" fn rust_gic_irq_dispatch(irq_id: u32) {
-    unsafe {
-        match irq_id {
-            IRQ_UART1_TOOLHEAD => {
-                GLOBAL_GIC_DISPATCHER.uart1_stats.count += 1;
-            }
-            IRQ_UART5_MAINBOARD => {
-                GLOBAL_GIC_DISPATCHER.uart5_stats.count += 1;
-            }
-            IRQ_MSGBOX_HIFI4_DSP => {
-                GLOBAL_GIC_DISPATCHER.msgbox_stats.count += 1;
-            }
-            IRQ_TCON_LCD_VBLANK => {
-                GLOBAL_GIC_DISPATCHER.vblank_stats.count += 1;
-            }
-            IRQ_SPURIOUS => {
-                GLOBAL_GIC_DISPATCHER.spurious_irq_count += 1;
-            }
-            _ => {
-                GLOBAL_GIC_DISPATCHER.other_irq_count += 1;
-            }
+    GLOBAL_GIC_DISPATCHER.with(|d| match irq_id {
+        IRQ_UART1_TOOLHEAD => {
+            d.uart1_stats.count += 1;
         }
-    }
+        IRQ_UART5_MAINBOARD => {
+            d.uart5_stats.count += 1;
+        }
+        IRQ_MSGBOX_HIFI4_DSP => {
+            d.msgbox_stats.count += 1;
+        }
+        IRQ_TCON_LCD_VBLANK => {
+            d.vblank_stats.count += 1;
+        }
+        IRQ_SPURIOUS => {
+            d.spurious_irq_count += 1;
+        }
+        _ => {
+            d.other_irq_count += 1;
+        }
+    });
 }
 
 impl Default for Gic400InterruptDispatcher {

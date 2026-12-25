@@ -127,25 +127,21 @@ fn lock_is_stale(path: &Path) -> bool {
 /// on macOS/Windows every PID directory under a fake path never exists, so
 /// we probe with signal 0 via libc instead (ESRCH = gone, anything else =
 /// alive-or-unpermitted, which must NOT be reaped).
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn pid_is_alive(pid: i32) -> bool {
     if pid <= 0 {
         return false;
     }
-    // SAFETY: kill(2) with sig 0 performs no action; only error reporting.
-    let r = unsafe { libc::kill(pid, 0) };
-    if r == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    // Safe procfs liveness probe: `/proc/<pid>` exists iff the kernel still
+    // tracks a process with that PID (pure safe std, zero FFI).
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 fn pid_is_alive(pid: i32) -> bool {
-    // No portable liveness probe; only the 60 s age rule above reaps.
-    // Returning true avoids deleting a live holder's lock.
-    let _ = pid;
-    true
+    // Non-Linux fallback: treat positive PIDs as alive so the 60 s mtime rule
+    // governs stale-lock reclamation without FFI.
+    pid > 0
 }
 
 // ---------------------------------------------------------------------------

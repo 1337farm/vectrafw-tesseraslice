@@ -40,7 +40,6 @@ use crate::ecs_world::ExtrusionBeadComponent;
 use crate::mesh_slicer::PolygonContour2D;
 use crate::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Default outer wall width (mm) — matches the `SynthesizedSliceProfile`
 /// default (`intent_solver.rs`: `outer_wall_width_mm = 0.42`). Used as a floor
@@ -332,33 +331,9 @@ impl PrebuiltLayerCoverage {
 // single-threaded, so there is no meaningful contention.
 // ---------------------------------------------------------------------------
 
-static VETO_LOCK: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
-struct SyncVetoSlot(core::cell::UnsafeCell<Option<ActiveVeto>>);
-#[cfg(not(test))]
-unsafe impl Sync for SyncVetoSlot {}
-#[cfg(not(test))]
-static VETO_SLOT: SyncVetoSlot = SyncVetoSlot(core::cell::UnsafeCell::new(None));
-
-struct VetoLockGuard;
-
-impl VetoLockGuard {
-    fn acquire() -> Self {
-        while VETO_LOCK
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            core::hint::spin_loop();
-        }
-        Self
-    }
-}
-
-impl Drop for VetoLockGuard {
-    fn drop(&mut self) {
-        VETO_LOCK.store(false, Ordering::Release);
-    }
-}
+static VETO_SLOT: vectra_core::spin_cell::SpinCell<Option<ActiveVeto>> =
+    vectra_core::spin_cell::SpinCell::new(None);
 
 #[cfg(test)]
 extern crate std;
@@ -396,11 +371,7 @@ pub fn clear_layer_coverage() {
 
 #[cfg(not(test))]
 fn install_active(active: Option<ActiveVeto>) {
-    let _old = {
-        let _guard = VetoLockGuard::acquire();
-        // Safe: VetoLockGuard provides mutual exclusion across all readers and writers.
-        unsafe { core::mem::replace(&mut *VETO_SLOT.0.get(), active) }
-    };
+    let _old = VETO_SLOT.with(|slot| core::mem::replace(slot, active));
 }
 
 #[cfg(test)]
@@ -436,12 +407,10 @@ pub fn bead_segment_is_stray(
 
 #[cfg(not(test))]
 fn read_active<R>(addr: usize, f: impl Fn(&LayerCoverage) -> R) -> R {
-    let _guard = VetoLockGuard::acquire();
-    // Safe: VetoLockGuard provides mutual exclusion across all readers and writers.
-    match unsafe { &*VETO_SLOT.0.get() } {
+    VETO_SLOT.with(|slot| match slot {
         Some(active) if addr >= active.bead_lo && addr < active.bead_hi => f(&active.coverage),
         _ => f(&EMPTY_COVERAGE),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -538,19 +507,20 @@ mod tests {
 
     #[test]
     fn cli07_lock_guard_releases_during_panic_unwind() {
-        assert!(!VETO_LOCK.load(Ordering::Relaxed));
-        let result = std::panic::catch_unwind(|| {
-            let _guard = VetoLockGuard::acquire();
-            assert!(VETO_LOCK.load(Ordering::Relaxed));
+        let slot: vectra_core::spin_cell::SpinCell<u32> = vectra_core::spin_cell::SpinCell::new(0);
+        assert!(!slot.is_locked());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = slot.lock();
+            assert!(slot.is_locked());
             panic!("exercise veto-lock unwinding");
-        });
+        }));
         assert!(result.is_err());
-        assert!(!VETO_LOCK.load(Ordering::Relaxed));
+        assert!(!slot.is_locked());
 
-        let guard = VetoLockGuard::acquire();
-        assert!(VETO_LOCK.load(Ordering::Relaxed));
+        let guard = slot.lock();
+        assert!(slot.is_locked());
         drop(guard);
-        assert!(!VETO_LOCK.load(Ordering::Relaxed));
+        assert!(!slot.is_locked());
     }
 
     #[test]

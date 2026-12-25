@@ -144,8 +144,6 @@ struct VizBead {
     role: String,
     pts: Vec<(f64, f64)>,
     avg_w: f64,
-    #[allow(dead_code)] // kept for per-bead stats symmetry with avg_w
-    avg_h: f64,
     half: bool,
     owner: u32,
     closed: bool,
@@ -272,7 +270,6 @@ fn main() {
                 role: b.role_tag.to_owned(),
                 pts,
                 avg_w: wsum / n,
-                avg_h: hsum / n,
                 half,
                 owner: lb.layer_index,
                 closed: b.is_closed_loop,

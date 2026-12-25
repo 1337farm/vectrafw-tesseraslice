@@ -1519,7 +1519,6 @@ fn build_claim_id_suffix(prefix: &str, digits: &str, suffix: &str) -> String {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_import_create_jrec(
     seq: u64,
     id: &str,
@@ -1551,7 +1550,6 @@ fn build_import_create_jrec(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_import_update_jrec(
     seq: u64,
     prev: &JRec,

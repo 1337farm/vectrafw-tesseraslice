@@ -21,7 +21,6 @@
 
 #![cfg(test)]
 
-#![allow(dead_code)]
 
 use alloc::vec::Vec;
 

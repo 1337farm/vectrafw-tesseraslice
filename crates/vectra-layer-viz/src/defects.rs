@@ -220,7 +220,6 @@ fn push_ovoid_blob(sink: &mut DefectSink<'_>, center: [f32; 3], r_xy: f32, r_z: 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_layer_defects(
     layer: &Layer,
     li: usize,
@@ -540,7 +539,6 @@ pub fn build_model_defects_swept(
 }
 
 /// Append defect geometry up to `(layer_idx, t_frac)` directly into Tier 2B BVH buffers.
-#[allow(clippy::too_many_arguments)]
 pub fn append_model_defects_pt(
     model: &Model,
     layer_idx: usize,
@@ -555,7 +553,6 @@ pub fn append_model_defects_pt(
 }
 
 /// Append defect geometry for layers `layer_min..=layer_idx` into Tier 2B BVH buffers.
-#[allow(clippy::too_many_arguments)]
 pub fn append_model_defects_pt_range(
     model: &Model,
     layer_min: usize,

@@ -229,7 +229,6 @@ struct GyroidBeadCfg {
     zweave_branch1_arch: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn clip_polyline_to_beads(
     pts: &[[f64; 2]],
     index: &ContourEdgeIndex,

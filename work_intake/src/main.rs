@@ -1,14 +1,10 @@
+#![forbid(unsafe_code)]
 //! Work Intake Service - LLM-powered task decomposition for CLAIMS_LEDGER.md
 //!
 //! Accepts work submissions via HTTP API, queues them, and uses an LLM agent
 //! to decompose into atomic claims for CLAIMS_LEDGER.md
 
-mod api;
-mod claims_ledger;
-mod llm_agent;
-mod models;
-mod queue;
-mod task_manager;
+
 
 use axum::serve;
 use clap::Parser;
@@ -18,10 +14,10 @@ use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{Any, CorsLayer};
 use tracing::{error, info};
 
-use crate::api::{router, AppState};
-use crate::claims_ledger::ClaimsLedger;
-use crate::llm_agent::LLMAgent;
-use crate::queue::WorkQueue;
+use work_intake::api::{router, AppState};
+use work_intake::claims_ledger::ClaimsLedger;
+use work_intake::llm_agent::LLMAgent;
+use work_intake::queue::WorkQueue;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -84,8 +80,6 @@ async fn main() -> anyhow::Result<()> {
 
     let state = AppState {
         queue: queue.clone(),
-        ledger: ledger.clone(),
-        llm_agent: llm_agent.clone(),
     };
 
     // Start background processor with graceful shutdown signal
@@ -204,7 +198,7 @@ async fn process_one_item(
     queue: Arc<WorkQueue>,
     ledger: Arc<ClaimsLedger>,
     llm: Arc<LLMAgent>,
-    item: crate::models::WorkItem,
+    item: work_intake::models::WorkItem,
 ) -> anyhow::Result<()> {
     info!("Processing work item: {} - {}", item.id, item.title);
 

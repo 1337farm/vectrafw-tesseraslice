@@ -215,7 +215,6 @@ impl DeterministicSafetyGatekeeper {
 
     /// Full `f64` segment verification with cold-extrusion protection and kinodynamic/melt clamping
     /// (Technical White Paper Section 9, Module 6).
-    #[allow(clippy::too_many_arguments)]
     pub fn verify_segment(
         &mut self,
         start_xyz_mm: [f64; 3],
@@ -430,7 +429,6 @@ impl DeterministicSafetyGatekeeper {
 
     /// Extended segment verification including Non-Newtonian polymer melt rheology and
     /// motor backpressure torque limits.
-    #[allow(clippy::too_many_arguments)]
     pub fn verify_segment_with_rheology(
         &mut self,
         start_xyz_mm: [f64; 3],

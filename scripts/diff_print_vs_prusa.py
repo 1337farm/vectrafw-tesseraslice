@@ -26,15 +26,20 @@ Usage:
 """
 import argparse
 import csv
+import importlib
 import math
 import os
 import sys
 from collections import defaultdict
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from diff_layer_toolpaths import (  # noqa: E402
-    TYPE_ALIASES, SegmentGrid, classify, densify, polyline_length, segments_of,
-)
+_dlt = importlib.import_module("diff_layer_toolpaths")
+TYPE_ALIASES = _dlt.TYPE_ALIASES
+SegmentGrid = _dlt.SegmentGrid
+classify = _dlt.classify
+densify = _dlt.densify
+polyline_length = _dlt.polyline_length
+segments_of = _dlt.segments_of
 
 
 def parse_reference_gcode_all(path):

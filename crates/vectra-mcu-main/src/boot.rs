@@ -109,7 +109,6 @@ pub const fn default_reset_handler() -> u32 {
 // ============================================================================
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-#[allow(static_mut_refs)]
 mod bare_metal {
     use super::*;
     use crate::interrupts::MainboardIsrDispatcher;
@@ -228,12 +227,11 @@ mod bare_metal {
     }
 
     #[no_mangle]
-    #[no_mangle]
     pub unsafe extern "C" fn EXTI4_IRQHandler() {
         let exti = ExtiRegisterBlock::exti();
         exti.pr.write(1 << 4);
         // Read latched step count and call dispatcher
-        MAINBOARD_DISPATCHER.on_exti4_pb4_irq(0, 208);
+        (*core::ptr::addr_of_mut!(MAINBOARD_DISPATCHER)).on_exti4_pb4_irq(0, 208);
     }
 
     #[no_mangle]
@@ -245,14 +243,14 @@ mod bare_metal {
         // EXTI Line 15: PB15 physical Z limit switch (bottom travel at Z=220mm)
         if (pr & (1 << 15)) != 0 {
             exti.pr.write(1 << 15);
-            MAINBOARD_DISPATCHER.on_exti15_pb15_irq(220_000_000);
+            (*core::ptr::addr_of_mut!(MAINBOARD_DISPATCHER)).on_exti15_pb15_irq(220_000_000);
         }
 
         // EXTI Line 14: !PB14 filament runout sensor (active-low pull-up; open when runout)
         if (pr & (1 << 14)) != 0 {
             exti.pr.write(1 << 14);
             let switch_open = (gpiob.pid.read() & (1 << 14)) != 0;
-            MAINBOARD_DISPATCHER.on_exti14_pb14_irq(switch_open);
+            (*core::ptr::addr_of_mut!(MAINBOARD_DISPATCHER)).on_exti14_pb14_irq(switch_open);
         }
     }
 
@@ -260,7 +258,7 @@ mod bare_metal {
     pub unsafe extern "C" fn PVD_IRQHandler() {
         let gpioa = GpioRegisterBlock::gpioa();
         let gpiob = GpioRegisterBlock::gpiob();
-        MAINBOARD_DISPATCHER.on_pvd_brownout_irq(gpioa, gpiob);
+        (*core::ptr::addr_of_mut!(MAINBOARD_DISPATCHER)).on_pvd_brownout_irq(gpioa, gpiob);
     }
 
     #[no_mangle]
@@ -273,7 +271,7 @@ mod bare_metal {
         // Emergency hardware shutdown: cut heated bed and disable steppers
         let gpioa = GpioRegisterBlock::gpioa();
         let gpiob = GpioRegisterBlock::gpiob();
-        MAINBOARD_DISPATCHER.on_pvd_brownout_irq(gpioa, gpiob);
+        (*core::ptr::addr_of_mut!(MAINBOARD_DISPATCHER)).on_pvd_brownout_irq(gpioa, gpiob);
         loop {
             core::arch::asm!("wfi");
         }

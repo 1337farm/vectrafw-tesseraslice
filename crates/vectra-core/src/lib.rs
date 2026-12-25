@@ -19,7 +19,9 @@ pub mod fixed_point;
 pub mod hardware_map;
 pub mod lifecycle;
 pub mod math;
+pub mod bump_alloc;
 pub mod mmio;
+pub mod spin_cell;
 
 #[cfg(test)]
 pub mod cobs_wire_coverage;
@@ -27,7 +29,6 @@ pub mod cobs_wire_coverage;
 #[cfg(test)]
 pub mod fixed_point_coverage;
 
-#[cfg(test)]
 #[cfg(test)]
 pub mod vectra_ir_coverage;
 

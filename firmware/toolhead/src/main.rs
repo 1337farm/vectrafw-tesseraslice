@@ -3,8 +3,6 @@
 
 extern crate alloc;
 
-use core::alloc::{GlobalAlloc, Layout};
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use vectra_mcu_tool::adxl345_lockin::{
     AccelEllipsoidCal, Adxl345EboardSpiConfig, SpatialLockInDemodulator,
@@ -19,39 +17,7 @@ use vectra_mcu_tool::tool_executive::ToolheadMcuExecutive;
 use vectra_mcu_tool::watchdog_brownout::ToolheadWatchdog;
 
 /// Fixed 32 KB static heap bump allocator.
-struct BumpAllocator<const N: usize> {
-    arena: core::cell::UnsafeCell<[u8; N]>,
-    offset: AtomicUsize,
-}
-
-unsafe impl<const N: usize> Sync for BumpAllocator<N> {}
-
-unsafe impl<const N: usize> GlobalAlloc for BumpAllocator<N> {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let align = layout.align();
-        let size = layout.size();
-        let mut cur = self.offset.load(Ordering::Relaxed);
-        loop {
-            let aligned = (cur + align - 1) & !(align - 1);
-            let next = aligned + size;
-            if next > N {
-                return core::ptr::null_mut();
-            }
-            match self
-                .offset
-                .compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::Relaxed)
-            {
-                Ok(_) => {
-                    let base = self.arena.get() as *mut u8;
-                    return base.add(aligned);
-                }
-                Err(actual) => cur = actual,
-            }
-        }
-    }
-
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
-}
+use vectra_core::bump_alloc::BumpAllocator;
 
 #[global_allocator]
 static ALLOCATOR: BumpAllocator<32768> = BumpAllocator {

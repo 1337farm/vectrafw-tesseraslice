@@ -12,8 +12,7 @@
 use std::collections::HashMap;
 use std::process::Command;
 
-#[allow(dead_code)]
-mod common;
+use vectra_e2e_tests as common;
 
 const INTENT: &str = "supportless, fast prototype, structural";
 

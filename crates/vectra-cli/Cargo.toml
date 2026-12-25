@@ -34,8 +34,9 @@ serde_json = "1.0"
 sha2 = "0.10"
 # Portable PID-liveness probe (kill(pid, 0)) for ledger lock reaping.
 # Host-only (vectra-cli never ships to firmware); libc is already in Cargo.lock.
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [dev-dependencies]
 vectra-layer-viz = { path = "../vectra-layer-viz" }
+
+[lints]
+workspace = true

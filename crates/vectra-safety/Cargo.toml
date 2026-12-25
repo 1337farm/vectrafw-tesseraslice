@@ -7,3 +7,6 @@ description = "Hard real-time DeterministicSafetyGatekeeper (SafetyKernel): 3D n
 [dependencies]
 vectra-core = { path = "../vectra-core" }
 vectra-motion = { path = "../vectra-motion" }
+
+[lints]
+workspace = true

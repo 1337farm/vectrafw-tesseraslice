@@ -1168,7 +1168,6 @@ pub fn create_realistic_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn create_realistic_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,

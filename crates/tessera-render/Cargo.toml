@@ -11,3 +11,6 @@ vectra-core = { path = "../vectra-core" }
 
 [dev-dependencies]
 naga = { version = "30", features = ["wgsl-in"] }
+
+[lints]
+workspace = true

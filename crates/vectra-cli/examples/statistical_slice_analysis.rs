@@ -24,20 +24,14 @@ use tessera_slicer::{
 use vectra_core::{math::sqrt_f64, vectra_ir::VectraIrQuinticSplinePacket};
 
 /// Role codes, mirroring the table in `crates/tessera-export/src/vir_container.rs`.
-#[allow(dead_code)]
 mod role {
-    pub const UNKNOWN: u8 = 0;
     pub const OUTER_WALL: u8 = 1;
     pub const INNER_WALL: u8 = 2;
     pub const SKIN: u8 = 3;
     pub const INFILL: u8 = 4;
     pub const BRIDGE: u8 = 5;
     pub const SUPPORT: u8 = 6;
-    pub const OVERHANG_WALL: u8 = 7;
-    pub const BRIM: u8 = 8;
-    pub const SKIRT_RAFT: u8 = 9;
     pub const AERO_FIN: u8 = 10;
-    pub const HOLE_WALL: u8 = 11;
     pub const BRICK_WALL: u8 = 12;
 }
 

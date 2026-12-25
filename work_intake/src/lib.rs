@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Work Intake Service Library
 
 pub mod api;

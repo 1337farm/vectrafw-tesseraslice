@@ -161,7 +161,6 @@ impl WorkQueue {
     }
 
     /// Mark item as archived (archived counts as completed per business rules)
-    #[allow(dead_code)] // public queue API; no current caller
     pub async fn mark_archived(&self, id: &Uuid) -> Result<()> {
         let now = Utc::now();
         sqlx::query("UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?")

@@ -7,8 +7,7 @@
 
 use std::process::Command;
 
-#[allow(dead_code)]
-mod common;
+use vectra_e2e_tests as common;
 
 const INTENT: &str = "supportless, fast prototype, structural";
 
@@ -259,8 +258,6 @@ perimeter_overlap = 15%
 }
 
 fn parse_audit_output(output: &str) -> SlicerOutput {
-    let mut total_area = 0.0;
-    let mut total_dep = 0.0;
     let mut total_ext = 0.0;
     let mut total_travel = 0.0;
     let mut layers = 0;
@@ -275,8 +272,6 @@ fn parse_audit_output(output: &str) -> SlicerOutput {
             if let Ok(z) = parts[1].parse::<f64>() {
                 if z > 0.0 {
                     layers += 1;
-                    total_area += parts[2].parse::<f64>().unwrap_or(0.0);
-                    total_dep += parts[3].parse::<f64>().unwrap_or(0.0);
                     total_ext += parts[5].parse::<f64>().unwrap_or(0.0);
                     total_travel += parts[6].parse::<f64>().unwrap_or(0.0);
                 }
@@ -292,15 +287,8 @@ fn parse_audit_output(output: &str) -> SlicerOutput {
 
     SlicerOutput {
         layers,
-        cross_section_area_mm2: total_area,
-        deposited_area_mm2: total_dep,
         extrusion_path_mm: total_ext,
         travel_mm: total_travel,
-        coverage: if total_area > 0.0 {
-            total_dep / total_area
-        } else {
-            0.0
-        },
         filament_mm: filament,
     }
 }
@@ -388,11 +376,8 @@ fn analyze_prusa_gcode(path: &std::path::Path) -> SlicerOutput {
 
     SlicerOutput {
         layers,
-        cross_section_area_mm2: 0.0,
-        deposited_area_mm2: 0.0,
         extrusion_path_mm: ext_path,
         travel_mm: travel,
-        coverage: 0.0,
         filament_mm: filament,
     }
 }
@@ -434,13 +419,9 @@ fn temp_file_writer_creates_parent_and_roundtrips() {
 }
 
 #[derive(Default)]
-#[allow(dead_code)] // full metric set kept for diagnostics; tests read a subset
 struct SlicerOutput {
     layers: usize,
-    cross_section_area_mm2: f64,
-    deposited_area_mm2: f64,
     extrusion_path_mm: f64,
     travel_mm: f64,
-    coverage: f64,
     filament_mm: f64,
 }

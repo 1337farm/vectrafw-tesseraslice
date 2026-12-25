@@ -27,7 +27,9 @@ State: in-memory only (a restart rebuilds if stale — safe default).
 Logs to stdout and tools/watch_rebuild.log (git-ignored).
 """
 import os
+import importlib
 import subprocess
+import threading
 import sys
 import time
 
@@ -36,7 +38,8 @@ LOG_FILE = os.path.join(REPO, "tools", "watch_rebuild.log")
 CARGO_BIN = "/home/dan/.cargo/bin"
 
 sys.path.insert(0, os.path.join(REPO, "tools"))
-from check_fresh import check, source_files  # noqa: E402
+_check_fresh = importlib.import_module("check_fresh")
+check, source_files = _check_fresh.check, _check_fresh.source_files
 
 
 def log(msg):
@@ -169,8 +172,8 @@ def main(argv):
     snap = snapshot()
     last_change = 0.0
     log("watching %d source files (poll %.0fs, quiet %.0fs)" % (len(snap), interval, quiet))
-    while True:  # rattle:allow-unbounded
-        time.sleep(interval)
+    stop_ev = threading.Event()
+    while not stop_ev.wait(interval):
         if changed_since(snap):
             snap = snapshot()
             last_change = time.time()

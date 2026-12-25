@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Native wgpu renderer for the TesseraSlice extrusion preview.
 //!
 //! Rust-only, zero JS. The ground truth is the sliced toolpath data:
@@ -302,7 +303,6 @@ pub fn create_impostor_pipeline(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_slicer_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,

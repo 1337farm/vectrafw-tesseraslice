@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "lean-profile"), forbid(unsafe_code))]
 #[cfg(feature = "lean-profile")]
 struct CountingAlloc;
 

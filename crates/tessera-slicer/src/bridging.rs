@@ -862,7 +862,6 @@ impl BridgingPass {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn collect_bridge_spans_inner_with_xing(
         &self,
         current_contour: &PolygonContour2D,
@@ -886,7 +885,6 @@ impl BridgingPass {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn collect_bridge_spans_inner_with_xing_scratch(
         &self,
         current_contour: &PolygonContour2D,
@@ -913,7 +911,6 @@ impl BridgingPass {
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn collect_bridge_spans_inner_with_xing_scratch_into(
         &self,
         current_contour: &PolygonContour2D,
@@ -1454,7 +1451,6 @@ impl BridgingPass {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn generate_bridge_lines_with_holes_layer_indexed_into(
         &self,
         current_contour: &PolygonContour2D,
@@ -1502,7 +1498,6 @@ impl BridgingPass {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn generate_bridge_lines_with_holes_layer_indexed_with_scratch(
         &self,
         current_contour: &PolygonContour2D,

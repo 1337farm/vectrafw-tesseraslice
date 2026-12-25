@@ -132,6 +132,7 @@ pub fn plan(paths: &Paths, keep_days: u32, max_bytes: u64) -> CmdResult<Plan> {
         .iter()
         .filter(|s| s.kind == model::SectionKind::Claim)
         .count();
+    let unmirrored_count = unmirrored.len();
     let run = timestamp_run();
     let archive_path = paths
         .root
@@ -145,7 +146,7 @@ pub fn plan(paths: &Paths, keep_days: u32, max_bytes: u64) -> CmdResult<Plan> {
         moves,
         archive_path,
         claims_before,
-        unmirrored: unmirrored.len(),
+        unmirrored: unmirrored_count,
     })
 }
 

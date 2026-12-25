@@ -372,7 +372,6 @@ pub fn sweep_tube(
 /// Watertight audit: every edge shared by exactly 2 triangles (closed
 /// manifold), Euler characteristic chi = V - E + F. Returns
 /// (closed, chi, verts, faces, edges, boundary_edges, degenerate, nan_count).
-#[allow(clippy::type_complexity)]
 pub fn audit_hull(hull: &SweptHull) -> (bool, i64, usize, usize, usize, usize, usize, usize) {
     use std::collections::BTreeMap; // std host render path (tube.rs is core-compatible; sweep targets the viewer harness + native preview)
     let v = hull.positions.len();

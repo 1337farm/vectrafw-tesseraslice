@@ -60,7 +60,6 @@ pub enum WorkStatus {
 
 impl WorkStatus {
     /// Whether this status counts as completed for verification purposes.
-    #[allow(dead_code)] // used by task_manager tests only
     pub fn is_completed(&self) -> bool {
         matches!(self, WorkStatus::Completed | WorkStatus::Archived)
     }

@@ -269,8 +269,8 @@ def main(argv=None):
     last_pull = time.time()
     dirty_since = None
     try:
-        while True:  # rattle:allow-unbounded
-            time.sleep(max(0.5, args.interval))
+        stop_ev = threading.Event()
+        while not stop_ev.wait(max(0.5, args.interval)):
             now = time.time()
             if args.git_pull and (now - last_pull) >= max(5.0, args.pull_interval):
                 last_pull = now

@@ -52,3 +52,17 @@ opt-level = 3
 
 [profile.dev.package.vectra-cli]
 opt-level = 3
+
+[workspace.lints.rust]
+warnings = "deny"
+dead_code = "deny"
+static_mut_refs = "deny"
+unused_imports = "deny"
+unused_variables = "deny"
+unused_mut = "deny"
+unreachable_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+approx_constant = "deny"
+assertions_on_constants = "deny"

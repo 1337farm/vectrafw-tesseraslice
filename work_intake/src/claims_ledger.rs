@@ -31,7 +31,6 @@ impl ClaimsLedger {
     }
 
     /// Append a new claim to the ledger
-    #[allow(dead_code)]
     pub async fn append_claim(&self, claim: DecomposedClaim) -> anyhow::Result<()> {
         self.append_claims(&[claim]).await
     }
@@ -115,7 +114,6 @@ impl ClaimsLedger {
     }
 
     /// Get all claims (for context)
-    #[allow(dead_code)] // public read API; exercised via the processor path
     pub async fn get_all_claims(&self) -> anyhow::Result<Vec<String>> {
         if !Path::new(&self.path).exists() {
             return Ok(vec![]);
@@ -142,5 +140,51 @@ impl ClaimsLedger {
         }
 
         Ok(claims)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_claim(title: &str) -> DecomposedClaim {
+        DecomposedClaim {
+            title: title.to_string(),
+            description: "contract test".to_string(),
+            category: crate::models::Category::Refactor,
+            priority: crate::models::Priority::Normal,
+            files: vec!["src/lib.rs".to_string()],
+            evidence: vec!["cargo test passed".to_string()],
+            depends_on: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn contract_append_claims_monotonic_ids_and_persistence() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("claims_ledger_test_{}", uuid::Uuid::new_v4()));
+        let path = dir.join("CLAIMS_LEDGER.md");
+        let path_str = path.to_string_lossy().to_string();
+
+        let ledger = ClaimsLedger::new(path_str.clone())?;
+        ledger.append_claims(&[]).await?;
+        assert!(ledger.get_all_claims().await?.is_empty());
+
+        ledger.append_claim(sample_claim("First")).await?;
+        ledger
+            .append_claims(&[sample_claim("Second"), sample_claim("Third")])
+            .await?;
+
+        let reopened = ClaimsLedger::new(path_str)?;
+        reopened.append_claim(sample_claim("Fourth")).await?;
+
+        let all = reopened.get_all_claims().await?;
+        assert_eq!(all.len(), 4);
+        assert!(all[0].starts_with("### CLAIM-1: First"));
+        assert!(all[1].starts_with("### CLAIM-2: Second"));
+        assert!(all[2].starts_with("### CLAIM-3: Third"));
+        assert!(all[3].starts_with("### CLAIM-4: Fourth"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

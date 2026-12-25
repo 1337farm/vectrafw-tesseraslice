@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `tessera-export`: Native `.vir` Output and Kinodynamic Print Estimation.
 //!
 //! Provides production export pipelines for the TesseraSlice engine:

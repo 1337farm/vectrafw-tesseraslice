@@ -13,3 +13,6 @@ tessera-slicer = { path = "../tessera-slicer" }
 [dev-dependencies]
 vectra-mcu-main = { path = "../vectra-mcu-main" }
 vectra-mcu-tool = { path = "../vectra-mcu-tool" }
+
+[lints]
+workspace = true

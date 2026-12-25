@@ -33,7 +33,6 @@ struct Config {
     run_smoke: bool,
 }
 
-#[allow(dead_code)]
 struct StepResult {
     /// Stable summary ordering key (suite step number).
     order: usize,

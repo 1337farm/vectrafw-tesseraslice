@@ -27,3 +27,6 @@ vectra-cli = { path = "../vectra-cli" }
 web-sys = { version = "0.3", features = [
   "Window", "Document", "HtmlCanvasElement", "Element", "Navigator", "Gpu",
 ] }
+
+[lints]
+workspace = true

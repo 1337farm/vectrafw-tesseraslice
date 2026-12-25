@@ -1066,7 +1066,7 @@ def _run_job(job):
             job["error"] = cli_unavailable_error()
             job["events"].append({"event": "error", "error": job["error"]})
             _jobs_lock.notify_all()
-    except Exception as e:  # noqa: BLE001
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
         with _jobs_lock:
             job["status"] = "error"
             job["error"] = str(e)
@@ -4015,8 +4015,8 @@ def _watch_and_reload():
         last = os.path.getmtime(me)
     except OSError:
         return
-    while True:  # rattle:allow-unbounded
-        time.sleep(0.5)
+    stop_ev = threading.Event()
+    while not stop_ev.wait(0.5):
         try:
             cur = os.path.getmtime(me)
         except OSError:

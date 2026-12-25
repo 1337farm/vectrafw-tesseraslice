@@ -6,3 +6,6 @@ description = "Proactive non-causal zero-phase FIR filter, LPV spatial belt-stif
 
 [dependencies]
 vectra-core = { path = "../vectra-core" }
+
+[lints]
+workspace = true

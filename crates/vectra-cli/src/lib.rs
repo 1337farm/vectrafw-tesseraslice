@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! `vectra-cli`: Standalone CLI, Closed-Loop Hardware-in-the-Loop (HIL) Simulator,
 //! 7-Screen Touchscreen UI Renderer, and Multi-MCU Firmware Bundle Packager.
 
@@ -11,132 +12,6 @@ pub mod virtual_twin;
 /// live preview is exactly as smooth as the final `.vir` render (0.045 mm is ~1/8 of a 0.4 mm nozzle and
 /// far below one screen pixel at normal preview zoom).
 pub const PREVIEW_CHORD_FLATNESS_MM: f32 = 0.045;
-
-/// Hard subdivision cap (2^4 = 16 chords) for pathological packets.
-#[allow(dead_code)]
-const PREVIEW_MAX_SUBDIV_DEPTH: u8 = 4;
-
-#[allow(dead_code)]
-#[inline]
-fn quintic_eval(c: &[f32; 6], u: f32) -> f32 {
-    ((((c[5] * u + c[4]) * u + c[3]) * u + c[2]) * u + c[1]) * u + c[0]
-}
-
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn point_chord_dist_sq(
-    px: f32,
-    py: f32,
-    pz: f32,
-    x0: f32,
-    y0: f32,
-    z0: f32,
-    x1: f32,
-    y1: f32,
-    z1: f32,
-) -> f32 {
-    let abx = x1 - x0;
-    let aby = y1 - y0;
-    let abz = z1 - z0;
-    let len2 = abx * abx + aby * aby + abz * abz;
-    let apx = px - x0;
-    let apy = py - y0;
-    let apz = pz - z0;
-    if len2 < 1e-12 {
-        return apx * apx + apy * apy + apz * apz;
-    }
-    let t = ((apx * abx + apy * aby + apz * abz) / len2).clamp(0.0, 1.0);
-    let dx = apx - t * abx;
-    let dy = apy - t * aby;
-    let dz = apz - t * abz;
-    dx * dx + dy * dy + dz * dz
-}
-
-/// Adaptively subdivide one quintic packet into parameter spans whose chords
-/// stay within `flatness` of the real curve. This is what keeps live-streamed
-/// previews smooth instead of showing one faceted chord per packet.
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)]
-fn preview_subdivide(
-    poly_x: &[f32; 6],
-    poly_y: &[f32; 6],
-    poly_z: &[f32; 6],
-    flat2: f32,
-    (a0, ax, ay, az): (f32, f32, f32, f32),
-    (a1, bx, by, bz): (f32, f32, f32, f32),
-    depth: u8,
-    out: &mut Vec<(f32, f32)>,
-) {
-    let u25 = a0 + (a1 - a0) * 0.25;
-    let u50 = a0 + (a1 - a0) * 0.5;
-    let u75 = a0 + (a1 - a0) * 0.75;
-
-    let dev = point_chord_dist_sq(
-        quintic_eval(poly_x, u25),
-        quintic_eval(poly_y, u25),
-        quintic_eval(poly_z, u25),
-        ax,
-        ay,
-        az,
-        bx,
-        by,
-        bz,
-    )
-    .max(point_chord_dist_sq(
-        quintic_eval(poly_x, u50),
-        quintic_eval(poly_y, u50),
-        quintic_eval(poly_z, u50),
-        ax,
-        ay,
-        az,
-        bx,
-        by,
-        bz,
-    ))
-    .max(point_chord_dist_sq(
-        quintic_eval(poly_x, u75),
-        quintic_eval(poly_y, u75),
-        quintic_eval(poly_z, u75),
-        ax,
-        ay,
-        az,
-        bx,
-        by,
-        bz,
-    ));
-
-    if dev <= flat2 || depth >= PREVIEW_MAX_SUBDIV_DEPTH {
-        out.push((a0, a1));
-        return;
-    }
-
-    let (mx, my, mz) = (
-        quintic_eval(poly_x, u50),
-        quintic_eval(poly_y, u50),
-        quintic_eval(poly_z, u50),
-    );
-    preview_subdivide(
-        poly_x,
-        poly_y,
-        poly_z,
-        flat2,
-        (a0, ax, ay, az),
-        (u50, mx, my, mz),
-        depth + 1,
-        out,
-    );
-    preview_subdivide(
-        poly_x,
-        poly_y,
-        poly_z,
-        flat2,
-        (u50, mx, my, mz),
-        (a1, bx, by, bz),
-        depth + 1,
-        out,
-    );
-}
 
 /// Dependency-free RFC 4648 base64 for VPB1 packet-block transport.
 fn base64_encode(bytes: &[u8]) -> String {
@@ -162,32 +37,6 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-#[allow(dead_code)]
-fn preview_chord_spans(
-    poly_x: &[f32; 6],
-    poly_y: &[f32; 6],
-    poly_z: &[f32; 6],
-    flatness: f32,
-    out: &mut Vec<(f32, f32)>,
-) {
-    let x0 = poly_x[0];
-    let y0 = poly_y[0];
-    let z0 = poly_z[0];
-    let x1: f32 = poly_x.iter().sum();
-    let y1: f32 = poly_y.iter().sum();
-    let z1: f32 = poly_z.iter().sum();
-    preview_subdivide(
-        poly_x,
-        poly_y,
-        poly_z,
-        flatness * flatness,
-        (0.0, x0, y0, z0),
-        (1.0, x1, y1, z1),
-        0,
-        out,
-    );
-}
-
 use std::boxed::Box;
 use std::format;
 use std::string::String;
@@ -207,7 +56,7 @@ use tessera_slicer::intent_solver::{
 };
 use tessera_slicer::lean_profile::{begin_layer, begin_run, end_layer, finish_run, stage, Stage};
 use tessera_slicer::mesh_slicer::{
-    stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
+    ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use tessera_slicer::overhang_support::OverhangSupportPass;
 use tessera_slicer::pipeline::{AutoMeshTelemetry, LayerInfillSpec, TesseraStreamingPipeline};
@@ -1160,7 +1009,7 @@ fn vault_and_sort_triangles(
 
 /// Slices every layer plane into contours. Empty layers stay empty; no synthetic
 /// or previous-layer geometry is substituted.
-#[allow(dead_code)] // used by the test module only
+#[cfg(test)]
 fn slice_layer_contours(
     triangles: &[QuantizedTriangleMicron],
     total_layers: u32,
@@ -1172,7 +1021,7 @@ fn slice_layer_contours(
     for l_idx in 0..total_layers {
         let z_l = z_min_mm + (l_idx as f64 + 1.0) * h_mm;
         let segs = horizon.advance_and_slice(triangles, z_l);
-        all_contours.push(stitch_segments_topological_fixed_point(&segs));
+        all_contours.push(tessera_slicer::mesh_slicer::stitch_segments_topological_fixed_point(&segs));
     }
     all_contours
 }
@@ -1196,7 +1045,6 @@ fn register_optional_plugins(pipeline: &mut TesseraStreamingPipeline) {
 
 /// Shared execution engine for out-of-core layer-by-layer slicing, quintic spline
 /// generation, native VIR stream indexing, and estimation.
-#[allow(clippy::too_many_arguments)]
 fn execute_slicing_pipeline_layers<F>(
     mut pipeline: TesseraStreamingPipeline,
     triangles: &[QuantizedTriangleMicron],

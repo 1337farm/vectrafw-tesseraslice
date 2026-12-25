@@ -37,23 +37,8 @@ fn is_wall(role: u8) -> bool {
 struct WallLoop {
     role: u8,
     closed: bool,
-    #[allow(dead_code)] // recorded for diagnostics; not read by the summary printer
-    length_mm: f64,
     start: [f32; 3],
     end: [f32; 3],
-}
-
-/// Arc length of one packet = 8x eval_position samples (analyzer convention).
-#[allow(dead_code)] // retained as the reference definition of bead arc length
-fn packet_len_mm(p: &VectraIrQuinticSplinePacket) -> f64 {
-    let mut len = 0.0f64;
-    let mut prev = p.eval_position(0.0);
-    for k in 1..=8 {
-        let cur = p.eval_position(k as f32 / 8.0);
-        len += ((cur[0] - prev[0]) as f64).hypot((cur[1] - prev[1]) as f64);
-        prev = cur;
-    }
-    len
 }
 
 /// Segment endpoints of a packet (start = p(0), end = p(1) = sum of coeffs).
@@ -156,7 +141,6 @@ fn analyze(layer: u32, packets: &[VectraIrQuinticSplinePacket]) -> Verdict {
         v.wall_loops.push(WallLoop {
             role,
             closed,
-            length_mm: chain_len,
             start,
             end,
         });

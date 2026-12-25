@@ -2607,7 +2607,6 @@ fn draw_swept_hot_list<'a>(pass: &mut wgpu::RenderPass<'a>, draws: &'a [SweptDra
 
 /// Upload `ShadowUniforms` for `ubo_slot` when changed, and re-rasterize the
 /// 2048x2048 depth map only when geometry, feature mask, or bounds changed.
-#[allow(clippy::too_many_arguments)]
 fn prepare_panel_shadow(
     g: &mut VizGpu,
     encoder: &mut wgpu::CommandEncoder,
@@ -2937,7 +2936,6 @@ fn compute_gtao_cache_key(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn encode_editor_gtao(
     g: &mut VizGpu,
     encoder: &mut wgpu::CommandEncoder,
@@ -3573,7 +3571,6 @@ pub fn encode_realistic_post(
     encode_realistic_post_inner(g, encoder, target, tw, th, panels, is_pathtraced, false);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn encode_realistic_post_inner(
     g: &mut VizGpu,
     encoder: &mut wgpu::CommandEncoder,
@@ -3759,7 +3756,6 @@ pub fn encode_pt_step(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn encode_v2_frame(
     g: &mut VizGpu,
     encoder: &mut wgpu::CommandEncoder,

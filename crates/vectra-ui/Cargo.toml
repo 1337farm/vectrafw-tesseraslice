@@ -8,3 +8,6 @@ build = "build.rs"
 
 [build-dependencies]
 rusttype = "0.9"
+
+[lints]
+workspace = true

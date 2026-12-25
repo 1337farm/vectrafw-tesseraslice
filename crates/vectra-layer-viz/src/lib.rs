@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! vectra-layer-viz: per-layer print-progress viewer.
 //!
 //! Reuses the `tessera-render` 3D pipeline (instanced swept tubes) with one

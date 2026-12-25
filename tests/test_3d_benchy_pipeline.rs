@@ -14,8 +14,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-#[allow(dead_code)]
-mod common;
+use vectra_e2e_tests as common;
 
 use tessera_export::VirReader;
 use tessera_slicer::ingest_vault::QuantizedTriangleMicron;

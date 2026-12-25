@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `tessera-slicer`: Out-of-Core Z-Slab Streaming JIT Slicer, Spatial ECS Pass DAG,
 //! Brick-Stacking Plugin, Open-Frame Aero-Thermal Windbreak Engine, Two-Stage
 //! Multi-Objective $SO(3)$ Pareto Intent Solver, GBNF SLM Compiler, and Mesh-to-Spline Pipeline.

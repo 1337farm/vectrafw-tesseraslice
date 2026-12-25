@@ -6,3 +6,6 @@ description = "Mainboard Motion MCU firmware (Nations Tech N32G455VEL7): 40 kHz 
 
 [dependencies]
 vectra-core = { path = "../vectra-core" }
+
+[lints]
+workspace = true

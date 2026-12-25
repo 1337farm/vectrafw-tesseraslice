@@ -9,7 +9,6 @@ use vectra_core::vectra_ir::{
     BeadChordSpec, FeedforwardEventFlags, HomingSwitchId, SplitMcuHomingInterruptFrame,
     VectraIrQuinticSplinePacket, VECTRA_IR_MAGIC,
 };
-#[allow(dead_code)] // helper reserved for float-assertion tests
 fn f32_approx(a: f32, b: f32, tol: f32) -> bool {
     (a - b).abs() <= tol.max(1e-5)
 }
@@ -465,4 +464,50 @@ fn homing_frame_from_bytes_unknown_switch_returns_none() {
 #[test]
 fn vectra_ir_magic_const() {
     assert_eq!(VECTRA_IR_MAGIC, *b"VCIR");
+}
+
+#[test]
+fn contract_adjacent_chords_satisfy_c0_and_c1_continuity() {
+    let p1 = VectraIrQuinticSplinePacket::from_bead_chord_continuous(BeadChordSpec {
+        p0: [0.0, 0.0, 0.2],
+        p1: [10.0, 5.0, 0.2],
+        v0: [0.0, 0.0, 0.0],
+        v1: [1.0, 0.5, 0.0],
+        a0: [0.0, 0.0, 0.0],
+        a1: [0.0, 0.0, 0.0],
+        duration_ticks: 1000,
+        area_0: 0.084,
+        area_1: 0.084,
+        target_extruder_mm: 1.0,
+        target_hotend_temp_c: 215.0,
+        part_fan_pwm: 200,
+        reserved_pad: 1,
+        feedforward_flags: FeedforwardEventFlags::NONE,
+    });
+    let p2 = VectraIrQuinticSplinePacket::from_bead_chord_continuous(BeadChordSpec {
+        p0: [10.0, 5.0, 0.2],
+        p1: [20.0, 10.0, 0.2],
+        v0: [1.0, 0.5, 0.0],
+        v1: [0.0, 0.0, 0.0],
+        a0: [0.0, 0.0, 0.0],
+        a1: [0.0, 0.0, 0.0],
+        duration_ticks: 1000,
+        area_0: 0.084,
+        area_1: 0.084,
+        target_extruder_mm: 1.0,
+        target_hotend_temp_c: 215.0,
+        part_fan_pwm: 200,
+        reserved_pad: 1,
+        feedforward_flags: FeedforwardEventFlags::NONE,
+    });
+    let end1 = p1.eval_position(1.0);
+    let start2 = p2.eval_position(0.0);
+    for axis in 0..3 {
+        assert!(f32_approx(end1[axis], start2[axis], 1e-4));
+    }
+    let d1_end = p1.eval_derivative1(1.0);
+    let d1_start = p2.eval_derivative1(0.0);
+    for axis in 0..3 {
+        assert!(f32_approx(d1_end[axis], d1_start[axis], 1e-3));
+    }
 }

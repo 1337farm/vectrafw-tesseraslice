@@ -1491,7 +1491,6 @@ impl SolidLayersPass {
 
     /// Variant of [`Self::generate_classified_infill_multilayer_with_holes`] that
     /// reuses a caller-supplied [`ScanParityIndex`] built over `[contour_current, holes...]`.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn generate_classified_infill_multilayer_with_holes_and_parity(
         &self,
         classifier: &SolidRegionClassifier<'_>,
@@ -1517,7 +1516,6 @@ impl SolidLayersPass {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn generate_classified_infill_multilayer_with_holes_and_parity_scratch(
         &self,
         classifier: &SolidRegionClassifier<'_>,
@@ -1546,7 +1544,6 @@ impl SolidLayersPass {
         beads
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn generate_classified_infill_multilayer_with_holes_and_parity_into(
         &self,
         classifier: &SolidRegionClassifier<'_>,
@@ -2968,7 +2965,6 @@ mod tests {
     /// Pre-CLAIM-329 full-scan reference: verbatim body of
     /// `SolidLayersConfig::generate_classified_infill_multilayer_with_holes` at
     /// the staked HEAD (method body doesn't touch `self`), as a free function.
-    #[allow(clippy::too_many_lines)]
     fn ref_classified_infill_holes(
         classifier: &SolidRegionClassifier<'_>,
         contour_current: &PolygonContour2D,

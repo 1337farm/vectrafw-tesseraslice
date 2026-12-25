@@ -312,7 +312,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Append one timeline row; cumulative time runs from model start through
 /// the end of the stage. Plain function (not a closure) so each borrow of
 /// `timeline` ends with the call. Arity is inherent to the row schema.
-#[allow(clippy::too_many_arguments)]
 fn push_row(
     timeline: &mut Vec<TimelineRow>,
     seq: &mut usize,
@@ -345,8 +344,6 @@ fn push_row(
 /// Slice one model with a per-stage timeline. On error the completed rows are
 /// returned alongside the message so the caller still emits a partial table.
 /// Arity is inherent to the benchmark record shape.
-#[allow(clippy::too_many_lines)]
-#[allow(clippy::too_many_arguments)]
 fn bench_one(
     stl_path: &Path,
     vir_dir: &Path,
@@ -690,7 +687,6 @@ struct RoleStats {
 
 /// Aggregate per-role path lengths, travel ratio, filament use, and coverage
 /// bands from the retained packets. Arity is inherent to the record shape.
-#[allow(clippy::too_many_arguments)]
 fn compute_benchmark_result(
     model_name: String,
     stl_size_bytes: u64,
