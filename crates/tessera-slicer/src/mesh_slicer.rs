@@ -2053,7 +2053,11 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             let p1_y = p1[1] as f32;
             let dfx = p1_x - p0_x;
             let dfy = p1_y - p0_y;
-            let lf = sqrt_f32(dfx * dfx + dfy * dfy);
+            let lf = if dx == dfx && dy == dfy {
+                span_arc_mm
+            } else {
+                sqrt_f32(dfx * dfx + dfy * dfy)
+            };
             let u = if lf > 1e-6 {
                 [dfx / lf, dfy / lf]
             } else {
