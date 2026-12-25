@@ -1770,7 +1770,7 @@ where
         let cur = layer_idx as usize - ring_front;
         core::mem::swap(&mut prev_contours, &mut cur_contours);
         for c in cur_contours.drain(..) {
-            if c.vertices.capacity() > 0 && spare_contour_vecs.len() < 64 {
+            if c.vertices.capacity() > 0 && spare_contour_vecs.len() < 96 {
                 spare_contour_vecs.push(c.vertices);
             }
         }
