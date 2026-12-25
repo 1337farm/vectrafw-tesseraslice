@@ -2796,7 +2796,7 @@ mod seam_wiring_tests {
             .beads
             .values()
             .find(|b| b.role_tag == "Perimeter::Outer")
-            .map(|b| b.vertices.first_xy().expect("vertex"))
+            .map(|b| b.vertices.first_xy_styled(&pipeline.world.bead_styles).expect("vertex"))
             .expect("an outer perimeter bead")
     }
 
