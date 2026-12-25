@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let repo = "/home/fff/vectrafw-tesseraslice";
     let stl = format!("{}/tests/fixtures/3d_benchy.stl", repo);
     let gcode = format!("{}/tests/fixtures/3d_benchy_prusa_no_skirt.gcode", repo);
@@ -13,16 +13,16 @@ fn main() {
         Path::new(&stl),
         "fast prototype, structural",
     )
-    .unwrap();
+    ?;
     // Load gcode points per Z (keyed by microns as i64 to avoid f32 Eq/Hash issues)
     let mut gcode_by_z: HashMap<i64, Vec<(f64, f64)>> = HashMap::new();
-    let file = File::open(&gcode).unwrap();
+    let file = File::open(&gcode)?;
     let reader = BufReader::new(file);
     let mut cur_x = 0.0f64;
     let mut cur_y = 0.0f64;
     let mut cur_z = 0.0f64;
     for line in reader.lines() {
-        let l = line.unwrap();
+        let l = line?;
         let l = l.trim();
         if l.starts_with(';') || l.is_empty() {
             continue;
@@ -57,7 +57,7 @@ fn main() {
     }
     // Align gcode to mesh by center
     // Compute mesh bbox
-    let (tris, _) = vectra_cli::ingest_and_autocenter_mesh_from_path(Path::new(&stl)).unwrap();
+    let (tris, _) = vectra_cli::ingest_and_autocenter_mesh_from_path(Path::new(&stl))?;
     let mut minx = f64::INFINITY;
     let mut maxx = f64::NEG_INFINITY;
     let mut miny = f64::INFINITY;
@@ -103,7 +103,7 @@ fn main() {
             .min_by(|a, b| {
                 let da = (*a as f64 - z_key_microns as f64).abs();
                 let db = (*b as f64 - z_key_microns as f64).abs();
-                da.partial_cmp(&db).unwrap()
+                da.total_cmp(&db)
             })
             .unwrap_or(z_key_microns);
         if let Some(pts) = gcode_by_z.get(&gz) {
@@ -158,4 +158,5 @@ fn main() {
         }
     }
     println!("Max layer bbox delta {:.3} mm", max_delta);
+    Ok(())
 }

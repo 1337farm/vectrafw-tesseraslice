@@ -151,16 +151,22 @@ async fn main() -> anyhow::Result<()> {
 
 async fn shutdown_signal() {
     let ctrl_c = async {
-        signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
+        if let Err(e) = signal::ctrl_c().await {
+            error!("failed to install Ctrl+C handler: {}", e);
+            std::future::pending::<()>().await;
+        }
     };
     #[cfg(unix)]
     let terminate = async {
-        signal::unix::signal(signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
+        match signal::unix::signal(signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(e) => {
+                error!("failed to install signal handler: {}", e);
+                std::future::pending::<()>().await;
+            }
+        }
     };
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
@@ -214,7 +220,7 @@ async fn process_queue(
 async fn check_in_tasks(queue: &WorkQueue, context: &str) {
     match queue.verify_all_completed().await {
         Ok(true) => info!("Task check-in after {}: all tasks completed", context),
-        Ok(false) => unreachable!("verify_all_completed returns Ok(true) or Err"),
+        Ok(false) => error!("Task check-in after {}: incomplete tasks remain", context),
         Err(e) => error!("Task check-in after {} failed: {}", context, e),
     }
 }

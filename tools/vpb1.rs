@@ -1,6 +1,5 @@
 //! Strict, dependency-free VPB1 VIRC decoding for standalone Rust audit tools.
 
-use std::convert::TryInto;
 
 const HEADER_SIZE: usize = 24;
 const LAYER_ENTRY_SIZE: usize = 32;
@@ -24,14 +23,14 @@ fn read_u16(data: &[u8], offset: usize) -> Result<u16, String> {
     let bytes = data
         .get(offset..offset + 2)
         .ok_or_else(|| "truncated VIRC u16".to_string())?;
-    Ok(u16::from_le_bytes(bytes.try_into().unwrap()))
+    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
 fn read_u32(data: &[u8], offset: usize) -> Result<u32, String> {
     let bytes = data
         .get(offset..offset + 4)
         .ok_or_else(|| "truncated VIRC u32".to_string())?;
-    Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 /// Validates one complete codec-1 VIRC and reconstructs every 108-byte packet.
@@ -129,7 +128,7 @@ pub fn decode_vpb1_container(data: &[u8]) -> Result<Vec<[u8; PAYLOAD_SIZE]>, Str
             for (byte_index, output) in packet.iter_mut().enumerate() {
                 *output = data[payload_offset + byte_index * count + packet_index];
             }
-            let stored_packet_crc = u32::from_le_bytes(packet[104..108].try_into().unwrap());
+            let stored_packet_crc = u32::from_le_bytes([packet[104], packet[105], packet[106], packet[107]]);
             if crc32c(&packet[..104]) != stored_packet_crc {
                 return Err(format!(
                     "packet CRC32C mismatch at global packet {}",

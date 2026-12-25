@@ -19,7 +19,7 @@ fn collect_slicer_files(root: &PathBuf) -> Vec<(String, String)> {
                 if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                     if ext == "rs" {
                         if let Ok(content) = fs::read_to_string(&path) {
-                            let name = path.file_name().unwrap().to_string_lossy().to_string();
+                            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue; };
                             files.push((name, content));
                         }
                     }
@@ -87,7 +87,7 @@ fn handle_client(mut stream: TcpStream) {
 
 fn main() {
     let addr = "127.0.0.1:1337";
-    let listener = TcpListener::bind(addr).expect("bind failed");
+    let listener = match TcpListener::bind(addr) { Ok(l) => l, Err(e) => { eprintln!("bind failed: {e}"); return; } };
     println!("Slicer files server listening on http://{}/", addr);
     for stream in listener.incoming() {
         if let Ok(s) = stream {

@@ -109,7 +109,7 @@ fn run_command_env(
             let stdout = String::from_utf8_lossy(&output.stdout).to_string();
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
 
-            let mut log = log.lock().unwrap();
+            let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
             writeln!(log, "=== STEP: {} ===", header)?;
             writeln!(log, "Command: {} {}", resolved, args.join(" "))?;
             writeln!(log, "Exit status: {:?}", output.status.code())?;
@@ -131,7 +131,7 @@ fn run_command_env(
             })
         }
         Err(e) => {
-            let mut log = log.lock().unwrap();
+            let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
             writeln!(log, "=== STEP: {} (SPAWN ERROR) ===", header)?;
             writeln!(log, "Command: {} {}", resolved, args.join(" "))?;
             writeln!(log, "Error: {}", e)?;
@@ -143,7 +143,7 @@ fn run_command_env(
 }
 
 fn record_step(results: &Mutex<Vec<StepResult>>, order: usize, label: String, duration: f64) {
-    results.lock().unwrap().push(StepResult {
+    results.lock().unwrap_or_else(|e| e.into_inner()).push(StepResult {
         order,
         label,
         duration,
@@ -601,7 +601,7 @@ fn main() {
         handle_failure("worker: perf gate", "", "worker thread panicked");
     }
 
-    let step_results = results.lock().unwrap();
+    let step_results = results.lock().unwrap_or_else(|e| e.into_inner());
     let total_elapsed = suite_start.elapsed().as_secs_f64();
     println!("-----------------------------------------------");
     println!(

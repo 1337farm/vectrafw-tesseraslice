@@ -14,10 +14,16 @@ fn main() {
     match task.as_str() {
         "build" => {
             println!("Running cargo build -p vectra-ui");
-            let status = Command::new("cargo")
+            let status = match Command::new("cargo")
                 .args(["build", "-p", "vectra-ui"])
                 .status()
-                .expect("Failed to execute cargo build");
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("Failed to execute cargo build: {e}");
+                    std::process::exit(1);
+                }
+            };
 
             if !status.success() {
                 std::process::exit(status.code().unwrap_or(1));

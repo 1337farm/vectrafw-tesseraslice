@@ -32,7 +32,7 @@ struct Claim {
 }
 
 fn parse_ledger(path: &Path) -> Vec<Claim> {
-    let text = fs::read_to_string(path).expect("cannot read ledger");
+    let text = fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("cannot read ledger: {e}"); std::process::exit(1); });
     let mut claims = Vec::new();
     let mut current: Option<Claim> = None;
 
