@@ -1101,9 +1101,23 @@ impl ParityIndex {
             if !self.bounds[ci as usize].contains(p, 0.0) {
                 continue;
             }
-            crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
-            // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs:1012).
-            if px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi {
+            let dy_e = yj - yi;
+            let hit = if dy_e.abs() > 1e-5 {
+                let x_lo = xi.min(xj);
+                let x_hi = xi.max(xj);
+                if px >= x_hi + 1e-6 {
+                    false
+                } else if px < x_lo - 1e-6 {
+                    true
+                } else {
+                    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
+                    px < (xj - xi) * (py - yi) / (dy_e + 1e-12) + xi
+                }
+            } else {
+                crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
+                px < (xj - xi) * (py - yi) / (dy_e + 1e-12) + xi
+            };
+            if hit {
                 if let Some(slot) = seen[..n_seen].iter_mut().find(|(c, _)| *c == ci) {
                     slot.1 = !slot.1;
                 } else if n_seen < seen.len() {
@@ -1151,6 +1165,18 @@ impl ParityIndex {
                 {
                     crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain1, 1);
                     let [xi, yi, xj, yj] = self.edge_at(idx as usize);
+                    let x_lo = xi.min(xj);
+                    let x_hi = xi.max(xj);
+                    let dx_box = if px < x_lo {
+                        x_lo - px
+                    } else if px > x_hi {
+                        px - x_hi
+                    } else {
+                        0.0
+                    };
+                    if dx_box * dx_box >= min_d2 {
+                        continue;
+                    }
                     // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
                     // with p1 = (xj, yj), p2 = (xi, yi).
                     let dx = xi - xj;
