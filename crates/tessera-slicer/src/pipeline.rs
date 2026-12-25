@@ -1259,16 +1259,25 @@ impl ParityIndex {
         let mut overflow: Vec<(u32, bool)> = Vec::new();
         let band_slice =
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
+        let mut last_ci = u32::MAX;
+        let mut last_ci_ok = false;
         for &idx in band_slice {
             crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain0, 1);
             let k = idx as usize;
             let cc = self.ci_counted[k];
+            if cc & 1 == 0 {
+                continue;
+            }
             let [xi, yi, xj, yj] = self.edge_at(k);
-            if (cc & 1 == 0) || ((yi > py) == (yj > py)) {
+            if (yi > py) == (yj > py) {
                 continue;
             }
             let ci = cc >> 1;
-            if !self.bounds[ci as usize].contains(p, 0.0) {
+            if ci != last_ci {
+                last_ci = ci;
+                last_ci_ok = self.bounds[ci as usize].contains(p, 0.0);
+            }
+            if !last_ci_ok {
                 continue;
             }
             let dy_e = yj - yi;

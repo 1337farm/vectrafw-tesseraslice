@@ -2647,9 +2647,19 @@ impl SolidLayersPass {
                 let p_end = [seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy];
 
                 // Check whether this run contains any unsupported span over layer i-1
+                let mut start_sup: Option<bool> = None;
+                let mut end_sup: Option<bool> = None;
                 let has_unsupported = seg.kind == InfillRegionKind::SolidBottom
-                    || !classifier.is_supported(p_start)
-                    || !classifier.is_supported(p_end)
+                    || {
+                        let s = classifier.is_supported(p_start);
+                        start_sup = Some(s);
+                        !s
+                    }
+                    || {
+                        let e = classifier.is_supported(p_end);
+                        end_sup = Some(e);
+                        !e
+                    }
                     || !classifier.is_supported([
                         seg.c * nx + 0.5 * (seg.s_start + seg.s_end) * ux,
                         seg.c * ny + 0.5 * (seg.s_start + seg.s_end) * uy,
@@ -2657,10 +2667,14 @@ impl SolidLayersPass {
 
                 if has_unsupported {
                     // First ensure the run spans end-to-end to the chord boundaries if ends were over air
-                    if !classifier.is_supported(p_start) && seg.s_start > seg.chord_lo {
+                    if seg.s_start > seg.chord_lo
+                        && !start_sup.unwrap_or_else(|| classifier.is_supported(p_start))
+                    {
                         seg.s_start = seg.chord_lo;
                     }
-                    if !classifier.is_supported(p_end) && seg.s_end < seg.chord_hi {
+                    if seg.s_end < seg.chord_hi
+                        && !end_sup.unwrap_or_else(|| classifier.is_supported(p_end))
+                    {
                         seg.s_end = seg.chord_hi;
                     }
 
@@ -3974,9 +3988,19 @@ mod tests {
                 let p_end = [seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy];
 
                 // Check whether this run contains any unsupported span over layer i-1
+                let mut start_sup: Option<bool> = None;
+                let mut end_sup: Option<bool> = None;
                 let has_unsupported = seg.kind == InfillRegionKind::SolidBottom
-                    || !classifier.is_supported(p_start)
-                    || !classifier.is_supported(p_end)
+                    || {
+                        let s = classifier.is_supported(p_start);
+                        start_sup = Some(s);
+                        !s
+                    }
+                    || {
+                        let e = classifier.is_supported(p_end);
+                        end_sup = Some(e);
+                        !e
+                    }
                     || !classifier.is_supported([
                         seg.c * nx + 0.5 * (seg.s_start + seg.s_end) * ux,
                         seg.c * ny + 0.5 * (seg.s_start + seg.s_end) * uy,
@@ -3984,10 +4008,14 @@ mod tests {
 
                 if has_unsupported {
                     // First ensure the run spans end-to-end to the chord boundaries if ends were over air
-                    if !classifier.is_supported(p_start) && seg.s_start > seg.chord_lo {
+                    if seg.s_start > seg.chord_lo
+                        && !start_sup.unwrap_or_else(|| classifier.is_supported(p_start))
+                    {
                         seg.s_start = seg.chord_lo;
                     }
-                    if !classifier.is_supported(p_end) && seg.s_end < seg.chord_hi {
+                    if seg.s_end < seg.chord_hi
+                        && !end_sup.unwrap_or_else(|| classifier.is_supported(p_end))
+                    {
                         seg.s_end = seg.chord_hi;
                     }
 
