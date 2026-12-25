@@ -159,8 +159,14 @@ pub extern "C" fn rust_core1_entry() -> ! {
             let (_motor_cmd, uart5_frame) = core1.step_4khz_tick(queue);
 
             // Transmit 5-byte delta-step actuation frame to Mainboard over UART5 TX FIFO
-            for &byte in &uart5_frame {
+            const UART5_TX_TIMEOUT_SPINS: u32 = 100_000;
+            'tx: for &byte in &uart5_frame {
+                let mut spins = 0u32;
                 while (uart5.lsr.read() & 0x20) == 0 {
+                    if spins >= UART5_TX_TIMEOUT_SPINS {
+                        break 'tx;
+                    }
+                    spins += 1;
                     core::hint::spin_loop();
                 }
                 uart5.rbr_thr_dll.write(byte as u32);

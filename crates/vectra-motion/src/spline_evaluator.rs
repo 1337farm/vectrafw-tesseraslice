@@ -529,9 +529,8 @@ pub fn cbrt_f64(x: f64) -> f64 {
     if x == 0.0 {
         return 0.0;
     }
-    if x < 0.0 {
-        return -cbrt_f64(-x);
-    }
+    let neg = x < 0.0;
+    let x = if neg { -x } else { x };
     let bits = x.to_bits();
     let exp = ((bits >> 52) & 0x7FF) as i64 - 1023;
     let new_exp = (exp / 3) + 1023;
@@ -544,7 +543,7 @@ pub fn cbrt_f64(x: f64) -> f64 {
         let y3 = y * y * y;
         y *= (y3 + 2.0 * x) / (2.0 * y3 + x);
     }
-    y
+    if neg { -y } else { y }
 }
 
 /// Advances the quintic spline parameter $u_n$ across a $250\ \mu\text{s}$ ($4.0\text{ kHz}$) tick using

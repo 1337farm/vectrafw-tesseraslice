@@ -16,7 +16,8 @@ const path = require('path');
 
 const hilDir = __dirname;
 const htmlPath = path.join(hilDir, 'hil.html');
-const html = fs.readFileSync(htmlPath, 'utf8');
+async function main() {
+const html = await fs.promises.readFile(htmlPath, 'utf8');
 
 let pass = 0, fail = 0;
 const assert = (c, m) => { if (c) { pass++; console.log('ok   - ' + m); } else { fail++; console.error('FAIL - ' + m); } };
@@ -68,3 +69,5 @@ assert(missing.length === 0, `all ${refs.size} getElementById refs exist in mark
 console.log(`--- ${pass} passed, ${fail} failed ---`);
 if (fail) process.exit(1);
 console.log('PASS: hil.html has no dangling references to deleted arch_visualizer.js');
+}
+main().catch((err) => { console.error(err); process.exit(1); });
