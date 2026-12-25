@@ -2360,15 +2360,29 @@ impl SolidLayersPass {
                     if hole_s_hits.len() < 2 {
                         continue;
                     }
+                    let hole_lo = hole_s_hits[0];
+                    let hole_hi = hole_s_hits[hole_s_hits.len() - 1];
+                    let base_lo = base_intervals[0].0;
+                    let base_hi = base_intervals[base_intervals.len() - 1].1;
+                    if hole_hi <= base_lo || hole_lo >= base_hi {
+                        continue;
+                    }
 
                     next_intervals.clear();
                     for &(int_s0, int_s1) in base_intervals.iter() {
+                        if hole_hi <= int_s0 || hole_lo >= int_s1 {
+                            next_intervals.push((int_s0, int_s1));
+                            continue;
+                        }
                         // Subtract hole chords from [int_s0, int_s1]
                         current_sub.clear();
                         current_sub.push((int_s0, int_s1));
                         for h_pair in hole_s_hits.as_chunks::<2>().0 {
                             let hs0 = h_pair[0];
                             let hs1 = h_pair[1];
+                            if hs1 <= int_s0 || hs0 >= int_s1 {
+                                continue;
+                            }
                             split.clear();
                             for &(cs0, cs1) in current_sub.iter() {
                                 if hs1 <= cs0 || hs0 >= cs1 {
