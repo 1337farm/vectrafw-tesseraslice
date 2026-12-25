@@ -120,7 +120,7 @@ fn run() -> i32 {
     // Valueless flag: must not consume the next token (the old parser skipped
     // the token after ANY `--x`, which would eat a positional after --no-resume).
     let no_resume = args.iter().any(|a| a == "--no-resume");
-    let positional: Vec<String> = {
+    let positional: Vec<&str> = {
         let mut v = Vec::new();
         let mut skip = false;
         for a in args.iter().skip(1) {
@@ -145,13 +145,13 @@ fn run() -> i32 {
                 skip = true;
                 continue;
             }
-            v.push(a.clone());
+            v.push(a.as_str());
         }
         v
     };
     let mut pos = positional.into_iter();
-    let f1 = pos.next().unwrap_or_else(default_input);
-    let f2 = pos.next();
+    let f1 = pos.next().map(str::to_string).unwrap_or_else(default_input);
+    let f2 = pos.next().map(str::to_string);
     let layer_idx: usize = arg("--layer", "0").parse().unwrap_or(0);
     let t_frac: f32 = arg("--t", "0.5").parse().unwrap_or(0.5);
     let layout = arg("--layout", "side");

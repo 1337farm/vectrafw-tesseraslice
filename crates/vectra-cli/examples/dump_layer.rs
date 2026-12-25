@@ -44,19 +44,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         found = true;
         for (i, b) in lb.beads.iter().enumerate() {
-            let pts: Vec<String> = b
-                .vertices
-                .iter()
-                .map(|v| format!("{:.2},{:.2}", v.x, v.y))
-                .collect();
-            println!(
-                "{}\t{}\t{}\t{}\t{}",
+            print!(
+                "{}\t{}\t{}\t{}\t",
                 i,
                 b.role_tag,
                 b.is_closed_loop,
-                b.vertices.len(),
-                pts.join(" ")
+                b.vertices.len()
             );
+            for (vi, v) in b.vertices.iter().enumerate() {
+                if vi > 0 {
+                    print!(" ");
+                }
+                print!("{:.2},{:.2}", v.x, v.y);
+            }
+            println!();
         }
     }
     if !found {

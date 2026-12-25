@@ -36,21 +36,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     for lb in &r.layer_beads {
         for (i, b) in lb.beads.iter().enumerate() {
-            let pts: Vec<String> = b
-                .vertices
-                .iter()
-                .map(|v| format!("{:.3},{:.3}", v.x, v.y))
-                .collect();
-            println!(
-                "{}\t{:.3}\t{}\t{}\t{}\t{}\t{}",
+            print!(
+                "{}\t{:.3}\t{}\t{}\t{}\t{}\t",
                 lb.layer_index,
                 lb.z_mm,
                 i,
                 b.role_tag,
                 b.is_closed_loop,
-                b.vertices.len(),
-                pts.join(" ")
+                b.vertices.len()
             );
+            for (vi, v) in b.vertices.iter().enumerate() {
+                if vi > 0 {
+                    print!(" ");
+                }
+                print!("{:.3},{:.3}", v.x, v.y);
+            }
+            println!();
         }
     }
     Ok(())
