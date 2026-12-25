@@ -766,7 +766,7 @@ fn run() -> i32 {
                             drop(data);
                             frame_path.clear();
             let _ = std::fmt::Write::write_fmt(&mut frame_path, format_args!("{dir}/pt_{:04}.ppm", s + 1));
-                            let _ = std::fs::write(frame_path, ppm);
+                            let _ = std::fs::write(&frame_path, ppm);
                         }
                         rb.unmap();
                     }

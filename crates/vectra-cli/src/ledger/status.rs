@@ -50,14 +50,14 @@ fn resolve_cli(paths: &Paths) -> CmdResult<std::path::PathBuf> {
 fn archived_ids(paths: &Paths) -> BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
     let lines = manifest::load(&paths.manifest).unwrap_or_default();
-    let mut reverted: Vec<String> = Vec::new();
+    let mut reverted: Vec<&str> = Vec::new();
     for l in &lines {
         if let Some(r) = &l.revert_of {
-            reverted.push(r.clone());
+            reverted.push(r.as_str());
         }
     }
     for l in &lines {
-        if reverted.contains(&l.run.run) {
+        if reverted.contains(&l.run.run.as_str()) {
             continue;
         }
         for m in &l.run.moves {

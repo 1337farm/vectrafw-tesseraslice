@@ -339,7 +339,7 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
     for raw in text.lines() {
         let s = raw.trim();
         if s.starts_with(";TYPE:") {
-            cur_type = s.trim_start_matches(";TYPE:").trim().to_string();
+            cur_type.clear(); cur_type.push_str(s.trim_start_matches(";TYPE:").trim());
             continue;
         }
         if s.starts_with("G10") {

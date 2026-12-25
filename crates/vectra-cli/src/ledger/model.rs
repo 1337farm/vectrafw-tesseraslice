@@ -424,7 +424,7 @@ pub fn load_jsonl(path: &Path) -> Result<JsonlStore, String> {
 /// Replay the chain exactly like `claims_cli jcheck`.
 pub fn verify_chain(store: &JsonlStore) -> Result<usize, String> {
     let mut last_seq = 0u64;
-    let mut cur: BTreeMap<String, JRec> = BTreeMap::new();
+    let mut cur: BTreeMap<&str, &JRec> = BTreeMap::new();
     for r in &store.records {
         if r.seq != last_seq + 1 {
             return Err(format!(
@@ -439,7 +439,7 @@ pub fn verify_chain(store: &JsonlStore) -> Result<usize, String> {
                 r.id, r.rev, r.seq
             ));
         }
-        match cur.get(&r.id) {
+        match cur.get(r.id.as_str()) {
             None => {
                 if r.rev != 1 {
                     return Err(format!("{} first revision is rev {}, expected 1", r.id, r.rev));
@@ -466,7 +466,7 @@ pub fn verify_chain(store: &JsonlStore) -> Result<usize, String> {
                 }
             }
         }
-        cur.insert(r.id.clone(), r.clone());
+        cur.insert(r.id.as_str(), r);
     }
     Ok(store.records.len())
 }
