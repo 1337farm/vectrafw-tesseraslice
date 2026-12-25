@@ -896,19 +896,21 @@ impl ParityIndex {
             let qpy = p[1] - a[1];
             let t_num = qpx * sy - qpy * sx;
             let u_num = qpx * ry - qpy * rx;
-            let t = t_num / denom;
-            let u = u_num / denom;
-            if (-1e-9..=1.0 + 1e-9).contains(&t) && (-1e-9..=1.0 + 1e-9).contains(&u) {
+            let (tn, un, d) = if denom > 0.0 {
+                (t_num, u_num, denom)
+            } else {
+                (-t_num, -u_num, -denom)
+            };
+            let lo = -1e-9 * d;
+            let hi = (1.0 + 1e-9) * d;
+            if tn >= lo && tn <= hi && un >= lo && un <= hi {
                 clean = false;
             }
-            if denom > 0.0 {
-                if u_num < 0.0 || u_num > denom || t_num <= 0.0 || t_num >= denom {
-                    continue;
-                }
-            } else if u_num > 0.0 || u_num < denom || t_num >= 0.0 || t_num <= denom {
+            if un < 0.0 || un > d || tn <= 0.0 || tn >= d {
                 continue;
             }
-            if t > 1e-12 && t < 1.0 - 1e-12 && (0.0..=1.0).contains(&u) {
+            let t = tn / d;
+            if t > 1e-12 && t < 1.0 - 1e-12 {
                 ts.push(t);
             }
         }
@@ -5958,16 +5960,20 @@ impl TesseraStreamingPipeline {
         };
         scratch.outers.rebuild(&mut scratch.counts, &mut scratch.cursor);
         let cands = &mut scratch.cands;
+        let mut holes_dirty = true;
         for _ in 0..3 {
-            scratch.holes.segs.clear();
-            for s in segs.iter() {
-                if s.role == 11 {
-                    if let Some(ws) = make_wall_seg(s.x0, s.y0, s.x1, s.y1) {
-                        scratch.holes.segs.push(ws);
+            if holes_dirty {
+                scratch.holes.segs.clear();
+                for s in segs.iter() {
+                    if s.role == 11 {
+                        if let Some(ws) = make_wall_seg(s.x0, s.y0, s.x1, s.y1) {
+                            scratch.holes.segs.push(ws);
+                        }
                     }
                 }
+                scratch.holes.rebuild(&mut scratch.counts, &mut scratch.cursor);
+                holes_dirty = false;
             }
-            scratch.holes.rebuild(&mut scratch.counts, &mut scratch.cursor);
 
             if scratch.outers.segs.is_empty() && scratch.holes.segs.is_empty() {
                 break;
@@ -5975,19 +5981,27 @@ impl TesseraStreamingPipeline {
 
             let outers = &scratch.outers;
             let holes = &scratch.holes;
+            let mut modified_any = false;
             for s in segs.iter_mut() {
                 if !matches!(s.role, 2 | 3 | 4 | 11 | 12) {
                     continue;
                 }
                 let trim_against =
-                    |s: &mut SanitizeSegData, index: &SanitizeWallBandIndex, cands: &mut Vec<u32>| {
+                    |s: &mut SanitizeSegData, index: &SanitizeWallBandIndex, cands: &mut Vec<u32>| -> bool {
                         if index.segs.is_empty() {
-                            return;
+                            return false;
+                        }
+                        let mut dx = s.x1 - s.x0;
+                        let mut dy = s.y1 - s.y0;
+                        let mut dist_sq = dx * dx + dy * dy;
+                        if dist_sq < 1e-8 {
+                            return false;
                         }
                         let mut s_min_x = s.x0.min(s.x1);
                         let mut s_max_x = s.x0.max(s.x1);
                         let mut s_min_y = s.y0.min(s.y1);
                         let mut s_max_y = s.y0.max(s.y1);
+                        let mut changed = false;
                         index.collect_candidates(s_min_x, s_max_x, s_min_y, s_max_y, cands);
                         for &idx in cands.iter() {
                             let b = &index.segs[idx as usize];
@@ -5999,28 +6013,21 @@ impl TesseraStreamingPipeline {
                                 continue;
                             }
 
-                            let dx = s.x1 - s.x0;
-                            let dy = s.y1 - s.y0;
-                            let dist = sqrt_f64(dx * dx + dy * dy);
-                            if dist < 1e-4 {
-                                break;
-                            }
-                            let ux = dx / dist;
-                            let uy = dy / dist;
-
                             let bx0 = b.bx0;
                             let by0 = b.by0;
                             let bx1 = b.bx1;
                             let by1 = b.by1;
                             let b_dx = bx1 - bx0;
                             let b_dy = by1 - by0;
-                            let b_dist = sqrt_f64(b_dx * b_dx + b_dy * b_dy);
-                            let wx = b_dx / b_dist;
-                            let wy = b_dy / b_dist;
+                            let b_dist_sq = b_dx * b_dx + b_dy * b_dy;
 
-                            // Check collinear overlap
-                            let cross = (ux * wy - uy * wx).abs();
-                            if cross < 1e-5 {
+                            // Fast squared cross-product gate before any sqrt_f64:
+                            // |cross_unit| = |dx*b_dy - dy*b_dx| / sqrt(dist_sq * b_dist_sq) < 1e-5
+                            let raw_cross = dx * b_dy - dy * b_dx;
+                            if raw_cross * raw_cross < 1e-10 * dist_sq * b_dist_sq {
+                                let dist = sqrt_f64(dist_sq);
+                                let ux = dx / dist;
+                                let uy = dy / dist;
                                 let perp_c = ((bx0 - s.x0) * uy - (by0 - s.y0) * ux).abs();
                                 let perp_d = ((bx1 - s.x0) * uy - (by1 - s.y0) * ux).abs();
                                 if perp_c < 0.05 && perp_d < 0.05 {
@@ -6034,6 +6041,7 @@ impl TesseraStreamingPipeline {
                                     let overlap = overlap_end - overlap_start;
 
                                     if overlap > 0.05 {
+                                        changed = true;
                                         if (overlap_start <= 0.05 && overlap_end >= dist - 0.05)
                                             || overlap >= dist * 0.75
                                         {
@@ -6053,6 +6061,12 @@ impl TesseraStreamingPipeline {
                                             s.x0 += ux * (overlap_end + 0.05);
                                             s.y0 += uy * (overlap_end + 0.05);
                                         }
+                                        dx = s.x1 - s.x0;
+                                        dy = s.y1 - s.y0;
+                                        dist_sq = dx * dx + dy * dy;
+                                        if dist_sq < 1e-8 {
+                                            break;
+                                        }
                                         s_min_x = s.x0.min(s.x1);
                                         s_max_x = s.x0.max(s.x1);
                                         s_min_y = s.y0.min(s.y1);
@@ -6065,12 +6079,10 @@ impl TesseraStreamingPipeline {
                             if let Some((px, py, t, _)) =
                                 line_intersection(s.x0, s.y0, s.x1, s.y1, bx0, by0, bx1, by1)
                             {
-                                let cur_dx = s.x1 - s.x0;
-                                let cur_dy = s.y1 - s.y0;
-                                let cur_dist = sqrt_f64(cur_dx * cur_dx + cur_dy * cur_dy);
+                                let cur_dist = sqrt_f64(dist_sq);
                                 if cur_dist > 1e-4 {
-                                    let cur_ux = cur_dx / cur_dist;
-                                    let cur_uy = cur_dy / cur_dist;
+                                    let cur_ux = dx / cur_dist;
+                                    let cur_uy = dy / cur_dist;
                                     if t > 0.5 {
                                         s.x1 = px - cur_ux * 0.05;
                                         s.y1 = py - cur_uy * 0.05;
@@ -6078,6 +6090,13 @@ impl TesseraStreamingPipeline {
                                         s.x0 = px + cur_ux * 0.05;
                                         s.y0 = py + cur_uy * 0.05;
                                     }
+                                    changed = true;
+                                }
+                                dx = s.x1 - s.x0;
+                                dy = s.y1 - s.y0;
+                                dist_sq = dx * dx + dy * dy;
+                                if dist_sq < 1e-8 {
+                                    break;
                                 }
                                 s_min_x = s.x0.min(s.x1);
                                 s_max_x = s.x0.max(s.x1);
@@ -6085,17 +6104,26 @@ impl TesseraStreamingPipeline {
                                 s_max_y = s.y0.max(s.y1);
                             }
                         }
+                        changed
                     };
 
+                let mut seg_changed = false;
                 if s.role == 3 || s.role == 4 {
-                    trim_against(s, outers, cands);
-                    trim_against(s, holes, cands);
+                    seg_changed |= trim_against(s, outers, cands);
+                    seg_changed |= trim_against(s, holes, cands);
                 } else if s.role == 2 || s.role == 12 {
-                    trim_against(s, holes, cands);
-                    trim_against(s, outers, cands);
+                    seg_changed |= trim_against(s, holes, cands);
+                    seg_changed |= trim_against(s, outers, cands);
                 } else if s.role == 11 {
-                    trim_against(s, outers, cands);
+                    seg_changed |= trim_against(s, outers, cands);
+                    if seg_changed {
+                        holes_dirty = true;
+                    }
                 }
+                modified_any |= seg_changed;
+            }
+            if !modified_any {
+                break;
             }
         }
 

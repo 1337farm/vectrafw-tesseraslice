@@ -176,8 +176,13 @@ impl ContourParityIndex {
             let (a, b) = self.edges[idx as usize];
             let (xi, yi) = (a[0], a[1]);
             let (xj, yj) = (b[0], b[1]);
-            if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi) {
-                crossings += 1;
+            if (yi > py) != (yj > py) {
+                if px >= xi.max(xj) {
+                    continue;
+                }
+                if px < xi.min(xj) || px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi {
+                    crossings += 1;
+                }
             }
         }
         crossings % 2 == 1

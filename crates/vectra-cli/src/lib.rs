@@ -327,76 +327,89 @@ impl VirFileWriter {
             }
 
             let mut payload_crc = 0u32;
-            let mut chunk = [0u8; 65536];
-            let mut used = 0usize;
-            macro_rules! emit_plane {
+            const TILE_CAP: usize = 24576;
+            let mut planes = [[0u8; TILE_CAP]; 4];
+            let mut flush_buf = |bytes: &[u8]| -> Result<(), &'static str> {
+                if !bytes.is_empty() {
+                    payload_crc = fast_crc32c_update(payload_crc, bytes);
+                    self.file
+                        .write_all(bytes)
+                        .map_err(|_| "Failed to write .vir packet planes")?;
+                }
+                Ok(())
+            };
+            macro_rules! emit_u32_planes {
                 ($extract:expr) => {{
-                    for pkt in packets {
-                        chunk[used] = $extract(pkt);
-                        used += 1;
-                        if used == chunk.len() {
-                            payload_crc = fast_crc32c_update(payload_crc, &chunk);
-                            self.file
-                                .write_all(&chunk)
-                                .map_err(|_| "Failed to write .vir packet planes")?;
-                            used = 0;
+                    if packets.len() <= TILE_CAP {
+                        let n = packets.len();
+                        let (p0, rest) = planes.split_at_mut(1);
+                        let (p1, rest) = rest.split_at_mut(1);
+                        let (p2, p3) = rest.split_at_mut(1);
+                        let (b0, b1, b2, b3) = (&mut p0[0][..n], &mut p1[0][..n], &mut p2[0][..n], &mut p3[0][..n]);
+                        for (i, pkt) in packets.iter().enumerate() {
+                            let v: u32 = $extract(pkt);
+                            b0[i] = v as u8;
+                            b1[i] = (v >> 8) as u8;
+                            b2[i] = (v >> 16) as u8;
+                            b3[i] = (v >> 24) as u8;
+                        }
+                        flush_buf(&planes[0][..n])?;
+                        flush_buf(&planes[1][..n])?;
+                        flush_buf(&planes[2][..n])?;
+                        flush_buf(&planes[3][..n])?;
+                    } else {
+                        for b in 0..4 {
+                            let sh = b * 8;
+                            let mut used = 0usize;
+                            for pkt in packets {
+                                planes[0][used] = ($extract(pkt) >> sh) as u8;
+                                used += 1;
+                                if used == TILE_CAP {
+                                    flush_buf(&planes[0][..used])?;
+                                    used = 0;
+                                }
+                            }
+                            flush_buf(&planes[0][..used])?;
                         }
                     }
                 }};
             }
-            for coeff in 0..6 {
-                for b in 0..4 {
-                    let sh = b * 8;
-                    emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.poly_x[coeff].to_bits() >> sh) as u8);
-                }
+            macro_rules! emit_u8_plane {
+                ($extract:expr) => {{
+                    let mut used = 0usize;
+                    for pkt in packets {
+                        planes[0][used] = $extract(pkt);
+                        used += 1;
+                        if used == TILE_CAP {
+                            flush_buf(&planes[0][..used])?;
+                            used = 0;
+                        }
+                    }
+                    flush_buf(&planes[0][..used])?;
+                }};
             }
             for coeff in 0..6 {
-                for b in 0..4 {
-                    let sh = b * 8;
-                    emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.poly_y[coeff].to_bits() >> sh) as u8);
-                }
+                emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.poly_x[coeff].to_bits());
             }
             for coeff in 0..6 {
-                for b in 0..4 {
-                    let sh = b * 8;
-                    emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.poly_z[coeff].to_bits() >> sh) as u8);
-                }
+                emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.poly_y[coeff].to_bits());
+            }
+            for coeff in 0..6 {
+                emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.poly_z[coeff].to_bits());
             }
             for coeff in 0..4 {
-                for b in 0..4 {
-                    let sh = b * 8;
-                    emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.area_poly[coeff].to_bits() >> sh) as u8);
-                }
+                emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.area_poly[coeff].to_bits());
             }
-            for b in 0..4 {
-                let sh = b * 8;
-                emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.duration_ticks >> sh) as u8);
-            }
-            for b in 0..4 {
-                let sh = b * 8;
-                emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.target_extruder_mm.to_bits() >> sh) as u8);
-            }
-            for b in 0..4 {
-                let sh = b * 8;
-                emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.target_hotend_temp_c.to_bits() >> sh) as u8);
-            }
-            emit_plane!(|pkt: &VectraIrQuinticSplinePacket| pkt.part_fan_pwm);
-            emit_plane!(|pkt: &VectraIrQuinticSplinePacket| pkt.reserved_pad);
+            emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.duration_ticks);
+            emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.target_extruder_mm.to_bits());
+            emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.target_hotend_temp_c.to_bits());
+            emit_u8_plane!(|pkt: &VectraIrQuinticSplinePacket| pkt.part_fan_pwm);
+            emit_u8_plane!(|pkt: &VectraIrQuinticSplinePacket| pkt.reserved_pad);
             for b in 0..2 {
                 let sh = b * 8;
-                emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.feedforward_flags.0 >> sh) as u8);
+                emit_u8_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.feedforward_flags.0 >> sh) as u8);
             }
-            for b in 0..4 {
-                let sh = b * 8;
-                emit_plane!(|pkt: &VectraIrQuinticSplinePacket| (pkt.crc32c >> sh) as u8);
-            }
-            if used > 0 {
-                let bytes = &chunk[..used];
-                payload_crc = fast_crc32c_update(payload_crc, bytes);
-                self.file
-                    .write_all(bytes)
-                    .map_err(|_| "Failed to write .vir packet planes")?;
-            }
+            emit_u32_planes!(|pkt: &VectraIrQuinticSplinePacket| pkt.crc32c);
             let payload_end = self
                 .file
                 .seek(SeekFrom::Current(0))

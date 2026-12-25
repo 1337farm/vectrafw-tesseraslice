@@ -351,8 +351,7 @@ impl EdgeIndex {
                         continue;
                     }
                     let t = t_num / denom;
-                    let u = u_num / denom;
-                    if t > 1e-12 && t < 1.0 - 1e-12 && (0.0..=1.0).contains(&u) {
+                    if t > 1e-12 && t < 1.0 - 1e-12 {
                         out.push(t);
                     }
                 } else if (pax * ry - pay * rx).abs() <= 1e-12 {
@@ -1082,16 +1081,32 @@ impl<'a> SolidRegionClassifier<'a> {
         }
         breakpoints.push(0.0);
         breakpoints.push(1.0);
-        for layer in self
-            .above
-            .iter()
-            .take(self.solid_layers_top)
-            .chain(self.below.iter().take(self.solid_layers_bottom))
-        {
+        let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
+        let mut above_iter = self.above.iter().take(self.solid_layers_top);
+        if let Some(above0) = above_iter.next() {
+            above0.add_segment_intersections(a, b, breakpoints, candidates);
+            if breakpoints.len() == 2 && !above0.contains_solid(midpoint) {
+                intervals.push((0.0, 1.0, InfillRegionKind::TopSurface));
+                return;
+            }
+        }
+        for layer in above_iter {
+            let before = breakpoints.len();
             layer.add_segment_intersections(a, b, breakpoints, candidates);
+            if breakpoints.len() == 2 && before == 2 && !layer.contains_solid(midpoint) {
+                intervals.push((0.0, 1.0, InfillRegionKind::SolidTop));
+                return;
+            }
+        }
+        for layer in self.below.iter().take(self.solid_layers_bottom) {
+            let before = breakpoints.len();
+            layer.add_segment_intersections(a, b, breakpoints, candidates);
+            if breakpoints.len() == 2 && before == 2 && !layer.contains_solid(midpoint) {
+                intervals.push((0.0, 1.0, InfillRegionKind::SolidBottom));
+                return;
+            }
         }
         if breakpoints.len() == 2 {
-            let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
             let k = self.kind_at(midpoint);
             if k != InfillRegionKind::SparseInternal {
                 intervals.push((0.0, 1.0, k));
@@ -1137,16 +1152,23 @@ impl<'a> SolidRegionClassifier<'a> {
         }
         breakpoints.push(0.0);
         breakpoints.push(1.0);
+        let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
         for layer in self
             .above
             .iter()
             .take(self.solid_layers_top)
             .chain(self.below.iter().take(self.solid_layers_bottom))
         {
+            let before = breakpoints.len();
             layer.add_segment_intersections(a, b, breakpoints, candidates);
+            if breakpoints.len() == before && !layer.contains_solid(midpoint) {
+                if want_solid {
+                    intervals.push((0.0, 1.0));
+                }
+                return;
+            }
         }
         if breakpoints.len() == 2 {
-            let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
             if self.is_solid(midpoint) == want_solid {
                 intervals.push((0.0, 1.0));
             }
