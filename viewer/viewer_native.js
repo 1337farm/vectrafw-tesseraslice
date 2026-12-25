@@ -724,6 +724,8 @@
       gestureTimer = setTimeout(onGestureTimer, delay);
     } else if (delay === -1 && typeof setTimeout === 'function') {
       gestureTimer = setTimeout(onGestureTimer, Math.max(1, Math.round(1000 / (detectedHz || 60))));
+    } else if (delay === -2 && typeof setTimeout === 'function') {
+      gestureTimer = setTimeout(function () { gestureTimer = 0; if (gestureDirty && !playing && W && ready) flushGestureFrame(performance.now(), false); }, 120);
     }
   }
   function onGpuDone(seq) {
@@ -764,8 +766,11 @@
       gestureTimer = setTimeout(onGestureTimer, delay);
     } else if (delay === -1) {
       gestureTimer = setTimeout(onGestureTimer, Math.max(1, Math.round(1000 / (detectedHz || 60))));
+    } else if (delay === -2) {
+      // Safety-net watchdog: onGpuDone normally wakes sooner, but if the browser
+      // delays/drops on_submitted_work_done, touch & drag must never freeze dead.
+      gestureTimer = setTimeout(function () { gestureTimer = 0; if (gestureDirty && !playing && W && ready) flushGestureFrame(performance.now(), false); }, 120);
     }
-    // delay === -2 (WAIT_GPU): onGpuDone wakes scheduleGestureRender() with latest pose.
   }
   function probeRefreshRate() {
     // Zero-rAF: default to 60 Hz until passive deltas in recordPerfSample() raise it.
@@ -1728,10 +1733,12 @@
     try { virParam = new URLSearchParams(window.location.search).get('vir'); } catch (_) {}
     var paths = virParam ? [virParam] : ['/target/benchy.vir', 'benchy.vir', '/benchy.vir', '/viewer/benchy.vir', 'viewer/benchy.vir'];
     var name = virParam ? String(virParam).split('/').pop() : 'benchy.vir';
+    var cacheT0 = performance.now();
     showLoading('Checking local cache for ' + name + '...');
     stage3d('autoload-start', name + ' via [' + paths.join(', ') + ']');
     var finishNonBlockingLoad = function (ab, sourceLabel) {
-      showLoading('Loading ' + name + '...');
+      var cacheMs = Math.round(performance.now() - cacheT0);
+      showLoading('Loading ' + name + ' (' + sourceLabel + ', ' + cacheMs + 'ms)...');
       stage3d('slot-begin', name);
       var onLoaded = function (hudStr, chunkedMs) {
         lastFileName = name || lastFileName;
@@ -1745,24 +1752,30 @@
           autoloadedDefaultBenchy = true;
           // Always persist under the stable default Benchy key so reloads across shader/UI
           // rebuilds stream 0 bytes from local IndexedDB instead of re-downloading 11 MB.
-          if (sourceLabel !== 'idb') {
-            idbLruPut(DEFAULT_BENCHY_STABLE_KEY, name, ab);
-            try {
-              if (typeof caches !== 'undefined' && caches.open && window.location && window.location.origin) {
-                var cKey = window.location.origin + '/__tessera_model_cache__/benchy.vir';
-                caches.open(SW_MODEL_CACHE_NAME).then(function (c) {
-                  c.put(cKey, new Response(ab.slice(0), {
-                    headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(ab.byteLength) }
-                  })).catch(function () {});
-                }).catch(function () {});
+          if (sourceLabel !== 'idb' && sourceLabel !== 'sw-cache') {
+            var _cacheAb = ab;
+            var _src = sourceLabel;
+            setTimeout(function () {
+              if (_src !== 'idb') idbLruPut(DEFAULT_BENCHY_STABLE_KEY, name, _cacheAb);
+              if (_src !== 'sw-cache' && _src !== 'idb') {
+                try {
+                  if (typeof caches !== 'undefined' && caches.open && window.location && window.location.origin) {
+                    var cKey = window.location.origin + '/__tessera_model_cache__/benchy.vir';
+                    caches.open(SW_MODEL_CACHE_NAME).then(function (c) {
+                      c.put(cKey, new Response(_cacheAb.slice(0), {
+                        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(_cacheAb.byteLength) }
+                      })).catch(function () {});
+                    }).catch(function () {});
+                  }
+                } catch (_) {}
               }
-            } catch (_) {}
+            }, 1500);
           }
           if (lastCliFp) {
             var stdKey = lastCliFp + '|default:benchy|standard';
             try { if (W && W.viz_cache_tag_slot) W.viz_cache_tag_slot(0, stdKey); } catch (_) {}
             clientLruPut(stdKey, { outName: name, ab: ab });
-            if (sourceLabel !== 'idb') idbLruPut(stdKey, name, ab);
+            if (sourceLabel !== 'idb') { var _sk = stdKey, _sab = ab; setTimeout(function () { idbLruPut(_sk, name, _sab); }, 1800); }
           }
         }
         var loadTotalS = (coldT0 ? ((performance.now() - coldT0) / 1000).toFixed(2) : '?');
