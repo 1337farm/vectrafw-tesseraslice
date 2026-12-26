@@ -985,9 +985,20 @@ impl ParityIndex {
         }
         let lo_y = a[1].min(b[1]);
         let hi_y = a[1].max(b[1]);
-        let first = floor_to_isize((lo_y - self.min_y) / self.band_h).max(0);
         let last_band = self.band_off.len() as isize - 2;
-        let last = floor_to_isize((hi_y - self.min_y) / self.band_h).min(last_band);
+        let first = floor_to_isize((lo_y - self.min_y) / self.band_h).max(0);
+        if first > last_band {
+            return true;
+        }
+        let hi_rel = hi_y - self.min_y;
+        if hi_rel < 0.0 {
+            return true;
+        }
+        let last = if hi_rel < (first as f64 + 1.0) * self.band_h {
+            first
+        } else {
+            floor_to_isize(hi_rel / self.band_h).min(last_band)
+        };
         if first > last {
             return true;
         }
@@ -2061,12 +2072,22 @@ impl SolidRegion {
         self.parity.boundary_parameters_into(a, b, ts);
     }
 
-    fn boundary_parameters_into_checked(&self, a: [f64; 2], b: [f64; 2], ts: &mut Vec<f64>) -> bool {
+    /// Returns `(clean, oracle_inside)` where `oracle_inside` is `Some(true)` if
+    /// `cell_oracle` proves the whole segment is clear and inside solid, `Some(false)`
+    /// if clear and outside solid, or `None` if an exact parity boundary scan ran.
+    #[inline]
+    fn boundary_parameters_into_oracle(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        ts: &mut Vec<f64>,
+    ) -> (bool, Option<bool>) {
         if self.cell_oracle.segment_clear_of_boundary(a, b) {
             ts.clear();
-            return true;
+            let inside = self.cell_oracle.classify_point(a) == CELL_ORACLE_SOLID;
+            return (true, Some(inside));
         }
-        self.parity.boundary_parameters_into_checked(a, b, ts)
+        (self.parity.boundary_parameters_into_checked(a, b, ts), None)
     }
 }
 
@@ -2431,20 +2452,26 @@ fn clip_bead_if_changed_into_styled(
         let b;
         scratch.pieces.clear();
         if !changed && !honour_band {
-            let clean = region.boundary_parameters_into_checked(a_xy, b_xy, &mut scratch.ts_buf);
+            let (clean, oracle_inside) =
+                region.boundary_parameters_into_oracle(a_xy, b_xy, &mut scratch.ts_buf);
             if scratch.ts_buf.is_empty() {
-                if clean && prev_clean_inside && a_xy == prev_b_xy {
-                    prev_b_xy = b_xy;
-                    continue;
-                }
-                let mid = [
-                    a_xy[0] + 0.5 * (b_xy[0] - a_xy[0]),
-                    a_xy[1] + 0.5 * (b_xy[1] - a_xy[1]),
-                ];
-                if region.contains(mid, false) {
+                if oracle_inside == Some(true)
+                    || (clean && prev_clean_inside && a_xy == prev_b_xy)
+                {
                     prev_clean_inside = clean;
                     prev_b_xy = b_xy;
                     continue;
+                }
+                if oracle_inside != Some(false) {
+                    let mid = [
+                        a_xy[0] + 0.5 * (b_xy[0] - a_xy[0]),
+                        a_xy[1] + 0.5 * (b_xy[1] - a_xy[1]),
+                    ];
+                    if region.contains(mid, false) {
+                        prev_clean_inside = clean;
+                        prev_b_xy = b_xy;
+                        continue;
+                    }
                 }
                 prev_clean_inside = false;
                 // Entire segment is outside solid -> pieces stays empty, seg_changed = true.

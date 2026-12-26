@@ -1163,6 +1163,23 @@ fn coalesce_bead_knots_adaptive_into(
     knots.push(0);
     let mut start = 0;
 
+    let const_width: Option<f32> = match &bead.vertices {
+        crate::ecs_world::BeadVertices::Span { style_idx, .. }
+        | crate::ecs_world::BeadVertices::Uniform { style_idx, .. } => {
+            let st = styles.get(*style_idx);
+            if !st.reversed
+                && st.odd_width_mm == 0.0
+                && st.last_width_mul == 1.0
+                && st.prev_width_mul == 1.0
+            {
+                Some(st.width_mm as f32)
+            } else {
+                None
+            }
+        }
+        crate::ecs_world::BeadVertices::Varied(_) => None,
+    };
+
     while start < n - 1 {
         let mut best_cand = start + 1;
         let mut cum_arc = 0.0f32;
@@ -1173,7 +1190,7 @@ fn coalesce_bead_knots_adaptive_into(
         let t_start = tangents[start];
 
         let p_start = pt3(start);
-        let w_start = bead.vertices.vertex(start, styles).width_mm as f32;
+        let w_start = const_width.unwrap_or_else(|| bead.vertices.vertex(start, styles).width_mm as f32);
 
         for cand in (start + 1)..n {
             let p_prev = pt3(cand - 1);
@@ -1213,7 +1230,7 @@ fn coalesce_bead_knots_adaptive_into(
             // Check intermediate vertices between start and cand
             let mut valid = true;
             let p_cand = p_curr;
-            let w_cand = bead.vertices.vertex(cand, styles).width_mm as f32;
+            let w_cand = const_width.unwrap_or_else(|| bead.vertices.vertex(cand, styles).width_mm as f32);
             let chord_vec = [
                 p_cand[0] - p_start[0],
                 p_cand[1] - p_start[1],
@@ -1300,16 +1317,18 @@ fn coalesce_bead_knots_adaptive_into(
                         }
                     }
 
-                    let w_lerp = w_start + u * w_delta;
-                    let wr = bead.vertices.vertex(r, styles).width_mm as f32;
-                    let w_diff = if wr > w_lerp {
-                        wr - w_lerp
-                    } else {
-                        w_lerp - wr
-                    };
-                    if w_diff > width_tol_mm {
-                        valid = false;
-                        break;
+                    if const_width.is_none() || width_tol_mm < 0.0 {
+                        let w_lerp = w_start + u * w_delta;
+                        let wr = bead.vertices.vertex(r, styles).width_mm as f32;
+                        let w_diff = if wr > w_lerp {
+                            wr - w_lerp
+                        } else {
+                            w_lerp - wr
+                        };
+                        if w_diff > width_tol_mm {
+                            valid = false;
+                            break;
+                        }
                     }
                 }
             }
@@ -1958,52 +1977,78 @@ pub fn encode_bead_to_vectra_ir_splines_into(
 
     let filament_area_mm2 = 2.405_28f32;
 
-    let mut flags = FeedforwardEventFlags::NONE;
-    if bead.role_tag.starts_with("Perimeter::Brick") {
-        flags = flags.union(FeedforwardEventFlags::BRICK_STACKED_PERIMETER);
-    } else if bead.role_tag.starts_with("Aero::") {
-        flags = flags.union(FeedforwardEventFlags::AERO_WINDBREAK_FIN);
-    } else if bead.role_tag.starts_with("Perimeter::Overhang") {
-        flags = flags.union(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN);
-    }
-
-    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer") {
-        1
-    } else if bead.role_tag.starts_with("Perimeter::Overhang") {
-        7
-    } else if bead.role_tag == "Perimeter::HoleOuter" || bead.role_tag == "Perimeter::Hole" {
-        11
-    } else if bead.role_tag == "Perimeter::HoleInner" {
-        2
-    } else if bead.role_tag.starts_with("Perimeter::Brick") {
-        12
-    } else if bead.role_tag.starts_with("Perimeter::") {
-        2
-    } else if bead.role_tag.starts_with("Infill::Solid")
-        || bead.role_tag.starts_with("Skin::")
-        || bead.role_tag.starts_with("Ironing::")
-    {
-        3
-    } else if bead.role_tag.starts_with("Infill::") {
-        4
-    } else if bead.role_tag.starts_with("Bridge::") {
-        5
-    } else if bead.role_tag.starts_with("Support::") {
-        6
-    } else if bead.role_tag.starts_with("Adhesion::Brim") {
-        8
-    } else if bead.role_tag.starts_with("Adhesion::Skirt")
-        || bead.role_tag.starts_with("Adhesion::Raft")
-        || bead.role_tag.starts_with("Raft::")
-    {
-        9
-    } else if bead.role_tag.starts_with("Aero::") || bead.role_tag.starts_with("Fin::") {
-        10
-    } else {
-        // Unknown role: emit 0 so audits can see it instead of silently
-        // counting it as an inner wall (code 2).
-        0
+    let tag = bead.role_tag;
+    let (flags, role_code): (FeedforwardEventFlags, u8) = match tag.as_bytes().first() {
+        Some(b'P') => {
+            if tag.starts_with("Perimeter::Outer") {
+                (FeedforwardEventFlags::NONE, 1)
+            } else if tag.starts_with("Perimeter::Overhang") {
+                (FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN, 7)
+            } else if tag == "Perimeter::HoleOuter" || tag == "Perimeter::Hole" {
+                (FeedforwardEventFlags::NONE, 11)
+            } else if tag == "Perimeter::HoleInner" {
+                (FeedforwardEventFlags::NONE, 2)
+            } else if tag.starts_with("Perimeter::Brick") {
+                (FeedforwardEventFlags::BRICK_STACKED_PERIMETER, 12)
+            } else if tag.starts_with("Perimeter::") {
+                (FeedforwardEventFlags::NONE, 2)
+            } else {
+                (FeedforwardEventFlags::NONE, 0)
+            }
+        }
+        Some(b'I') => {
+            if tag.starts_with("Infill::Solid") || tag.starts_with("Ironing::") {
+                (FeedforwardEventFlags::NONE, 3)
+            } else if tag.starts_with("Infill::") {
+                (FeedforwardEventFlags::NONE, 4)
+            } else {
+                (FeedforwardEventFlags::NONE, 0)
+            }
+        }
+        Some(b'S') => {
+            if tag.starts_with("Skin::") {
+                (FeedforwardEventFlags::NONE, 3)
+            } else if tag.starts_with("Support::") {
+                (FeedforwardEventFlags::NONE, 6)
+            } else {
+                (FeedforwardEventFlags::NONE, 0)
+            }
+        }
+        Some(b'B') => {
+            if tag.starts_with("Bridge::") {
+                (FeedforwardEventFlags::NONE, 5)
+            } else {
+                (FeedforwardEventFlags::NONE, 0)
+            }
+        }
+        Some(b'A') => {
+            if tag.starts_with("Aero::") {
+                (FeedforwardEventFlags::AERO_WINDBREAK_FIN, 10)
+            } else if tag.starts_with("Adhesion::Brim") {
+                (FeedforwardEventFlags::NONE, 8)
+            } else if tag.starts_with("Adhesion::Skirt") || tag.starts_with("Adhesion::Raft") {
+                (FeedforwardEventFlags::NONE, 9)
+            } else {
+                (FeedforwardEventFlags::NONE, 0)
+            }
+        }
+        Some(b'R') => {
+            if tag.starts_with("Raft::") {
+                (FeedforwardEventFlags::NONE, 9)
+            } else {
+                (FeedforwardEventFlags::NONE, 0)
+            }
+        }
+        Some(b'F') => {
+            if tag.starts_with("Fin::") {
+                (FeedforwardEventFlags::NONE, 10)
+            } else {
+                (FeedforwardEventFlags::NONE, 0)
+            }
+        }
+        _ => (FeedforwardEventFlags::NONE, 0),
     };
+    let exempt_stray = crate::stray_veto::role_prints_off_part_by_design(tag);
 
     // Wave-178e: Zero-ULP direct fast path for 2-vertex open Span/Uniform beads
     // (covers ~85% of all 80,908 beads: skin, sparse infill, and bridge segments).
@@ -2025,16 +2070,34 @@ pub fn encode_bead_to_vectra_ir_splines_into(
         if let Some((p0, p1, style_idx)) = fast_pair {
             let dx = (p1[0] - p0[0]) as f32;
             let dy = (p1[1] - p0[1]) as f32;
-            let span_arc_mm = sqrt_f32(dx * dx + dy * dy);
-            if span_arc_mm < 1e-4 {
+            let d2 = dx * dx + dy * dy;
+            if d2 < 1e-8 {
                 return;
             }
-            if span_is_stray(bead, 0, 1, styles) {
+            let span_arc_mm = if d2.is_finite() {
+                vectra_core::math::sqrt_f32_pos_finite(d2)
+            } else {
+                sqrt_f32(d2)
+            };
+            if span_arc_mm < 1e-4 {
                 return;
             }
             let st = styles.get(style_idx);
             let w0 = st.width_at(0, 2);
             let w1 = st.width_at(1, 2);
+            if !exempt_stray
+                && crate::stray_veto::bead_segment_is_stray(
+                    tag,
+                    bead,
+                    p0[0],
+                    p0[1],
+                    p1[0],
+                    p1[1],
+                    w0.max(w1),
+                )
+            {
+                return;
+            }
             let area_0 = (w0 * st.height_mm) as f32;
             let area_1 = (w1 * st.height_mm) as f32;
             let avg_area = 0.5 * (area_0 + area_1);
@@ -2192,10 +2255,16 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                     p_next[1] - p_curr[1],
                     p_next[2] - p_curr[2],
                 ];
-                let l_prev =
-                    sqrt_f32(d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2]);
-                let l_next =
-                    sqrt_f32(d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2]);
+                let l_prev = if n > 2 && idx > 0 {
+                    scratch.seg_lens[idx - 1]
+                } else {
+                    sqrt_f32(d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2])
+                };
+                let l_next = if n > 2 && idx + 1 < n {
+                    scratch.seg_lens[idx]
+                } else {
+                    sqrt_f32(d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2])
+                };
 
                 let u_prev = if l_prev > 1e-6 {
                     [d_prev[0] / l_prev, d_prev[1] / l_prev, d_prev[2] / l_prev]
@@ -2208,22 +2277,33 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                     [0.0, 0.0, 0.0]
                 };
 
-                let mut t = if l_prev > 1e-6 && l_next > 1e-6 {
-                    [
-                        0.5 * (u_prev[0] + u_next[0]),
-                        0.5 * (u_prev[1] + u_next[1]),
-                        0.5 * (u_prev[2] + u_next[2]),
-                    ]
-                } else if l_next > 1e-6 {
-                    u_next
+                // Wave-198B: reuse bit-identical precomputed tangent for interior knots when
+                // non-zero (lt > 1e-4); fall back on endpoints or degenerate lt <= 1e-4 reversals.
+                let st_tan = if n > 2 && idx > 0 && idx + 1 < n {
+                    scratch.tangents[idx]
                 } else {
-                    u_prev
+                    [0.0, 0.0, 0.0]
                 };
-                let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
-                if lt > 1e-4 {
-                    t = [t[0] / lt, t[1] / lt, t[2] / lt];
+                if st_tan[0] != 0.0 || st_tan[1] != 0.0 || st_tan[2] != 0.0 {
+                    knot_tangents[ki] = st_tan;
+                } else {
+                    let mut t = if l_prev > 1e-6 && l_next > 1e-6 {
+                        [
+                            0.5 * (u_prev[0] + u_next[0]),
+                            0.5 * (u_prev[1] + u_next[1]),
+                            0.5 * (u_prev[2] + u_next[2]),
+                        ]
+                    } else if l_next > 1e-6 {
+                        u_next
+                    } else {
+                        u_prev
+                    };
+                    let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                    if lt > 1e-4 {
+                        t = [t[0] / lt, t[1] / lt, t[2] / lt];
+                    }
+                    knot_tangents[ki] = t;
                 }
-                knot_tangents[ki] = t;
 
                 let avg_l = 0.5 * (l_prev + l_next);
                 if avg_l > 1e-6 && l_prev > 1e-6 && l_next > 1e-6 {
@@ -2274,7 +2354,12 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                         for &curr in &xy[(k0 + 1)..=k1] {
                             let drx = (curr[0] - prev[0]) as f32;
                             let dry = (curr[1] - prev[1]) as f32;
-                            let dr_len = sqrt_f32(drx * drx + dry * dry);
+                            let d2 = drx * drx + dry * dry;
+                            let dr_len = if d2.is_finite() {
+                                vectra_core::math::sqrt_f32_pos_finite(d2)
+                            } else {
+                                sqrt_f32(d2)
+                            };
                             span_arc_mm += dr_len;
                             span_filament_mm += (avg_area_const * dr_len) / filament_area_mm2;
                             prev = curr;
@@ -2510,7 +2595,7 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                 // site — never emit a span containing a bead segment whose
                 // midpoint lies outside all depth-0 contours of the current
                 // layer. Dropped spans also skip their filament advance below.
-                if span_is_stray(bead, sp.k0, sp.k1, styles) {
+                if !exempt_stray && span_is_stray(bead, sp.k0, sp.k1, styles) {
                     continue;
                 }
 

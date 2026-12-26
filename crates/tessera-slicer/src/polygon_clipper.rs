@@ -114,11 +114,14 @@ pub(crate) fn offset_polygon_contour_into(
 
     let orig_area = {
         let mut sum = 0.0f64;
-        for i in 0..n {
+        for i in 0..(n - 1) {
             let p1 = verts[i];
-            let p2 = verts[(i + 1) % n];
+            let p2 = verts[i + 1];
             sum += p1[0] * p2[1] - p2[0] * p1[1];
         }
+        let p1 = verts[n - 1];
+        let p2 = verts[0];
+        sum += p1[0] * p2[1] - p2[0] * p1[1];
         0.5 * sum
     };
     if orig_area.abs() < 0.01 {
@@ -223,11 +226,14 @@ pub(crate) fn offset_polygon_contour_into(
     let new_area = {
         let m = out_pts.len();
         let mut sum = 0.0f64;
-        for i in 0..m {
+        for i in 0..(m - 1) {
             let p1 = out_pts[i];
-            let p2 = out_pts[(i + 1) % m];
+            let p2 = out_pts[i + 1];
             sum += p1[0] * p2[1] - p2[0] * p1[1];
         }
+        let p1 = out_pts[m - 1];
+        let p2 = out_pts[0];
+        sum += p1[0] * p2[1] - p2[0] * p1[1];
         0.5 * sum
     };
 
@@ -301,6 +307,253 @@ pub(crate) fn offset_polygon_contour_into(
     }
 
     Some(new_area)
+}
+
+/// Post-vertex-generation validation for a single offset ring (exact match with
+/// `offset_polygon_contour_into` lines 207..309).
+#[inline]
+fn finish_offset_ring_pts(
+    verts: &[[f64; 2]],
+    orig_area: f64,
+    offset_mm: f64,
+    out_pts: &mut Vec<[f64; 2]>,
+) -> Option<f64> {
+    let n = verts.len();
+    if out_pts.len() < 3 {
+        return None;
+    }
+
+    let mut min_x = out_pts[0][0];
+    let mut max_x = out_pts[0][0];
+    let mut min_y = out_pts[0][1];
+    let mut max_y = out_pts[0][1];
+    for p in &out_pts[1..] {
+        if p[0] < min_x { min_x = p[0]; }
+        if p[0] > max_x { max_x = p[0]; }
+        if p[1] < min_y { min_y = p[1]; }
+        if p[1] > max_y { max_y = p[1]; }
+    }
+
+    if (max_x - min_x) < 0.01 || (max_y - min_y) < 0.01 {
+        return None;
+    }
+
+    let new_area = {
+        let m = out_pts.len();
+        let mut sum = 0.0f64;
+        for i in 0..(m - 1) {
+            let p1 = out_pts[i];
+            let p2 = out_pts[i + 1];
+            sum += p1[0] * p2[1] - p2[0] * p1[1];
+        }
+        let p1 = out_pts[m - 1];
+        let p2 = out_pts[0];
+        sum += p1[0] * p2[1] - p2[0] * p1[1];
+        0.5 * sum
+    };
+
+    if new_area.abs() < 0.01 {
+        return None;
+    }
+
+    if (new_area >= 0.0) != (orig_area >= 0.0) {
+        return None;
+    }
+
+    if offset_mm < 0.0 && out_pts.len() == n {
+        let mut reversed_count = 0usize;
+        let mut significant_count = 0usize;
+        for i in 0..n {
+            let next_i = if i + 1 == n { 0 } else { i + 1 };
+            let orig_dx = verts[next_i][0] - verts[i][0];
+            let orig_dy = verts[next_i][1] - verts[i][1];
+            let orig_len_sq = orig_dx * orig_dx + orig_dy * orig_dy;
+            if orig_len_sq < 0.25 {
+                continue;
+            }
+            significant_count += 1;
+            let new_dx = out_pts[next_i][0] - out_pts[i][0];
+            let new_dy = out_pts[next_i][1] - out_pts[i][1];
+            if orig_dx * new_dx + orig_dy * new_dy <= 0.0 {
+                reversed_count += 1;
+            }
+        }
+        if significant_count > 0 && reversed_count * 2 >= significant_count {
+            return None;
+        }
+    }
+
+    if offset_mm < 0.0 && out_pts.len() == n {
+        let v0 = out_pts[0];
+        let mut w = 0usize;
+        let mut skip_next = false;
+        for i in 0..n {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            let next_i = if i + 1 == n { 0 } else { i + 1 };
+            let orig_dx = verts[next_i][0] - verts[i][0];
+            let orig_dy = verts[next_i][1] - verts[i][1];
+            let vi = out_pts[i];
+            let v_next = if next_i == 0 { v0 } else { out_pts[next_i] };
+            let new_dx = v_next[0] - vi[0];
+            let new_dy = v_next[1] - vi[1];
+            if orig_dx * new_dx + orig_dy * new_dy <= 0.0 {
+                let mx = 0.5 * (vi[0] + v_next[0]);
+                let my = 0.5 * (vi[1] + v_next[1]);
+                out_pts[w] = [mx, my];
+                w += 1;
+                skip_next = true;
+            } else {
+                out_pts[w] = vi;
+                w += 1;
+            }
+        }
+        out_pts.truncate(w);
+    }
+
+    if out_pts.len() < 3 {
+        return None;
+    }
+
+    if offset_mm < 0.0 && new_area.abs() > orig_area.abs() * 1.05 {
+        return None;
+    }
+
+    Some(new_area)
+}
+
+/// Fused multi-offset bisector pass: computes edge normals, bisectors, and `cos_half`
+/// ONCE per vertex across up to 8 concentric offsets (exact IEEE-754 match with calling
+/// `offset_polygon_contour_into` for each offset individually).
+fn offset_polygon_multi_into(
+    contour: &PolygonContour2D,
+    offsets_mm: &[f64],
+    miter_limit_ratio: f64,
+    out_bufs: &mut [Vec<[f64; 2]>],
+    out_areas: &mut [Option<f64>],
+) {
+    let k_cnt = offsets_mm.len();
+    for r in 0..k_cnt {
+        out_bufs[r].clear();
+        out_areas[r] = None;
+    }
+    let verts: &[[f64; 2]] = if contour.vertices.len() >= 2 {
+        let first = contour.vertices[0];
+        let last = contour.vertices[contour.vertices.len() - 1];
+        let dx = last[0] - first[0];
+        let dy = last[1] - first[1];
+        if dx * dx + dy * dy < 1e-8 {
+            &contour.vertices[..contour.vertices.len() - 1]
+        } else {
+            &contour.vertices
+        }
+    } else {
+        &contour.vertices
+    };
+
+    let n = verts.len();
+    if n < 3 {
+        return;
+    }
+
+    let orig_area = {
+        let mut sum = 0.0f64;
+        for i in 0..(n - 1) {
+            let p1 = verts[i];
+            let p2 = verts[i + 1];
+            sum += p1[0] * p2[1] - p2[0] * p1[1];
+        }
+        let p1 = verts[n - 1];
+        let p2 = verts[0];
+        sum += p1[0] * p2[1] - p2[0] * p1[1];
+        0.5 * sum
+    };
+    if orig_area.abs() < 0.01 {
+        return;
+    }
+
+    let sign = if orig_area >= 0.0 { 1.0 } else { -1.0 };
+    let miter_abs = miter_limit_ratio.abs();
+    let mut max_miters = [0.0f64; 8];
+    for r in 0..k_cnt {
+        let abs_off = offsets_mm[r].abs();
+        max_miters[r] = (miter_abs * abs_off).max(abs_off);
+        if out_bufs[r].capacity() < n {
+            out_bufs[r].reserve(n.max(16).next_power_of_two() - out_bufs[r].len());
+        }
+    }
+
+    let prev = verts[n - 1];
+    let mut curr = verts[0];
+    let e1 = [curr[0] - prev[0], curr[1] - prev[1]];
+    let mut l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]);
+    let mut n1 = if l1 >= 1e-9 {
+        [sign * e1[1] / l1, -sign * e1[0] / l1]
+    } else {
+        [0.0, 0.0]
+    };
+
+    for i in 0..n {
+        let next = if i + 1 < n { verts[i + 1] } else { verts[0] };
+        let e2 = [next[0] - curr[0], next[1] - curr[1]];
+        let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]);
+        let n2 = if l2 >= 1e-9 {
+            [sign * e2[1] / l2, -sign * e2[0] / l2]
+        } else {
+            [0.0, 0.0]
+        };
+
+        if l1 < 1e-9 || l2 < 1e-9 {
+            curr = next;
+            l1 = l2;
+            n1 = n2;
+            continue;
+        }
+
+        let bx = n1[0] + n2[0];
+        let by = n1[1] + n2[1];
+        let b_len = sqrt_f64(bx * bx + by * by);
+
+        if b_len > 1e-5 {
+            let u_bx = bx / b_len;
+            let u_by = by / b_len;
+            let cos_half = n1[0] * u_bx + n1[1] * u_by;
+            if cos_half > 0.15 {
+                for r in 0..k_cnt {
+                    let off = offsets_mm[r];
+                    let mm = max_miters[r];
+                    let unclipped = off / cos_half;
+                    let miter = if unclipped.abs() > mm {
+                        if unclipped >= 0.0 { mm } else { -mm }
+                    } else {
+                        unclipped
+                    };
+                    out_bufs[r].push([curr[0] + u_bx * miter, curr[1] + u_by * miter]);
+                }
+            } else {
+                for r in 0..k_cnt {
+                    let mm = max_miters[r];
+                    let miter = if offsets_mm[r] >= 0.0 { mm } else { -mm };
+                    out_bufs[r].push([curr[0] + u_bx * miter, curr[1] + u_by * miter]);
+                }
+            }
+        } else {
+            for r in 0..k_cnt {
+                let off = offsets_mm[r];
+                out_bufs[r].push([curr[0] + n1[0] * off, curr[1] + n1[1] * off]);
+            }
+        }
+
+        curr = next;
+        l1 = l2;
+        n1 = n2;
+    }
+
+    for r in 0..k_cnt {
+        out_areas[r] = finish_offset_ring_pts(verts, orig_area, offsets_mm[r], &mut out_bufs[r]);
+    }
 }
 
 /// Checks if two 2D segments intersect strictly (excluding shared/touching endpoints).
@@ -846,19 +1099,22 @@ fn remove_hairpin_reversals_into(
     }
     const HAIRPIN_MAX_SQ: f64 = 0.1 * 0.1;
     // Fast read-only check on pass 0: if zero hairpins exist, skip all copies.
+    // Slide (ab, lab2) from the previous iteration's (bc, lbc2) to halve edge math.
     let mut first_bad = None;
+    let mut b = vertices[0];
+    let mut ab = [b[0] - vertices[n0 - 1][0], b[1] - vertices[n0 - 1][1]];
+    let mut lab2 = ab[0] * ab[0] + ab[1] * ab[1];
     for i in 0..n0 {
-        let a = vertices[if i == 0 { n0 - 1 } else { i - 1 }];
-        let b = vertices[i];
         let c = vertices[if i + 1 == n0 { 0 } else { i + 1 }];
-        let ab = [b[0] - a[0], b[1] - a[1]];
         let bc = [c[0] - b[0], c[1] - b[1]];
-        let lab2 = ab[0] * ab[0] + ab[1] * ab[1];
         let lbc2 = bc[0] * bc[0] + bc[1] * bc[1];
         if (lab2 < HAIRPIN_MAX_SQ || lbc2 < HAIRPIN_MAX_SQ) && ab[0] * bc[0] + ab[1] * bc[1] < 0.0 {
             first_bad = Some(i);
             break;
         }
+        b = c;
+        ab = bc;
+        lab2 = lbc2;
     }
     let Some(start_bad) = first_bad else {
         return false;
@@ -866,18 +1122,23 @@ fn remove_hairpin_reversals_into(
     // Complete pass 0 into `cur`.
     cur.clear();
     cur.extend_from_slice(&vertices[..start_bad]);
-    for i in (start_bad + 1)..n0 {
-        let a = vertices[if i == 0 { n0 - 1 } else { i - 1 }];
-        let b = vertices[i];
-        let c = vertices[if i + 1 == n0 { 0 } else { i + 1 }];
-        let ab = [b[0] - a[0], b[1] - a[1]];
-        let bc = [c[0] - b[0], c[1] - b[1]];
-        let lab2 = ab[0] * ab[0] + ab[1] * ab[1];
-        let lbc2 = bc[0] * bc[0] + bc[1] * bc[1];
-        if (lab2 < HAIRPIN_MAX_SQ || lbc2 < HAIRPIN_MAX_SQ) && ab[0] * bc[0] + ab[1] * bc[1] < 0.0 {
-            continue;
+    if start_bad + 1 < n0 {
+        let mut b = vertices[start_bad + 1];
+        let mut ab = [b[0] - vertices[start_bad][0], b[1] - vertices[start_bad][1]];
+        let mut lab2 = ab[0] * ab[0] + ab[1] * ab[1];
+        for i in (start_bad + 1)..n0 {
+            let c = vertices[if i + 1 == n0 { 0 } else { i + 1 }];
+            let bc = [c[0] - b[0], c[1] - b[1]];
+            let lbc2 = bc[0] * bc[0] + bc[1] * bc[1];
+            if !((lab2 < HAIRPIN_MAX_SQ || lbc2 < HAIRPIN_MAX_SQ)
+                && ab[0] * bc[0] + ab[1] * bc[1] < 0.0)
+            {
+                cur.push(b);
+            }
+            b = c;
+            ab = bc;
+            lab2 = lbc2;
         }
-        cur.push(b);
     }
     // Up to 2 more fixpoint passes (3 total, identical to previous loop).
     for _ in 1..3 {
@@ -887,21 +1148,23 @@ fn remove_hairpin_reversals_into(
         let n = cur.len();
         out.clear();
         let mut removed = 0usize;
+        let mut b = cur[0];
+        let mut ab = [b[0] - cur[n - 1][0], b[1] - cur[n - 1][1]];
+        let mut lab2 = ab[0] * ab[0] + ab[1] * ab[1];
         for i in 0..n {
-            let a = cur[if i == 0 { n - 1 } else { i - 1 }];
-            let b = cur[i];
             let c = cur[if i + 1 == n { 0 } else { i + 1 }];
-            let ab = [b[0] - a[0], b[1] - a[1]];
             let bc = [c[0] - b[0], c[1] - b[1]];
-            let lab2 = ab[0] * ab[0] + ab[1] * ab[1];
             let lbc2 = bc[0] * bc[0] + bc[1] * bc[1];
             if (lab2 < HAIRPIN_MAX_SQ || lbc2 < HAIRPIN_MAX_SQ)
                 && ab[0] * bc[0] + ab[1] * bc[1] < 0.0
             {
                 removed += 1;
-                continue;
+            } else {
+                out.push(b);
             }
-            out.push(b);
+            b = c;
+            ab = bc;
+            lab2 = lbc2;
         }
         if removed == 0 {
             break;
@@ -1018,42 +1281,144 @@ pub(crate) fn generate_multiwall_perimeters_into(
         }
     };
 
-    for k in 0..wall_count {
-        let offset = -(k as f64 + 0.5) * wall_width_mm;
-        let mut attempt = try_valid(offset, &mut scratch.vertex_pool);
-        if attempt.is_none() && k == 0 {
-            let mut inset = 0.5 * wall_width_mm;
-            while inset > 0.005 {
-                inset *= 0.5;
-                if let Some(p) = try_valid(-inset, &mut scratch.vertex_pool) {
-                    attempt = Some(p);
-                    break;
+    let infill_boundary = if wall_count + 1 <= 8 {
+        let total_rings = wall_count + 1;
+        let mut offsets = [0.0f64; 8];
+        for k in 0..wall_count {
+            offsets[k] = -(k as f64 + 0.5) * wall_width_mm;
+        }
+        offsets[wall_count] = -(wall_count as f64) * wall_width_mm;
+
+        let mut bufs: [Vec<[f64; 2]>; 8] = Default::default();
+        for r in 0..total_rings {
+            bufs[r] = WallOffsetScratch::take_from_pool_for(
+                &mut scratch.vertex_pool,
+                base_contour.vertices.len(),
+            );
+        }
+        let mut areas = [None; 8];
+        offset_polygon_multi_into(
+            base_contour,
+            &offsets[..total_rings],
+            2.5,
+            &mut bufs[..total_rings],
+            &mut areas[..total_rings],
+        );
+
+        let mut failed_wall = false;
+        for k in 0..wall_count {
+            let buf = core::mem::take(&mut bufs[k]);
+            let mut attempt = if let Some(area) = areas[k] {
+                let cand = PolygonContour2D {
+                    vertices: buf,
+                    signed_area_mm2: area,
+                };
+                if is_valid_offset_contour(&cand, orig_area, true) {
+                    Some(cand)
+                } else {
+                    scratch.recycle_pts(cand.vertices);
+                    None
+                }
+            } else {
+                scratch.recycle_pts(buf);
+                None
+            };
+            if failed_wall {
+                if let Some(p) = attempt {
+                    scratch.recycle_pts(p.vertices);
+                }
+                continue;
+            }
+            if attempt.is_none() && k == 0 {
+                let mut inset = 0.5 * wall_width_mm;
+                while inset > 0.005 {
+                    inset *= 0.5;
+                    if let Some(p) = try_valid(-inset, &mut scratch.vertex_pool) {
+                        attempt = Some(p);
+                        break;
+                    }
                 }
             }
-        }
-        if let Some(mut poly) = attempt {
-            if contain_ring_vertices_indexed_in_place(&mut poly, &base_contour.vertices, &scratch.bands, base_bb, true) {
-                perimeters.push(poly);
+            if let Some(mut poly) = attempt {
+                if contain_ring_vertices_indexed_in_place(
+                    &mut poly,
+                    &base_contour.vertices,
+                    &scratch.bands,
+                    base_bb,
+                    true,
+                ) {
+                    perimeters.push(poly);
+                } else {
+                    scratch.recycle_pts(poly.vertices);
+                    failed_wall = true;
+                }
             } else {
-                scratch.recycle_pts(poly.vertices);
-                break;
+                failed_wall = true;
             }
-        } else {
-            break;
         }
-    }
 
-    let infill_offset = -(wall_count as f64) * wall_width_mm;
-    let infill_boundary = match try_valid(infill_offset, &mut scratch.vertex_pool) {
-        Some(mut b) => {
-            if contain_ring_vertices_indexed_in_place(&mut b, &base_contour.vertices, &scratch.bands, base_bb, true) {
-                Some(b)
+        let infill_buf = core::mem::take(&mut bufs[wall_count]);
+        if let Some(area) = areas[wall_count] {
+            let mut cand = PolygonContour2D {
+                vertices: infill_buf,
+                signed_area_mm2: area,
+            };
+            if is_valid_offset_contour(&cand, orig_area, true)
+                && contain_ring_vertices_indexed_in_place(
+                    &mut cand,
+                    &base_contour.vertices,
+                    &scratch.bands,
+                    base_bb,
+                    true,
+                )
+            {
+                Some(cand)
             } else {
-                scratch.recycle_pts(b.vertices);
+                scratch.recycle_pts(cand.vertices);
                 None
             }
+        } else {
+            scratch.recycle_pts(infill_buf);
+            None
         }
-        None => None,
+    } else {
+        for k in 0..wall_count {
+            let offset = -(k as f64 + 0.5) * wall_width_mm;
+            let mut attempt = try_valid(offset, &mut scratch.vertex_pool);
+            if attempt.is_none() && k == 0 {
+                let mut inset = 0.5 * wall_width_mm;
+                while inset > 0.005 {
+                    inset *= 0.5;
+                    if let Some(p) = try_valid(-inset, &mut scratch.vertex_pool) {
+                        attempt = Some(p);
+                        break;
+                    }
+                }
+            }
+            if let Some(mut poly) = attempt {
+                if contain_ring_vertices_indexed_in_place(&mut poly, &base_contour.vertices, &scratch.bands, base_bb, true) {
+                    perimeters.push(poly);
+                } else {
+                    scratch.recycle_pts(poly.vertices);
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+
+        let infill_offset = -(wall_count as f64) * wall_width_mm;
+        match try_valid(infill_offset, &mut scratch.vertex_pool) {
+            Some(mut b) => {
+                if contain_ring_vertices_indexed_in_place(&mut b, &base_contour.vertices, &scratch.bands, base_bb, true) {
+                    Some(b)
+                } else {
+                    scratch.recycle_pts(b.vertices);
+                    None
+                }
+            }
+            None => None,
+        }
     };
 
     if let Some(owned) = cleaned_owned {
@@ -1169,6 +1534,8 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
     let base_bb = contour_bbox_mm(base_contour);
     scratch.bands.rebuild(&base_contour.vertices);
 
+    let mut cached_outermost: Option<(f64, Vec<[f64; 2]>)> = None;
+    let mut cached_outermost_none = false;
     for k in 0..wall_count {
         let offset = (k as f64 + 0.5) * wall_width_mm + outset;
         let mut buf = scratch.take_pts_for(base_contour.vertices.len());
@@ -1188,7 +1555,24 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
             }
             // Heuristic: if next boundary would exceed 5x original area (void growing too large), stop
             let next_outermost_offset = ((k + 1) as f64) * wall_width_mm + outset;
-            if let Some(next_area_signed) = offset_polygon_contour_into(
+            if k + 1 == wall_count {
+                let mut obuf = scratch.take_pts_for(base_contour.vertices.len());
+                if let Some(next_area_signed) = offset_polygon_contour_into(
+                    base_contour,
+                    next_outermost_offset,
+                    2.5,
+                    &mut obuf,
+                ) {
+                    cached_outermost = Some((next_area_signed, obuf));
+                    if next_area_signed.abs() > orig_area * HOLE_MAX_AREA_RATIO {
+                        perimeters.push(poly);
+                        break;
+                    }
+                } else {
+                    scratch.recycle_pts(obuf);
+                    cached_outermost_none = true;
+                }
+            } else if let Some(next_area_signed) = offset_polygon_contour_into(
                 base_contour,
                 next_outermost_offset,
                 2.5,
@@ -1207,14 +1591,22 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
     }
 
     let outermost_offset = (wall_count as f64) * wall_width_mm + outset;
-    let mut obuf = scratch.take_pts_for(base_contour.vertices.len());
-    let outermost_boundary = match offset_polygon_contour_into(
-        base_contour,
-        outermost_offset,
-        2.5,
-        &mut obuf,
-    ) {
-        Some(area) => {
+    let outermost_res = if let Some((area, obuf)) = cached_outermost {
+        Some((area, obuf))
+    } else if cached_outermost_none {
+        None
+    } else {
+        let mut obuf = scratch.take_pts_for(base_contour.vertices.len());
+        match offset_polygon_contour_into(base_contour, outermost_offset, 2.5, &mut obuf) {
+            Some(area) => Some((area, obuf)),
+            None => {
+                scratch.recycle_pts(obuf);
+                None
+            }
+        }
+    };
+    let outermost_boundary = match outermost_res {
+        Some((area, obuf)) => {
             let b = PolygonContour2D {
                 vertices: obuf,
                 signed_area_mm2: area,
@@ -1226,10 +1618,7 @@ pub(crate) fn generate_multiwall_perimeters_around_hole_with_outset_into(
                 None
             }
         }
-        None => {
-            scratch.recycle_pts(obuf);
-            None
-        }
+        None => None
     };
 
     if let Some(rev) = reversed_owned {

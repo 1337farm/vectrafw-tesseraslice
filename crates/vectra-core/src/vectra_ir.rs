@@ -6,7 +6,7 @@
 //! Also defines the Split-MCU 4-byte high-priority homing interrupt packet and
 //! the Under-Bed Strain Gauge Sub-MCU U7 (`STS8G1K08A`) serial command protocol.
 
-use crate::math::{crc32c, crc32c_fast, crc8_tmc2209};
+use crate::math::{crc32c, crc32c_104_fast, crc8_tmc2209};
 
 /// Magic header bytes (`"VCIR"`) identifying a binary `VectraIR` spline packet.
 pub const VECTRA_IR_MAGIC: [u8; 4] = *b"VCIR";
@@ -163,8 +163,8 @@ impl VectraIrQuinticSplinePacket {
             };
             // SAFETY: `VectraIrQuinticSplinePacket` is `#[repr(C)]` with 104 tightly
             // packed little-endian payload bytes (zero padding) preceding `crc32c`.
-            let bytes = unsafe { core::slice::from_raw_parts((self as *const Self).cast::<u8>(), 104) };
-            crc32c_fast(bytes)
+            let bytes = unsafe { &*(self as *const Self).cast::<[u8; 104]>() };
+            crc32c_104_fast(bytes)
         }
         #[cfg(not(target_endian = "little"))]
         {

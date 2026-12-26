@@ -616,7 +616,7 @@ pub struct BridgeScanScratch {
     band_off: Vec<u32>,
     band_edges: Vec<u32>,
     hole_cvals: Vec<Vec<f64>>,
-    hole_bands: Vec<(Vec<u32>, Vec<u32>)>,
+    hole_bands: Vec<(usize, Vec<u32>, Vec<u32>)>,
     cand_spans: Vec<BridgeSpanSegment>,
     best_spans: Vec<BridgeSpanSegment>,
     g1: Vec<BridgeSpanSegment>,
@@ -1141,12 +1141,12 @@ impl BridgingPass {
         // LEAN: flat CSR c-band edge index over the current contour (2 allocations
         // instead of `n_bands` separate heap Vecs; identical hit set and order).
         let build_c_band_csr_into =
-            |cv: &[f64], min_c: f64, band_w: f64, n_bands: usize, off: &mut Vec<u32>, edges: &mut Vec<u32>| {
+            |cv: &[f64], min_c: f64, band_w: f64, total_bands: usize, b_off: usize, local_bands: usize, off: &mut Vec<u32>, edges: &mut Vec<u32>| {
                 off.clear();
-                off.resize(n_bands + 1, 0u32);
+                off.resize(local_bands + 1, 0u32);
                 edges.clear();
                 let n = cv.len();
-                if n < 3 {
+                if n < 3 || local_bands == 0 {
                     return;
                 }
                 for i in 0..n {
@@ -1158,19 +1158,21 @@ impl BridgingPass {
                     }
                     let lo = c0.min(c1);
                     let hi = c0.max(c1);
-                    let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
-                    let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                    let gb0 = (((lo - min_c) / band_w) as usize).min(total_bands - 1);
+                    let gb1 = (((hi - min_c) / band_w) as usize).min(total_bands - 1);
+                    let b0 = gb0.saturating_sub(b_off).min(local_bands - 1);
+                    let b1 = gb1.saturating_sub(b_off).min(local_bands - 1);
                     for b in b0..=b1 {
                         off[b + 1] += 1;
                     }
                 }
                 let mut total = 0u32;
-                for b in 0..n_bands {
+                for b in 0..local_bands {
                     let c = off[b + 1];
                     off[b] = total;
                     total += c;
                 }
-                off[n_bands] = total;
+                off[local_bands] = total;
                 edges.resize(total as usize, 0u32);
                 for i in 0..n {
                     let j = if i + 1 == n { 0 } else { i + 1 };
@@ -1181,15 +1183,17 @@ impl BridgingPass {
                     }
                     let lo = c0.min(c1);
                     let hi = c0.max(c1);
-                    let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
-                    let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                    let gb0 = (((lo - min_c) / band_w) as usize).min(total_bands - 1);
+                    let gb1 = (((hi - min_c) / band_w) as usize).min(total_bands - 1);
+                    let b0 = gb0.saturating_sub(b_off).min(local_bands - 1);
+                    let b1 = gb1.saturating_sub(b_off).min(local_bands - 1);
                     for b in b0..=b1 {
                         let dst = off[b] as usize;
                         edges[dst] = i as u32;
                         off[b] = (dst + 1) as u32;
                     }
                 }
-                for b in (1..=n_bands).rev() {
+                for b in (1..=local_bands).rev() {
                     off[b] = off[b - 1];
                 }
                 off[0] = 0;
@@ -1199,7 +1203,7 @@ impl BridgingPass {
         let n_bands = (((max_c - min_c) / band_w) as usize) + 1;
         let band_off = &mut scratch.band_off;
         let band_edges = &mut scratch.band_edges;
-        build_c_band_csr_into(cvals, min_c, band_w, n_bands, band_off, band_edges);
+        build_c_band_csr_into(cvals, min_c, band_w, n_bands, 0, n_bands, band_off, band_edges);
 
         // LEAN: per-hole flat CSR c-band edge indices, built once (outside the scanline loop).
         // CLAIM-337: per-hole per-vertex c-projection hoisted alongside, reused
@@ -1210,14 +1214,47 @@ impl BridgingPass {
         }
         let hole_bands = &mut scratch.hole_bands;
         if hole_bands.len() < holes.len() {
-            hole_bands.resize_with(holes.len(), || (Vec::new(), Vec::new()));
+            hole_bands.resize_with(holes.len(), || (0usize, Vec::new(), Vec::new()));
         }
         for (hi, hole) in holes.iter().enumerate() {
             let hcv = &mut hole_cvals[hi];
             hcv.clear();
-            hcv.extend(hole.vertices.iter().map(|v| v[0] * nx + v[1] * ny));
-            let (ref mut hoff, ref mut hedges) = hole_bands[hi];
-            build_c_band_csr_into(hcv, min_c, band_w, n_bands, hoff, hedges);
+            let mut h_min_c = f64::MAX;
+            let mut h_max_c = f64::MIN;
+            for v in hole.vertices.iter() {
+                let cv = v[0] * nx + v[1] * ny;
+                hcv.push(cv);
+                if cv < h_min_c {
+                    h_min_c = cv;
+                }
+                if cv > h_max_c {
+                    h_max_c = cv;
+                }
+            }
+            let (ref mut hb0, ref mut hoff, ref mut hedges) = hole_bands[hi];
+            if h_max_c < min_c || h_min_c > max_c || hcv.len() < 3 {
+                *hb0 = n_bands;
+                hoff.clear();
+                hedges.clear();
+            } else {
+                let b_lo = if h_min_c <= min_c {
+                    0usize
+                } else {
+                    (((h_min_c - min_c) / band_w) as usize).min(n_bands - 1)
+                };
+                let b_hi = if h_max_c <= min_c {
+                    0usize
+                } else {
+                    (((h_max_c - min_c) / band_w) as usize).min(n_bands - 1)
+                };
+                *hb0 = b_lo;
+                let h_n_bands = b_hi - b_lo + 1;
+                if hoff.capacity() < h_n_bands + 1 {
+                    let want = (h_n_bands + 1).max(64).next_power_of_two();
+                    hoff.reserve(want - hoff.len());
+                }
+                build_c_band_csr_into(hcv, min_c, band_w, n_bands, b_lo, h_n_bands, hoff, hedges);
+            }
         }
 
         // CLAIM-311: general-angle sorted-crossing fast path. For non-zero
@@ -1324,14 +1361,19 @@ impl BridgingPass {
                     if h_verts < 3 {
                         continue;
                     }
-                    let h_start = h_bands.0[band] as usize;
-                    let h_end = h_bands.0[band + 1] as usize;
+                    let hb0 = h_bands.0;
+                    if band < hb0 || h_bands.1.len() <= (band - hb0) + 1 {
+                        continue;
+                    }
+                    let local_b = band - hb0;
+                    let h_start = h_bands.1[local_b] as usize;
+                    let h_end = h_bands.1[local_b + 1] as usize;
                     if h_start == h_end {
                         continue;
                     }
                     hole_s_hits.clear();
                     bridge_edge_ops += (h_end - h_start) as u64;
-                    for &ei in &h_bands.1[h_start..h_end] {
+                    for &ei in &h_bands.2[h_start..h_end] {
                         let i = ei as usize;
                         let j = if i + 1 == h_verts { 0 } else { i + 1 };
                         let hp0 = hole.vertices[i];
@@ -1427,8 +1469,14 @@ impl BridgingPass {
             // list `(m - ptr) % 2` is exactly the strict-greater count
             // (Lean `walk_parity_correct`). Other angles keep the original
             // per-sample band scan (`py` varies along the chord there).
-            let angle0 = fast && uy == 0.0 && !base_intervals.is_empty();
-            let general_fast = fast && uy != 0.0 && !base_intervals.is_empty();
+            let min_span = self.config.min_span_length_mm;
+            base_intervals.retain(|&(s0, s1)| (s1 - s0) >= min_span);
+            if base_intervals.is_empty() {
+                c += spacing_mm;
+                continue;
+            }
+            let angle0 = fast && uy == 0.0;
+            let general_fast = fast && uy != 0.0;
             let can_skip_interval = general_fast || (angle0 && ux == 1.0 && c.is_finite());
             crossings.clear();
             let mut m_cross = 0usize;

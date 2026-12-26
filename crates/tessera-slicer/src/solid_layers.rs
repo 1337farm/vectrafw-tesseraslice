@@ -525,6 +525,22 @@ impl CoverageCellOracle {
         self.get(cx, cy)
     }
 
+    /// Tri-state segment classification:
+    /// - `0` (`COV_ORACLE_EMPTY`): all touched cells are non-boundary and `a` is EMPTY (wholly air).
+    /// - `1` (`COV_ORACLE_SOLID`): all touched cells are non-boundary and `a` is SOLID (wholly solid).
+    /// - `2` (`COV_ORACLE_BOUNDARY`): at least one touched cell is BOUNDARY (or oracle invalid).
+    #[inline]
+    fn classify_segment(&self, a: [f64; 2], b: [f64; 2]) -> u8 {
+        if !self.segment_clear_of_boundary(a, b) {
+            return COV_ORACLE_BOUNDARY;
+        }
+        if self.classify_point(a) == COV_ORACLE_SOLID {
+            COV_ORACLE_SOLID
+        } else {
+            COV_ORACLE_EMPTY
+        }
+    }
+
     #[inline]
     fn segment_clear_of_boundary(&self, a: [f64; 2], b: [f64; 2]) -> bool {
         if !self.valid {
@@ -1338,6 +1354,26 @@ impl<'a> LayerCoverage<'a> {
         let _ = self.add_segment_intersections_checked(a, b, out, candidates);
     }
 
+    /// Returns:
+    /// - `Some(false)` when `cell_oracle` proves zero crossings AND wholly EMPTY (air)
+    /// - `Some(true)` when `cell_oracle` proves zero crossings AND wholly SOLID
+    /// - `None` when exact edge scan ran; `clean_out` is set to `true` iff no collinear/endpoint edge.
+    #[inline]
+    fn add_segment_intersections_oracle(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        out: &mut Vec<f64>,
+        candidates: &mut Vec<u32>,
+    ) -> (bool, Option<bool>) {
+        match self.index.cell_oracle.classify_segment(a, b) {
+            COV_ORACLE_EMPTY => return (true, Some(false)),
+            COV_ORACLE_SOLID => return (true, Some(true)),
+            _ => {}
+        }
+        (self.add_segment_intersections_scan(a, b, out, candidates), None)
+    }
+
     fn add_segment_intersections_checked(
         &self,
         a: [f64; 2],
@@ -1348,6 +1384,16 @@ impl<'a> LayerCoverage<'a> {
         if self.index.cell_oracle.segment_clear_of_boundary(a, b) {
             return true;
         }
+        self.add_segment_intersections_scan(a, b, out, candidates)
+    }
+
+    fn add_segment_intersections_scan(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        out: &mut Vec<f64>,
+        candidates: &mut Vec<u32>,
+    ) -> bool {
         let min_x = a[0].min(b[0]);
         let max_x = a[0].max(b[0]);
         let min_y = a[1].min(b[1]);
@@ -1901,10 +1947,16 @@ impl<'a> SolidRegionClassifier<'a> {
         for k in 0..n_top {
             let layer = &self.above[k];
             let before = breakpoints.len();
-            let clean = layer.add_segment_intersections_checked(a, b, breakpoints, candidates);
+            let (clean, oracle_solid) =
+                layer.add_segment_intersections_oracle(a, b, breakpoints, candidates);
             all_clean &= clean;
             if breakpoints.len() == before {
-                if !(known_sparse && clean) && !layer.contains_solid(midpoint) {
+                let is_air = match oracle_solid {
+                    Some(true) => false,
+                    Some(false) => true,
+                    None => !(known_sparse && clean) && !layer.contains_solid(midpoint),
+                };
+                if is_air {
                     if clean && before == 2 {
                         *prev_air_layer = Some((true, k));
                     }
@@ -1920,10 +1972,16 @@ impl<'a> SolidRegionClassifier<'a> {
         for k in 0..n_bot {
             let layer = &self.below[k];
             let before = breakpoints.len();
-            let clean = layer.add_segment_intersections_checked(a, b, breakpoints, candidates);
+            let (clean, oracle_solid) =
+                layer.add_segment_intersections_oracle(a, b, breakpoints, candidates);
             all_clean &= clean;
             if breakpoints.len() == before {
-                if !(known_sparse && clean) && !layer.contains_solid(midpoint) {
+                let is_air = match oracle_solid {
+                    Some(true) => false,
+                    Some(false) => true,
+                    None => !(known_sparse && clean) && !layer.contains_solid(midpoint),
+                };
+                if is_air {
                     if clean && before == 2 {
                         *prev_air_layer = Some((false, k));
                     }

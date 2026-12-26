@@ -32,6 +32,18 @@ pub fn sqrt_f32(x: f32) -> f32 {
     y
 }
 
+/// Exact IEEE-754 Newton-Raphson square root for strictly positive finite `f32`.
+/// Bit-identical to [`sqrt_f32`] when `x > 0.0 && x.is_finite()`.
+#[inline(always)]
+pub fn sqrt_f32_pos_finite(x: f32) -> f32 {
+    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1fc0_0000);
+    y = 0.5 * (y + x / y);
+    y = 0.5 * (y + x / y);
+    y = 0.5 * (y + x / y);
+    y = 0.5 * (y + x / y);
+    y
+}
+
 /// Exact IEEE-754 Newton-Raphson square root for `f64` in `no_std`.
 #[inline(always)]
 pub fn sqrt_f64(x: f64) -> f64 {
@@ -310,6 +322,41 @@ pub fn crc32c_update_fast(crc: u32, bytes: &[u8]) -> u32 {
         }
     }
     crc32c_update(crc, bytes)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.2")]
+unsafe fn crc32c_104_sse42(bytes: &[u8; 104]) -> u32 {
+    use core::arch::x86_64::_mm_crc32_u64;
+    let ptr = bytes.as_ptr();
+    let mut state = 0xFFFF_FFFFu64;
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(8) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(16) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(24) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(32) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(40) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(48) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(56) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(64) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(72) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(80) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(88) as *const u64));
+    state = _mm_crc32_u64(state, core::ptr::read_unaligned(ptr.add(96) as *const u64));
+    !(state as u32)
+}
+
+/// Runtime-accelerated one-shot Castagnoli CRC-32C for fixed 104-byte spline
+/// payloads (unrolled 13 x `_mm_crc32_u64`, zero loops/branches, pure `no_std`).
+#[inline(always)]
+pub fn crc32c_104_fast(bytes: &[u8; 104]) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_sse42() {
+            return unsafe { crc32c_104_sse42(bytes) };
+        }
+    }
+    crc32c_update(0, bytes)
 }
 
 /// Runtime-accelerated one-shot Castagnoli CRC-32C (pure `no_std`, bit-exact).
