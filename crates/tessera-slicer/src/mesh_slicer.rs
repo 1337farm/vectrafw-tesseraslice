@@ -2501,6 +2501,7 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             }
 
             // Pass C: quintic Hermite compilation with matched junction velocities.
+            packets.reserve(spans.len());
             for sp in spans.iter() {
                 let v0: BeadVertex = bead.vertices.vertex(sp.k0, styles);
                 let v1: BeadVertex = bead.vertices.vertex(sp.k1, styles);

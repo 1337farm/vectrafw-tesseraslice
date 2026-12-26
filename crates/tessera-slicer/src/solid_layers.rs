@@ -391,16 +391,29 @@ impl EdgeIndex {
         let mut clean = true;
         let off_base = self.off_base as usize;
         let edges_base = self.edges_base as usize;
-        let slice_start = edges_base + all_band_off[off_base + first_band] as usize;
-        let slice_end = edges_base + all_band_off[off_base + last_band + 1] as usize;
-        for &edge in &all_band_edges[slice_start..slice_end] {
-            {
+        let use_slab = (last_band - first_band) >= 3 && ry.abs() > 1e-12;
+        let inv_ry = if use_slab { 1.0 / ry } else { 0.0 };
+        for band in first_band..=last_band {
+            let (b_min_x, b_max_x) = if use_slab {
+                let y0 = self.origin_y + band as f64;
+                let y1 = y0 + 1.0;
+                let t0 = ((y0 - a[1]) * inv_ry).clamp(0.0, 1.0);
+                let t1 = ((y1 - a[1]) * inv_ry).clamp(0.0, 1.0);
+                let x0 = a[0] + t0 * rx;
+                let x1 = a[0] + t1 * rx;
+                (x0.min(x1) - 1e-5, x0.max(x1) + 1e-5)
+            } else {
+                (path_min_x, path_max_x)
+            };
+            let slice_start = edges_base + all_band_off[off_base + band] as usize;
+            let slice_end = edges_base + all_band_off[off_base + band + 1] as usize;
+            for &edge in &all_band_edges[slice_start..slice_end] {
                 let i = edge as usize;
                 let j = if i == 0 { n - 1 } else { i - 1 };
                 let p = verts[j];
                 let q = verts[i];
-                if p[0].min(q[0]) > path_max_x
-                    || p[0].max(q[0]) < path_min_x
+                if p[0].min(q[0]) > b_max_x
+                    || p[0].max(q[0]) < b_min_x
                     || p[1].min(q[1]) > path_max_y
                     || p[1].max(q[1]) < path_min_y
                 {
@@ -529,6 +542,64 @@ impl CoverageCellOracle {
         let cx1 = floor_to_i64((ax1 - self.gx_min) * self.inv_cell).clamp(0, max_idx) as usize;
         let cy0 = floor_to_i64((ay0 - self.gy_min) * self.inv_cell).clamp(0, max_idx) as usize;
         let cy1 = floor_to_i64((ay1 - self.gy_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        // Wave-197: Exact per-row line-strip bitmask traversal for diagonal segments.
+        // Instead of testing the entire 2D AABB [cx0..=cx1] x [cy0..=cy1], clip the
+        // segment to each grid row [cy, cy+1] and check only the touched columns.
+        if cy1 > cy0 + 1 && cx1 > cx0 + 1 && (cy1 - cy0) * (cx1 - cx0) >= 16 {
+            let u0 = (a[0] - self.gx_min) * self.inv_cell;
+            let v0 = (a[1] - self.gy_min) * self.inv_cell;
+            let du = (b[0] - a[0]) * self.inv_cell;
+            let dv = (b[1] - a[1]) * self.inv_cell;
+            if dv.abs() > 1e-12 {
+                let inv_dv = 1.0 / dv;
+                let cx0_i = cx0 as i64;
+                let cx1_i = cx1 as i64;
+                for cy in cy0..=cy1 {
+                    let y0 = cy as f64;
+                    let y1 = (cy + 1) as f64;
+                    let ta = ((y0 - v0) * inv_dv).clamp(0.0, 1.0);
+                    let tb = ((y1 - v0) * inv_dv).clamp(0.0, 1.0);
+                    let ua = u0 + ta * du;
+                    let ub = u0 + tb * du;
+                    let rx0 = floor_to_i64(ua.min(ub) - 1e-9).clamp(cx0_i, cx1_i) as usize;
+                    let rx1 = floor_to_i64(ua.max(ub) + 1e-9).clamp(cx0_i, cx1_i) as usize;
+                    let rw0 = rx0 >> 5;
+                    let rw1 = rx1 >> 5;
+                    let row_base = cy * COV_ORACLE_WORDS_PER_ROW;
+                    if rw0 == rw1 {
+                        let count = rx1 - rx0 + 1;
+                        let mask = if count == 32 {
+                            0xAAAA_AAAA_AAAA_AAAAu64
+                        } else {
+                            (((1u64 << (count << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64)
+                                << ((rx0 & 31) << 1)
+                        };
+                        if (self.bits[row_base + rw0] & mask) != 0 {
+                            return false;
+                        }
+                    } else {
+                        let lo_mask = 0xAAAA_AAAA_AAAA_AAAAu64 << ((rx0 & 31) << 1);
+                        let hi_cnt = (rx1 & 31) + 1;
+                        let hi_mask = if hi_cnt == 32 {
+                            0xAAAA_AAAA_AAAA_AAAAu64
+                        } else {
+                            ((1u64 << (hi_cnt << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64
+                        };
+                        if (self.bits[row_base + rw0] & lo_mask) != 0
+                            || (self.bits[row_base + rw1] & hi_mask) != 0
+                        {
+                            return false;
+                        }
+                        for w in (rw0 + 1)..rw1 {
+                            if (self.bits[row_base + w] & 0xAAAA_AAAA_AAAA_AAAAu64) != 0 {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+        }
         let w0 = cx0 >> 5;
         let w1 = cx1 >> 5;
         if w0 == w1 {
@@ -1281,6 +1352,32 @@ impl<'a> LayerCoverage<'a> {
         let max_x = a[0].max(b[0]);
         let min_y = a[1].min(b[1]);
         let max_y = a[1].max(b[1]);
+        // Wave-197: Separating Axis Theorem (SAT) half-plane rejection along segment
+        // normal n = (-ry, rx). Rejects polygons whose entire bbox lies strictly on
+        // one side of the infinite line through a->b (huge win on 45-deg infill chords).
+        let rx = b[0] - a[0];
+        let ry = b[1] - a[1];
+        let nx = -ry;
+        let ny = rx;
+        let sat_eps = 1e-8 * (rx.abs() + ry.abs()) + 1e-11;
+        let sat_disjoint = |bounds: &PolyBbox| -> bool {
+            let (xmin, xmax) = if nx >= 0.0 {
+                (bounds.min_x, bounds.max_x)
+            } else {
+                (bounds.max_x, bounds.min_x)
+            };
+            let (ymin, ymax) = if ny >= 0.0 {
+                (bounds.min_y, bounds.max_y)
+            } else {
+                (bounds.max_y, bounds.min_y)
+            };
+            let d_min = (xmin - a[0]) * nx + (ymin - a[1]) * ny;
+            if d_min > sat_eps {
+                return true;
+            }
+            let d_max = (xmax - a[0]) * nx + (ymax - a[1]) * ny;
+            d_max < -sat_eps
+        };
         let mut clean = true;
         if self.index.poly_band_count != 0 {
             let first_raw = floor_to_i64((min_y - self.index.poly_origin_y) * POLY_BAND_INV);
@@ -1300,6 +1397,7 @@ impl<'a> LayerCoverage<'a> {
                         || bounds.min_x > max_x
                         || bounds.max_y < min_y
                         || bounds.min_y > max_y
+                        || sat_disjoint(bounds)
                     {
                         continue;
                     }
@@ -1329,6 +1427,7 @@ impl<'a> LayerCoverage<'a> {
                 || bounds.min_x > max_x
                 || bounds.max_y < min_y
                 || bounds.min_y > max_y
+                || sat_disjoint(bounds)
             {
                 continue;
             }

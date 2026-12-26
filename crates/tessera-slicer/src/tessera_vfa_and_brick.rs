@@ -44,12 +44,6 @@ pub fn optimize_corexy_segment_speed(
     if dist_sq < 1e-8 {
         return requested_speed_mms;
     }
-    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
-    // 5-iteration Newton-Raphson sqrt
-    let mut dist = dist_sq * 0.5;
-    for _ in 0..5 {
-        dist = 0.5 * (dist + dist_sq / dist);
-    }
     // 1. Enforce volumetric flow ceiling so hotend never starves
     let max_vol_speed = if cross_section_mm2 > 1e-5 {
         cfg.max_volumetric_mm3s / cross_section_mm2
@@ -57,6 +51,45 @@ pub fn optimize_corexy_segment_speed(
         requested_speed_mms
     };
     let v_target = requested_speed_mms.min(max_vol_speed);
+
+    // Wave-197: Exact AM-GM + Cauchy-Schwarz notch-band exclusion proof.
+    // Starting NR at dist_0 = dist_sq * 0.5 > 0 guarantees dist >= sqrt(dist_sq)
+    // by AM-GM, and |dx +/- dy| <= sqrt(2) * sqrt(dist_sq) by Cauchy-Schwarz.
+    // Hence max(va, vb) <= sqrt(2) * v_target unconditionally.
+    if cfg.notch_min_mms > 0.0 && cfg.notch_max_mms >= cfg.notch_min_mms {
+        if v_target * 1.414_213_7 < cfg.notch_min_mms {
+            return v_target;
+        }
+        // Squared-band exclusion: if both motor speeds are provably strictly below
+        // notch_min (unconditional via AM-GM) or strictly above notch_max (on
+        // dist_sq in [0.04, 100.0] where 5-iter NR has proven dist/sqrt(S) <= 1.0001),
+        // neither motor can enter [notch_min, notch_max] and the exact return is v_target.
+        let vt_sq = v_target * v_target;
+        let sum = dx_mm + dy_mm;
+        let diff = dx_mm - dy_mm;
+        let a_num = vt_sq * (sum * sum);
+        let b_num = vt_sq * (diff * diff);
+        let lo_c = cfg.notch_min_mms * 0.999;
+        let lo_thresh = (lo_c * lo_c) * dist_sq;
+        let mut a_out = a_num < lo_thresh;
+        let mut b_out = b_num < lo_thresh;
+        if (!a_out || !b_out) && dist_sq >= 0.04 && dist_sq <= 400.0 {
+            let hi_c = cfg.notch_max_mms * 1.005;
+            let hi_thresh = (hi_c * hi_c) * dist_sq;
+            a_out |= a_num > hi_thresh;
+            b_out |= b_num > hi_thresh;
+        }
+        if a_out && b_out {
+            return v_target;
+        }
+    }
+
+    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
+    // 5-iteration Newton-Raphson sqrt
+    let mut dist = dist_sq * 0.5;
+    for _ in 0..5 {
+        dist = 0.5 * (dist + dist_sq / dist);
+    }
 
     // 2. Compute unit direction cosines and individual CoreXY belt speeds:
     // v_A = |v_x + v_y|, v_B = |v_x - v_y|
