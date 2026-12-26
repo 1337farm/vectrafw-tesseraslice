@@ -36,7 +36,7 @@ check(
   'viewer_native.js falls back to local SW MODEL_CACHE before network fetch and persists both stable IDB and Cache API',
   nativeSrc.includes("SW_MODEL_CACHE_NAME = 'tessera-models-v1'") &&
     nativeSrc.includes('/__tessera_model_cache__/benchy.vir') &&
-    nativeSrc.includes('idbLruPut(DEFAULT_BENCHY_STABLE_KEY, name, ab)')
+    nativeSrc.includes('idbLruPut(DEFAULT_BENCHY_STABLE_KEY, name, _cacheAb)')
 );
 
 if (failed > 0) {
