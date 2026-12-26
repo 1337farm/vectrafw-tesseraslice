@@ -794,7 +794,7 @@ struct ParityIndex {
     xbin_idx: Vec<u32>,
     xbin_min: f64,
     xbin_max: f64,
-    xbin_w: f64,
+    inv_xbin_w: f64,
     xbin_count: usize,
     oracle: ParityCellOracle,
 }
@@ -1014,11 +1014,12 @@ impl ParityIndex {
         }
         let x_span = x_max - x_min;
         let bin_w = (x_span / 64.0).clamp(1.0, 32.0);
-        let g_count = vectra_core::math::ceil_f64(x_span / bin_w) as usize + 1;
+        let inv_bin_w = 1.0 / bin_w;
+        let g_count = vectra_core::math::ceil_f64(x_span * inv_bin_w) as usize + 1;
         let cells = band_count * g_count;
         self.xbin_min = x_min;
         self.xbin_max = x_max;
-        self.xbin_w = bin_w;
+        self.inv_xbin_w = inv_bin_w;
         self.xbin_count = g_count;
         // Counting pass (CSR sizes per (band, bin) cell).
         self.xbin_off.clear();
@@ -1027,9 +1028,11 @@ impl ParityIndex {
             let base = band * g_count;
             for &entry in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
             {
-                let c = self.edge_at(entry.k as usize);
-                let g_lo = ((c[0].min(c[2]) - x_min) / bin_w) as usize;
-                let g_hi = (((c[0].max(c[2]) - x_min) / bin_w) as usize).min(g_count - 1);
+                if self.ci_counted[entry.k as usize] & 1 == 0 {
+                    continue;
+                }
+                let g_lo = ((((entry.x_lo as f64) - x_min) * inv_bin_w).max(0.0) as usize).min(g_count - 1);
+                let g_hi = ((((entry.x_hi as f64) - x_min) * inv_bin_w).max(0.0) as usize).min(g_count - 1);
                 for g in g_lo..=g_hi {
                     self.xbin_off[base + g + 1] += 1;
                 }
@@ -1047,9 +1050,11 @@ impl ParityIndex {
             let base = band * g_count;
             for &entry in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
             {
-                let c = self.edge_at(entry.k as usize);
-                let g_lo = ((c[0].min(c[2]) - x_min) / bin_w) as usize;
-                let g_hi = (((c[0].max(c[2]) - x_min) / bin_w) as usize).min(g_count - 1);
+                if self.ci_counted[entry.k as usize] & 1 == 0 {
+                    continue;
+                }
+                let g_lo = ((((entry.x_lo as f64) - x_min) * inv_bin_w).max(0.0) as usize).min(g_count - 1);
+                let g_hi = ((((entry.x_hi as f64) - x_min) * inv_bin_w).max(0.0) as usize).min(g_count - 1);
                 for g in g_lo..=g_hi {
                     let at = self.xbin_off[base + g] as usize;
                     self.xbin_idx[at] = entry.k;
@@ -1258,8 +1263,8 @@ impl ParityIndex {
                 return true;
             }
             let g_count = self.xbin_count;
-            let g_lo = floor_to_isize((seg_min_x - self.xbin_min) / self.xbin_w).max(0) as usize;
-            let g_hi = floor_to_isize((seg_max_x - self.xbin_min) / self.xbin_w)
+            let g_lo = floor_to_isize((seg_min_x - self.xbin_min) * self.inv_xbin_w).max(0) as usize;
+            let g_hi = floor_to_isize((seg_max_x - self.xbin_min) * self.inv_xbin_w)
                 .min(g_count as isize - 1)
                 .max(0) as usize;
             for band in first as usize..=last as usize {
@@ -6023,9 +6028,42 @@ impl TesseraStreamingPipeline {
                                         &mut wall_clip_scratch.vertex_pool,
                                         &mut classified_scratch.vertex_pool,
                                     );
-                                    // Bottom-zone layers classify every point solid, so sparse
-                                    // infill is always 100% masked away by `combine_skin_and_sparse_infill`.
-                                    if classifier.is_bottom_zone() {
+                                    // Wave-208: Pre-classify the island's AABB once.
+                                    // - Wholly solid islands (or bottom-zone): 100% of sparse infill
+                                    //   would be masked away -> skip sparse gen + mask completely.
+                                    // - Wholly sparse islands: 0% of sparse infill is masked ->
+                                    //   skip `mask_solid_regions` completely.
+                                    let island_scope = if classifier.is_bottom_zone() {
+                                        crate::solid_layers::IslandClassifierScope::Uniform(
+                                            crate::solid_layers::InfillRegionKind::SolidBottom,
+                                        )
+                                    } else {
+                                        let (mut bx0, mut by0, mut bx1, mut by1) = (
+                                            f64::INFINITY,
+                                            f64::INFINITY,
+                                            f64::NEG_INFINITY,
+                                            f64::NEG_INFINITY,
+                                        );
+                                        for v in infill_poly.vertices.iter() {
+                                            if v[0] < bx0 { bx0 = v[0]; }
+                                            if v[0] > bx1 { bx1 = v[0]; }
+                                            if v[1] < by0 { by0 = v[1]; }
+                                            if v[1] > by1 { by1 = v[1]; }
+                                        }
+                                        classifier.classify_island_aabb(bx0, by0, bx1, by1)
+                                    };
+                                    let island_wholly_solid = matches!(
+                                        island_scope,
+                                        crate::solid_layers::IslandClassifierScope::Uniform(k)
+                                            if k != crate::solid_layers::InfillRegionKind::SparseInternal
+                                    );
+                                    let island_wholly_sparse = matches!(
+                                        island_scope,
+                                        crate::solid_layers::IslandClassifierScope::Uniform(
+                                            crate::solid_layers::InfillRegionKind::SparseInternal
+                                        )
+                                    );
+                                    if island_wholly_solid {
                                         reused_classified_buf = true;
                                         core::mem::take(classified_beads_buf)
                                     } else {
@@ -6065,19 +6103,23 @@ impl TesseraStreamingPipeline {
                                                 );
                                             },
                                         );
-                                        crate::perf_profile::stage(
-                                            crate::perf_profile::Stage::SkinMerge,
-                                            || {
-                                                crate::solid_layers::mask_solid_regions_iter_with_pool_into(
-                                                    sparse_beads_buf.drain(..),
-                                                    classifier,
-                                                    &mut self.world.bead_styles,
-                                                    classified_beads_buf,
-                                                    mask_scratch,
-                                                    &mut gyroid_scratch.vertex_pool,
-                                                );
-                                            },
-                                        );
+                                        if island_wholly_sparse {
+                                            classified_beads_buf.append(sparse_beads_buf);
+                                        } else {
+                                            crate::perf_profile::stage(
+                                                crate::perf_profile::Stage::SkinMerge,
+                                                || {
+                                                    crate::solid_layers::mask_solid_regions_iter_with_pool_into(
+                                                        sparse_beads_buf.drain(..),
+                                                        classifier,
+                                                        &mut self.world.bead_styles,
+                                                        classified_beads_buf,
+                                                        mask_scratch,
+                                                        &mut gyroid_scratch.vertex_pool,
+                                                    );
+                                                },
+                                            );
+                                        }
                                         core::mem::swap(
                                             &mut wall_clip_scratch.vertex_pool,
                                             &mut gyroid_scratch.vertex_pool,

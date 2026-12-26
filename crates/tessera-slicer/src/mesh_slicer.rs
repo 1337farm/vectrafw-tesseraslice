@@ -1118,20 +1118,42 @@ fn coalesce_bead_knots_adaptive_into(
     seg_dirs.clear();
     seg_lens.reserve(seg_count);
     seg_dirs.reserve(seg_count);
-    let mut p_a = pt3(0);
-    for i in 0..seg_count {
-        let p_b = pt3(i + 1);
-        let dx = p_b[0] - p_a[0];
-        let dy = p_b[1] - p_a[1];
-        let dz = p_b[2] - p_a[2];
-        let len = sqrt_f32(dx * dx + dy * dy + dz * dz);
-        seg_lens.push(len);
-        if len > 1e-6 {
-            seg_dirs.push([dx / len, dy / len, dz / len]);
-        } else {
-            seg_dirs.push([0.0, 0.0, 0.0]);
+    if let Some((xy, _z)) = uniform_slice {
+        let mut ax = xy[0][0] as f32;
+        let mut ay = xy[0][1] as f32;
+        for &p in &xy[1..] {
+            let bx = p[0] as f32;
+            let by = p[1] as f32;
+            let dx = bx - ax;
+            let dy = by - ay;
+            let len = sqrt_f32(dx * dx + dy * dy);
+            seg_lens.push(len);
+            if len > 1e-6 {
+                let inv = 1.0 / len;
+                seg_dirs.push([dx * inv, dy * inv, 0.0]);
+            } else {
+                seg_dirs.push([0.0, 0.0, 0.0]);
+            }
+            ax = bx;
+            ay = by;
         }
-        p_a = p_b;
+    } else {
+        let mut p_a = pt3(0);
+        for i in 0..seg_count {
+            let p_b = pt3(i + 1);
+            let dx = p_b[0] - p_a[0];
+            let dy = p_b[1] - p_a[1];
+            let dz = p_b[2] - p_a[2];
+            let len = sqrt_f32(dx * dx + dy * dy + dz * dz);
+            seg_lens.push(len);
+            if len > 1e-6 {
+                let inv = 1.0 / len;
+                seg_dirs.push([dx * inv, dy * inv, dz * inv]);
+            } else {
+                seg_dirs.push([0.0, 0.0, 0.0]);
+            }
+            p_a = p_b;
+        }
     }
 
     let finish_tangent = |l_prev: f32, u_prev: [f32; 3], l_next: f32, u_next: [f32; 3]| -> [f32; 3] {
@@ -2180,8 +2202,7 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             let w0 = st.width_at(0, 2);
             let w1 = st.width_at(1, 2);
             if !exempt_stray
-                && crate::stray_veto::bead_segment_is_stray(
-                    tag,
+                && crate::stray_veto::bead_segment_is_stray_non_exempt(
                     bead,
                     p0[0],
                     p0[1],
@@ -2432,20 +2453,11 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                         let dz = 0.0f32;
 
                         let mut span_arc_mm = 0.0f32;
+                        let area_per_fil = avg_area_const / filament_area_mm2;
                         let mut span_filament_mm = 0.0f32;
-                        let mut prev = p0;
-                        for &curr in &xy[(k0 + 1)..=k1] {
-                            let drx = (curr[0] - prev[0]) as f32;
-                            let dry = (curr[1] - prev[1]) as f32;
-                            let d2 = drx * drx + dry * dry;
-                            let dr_len = if d2.is_finite() {
-                                vectra_core::math::sqrt_f32_pos_finite(d2)
-                            } else {
-                                sqrt_f32(d2)
-                            };
+                        for &dr_len in &scratch.seg_lens[k0..k1] {
                             span_arc_mm += dr_len;
-                            span_filament_mm += (avg_area_const * dr_len) / filament_area_mm2;
-                            prev = curr;
+                            span_filament_mm += dr_len * area_per_fil;
                         }
                         if span_arc_mm < 1e-4 {
                             continue;

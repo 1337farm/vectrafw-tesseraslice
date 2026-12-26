@@ -8,64 +8,108 @@
 
 pub use core::f32::consts::{PI, TAU};
 
-/// Exact IEEE-754 Newton-Raphson square root for `f32` in `no_std`.
+/// Exact IEEE-754 square root for `f32` in `no_std`.
+/// Uses hardware SSE2 `sqrtss` on `x86_64` (exact 0.5 ULP, single instruction)
+/// and deterministic Newton-Raphson fallback on targets without hardware sqrt.
 #[inline(always)]
 pub fn sqrt_f32(x: f32) -> f32 {
-    if x.is_nan() {
-        return f32::NAN;
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: SSE2 is guaranteed baseline on all x86_64 targets.
+        // `sqrtss` is IEEE-754 exact for all inputs (NaN, <0 -> NaN, ±0 -> ±0, +inf -> +inf).
+        if x == 0.0 {
+            return 0.0;
+        }
+        unsafe {
+            use core::arch::x86_64::{_mm_cvtss_f32, _mm_set_ss, _mm_sqrt_ss};
+            _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)))
+        }
     }
-    if x < 0.0 {
-        return f32::NAN;
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        if x.is_nan() {
+            return f32::NAN;
+        }
+        if x < 0.0 {
+            return f32::NAN;
+        }
+        if x == 0.0 {
+            return 0.0;
+        }
+        if x.is_infinite() {
+            return f32::INFINITY;
+        }
+        // Fast initial estimate via IEEE-754 exponent halving followed by 4 Newton-Raphson iterations
+        let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1fc0_0000);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y
     }
-    if x == 0.0 {
-        return 0.0;
-    }
-    if x.is_infinite() {
-        return f32::INFINITY;
-    }
-    // Fast initial estimate via IEEE-754 exponent halving followed by 4 Newton-Raphson iterations
-    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1fc0_0000);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y
 }
 
-/// Exact IEEE-754 Newton-Raphson square root for strictly positive finite `f32`.
+/// Exact IEEE-754 square root for strictly positive finite `f32`.
 /// Bit-identical to [`sqrt_f32`] when `x > 0.0 && x.is_finite()`.
 #[inline(always)]
 pub fn sqrt_f32_pos_finite(x: f32) -> f32 {
-    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1fc0_0000);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: SSE2 is guaranteed baseline on all x86_64 targets.
+        unsafe {
+            use core::arch::x86_64::{_mm_cvtss_f32, _mm_set_ss, _mm_sqrt_ss};
+            _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)))
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1fc0_0000);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y
+    }
 }
 
-/// Exact IEEE-754 Newton-Raphson square root for `f64` in `no_std`.
+/// Exact IEEE-754 square root for `f64` in `no_std`.
+/// Uses hardware SSE2 `sqrtsd` on `x86_64` (exact 0.5 ULP, single instruction)
+/// and deterministic Newton-Raphson fallback on targets without hardware sqrt.
 #[inline(always)]
 pub fn sqrt_f64(x: f64) -> f64 {
-    if x.is_nan() {
-        return f64::NAN;
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: SSE2 is guaranteed baseline on all x86_64 targets.
+        if x == 0.0 {
+            return 0.0;
+        }
+        unsafe {
+            use core::arch::x86_64::{_mm_cvtsd_f64, _mm_set_sd, _mm_setzero_pd, _mm_sqrt_sd};
+            _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x)))
+        }
     }
-    if x < 0.0 {
-        return f64::NAN;
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        if x.is_nan() {
+            return f64::NAN;
+        }
+        if x < 0.0 {
+            return f64::NAN;
+        }
+        if x == 0.0 {
+            return 0.0;
+        }
+        if x.is_infinite() {
+            return f64::INFINITY;
+        }
+        let mut y = f64::from_bits((x.to_bits() >> 1) + 0x1ff8_0000_0000_0000);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y
     }
-    if x == 0.0 {
-        return 0.0;
-    }
-    if x.is_infinite() {
-        return f64::INFINITY;
-    }
-    let mut y = f64::from_bits((x.to_bits() >> 1) + 0x1ff8_0000_0000_0000);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y
 }
 
 /// Ceiling function for `f32` in `no_std`.

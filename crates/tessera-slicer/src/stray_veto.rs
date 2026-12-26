@@ -590,6 +590,23 @@ pub fn bead_segment_is_stray(
     })
 }
 
+/// Same as [`bead_segment_is_stray`] when the caller has already verified
+/// `!role_prints_off_part_by_design(role_tag)`.
+#[inline]
+pub fn bead_segment_is_stray_non_exempt(
+    bead: &ExtrusionBeadComponent,
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    wall_width_mm: f64,
+) -> bool {
+    let addr = bead as *const ExtrusionBeadComponent as usize;
+    read_active(addr, |cov| {
+        cov.segment_is_stray(ax, ay, bx, by, wall_width_mm)
+    })
+}
+
 #[cfg(not(test))]
 fn read_active<R>(addr: usize, f: impl FnOnce(&LayerCoverage) -> R) -> R {
     VETO_SLOT.with(|slot| match slot {

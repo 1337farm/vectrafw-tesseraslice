@@ -208,34 +208,28 @@ pub(crate) fn offset_polygon_contour_into(
         return None;
     }
 
-    let mut min_x = out_pts[0][0];
-    let mut max_x = out_pts[0][0];
-    let mut min_y = out_pts[0][1];
-    let mut max_y = out_pts[0][1];
-    for p in &out_pts[1..] {
+    let m = out_pts.len();
+    let p0 = out_pts[0];
+    let mut min_x = p0[0];
+    let mut max_x = p0[0];
+    let mut min_y = p0[1];
+    let mut max_y = p0[1];
+    let mut sum = 0.0f64;
+    let mut prev = p0;
+    for &p in &out_pts[1..] {
         if p[0] < min_x { min_x = p[0]; }
         if p[0] > max_x { max_x = p[0]; }
         if p[1] < min_y { min_y = p[1]; }
         if p[1] > max_y { max_y = p[1]; }
+        sum += prev[0] * p[1] - p[0] * prev[1];
+        prev = p;
     }
-
     if (max_x - min_x) < 0.01 || (max_y - min_y) < 0.01 {
         return None;
     }
-
-    let new_area = {
-        let m = out_pts.len();
-        let mut sum = 0.0f64;
-        for i in 0..(m - 1) {
-            let p1 = out_pts[i];
-            let p2 = out_pts[i + 1];
-            sum += p1[0] * p2[1] - p2[0] * p1[1];
-        }
-        let p1 = out_pts[m - 1];
-        let p2 = out_pts[0];
-        sum += p1[0] * p2[1] - p2[0] * p1[1];
-        0.5 * sum
-    };
+    sum += prev[0] * p0[1] - p0[0] * prev[1];
+    let new_area = 0.5 * sum;
+    let _ = m;
 
     if new_area.abs() < 0.01 {
         return None;
@@ -500,7 +494,8 @@ fn offset_polygon_multi_into(
         let e2 = [next[0] - curr[0], next[1] - curr[1]];
         let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]);
         let n2 = if l2 >= 1e-9 {
-            [sign * e2[1] / l2, -sign * e2[0] / l2]
+            let inv_l2 = sign / l2;
+            [e2[1] * inv_l2, -e2[0] * inv_l2]
         } else {
             [0.0, 0.0]
         };
@@ -517,14 +512,16 @@ fn offset_polygon_multi_into(
         let b_len = sqrt_f64(bx * bx + by * by);
 
         if b_len > 1e-5 {
-            let u_bx = bx / b_len;
-            let u_by = by / b_len;
+            let inv_b = 1.0 / b_len;
+            let u_bx = bx * inv_b;
+            let u_by = by * inv_b;
             let cos_half = n1[0] * u_bx + n1[1] * u_by;
             if cos_half > 0.15 {
+                let inv_cos = 1.0 / cos_half;
                 for r in 0..k_cnt {
                     let off = offsets_mm[r];
                     let mm = max_miters[r];
-                    let unclipped = off / cos_half;
+                    let unclipped = off * inv_cos;
                     let miter = if unclipped.abs() > mm {
                         if unclipped >= 0.0 { mm } else { -mm }
                     } else {

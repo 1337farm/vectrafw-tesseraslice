@@ -453,24 +453,25 @@ impl ScanlineCrossingIndex {
         uy: f64,
         s_lo_range: f64,
         s_hi_range: f64,
+        known_above_parity: Option<usize>,
         out: &mut Vec<f64>,
     ) -> usize {
         if self.band_slices.is_empty() {
-            return 0;
+            return known_above_parity.unwrap_or(0);
         }
         let band = ((c - self.band_min_c) * self.inv_band_h) as isize;
         if band < 0 || band as usize >= self.band_slices.len() {
-            return 0;
+            return known_above_parity.unwrap_or(0);
         }
         let (off, len) = self.band_slices[band as usize];
-        let mut above_parity = 0usize;
+        let mut above_parity = known_above_parity.unwrap_or(0);
+        let skip_above = known_above_parity.is_some();
         let c_f = c as f32;
         let c_lo_t = c_f - 1e-3f32;
         let c_hi_t = c_f + 1e-3f32;
         let s_lo_t = s_lo_range as f32 - 1e-3f32;
         let s_hi_t = s_hi_range as f32 + 1e-3f32;
         for entry in &self.band_entries[off as usize..(off + len) as usize] {
-            let k = entry.idx as usize;
             let (ec_lo, ec_hi, es_lo_f, es_hi_f) = (entry.c_lo, entry.c_hi, entry.s_lo, entry.s_hi);
             if c_hi_t < ec_lo || c_lo_t > ec_hi {
                 continue;
@@ -478,11 +479,13 @@ impl ScanlineCrossingIndex {
             if es_hi_f < s_lo_t {
                 continue;
             }
-            if es_lo_f > s_hi_t && ec_lo < c_lo_t && ec_hi > c_hi_t {
-                above_parity ^= 1;
+            if es_lo_f > s_hi_t {
+                if !skip_above && ec_lo < c_lo_t && ec_hi > c_hi_t {
+                    above_parity ^= 1;
+                }
                 continue;
             }
-            let Some((p0, p1)) = prev_parity.edge_at(k) else {
+            let Some((p0, p1)) = prev_parity.edge_at(entry.idx as usize) else {
                 continue;
             };
             let c0 = p0[0] * nx + p0[1] * ny;
@@ -501,17 +504,19 @@ impl ScanlineCrossingIndex {
             if es_hi < s_lo_range - 1e-6 {
                 continue;
             }
-            if es_lo > s_hi_range + 1e-6 && ((c0 < c && c < c1) || (c1 < c && c < c0)) {
-                above_parity ^= 1;
+            if es_lo > s_hi_range + 1e-6 {
+                if !skip_above && ((c0 < c && c < c1) || (c1 < c && c < c0)) {
+                    above_parity ^= 1;
+                }
                 continue;
             }
             let t = (c - c0) / denom;
             if (0.0..=1.0).contains(&t) {
-                let ix = p0[0] + t * (p1[0] - p0[0]);
-                let iy = p0[1] + t * (p1[1] - p0[1]);
-                let s = ix * ux + iy * uy;
+                let s = s0 + t * (s1 - s0);
                 if s > s_hi_range {
-                    above_parity ^= 1;
+                    if !skip_above {
+                        above_parity ^= 1;
+                    }
                 } else if s > s_lo_range {
                     out.push(s);
                 }
@@ -1216,6 +1221,9 @@ impl BridgingPass {
                 if n < 3 || local_bands == 0 {
                     return;
                 }
+                let inv_band_w = 1.0 / band_w;
+                let max_tb = total_bands - 1;
+                let max_lb = local_bands - 1;
                 for i in 0..n {
                     let j = if i + 1 == n { 0 } else { i + 1 };
                     let c0 = cv[i];
@@ -1225,10 +1233,10 @@ impl BridgingPass {
                     }
                     let lo = c0.min(c1);
                     let hi = c0.max(c1);
-                    let gb0 = (((lo - min_c) / band_w) as usize).min(total_bands - 1);
-                    let gb1 = (((hi - min_c) / band_w) as usize).min(total_bands - 1);
-                    let b0 = gb0.saturating_sub(b_off).min(local_bands - 1);
-                    let b1 = gb1.saturating_sub(b_off).min(local_bands - 1);
+                    let gb0 = (((lo - min_c) * inv_band_w) as usize).min(max_tb);
+                    let gb1 = (((hi - min_c) * inv_band_w) as usize).min(max_tb);
+                    let b0 = gb0.saturating_sub(b_off).min(max_lb);
+                    let b1 = gb1.saturating_sub(b_off).min(max_lb);
                     for b in b0..=b1 {
                         off[b + 1] += 1;
                     }
@@ -1250,8 +1258,8 @@ impl BridgingPass {
                     }
                     let lo = c0.min(c1);
                     let hi = c0.max(c1);
-                    let gb0 = (((lo - min_c) / band_w) as usize).min(total_bands - 1);
-                    let gb1 = (((hi - min_c) / band_w) as usize).min(total_bands - 1);
+                    let gb0 = (((lo - min_c) * inv_band_w) as usize).min(max_tb);
+                    let gb1 = (((hi - min_c) * inv_band_w) as usize).min(max_tb);
                     let b0 = gb0.saturating_sub(b_off).min(local_bands - 1);
                     let b1 = gb1.saturating_sub(b_off).min(local_bands - 1);
                     for b in b0..=b1 {
@@ -1267,7 +1275,8 @@ impl BridgingPass {
             };
 
         let band_w = spacing_mm.max(1e-6);
-        let n_bands = (((max_c - min_c) / band_w) as usize) + 1;
+        let inv_band_w = 1.0 / band_w;
+        let n_bands = (((max_c - min_c) * inv_band_w) as usize) + 1;
         let band_off = &mut scratch.band_off;
         let band_edges = &mut scratch.band_edges;
         build_c_band_csr_into(cvals, min_c, band_w, n_bands, 0, n_bands, band_off, band_edges);
@@ -1365,7 +1374,7 @@ impl BridgingPass {
             hole_s_hits.clear();
             crossings.clear();
 
-            let band = (((c - min_c) / band_w) as usize).min(n_bands - 1);
+            let band = (((c - min_c) * inv_band_w) as usize).min(n_bands - 1);
             let b_slice = &band_edges[band_off[band] as usize..band_off[band + 1] as usize];
             bridge_edge_ops += b_slice.len() as u64;
             for &ei in b_slice {
@@ -1577,6 +1586,14 @@ impl BridgingPass {
                 if let Some(sx) = scan_xing {
                     let base_lo = base_intervals[0].0;
                     let base_hi = base_intervals[base_intervals.len() - 1].1;
+                    let known_above = prev_cov.and_then(|cov| {
+                        let p_hi = [c * nx + base_hi * ux, c * ny + base_hi * uy];
+                        match cov.classify_point(p_hi) {
+                            crate::solid_layers::COV_ORACLE_SOLID => Some(1usize),
+                            crate::solid_layers::COV_ORACLE_EMPTY => Some(0usize),
+                            _ => None,
+                        }
+                    });
                     above_parity = sx.push_crossings_on_scanline_in_range(
                         prev_parity,
                         nx,
@@ -1586,6 +1603,7 @@ impl BridgingPass {
                         uy,
                         base_lo,
                         base_hi,
+                        known_above,
                         crossings,
                     );
                     m_cross = crossings.len();
@@ -1644,18 +1662,8 @@ impl BridgingPass {
 
                 for step in 0..=num_samples {
                     let s_curr = (s0 + (step as f64) * ds).min(s1);
-                    let pt = [c * nx + s_curr * ux, c * ny + s_curr * uy];
 
-                    let supported = if angle0 {
-                        // Same px the parity path would use; along angle-0
-                        // chords py == c bit-exactly, so the crossing list
-                        // built above at height c is the exact candidate set.
-                        let px = pt[0];
-                        while ptr < m_cross && crossings[ptr] <= px {
-                            ptr += 1;
-                        }
-                        ((m_cross - ptr) ^ above_parity) & 1 == 1
-                    } else if general_fast {
+                    let supported = if general_fast {
                         // CLAIM-311: ray along +u from the sample — crossings
                         // of the scanline with s' > s_curr decide the even-odd
                         // verdict (generic points; Lean `walk_parity_correct`
@@ -1664,7 +1672,17 @@ impl BridgingPass {
                             ptr += 1;
                         }
                         ((m_cross - ptr) ^ above_parity) & 1 == 1
+                    } else if angle0 {
+                        // Same px the parity path would use; along angle-0
+                        // chords py == c bit-exactly, so the crossing list
+                        // built above at height c is the exact candidate set.
+                        let px = c * nx + s_curr * ux;
+                        while ptr < m_cross && crossings[ptr] <= px {
+                            ptr += 1;
+                        }
+                        ((m_cross - ptr) ^ above_parity) & 1 == 1
                     } else {
+                        let pt = [c * nx + s_curr * ux, c * ny + s_curr * uy];
                         prev_parity.point_in_solid_parity(pt)
                     };
 

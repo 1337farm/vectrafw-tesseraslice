@@ -46,36 +46,21 @@ pub fn point_in_polygon(pt: [f64; 2], poly: &PolygonContour2D) -> bool {
     crate::polygon_clipper::point_in_polygon_vertices(pt[0], pt[1], &poly.vertices)
 }
 
-/// Computes the parameter `t` in `[0, 1]` where segment `a0 -> a1` intersects
-/// segment `b0 -> b1`, returning `None` if parallel or non-intersecting.
-#[inline]
-fn segment_intersection_t(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]) -> Option<f64> {
-    let dax = a1[0] - a0[0];
-    let day = a1[1] - a0[1];
-    let dbx = b1[0] - b0[0];
-    let dby = b1[1] - b0[1];
-    let denom = dax * dby - day * dbx;
-    if denom.abs() <= 1e-12 {
-        return None;
-    }
-    let rx = b0[0] - a0[0];
-    let ry = b0[1] - a0[1];
-    let t = (rx * dby - ry * dbx) / denom;
-    let u = (rx * day - ry * dax) / denom;
-    if (-1e-9..=1.0 + 1e-9).contains(&t) && (-1e-9..=1.0 + 1e-9).contains(&u) {
-        Some(t.clamp(0.0, 1.0))
-    } else {
-        None
-    }
-}
-
 /// Clips an open polyline against a closed `contour` by splitting each segment at exact
 /// polygon-edge intersections and retaining sub-runs whose midpoints lie inside `contour`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct GyroidBandEdge {
+    x_lo: f32,
+    x_hi: f32,
+    idx: u32,
+}
+
 #[derive(Default)]
 struct ContourEdgeIndex {
     edges: Vec<([f64; 2], [f64; 2])>,
     band_off: Vec<u32>,
-    band_idx: Vec<u32>,
+    band_idx: Vec<GyroidBandEdge>,
     min_y: f64,
     max_y: f64,
     inv_band_h: f64,
@@ -138,13 +123,18 @@ impl ContourEdgeIndex {
         }
         self.band_off[band_count] = total;
         self.band_idx.clear();
-        self.band_idx.resize(total as usize, 0);
+        self.band_idx.resize(total as usize, GyroidBandEdge::default());
         for (ei, &(a, b)) in self.edges.iter().enumerate() {
             let lo = band_of(a[1].min(b[1]));
             let hi = band_of(a[1].max(b[1]));
+            let entry = GyroidBandEdge {
+                x_lo: a[0].min(b[0]) as f32,
+                x_hi: a[0].max(b[0]) as f32,
+                idx: ei as u32,
+            };
             for band in lo..=hi {
                 let pos = self.band_off[band] as usize;
-                self.band_idx[pos] = ei as u32;
+                self.band_idx[pos] = entry;
                 self.band_off[band] = (pos + 1) as u32;
             }
         }
@@ -152,6 +142,26 @@ impl ContourEdgeIndex {
             self.band_off[i] = self.band_off[i - 1];
         }
         self.band_off[0] = 0;
+        for band in 0..band_count {
+            let start = self.band_off[band] as usize;
+            let end = self.band_off[band + 1] as usize;
+            let slice = &mut self.band_idx[start..end];
+            if slice.len() > 1 {
+                if slice.len() <= 24 {
+                    for k in 1..slice.len() {
+                        let key = slice[k];
+                        let mut m = k;
+                        while m > 0 && slice[m - 1].x_lo > key.x_lo {
+                            slice[m] = slice[m - 1];
+                            m -= 1;
+                        }
+                        slice[m] = key;
+                    }
+                } else {
+                    slice.sort_unstable_by(|a, b| a.x_lo.total_cmp(&b.x_lo));
+                }
+            }
+        }
         self.min_y = min_y;
         self.max_y = max_y;
         self.inv_band_h = inv_band_h;
@@ -178,14 +188,23 @@ impl ContourEdgeIndex {
         let start = self.band_off[band] as usize;
         let end = self.band_off[band + 1] as usize;
         let (px, py) = (pt[0], pt[1]);
+        let px_lo_f = (px - 1e-3) as f32;
         let mut inside = false;
-        for &ei in &self.band_idx[start..end] {
-            let (b0, b1) = self.edges[ei as usize];
+        for &entry in &self.band_idx[start..end] {
+            if entry.x_hi < px_lo_f {
+                continue;
+            }
+            let (b0, b1) = self.edges[entry.idx as usize];
             // Exact `point_in_polygon_vertices` predicate with (xj,yj)=b0, (xi,yi)=b1.
-            let intersect = ((b1[1] > py) != (b0[1] > py))
-                && (px < (b0[0] - b1[0]) * (py - b1[1]) / (b0[1] - b1[1] + 1e-12) + b1[0]);
-            if intersect {
-                inside = !inside;
+            if (b1[1] > py) != (b0[1] > py) {
+                if px >= b0[0].max(b1[0]) {
+                    continue;
+                }
+                if px < b0[0].min(b1[0])
+                    || px < (b0[0] - b1[0]) * (py - b1[1]) / (b0[1] - b1[1] + 1e-12) + b1[0]
+                {
+                    inside = !inside;
+                }
             }
         }
         inside
@@ -322,6 +341,7 @@ fn clip_polyline_to_beads(
         active.clear();
     };
 
+    let mut prev_inside: Option<bool> = None;
     for seg in pts.windows(2) {
         let a0 = seg[0];
         let a1 = seg[1];
@@ -334,7 +354,10 @@ fn clip_polyline_to_beads(
         let smax_x = a0[0].max(a1[0]) + 1e-6;
         let smin_y = a0[1].min(a1[1]) - 1e-6;
         let smax_y = a0[1].max(a1[1]) + 1e-6;
+        let smin_x_f = (smin_x - 1e-3) as f32;
+        let smax_x_f = (smax_x + 1e-3) as f32;
 
+        let mut clean = true;
         let lo_raw = index.band_for(smin_y);
         let hi_raw = index.band_for(smax_y);
         if hi_raw >= 0 && lo_raw <= last_band {
@@ -343,8 +366,14 @@ fn clip_polyline_to_beads(
             if lo == hi {
                 let start = index.band_off[lo] as usize;
                 let end = index.band_off[lo + 1] as usize;
-                for &ei in &index.band_idx[start..end] {
-                    let (b0, b1) = index.edges[ei as usize];
+                for &entry in &index.band_idx[start..end] {
+                    if entry.x_lo > smax_x_f {
+                        break;
+                    }
+                    if entry.x_hi < smin_x_f {
+                        continue;
+                    }
+                    let (b0, b1) = index.edges[entry.idx as usize];
                     if b0[0].max(b1[0]) < smin_x
                         || b0[0].min(b1[0]) > smax_x
                         || b0[1].max(b1[1]) < smin_y
@@ -352,8 +381,25 @@ fn clip_polyline_to_beads(
                     {
                         continue;
                     }
-                    if let Some(t) = segment_intersection_t(a0, a1, b0, b1) {
-                        splits.push(t);
+                    let dax = a1[0] - a0[0];
+                    let day = a1[1] - a0[1];
+                    let dbx = b1[0] - b0[0];
+                    let dby = b1[1] - b0[1];
+                    let denom = dax * dby - day * dbx;
+                    if denom.abs() <= 1e-12 {
+                        clean = false;
+                        continue;
+                    }
+                    let rx = b0[0] - a0[0];
+                    let ry = b0[1] - a0[1];
+                    let inv_d = 1.0 / denom;
+                    let t = (rx * dby - ry * dbx) * inv_d;
+                    let u = (rx * day - ry * dax) * inv_d;
+                    if (-1e-6..=1.0 + 1e-6).contains(&t) && (-1e-6..=1.0 + 1e-6).contains(&u) {
+                        clean = false;
+                        if (-1e-9..=1.0 + 1e-9).contains(&t) && (-1e-9..=1.0 + 1e-9).contains(&u) {
+                            splits.push(t.clamp(0.0, 1.0));
+                        }
                     }
                 }
             } else {
@@ -361,8 +407,14 @@ fn clip_polyline_to_beads(
                 for band in lo..=hi {
                     let start = index.band_off[band] as usize;
                     let end = index.band_off[band + 1] as usize;
-                    for &ei in &index.band_idx[start..end] {
-                        let (b0, b1) = index.edges[ei as usize];
+                    for &entry in &index.band_idx[start..end] {
+                        if entry.x_lo > smax_x_f {
+                            break;
+                        }
+                        if entry.x_hi < smin_x_f {
+                            continue;
+                        }
+                        let (b0, b1) = index.edges[entry.idx as usize];
                         if b0[0].max(b1[0]) < smin_x
                             || b0[0].min(b1[0]) > smax_x
                             || b0[1].max(b1[1]) < smin_y
@@ -370,7 +422,7 @@ fn clip_polyline_to_beads(
                         {
                             continue;
                         }
-                        cands.push(ei);
+                        cands.push(entry.idx);
                     }
                 }
                 if cands.len() > 1 {
@@ -379,17 +431,63 @@ fn clip_polyline_to_beads(
                 }
                 for &ei in cands.iter() {
                     let (b0, b1) = index.edges[ei as usize];
-                    if let Some(t) = segment_intersection_t(a0, a1, b0, b1) {
-                        splits.push(t);
+                    let dax = a1[0] - a0[0];
+                    let day = a1[1] - a0[1];
+                    let dbx = b1[0] - b0[0];
+                    let dby = b1[1] - b0[1];
+                    let denom = dax * dby - day * dbx;
+                    if denom.abs() <= 1e-12 {
+                        clean = false;
+                        continue;
+                    }
+                    let rx = b0[0] - a0[0];
+                    let ry = b0[1] - a0[1];
+                    let inv_d = 1.0 / denom;
+                    let t = (rx * dby - ry * dbx) * inv_d;
+                    let u = (rx * day - ry * dax) * inv_d;
+                    if (-1e-6..=1.0 + 1e-6).contains(&t) && (-1e-6..=1.0 + 1e-6).contains(&u) {
+                        clean = false;
+                        if (-1e-9..=1.0 + 1e-9).contains(&t) && (-1e-9..=1.0 + 1e-9).contains(&u) {
+                            splits.push(t.clamp(0.0, 1.0));
+                        }
                     }
                 }
             }
+        }
+
+        if splits.len() == 2 && clean {
+            let inside = match prev_inside {
+                Some(ins) => ins,
+                None => {
+                    let mid = [0.5 * (a0[0] + a1[0]), 0.5 * (a0[1] + a1[1])];
+                    let ins = index.contains(mid);
+                    prev_inside = Some(ins);
+                    ins
+                }
+            };
+            if inside {
+                if let Some(&last) = active.last() {
+                    let dx = last[0] - a0[0];
+                    let dy = last[1] - a0[1];
+                    if dx * dx + dy * dy > 1e-8 {
+                        flush(active, out_beads);
+                        active.push(a0);
+                    }
+                } else {
+                    active.push(a0);
+                }
+                active.push(a1);
+            } else if !active.is_empty() {
+                flush(active, out_beads);
+            }
+            continue;
         }
 
         if splits.len() > 2 {
             splits.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
         }
 
+        prev_inside = None;
         for w in splits.windows(2) {
             let ta = w[0];
             let tb = w[1];

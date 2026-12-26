@@ -242,6 +242,26 @@ impl EdgeIndex {
                 band_off[i] = band_off[i - 1];
             }
             band_off[0] = 0;
+            for b in 0..band_count {
+                let lo = band_off[b] as usize;
+                let hi = band_off[b + 1] as usize;
+                let slice = &mut band_edges[lo..hi];
+                if slice.len() > 1 {
+                    if slice.len() <= 24 {
+                        for k in 1..slice.len() {
+                            let key = slice[k];
+                            let mut m = k;
+                            while m > 0 && slice[m - 1].x_lo > key.x_lo {
+                                slice[m] = slice[m - 1];
+                                m -= 1;
+                            }
+                            slice[m] = key;
+                        }
+                    } else {
+                        slice.sort_unstable_by(|a, b| a.x_lo.total_cmp(&b.x_lo));
+                    }
+                }
+            }
         }
 
         Self {
@@ -432,7 +452,10 @@ impl EdgeIndex {
             let slice_start = edges_base + all_band_off[off_base + band] as usize;
             let slice_end = edges_base + all_band_off[off_base + band + 1] as usize;
             for &entry in &all_band_edges[slice_start..slice_end] {
-                if entry.x_hi < b_min_x_f || entry.x_lo > b_max_x_f {
+                if entry.x_lo > b_max_x_f {
+                    break;
+                }
+                if entry.x_hi < b_min_x_f {
                     continue;
                 }
                 let i = entry.edge as usize;
@@ -495,9 +518,9 @@ const POLY_BAND_MIN_POLYS: usize = 16;
 
 const COV_ORACLE_DIM: usize = 256;
 const COV_ORACLE_WORDS_PER_ROW: usize = COV_ORACLE_DIM / 32; // 4 u64s/row = 128 2-bit cells
-const COV_ORACLE_EMPTY: u8 = 0;
-const COV_ORACLE_SOLID: u8 = 1;
-const COV_ORACLE_BOUNDARY: u8 = 2;
+pub(crate) const COV_ORACLE_EMPTY: u8 = 0;
+pub(crate) const COV_ORACLE_SOLID: u8 = 1;
+pub(crate) const COV_ORACLE_BOUNDARY: u8 = 2;
 
 /// Exact 2-bit conservative spatial cell oracle (`4 KiB` inline, zero heap allocs)
 /// for `LayerCoverageIndex`: non-boundary cells are provably constant (`ALL_SOLID`
@@ -556,6 +579,31 @@ impl CoverageCellOracle {
             return COV_ORACLE_BOUNDARY;
         }
         if self.classify_point(a) == COV_ORACLE_SOLID {
+            COV_ORACLE_SOLID
+        } else {
+            COV_ORACLE_EMPTY
+        }
+    }
+
+    /// Tri-state AABB classification:
+    /// - `COV_ORACLE_EMPTY`: completely outside grid, or wholly inside grid with zero boundary cells and EMPTY.
+    /// - `COV_ORACLE_SOLID`: wholly inside grid with zero boundary cells and SOLID.
+    /// - `COV_ORACLE_BOUNDARY`: intersects a boundary cell, straddles grid edge, or oracle invalid.
+    #[inline]
+    fn classify_aabb(&self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> u8 {
+        if !self.valid {
+            return COV_ORACLE_BOUNDARY;
+        }
+        if max_x < self.gx_min || min_x >= self.gx_max || max_y < self.gy_min || min_y >= self.gy_max {
+            return COV_ORACLE_EMPTY;
+        }
+        if !self.aabb_clear_of_boundary(min_x, min_y, max_x, max_y) {
+            return COV_ORACLE_BOUNDARY;
+        }
+        if min_x < self.gx_min || max_x >= self.gx_max || min_y < self.gy_min || max_y >= self.gy_max {
+            return COV_ORACLE_BOUNDARY;
+        }
+        if self.classify_point([min_x, min_y]) == COV_ORACLE_SOLID {
             COV_ORACLE_SOLID
         } else {
             COV_ORACLE_EMPTY
@@ -1192,6 +1240,14 @@ impl<'a> LayerCoverage<'a> {
     }
 
     #[inline(always)]
+    pub(crate) fn classify_point(&self, pt: [f64; 2]) -> u8 {
+        if self.is_empty() {
+            return COV_ORACLE_EMPTY;
+        }
+        self.index.cell_oracle.classify_point(pt)
+    }
+
+    #[inline(always)]
     pub(crate) fn segment_clear_of_boundary(&self, a: [f64; 2], b: [f64; 2]) -> bool {
         self.index.cell_oracle.segment_clear_of_boundary(a, b)
     }
@@ -1199,6 +1255,14 @@ impl<'a> LayerCoverage<'a> {
     #[inline(always)]
     pub(crate) fn aabb_clear_of_boundary(&self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> bool {
         self.index.cell_oracle.aabb_clear_of_boundary(min_x, min_y, max_x, max_y)
+    }
+
+    #[inline(always)]
+    pub(crate) fn classify_aabb(&self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> u8 {
+        if self.is_empty() {
+            return COV_ORACLE_EMPTY;
+        }
+        self.index.cell_oracle.classify_aabb(min_x, min_y, max_x, max_y)
     }
 
     #[inline]
@@ -1528,6 +1592,18 @@ impl<'a> core::ops::Index<usize> for CoverageList<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IslandClassifierScope {
+    Uniform(InfillRegionKind),
+    Mixed {
+        active_above: u32,
+        active_below: u32,
+        const_solid_top: bool,
+        const_solid_bottom: bool,
+    },
+    Fallback,
+}
+
 pub struct SolidRegionClassifier<'a> {
     above: CoverageList<'a>,
     below: CoverageList<'a>,
@@ -1632,6 +1708,256 @@ impl<'a> SolidRegionClassifier<'a> {
     /// `true` when every point in this layer classifies solid due to bottom-layer count.
     pub fn is_bottom_zone(&self) -> bool {
         self.is_bottom_zone
+    }
+
+    /// Pre-classifies an entire island AABB against `above[0..n_top]` and `below[0..n_bot]`
+    /// using the conservative 2-bit `CoverageCellOracle`.
+    /// Bit-exact with per-point `kind_at` / `solid_intervals_with_kind`.
+    pub(crate) fn classify_island_aabb(
+        &self,
+        min_x: f64,
+        min_y: f64,
+        max_x: f64,
+        max_y: f64,
+    ) -> IslandClassifierScope {
+        if self.is_bottom_zone {
+            return IslandClassifierScope::Fallback;
+        }
+        let n_top = self.solid_layers_top.min(self.above.len());
+        let n_bot = self.solid_layers_bottom.min(self.below.len());
+        if n_top > 32 || n_bot > 32 {
+            return IslandClassifierScope::Fallback;
+        }
+        let mut active_above = 0u32;
+        let mut active_below = 0u32;
+        let mut const_solid_top = false;
+        let mut const_solid_bottom = false;
+
+        if n_top > 0 {
+            match self.above[0].classify_aabb(min_x, min_y, max_x, max_y) {
+                COV_ORACLE_EMPTY => {
+                    return IslandClassifierScope::Uniform(InfillRegionKind::TopSurface);
+                }
+                COV_ORACLE_SOLID => {}
+                _ => {
+                    active_above |= 1u32;
+                }
+            }
+            for k in 1..n_top {
+                match self.above[k].classify_aabb(min_x, min_y, max_x, max_y) {
+                    COV_ORACLE_EMPTY => {
+                        if active_above == 0 {
+                            return IslandClassifierScope::Uniform(InfillRegionKind::SolidTop);
+                        }
+                        const_solid_top = true;
+                        break;
+                    }
+                    COV_ORACLE_SOLID => {}
+                    _ => {
+                        active_above |= 1u32 << k;
+                    }
+                }
+            }
+        }
+        if const_solid_top {
+            return IslandClassifierScope::Mixed {
+                active_above,
+                active_below: 0,
+                const_solid_top: true,
+                const_solid_bottom: false,
+            };
+        }
+        if self.is_bottom_zone {
+            if active_above == 0 {
+                return IslandClassifierScope::Uniform(InfillRegionKind::SolidBottom);
+            }
+            return IslandClassifierScope::Mixed {
+                active_above,
+                active_below: 0,
+                const_solid_top: false,
+                const_solid_bottom: true,
+            };
+        }
+        for k in 0..n_bot {
+            match self.below[k].classify_aabb(min_x, min_y, max_x, max_y) {
+                COV_ORACLE_EMPTY => {
+                    if active_above == 0 {
+                        return IslandClassifierScope::Uniform(InfillRegionKind::SolidBottom);
+                    }
+                    const_solid_bottom = true;
+                    break;
+                }
+                COV_ORACLE_SOLID => {}
+                _ => {
+                    active_below |= 1u32 << k;
+                }
+            }
+        }
+        if active_above == 0 && active_below == 0 && !const_solid_bottom {
+            return IslandClassifierScope::Uniform(InfillRegionKind::SparseInternal);
+        }
+        IslandClassifierScope::Mixed {
+            active_above,
+            active_below,
+            const_solid_top: false,
+            const_solid_bottom,
+        }
+    }
+
+    /// Scoped variant of [`Self::solid_intervals_with_kind`] that skips all `above`/`below`
+    /// layers proven wholly solid over the island's AABB.
+    pub(crate) fn solid_intervals_with_kind_scoped(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        scope_above: u32,
+        scope_below: u32,
+        scope_const_top: bool,
+        scope_const_bottom: bool,
+        breakpoints: &mut Vec<f64>,
+        intervals: &mut Vec<(f64, f64, InfillRegionKind)>,
+        candidates: &mut Vec<u32>,
+    ) {
+        breakpoints.clear();
+        intervals.clear();
+        breakpoints.push(0.0);
+        breakpoints.push(1.0);
+        let midpoint = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
+        let mut active_above = 0u32;
+        let mut active_below = 0u32;
+        let mut const_solid_top = scope_const_top;
+        let mut const_solid_bottom = scope_const_bottom;
+
+        if (scope_above & 1) != 0 {
+            let above0 = &self.above[0];
+            let (_, oracle_solid) =
+                above0.add_segment_intersections_oracle(a, b, breakpoints, candidates);
+            if breakpoints.len() == 2 {
+                let is_solid = match oracle_solid {
+                    Some(s) => s,
+                    None => above0.contains_solid(midpoint),
+                };
+                if !is_solid {
+                    intervals.push((0.0, 1.0, InfillRegionKind::TopSurface));
+                    return;
+                }
+            } else {
+                active_above |= 1u32;
+            }
+        }
+        if !const_solid_top {
+            let mut ma = scope_above >> 1;
+            while ma != 0 {
+                let bit = ma.trailing_zeros() as usize;
+                ma &= ma - 1;
+                let k = bit + 1;
+                let layer = &self.above[k];
+                let before = breakpoints.len();
+                let (_, oracle_solid) =
+                    layer.add_segment_intersections_oracle(a, b, breakpoints, candidates);
+                if breakpoints.len() == before {
+                    let is_solid = match oracle_solid {
+                        Some(s) => s,
+                        None => layer.contains_solid(midpoint),
+                    };
+                    if !is_solid {
+                        if breakpoints.len() == 2 {
+                            intervals.push((0.0, 1.0, InfillRegionKind::SolidTop));
+                            return;
+                        }
+                        const_solid_top = true;
+                        break;
+                    }
+                } else {
+                    active_above |= 1u32 << k;
+                }
+            }
+        }
+        if const_solid_top {
+            if (active_above & 1) == 0 {
+                intervals.push((0.0, 1.0, InfillRegionKind::SolidTop));
+                return;
+            }
+        } else if !const_solid_bottom {
+            let mut mb = scope_below;
+            while mb != 0 {
+                let k = mb.trailing_zeros() as usize;
+                mb &= mb - 1;
+                let layer = &self.below[k];
+                let before = breakpoints.len();
+                let (_, oracle_solid) =
+                    layer.add_segment_intersections_oracle(a, b, breakpoints, candidates);
+                if breakpoints.len() == before {
+                    let is_solid = match oracle_solid {
+                        Some(s) => s,
+                        None => layer.contains_solid(midpoint),
+                    };
+                    if !is_solid {
+                        if breakpoints.len() == 2 {
+                            intervals.push((0.0, 1.0, InfillRegionKind::SolidBottom));
+                            return;
+                        }
+                        const_solid_bottom = true;
+                        break;
+                    }
+                } else {
+                    active_below |= 1u32 << k;
+                }
+            }
+        } else if breakpoints.len() == 2 {
+            // const_solid_bottom is true and active_above produced 0 breakpoints
+            intervals.push((0.0, 1.0, InfillRegionKind::SolidBottom));
+            return;
+        }
+        if breakpoints.len() == 2 {
+            return;
+        }
+        sort_f64_small(breakpoints);
+        breakpoints.dedup_by(|x, y| (*x - *y).abs() <= 1e-10);
+
+        for pair in breakpoints.windows(2) {
+            let (t0, t1) = (pair[0], pair[1]);
+            if t1 - t0 <= 1e-12 {
+                continue;
+            }
+            let t_mid = 0.5 * (t0 + t1);
+            let pt = [a[0] + (b[0] - a[0]) * t_mid, a[1] + (b[1] - a[1]) * t_mid];
+            let k = if (active_above & 1) != 0 && !self.above[0].contains_solid(pt) {
+                InfillRegionKind::TopSurface
+            } else if const_solid_top {
+                InfillRegionKind::SolidTop
+            } else {
+                let mut res = InfillRegionKind::SparseInternal;
+                let mut ma = active_above >> 1;
+                while ma != 0 {
+                    let bit = ma.trailing_zeros() as usize;
+                    ma &= ma - 1;
+                    if !self.above[bit + 1].contains_solid(pt) {
+                        res = InfillRegionKind::SolidTop;
+                        break;
+                    }
+                }
+                if res == InfillRegionKind::SparseInternal {
+                    if const_solid_bottom {
+                        res = InfillRegionKind::SolidBottom;
+                    } else {
+                        let mut mb = active_below;
+                        while mb != 0 {
+                            let bit = mb.trailing_zeros() as usize;
+                            mb &= mb - 1;
+                            if !self.below[bit].contains_solid(pt) {
+                                res = InfillRegionKind::SolidBottom;
+                                break;
+                            }
+                        }
+                    }
+                }
+                res
+            };
+            if k != InfillRegionKind::SparseInternal {
+                intervals.push((t0, t1, k));
+            }
+        }
     }
 
     /// `true` where the point belongs to a roof, floor or top surface rather than the sparse core.
@@ -2805,6 +3131,24 @@ impl SolidLayersPass {
             return;
         }
 
+        // Wave-208: Per-island AABB pre-classification against above/below cell oracles.
+        let (mut bb_min_x, mut bb_min_y, mut bb_max_x, mut bb_max_y) = (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for v in contour_current.vertices.iter() {
+            if v[0] < bb_min_x { bb_min_x = v[0]; }
+            if v[0] > bb_max_x { bb_max_x = v[0]; }
+            if v[1] < bb_min_y { bb_min_y = v[1]; }
+            if v[1] > bb_max_y { bb_max_y = v[1]; }
+        }
+        let island_scope = classifier.classify_island_aabb(bb_min_x, bb_min_y, bb_max_x, bb_max_y);
+        if island_scope == IslandClassifierScope::Uniform(InfillRegionKind::SparseInternal) {
+            return;
+        }
+
         // Alternate raster angle between +45 deg and -45 deg per layer
         let angle_rad = if layer_index.is_multiple_of(2) {
             core::f64::consts::FRAC_PI_4
@@ -3143,15 +3487,43 @@ impl SolidLayersPass {
                 // This emits skin only where kind_at says solid at EVERY point of
                 // the segment — sample-quantized emission overshot by up to one
                 // sample step into sparse bands at narrow hull edges (BROKEN-004 E1).
-                let a_pt = pt_at(lo);
-                let b_pt = pt_at(hi);
-                classifier.solid_intervals_with_kind(
-                    a_pt,
-                    b_pt,
-                    breakpoints,
-                    intervals,
-                    candidate_edges,
-                );
+                match island_scope {
+                    IslandClassifierScope::Uniform(k) => {
+                        intervals.clear();
+                        intervals.push((0.0, 1.0, k));
+                    }
+                    IslandClassifierScope::Mixed {
+                        active_above,
+                        active_below,
+                        const_solid_top,
+                        const_solid_bottom,
+                    } => {
+                        let a_pt = pt_at(lo);
+                        let b_pt = pt_at(hi);
+                        classifier.solid_intervals_with_kind_scoped(
+                            a_pt,
+                            b_pt,
+                            active_above,
+                            active_below,
+                            const_solid_top,
+                            const_solid_bottom,
+                            breakpoints,
+                            intervals,
+                            candidate_edges,
+                        );
+                    }
+                    IslandClassifierScope::Fallback => {
+                        let a_pt = pt_at(lo);
+                        let b_pt = pt_at(hi);
+                        classifier.solid_intervals_with_kind(
+                            a_pt,
+                            b_pt,
+                            breakpoints,
+                            intervals,
+                            candidate_edges,
+                        );
+                    }
+                }
 
                 for &(t0, t1, k) in intervals.iter() {
                     let seg_start_s = lo + (hi - lo) * t0;
