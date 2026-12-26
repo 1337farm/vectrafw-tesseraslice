@@ -1350,23 +1350,87 @@ fn coalesce_bead_knots_adaptive_into(
 /// contour of the current layer (beyond the wall boundary tolerance). See
 /// `crate::stray_veto` for the predicate and the current-layer coverage
 /// registry.
-fn span_is_stray(bead: &ExtrusionBeadComponent, k0: usize, k1: usize, styles: &crate::ecs_world::UniformBeadStyleTable) -> bool {
-    for r in k0..k1 {
-        let a = bead.vertices.vertex(r, styles);
-        let b = bead.vertices.vertex(r + 1, styles);
-        if crate::stray_veto::bead_segment_is_stray(
-            bead.role_tag,
-            bead,
-            a.x,
-            a.y,
-            b.x,
-            b.y,
-            a.width_mm.max(b.width_mm),
-        ) {
-            return true;
+#[inline]
+fn span_is_stray(
+    bead: &ExtrusionBeadComponent,
+    k0: usize,
+    k1: usize,
+    styles: &crate::ecs_world::UniformBeadStyleTable,
+) -> bool {
+    if crate::stray_veto::role_prints_off_part_by_design(bead.role_tag) {
+        return false;
+    }
+    crate::stray_veto::with_active_coverage(bead, |cov| {
+        span_is_stray_with_cov(cov, bead, k0, k1, styles)
+    })
+}
+
+#[inline]
+fn span_is_stray_with_cov(
+    cov: &crate::stray_veto::LayerCoverage,
+    bead: &ExtrusionBeadComponent,
+    k0: usize,
+    k1: usize,
+    styles: &crate::ecs_world::UniformBeadStyleTable,
+) -> bool {
+    if cov.is_empty() {
+        return false;
+    }
+    match &bead.vertices {
+        crate::ecs_world::BeadVertices::Span { start, len, style_idx } => {
+            let xy = styles.span_slice(*start, *len);
+            let st = styles.get(*style_idx);
+            let n = *len as usize;
+            let const_w = !st.reversed
+                && st.odd_width_mm == 0.0
+                && st.last_width_mul == 1.0
+                && st.prev_width_mul == 1.0;
+            for r in k0..k1 {
+                let a = xy[r];
+                let b = xy[r + 1];
+                let w = if const_w {
+                    st.width_mm
+                } else {
+                    st.width_at(r, n).max(st.width_at(r + 1, n))
+                };
+                if cov.segment_is_stray(a[0], a[1], b[0], b[1], w) {
+                    return true;
+                }
+            }
+            false
+        }
+        crate::ecs_world::BeadVertices::Uniform { xy, style_idx } => {
+            let st = styles.get(*style_idx);
+            let n = xy.len();
+            let const_w = !st.reversed
+                && st.odd_width_mm == 0.0
+                && st.last_width_mul == 1.0
+                && st.prev_width_mul == 1.0;
+            for r in k0..k1 {
+                let a = xy[r];
+                let b = xy[r + 1];
+                let w = if const_w {
+                    st.width_mm
+                } else {
+                    st.width_at(r, n).max(st.width_at(r + 1, n))
+                };
+                if cov.segment_is_stray(a[0], a[1], b[0], b[1], w) {
+                    return true;
+                }
+            }
+            false
+        }
+        crate::ecs_world::BeadVertices::Varied(v) => {
+            for r in k0..k1 {
+                let a = &v[r];
+                let b = &v[r + 1];
+                if cov.segment_is_stray(a.x, a.y, b.x, b.y, a.width_mm.max(b.width_mm)) {
+                    return true;
+                }
+            }
+            false
         }
     }
-    false
 }
 
 /// Encodes an `ExtrusionBeadComponent` into a sequence of $C^4$-continuous Quintic B-Spline
@@ -2587,6 +2651,7 @@ pub fn encode_bead_to_vectra_ir_splines_into(
 
             // Pass C: quintic Hermite compilation with matched junction velocities.
             packets.reserve(spans.len());
+            let mut emit_spans = |cov_opt: Option<&crate::stray_veto::LayerCoverage>| {
             for sp in spans.iter() {
                 let v0: BeadVertex = bead.vertices.vertex(sp.k0, styles);
                 let v1: BeadVertex = bead.vertices.vertex(sp.k1, styles);
@@ -2595,8 +2660,10 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                 // site — never emit a span containing a bead segment whose
                 // midpoint lies outside all depth-0 contours of the current
                 // layer. Dropped spans also skip their filament advance below.
-                if !exempt_stray && span_is_stray(bead, sp.k0, sp.k1, styles) {
-                    continue;
+                if let Some(cov) = cov_opt {
+                    if span_is_stray_with_cov(cov, bead, sp.k0, sp.k1, styles) {
+                        continue;
+                    }
                 }
 
                 *cumulative_extruder_mm += sp.span_filament_mm;
@@ -2687,6 +2754,14 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                 };
                 pkt.seal();
                 packets.push(pkt);
+            }
+            };
+            if exempt_stray {
+                emit_spans(None);
+            } else {
+                crate::stray_veto::with_active_coverage(bead, |cov| {
+                    emit_spans(if cov.is_empty() { None } else { Some(cov) });
+                });
             }
         }
     }

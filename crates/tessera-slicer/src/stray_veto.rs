@@ -104,13 +104,29 @@ impl ContourSpan {
     }
 }
 
+#[inline(always)]
+fn floor_to_isize(v: f64) -> isize {
+    let i = v as isize;
+    if (i as f64) > v { i - 1 } else { i }
+}
+
 /// Owned per-layer containment index (`LayerCoverage`-like): the layer's
-/// contours packed into a single flat vertex slab plus the depth-0 (outermost) subset.
+/// contours packed into a single flat vertex slab plus the depth-0 (outermost) subset,
+/// and a zero-alloc 2 KiB inline 128x128 `inside_bits` cell oracle built in one O(E)
+/// scanline pass that proves interior midpoints non-stray in O(1).
 pub struct LayerCoverage {
     all_vertices: Vec<[f64; 2]>,
     contours: Vec<ContourSpan>,
     /// Indices into `contours` of the depth-0 (outermost) contours.
     outer: Vec<usize>,
+    /// Zero-alloc 128x128 bitset (`2 KiB`): bit `(cx, cy)` is 1 iff no depth-0 edge
+    /// passes within `pad` of cell `(cx, cy)` AND the cell center has odd outer parity.
+    grid_origin_x: f64,
+    grid_origin_y: f64,
+    grid_inv_cell: f64,
+    grid_nx: usize,
+    grid_ny: usize,
+    inside_bits: [[u64; 2]; 128],
 }
 
 impl LayerCoverage {
@@ -122,6 +138,12 @@ impl LayerCoverage {
             all_vertices: Vec::new(),
             contours: Vec::with_capacity(contours.len()),
             outer: Vec::new(),
+            grid_origin_x: 0.0,
+            grid_origin_y: 0.0,
+            grid_inv_cell: 0.0,
+            grid_nx: 0,
+            grid_ny: 0,
+            inside_bits: [[0u64; 2]; 128],
         };
         out.rebuild_from_contours(contours);
         out
@@ -201,6 +223,147 @@ impl LayerCoverage {
                 self.outer.push(i);
             }
         }
+        self.rebuild_outer_oracle();
+    }
+
+    /// Single-pass O(E) zero-alloc build of the 128x128 `inside_bits` oracle.
+    fn rebuild_outer_oracle(&mut self) {
+        self.grid_nx = 0;
+        self.grid_ny = 0;
+        if self.outer.is_empty() {
+            return;
+        }
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for &ci in &self.outer {
+            let c = &self.contours[ci];
+            if c.min_x < min_x { min_x = c.min_x; }
+            if c.min_y < min_y { min_y = c.min_y; }
+            if c.max_x > max_x { max_x = c.max_x; }
+            if c.max_y > max_y { max_y = c.max_y; }
+        }
+        if !(max_x > min_x && max_y > min_y)
+            || !min_x.is_finite()
+            || !min_y.is_finite()
+            || !max_x.is_finite()
+            || !max_y.is_finite()
+        {
+            return;
+        }
+
+        let span = (max_x - min_x).max(max_y - min_y);
+        // Leave 1 margin cell on each side so cell 0 is strictly outside all outer contours.
+        let cell = (span / 124.0).max(0.5);
+        let inv_cell = 1.0 / cell;
+        let origin_x = min_x - cell;
+        let origin_y = min_y - cell;
+        let nx = (((max_x - origin_x) * inv_cell) as usize + 2).min(128);
+        let ny = (((max_y - origin_y) * inv_cell) as usize + 2).min(128);
+        self.grid_origin_x = origin_x;
+        self.grid_origin_y = origin_y;
+        self.grid_inv_cell = inv_cell;
+        self.grid_nx = nx;
+        self.grid_ny = ny;
+
+        let mut boundary = [[0u64; 2]; 128];
+        let mut toggle = [[0u64; 2]; 128];
+
+        let pad = 1e-3f64;
+        let max_cx = (nx - 1) as isize;
+        let max_cy = (ny - 1) as isize;
+        let all_v = &self.all_vertices;
+
+        for &ci in &self.outer {
+            let c = &self.contours[ci];
+            let pts = &all_v[c.start as usize..c.end as usize];
+            let n = pts.len();
+            if n < 3 {
+                continue;
+            }
+            let mut j = n - 1;
+            for i in 0..n {
+                let (x0, y0) = (pts[i][0], pts[i][1]);
+                let (x1, y1) = (pts[j][0], pts[j][1]);
+                let ex_lo = x0.min(x1) - pad;
+                let ex_hi = x0.max(x1) + pad;
+                let ey_lo = y0.min(y1) - pad;
+                let ey_hi = y0.max(y1) + pad;
+                let cx0 = floor_to_isize((ex_lo - origin_x) * inv_cell).clamp(0, max_cx) as usize;
+                let cx1 = floor_to_isize((ex_hi - origin_x) * inv_cell).clamp(0, max_cx) as usize;
+                let cy0 = floor_to_isize((ey_lo - origin_y) * inv_cell).clamp(0, max_cy) as usize;
+                let cy1 = floor_to_isize((ey_hi - origin_y) * inv_cell).clamp(0, max_cy) as usize;
+
+                // 1. Mark conservative boundary cells touched by the edge.
+                if cx1 - cx0 <= 2 || cy1 - cy0 <= 2 {
+                    for cy in cy0..=cy1 {
+                        for cx in cx0..=cx1 {
+                            boundary[cy][cx >> 6] |= 1u64 << (cx & 63);
+                        }
+                    }
+                } else {
+                    let dx = x1 - x0;
+                    let inv_dy = 1.0 / (y1 - y0);
+                    for cy in cy0..=cy1 {
+                        let slab_y0 = origin_y + (cy as f64) * cell - pad;
+                        let slab_y1 = origin_y + ((cy + 1) as f64) * cell + pad;
+                        let ta = ((slab_y0 - y0) * inv_dy).clamp(0.0, 1.0);
+                        let tb = ((slab_y1 - y0) * inv_dy).clamp(0.0, 1.0);
+                        let xa = x0 + ta * dx;
+                        let xb = x0 + tb * dx;
+                        let rx0 = floor_to_isize((xa.min(xb) - pad - origin_x) * inv_cell)
+                            .clamp(cx0 as isize, cx1 as isize) as usize;
+                        let rx1 = floor_to_isize((xa.max(xb) + pad - origin_x) * inv_cell)
+                            .clamp(cx0 as isize, cx1 as isize) as usize;
+                        for cx in rx0..=rx1 {
+                            boundary[cy][cx >> 6] |= 1u64 << (cx & 63);
+                        }
+                    }
+                }
+
+                // 2. Accumulate exact scanline parity toggles at every straddled row center.
+                if y0 != y1 {
+                    let inv_dy = (x1 - x0) / (y1 - y0 + 1e-12);
+                    for cy in cy0..=cy1 {
+                        let row_y = origin_y + (cy as f64 + 0.5) * cell;
+                        if (y0 > row_y) != (y1 > row_y) {
+                            let x_cross = inv_dy * (row_y - y0) + x0;
+                            let t = (x_cross - origin_x) * inv_cell - 0.5;
+                            let k = if t < 0.0 { 0usize } else { (t as usize) + 1 };
+                            if k < nx {
+                                toggle[cy][k >> 6] ^= 1u64 << (k & 63);
+                            }
+                        }
+                    }
+                }
+                j = i;
+            }
+        }
+
+        // 3. Prefix-XOR each row's 128-bit toggle mask and clear boundary cells.
+        for cy in 0..ny {
+            let mut w0 = toggle[cy][0];
+            w0 ^= w0 << 1;
+            w0 ^= w0 << 2;
+            w0 ^= w0 << 4;
+            w0 ^= w0 << 8;
+            w0 ^= w0 << 16;
+            w0 ^= w0 << 32;
+            let carry = (w0 as i64 >> 63) as u64;
+            let mut w1 = toggle[cy][1];
+            w1 ^= w1 << 1;
+            w1 ^= w1 << 2;
+            w1 ^= w1 << 4;
+            w1 ^= w1 << 8;
+            w1 ^= w1 << 16;
+            w1 ^= w1 << 32;
+            w1 ^= carry;
+            self.inside_bits[cy][0] = w0 & !boundary[cy][0];
+            self.inside_bits[cy][1] = w1 & !boundary[cy][1];
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -218,6 +381,22 @@ impl LayerCoverage {
         }
         let mx = 0.5 * (ax + bx);
         let my = 0.5 * (ay + by);
+
+        // O(1) zero-alloc oracle fast path: bit 1 proves strictly inside at least one depth-0 contour.
+        if self.grid_nx > 0 {
+            let fx = (mx - self.grid_origin_x) * self.grid_inv_cell;
+            let fy = (my - self.grid_origin_y) * self.grid_inv_cell;
+            if fx >= 0.0 && fy >= 0.0 {
+                let cx = fx as usize;
+                let cy = fy as usize;
+                if cx < self.grid_nx && cy < self.grid_ny {
+                    if (self.inside_bits[cy][cx >> 6] >> (cx & 63)) & 1 != 0 {
+                        return false;
+                    }
+                }
+            }
+        }
+
         let all_v = &self.all_vertices;
 
         // Inside any depth-0 contour → inside the part silhouette → keep.
@@ -377,6 +556,17 @@ fn install_active(active: Option<ActiveVeto>) {
     });
 }
 
+/// Runs `f` with the active `LayerCoverage` for `bead` acquired once, avoiding
+/// per-segment lock acquisitions across multi-span beads.
+#[inline]
+pub fn with_active_coverage<R>(
+    bead: &ExtrusionBeadComponent,
+    f: impl FnOnce(&LayerCoverage) -> R,
+) -> R {
+    let addr = bead as *const ExtrusionBeadComponent as usize;
+    read_active(addr, f)
+}
+
 /// Reads the active coverage for `bead` (if the bead belongs to the installed
 /// buffer) and evaluates the stray predicate on segment `a→b`.
 ///
@@ -401,7 +591,7 @@ pub fn bead_segment_is_stray(
 }
 
 #[cfg(not(test))]
-fn read_active<R>(addr: usize, f: impl Fn(&LayerCoverage) -> R) -> R {
+fn read_active<R>(addr: usize, f: impl FnOnce(&LayerCoverage) -> R) -> R {
     VETO_SLOT.with(|slot| match slot {
         Some(active) if addr >= active.bead_lo && addr < active.bead_hi => f(&active.coverage),
         _ => f(&EMPTY_COVERAGE),
@@ -409,7 +599,7 @@ fn read_active<R>(addr: usize, f: impl Fn(&LayerCoverage) -> R) -> R {
 }
 
 #[cfg(test)]
-fn read_active<R>(addr: usize, f: impl Fn(&LayerCoverage) -> R) -> R {
+fn read_active<R>(addr: usize, f: impl FnOnce(&LayerCoverage) -> R) -> R {
     let snapshot = TEST_VETO.with(|slot| slot.borrow().as_ref().map(alloc::rc::Rc::clone));
     match snapshot {
         Some(active) if addr >= active.bead_lo && addr < active.bead_hi => f(&active.coverage),
@@ -423,6 +613,12 @@ static EMPTY_COVERAGE: LayerCoverage = LayerCoverage {
     all_vertices: Vec::new(),
     contours: Vec::new(),
     outer: Vec::new(),
+    grid_origin_x: 0.0,
+    grid_origin_y: 0.0,
+    grid_inv_cell: 0.0,
+    grid_nx: 0,
+    grid_ny: 0,
+    inside_bits: [[0u64; 2]; 128],
 };
 
 #[cfg(test)]
