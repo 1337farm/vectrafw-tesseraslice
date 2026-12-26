@@ -25,12 +25,14 @@ pub mod vir_container;
 
 pub use estimator::{LayerBeads, PrintEstimate, PrintEstimator, PrintEstimatorConfig};
 pub use vir_container::{
-    decode_packet_block, encode_packet_block, encode_packet_payload, VirCompactPacket,
-    VirCompactPacket64, VirError, VirFileHeader64, VirHeader, VirLayerEntry, VirLayerIndex,
-    VirLayerIndexEntry64, VirReader, VirSegmentPacket128, VirSplinePacket, VirStreamContainerReader,
+    decode_packet_block, decode_vhk1_block, encode_header_with_codec, encode_packet_block,
+    encode_packet_payload, encode_vhk1_or_vpb1_block_into, VirCompactPacket, VirCompactPacket64,
+    VirError, VirFileHeader64, VirHeader, VirLayerEntry, VirLayerIndex, VirLayerIndexEntry64,
+    VirReader, VirSegmentPacket128, VirSplinePacket, VirStreamContainerReader,
     VirStreamContainerWriter, VirWriter, VIR_FOOTER_MAGIC, VIR_FOOTER_SIZE, VIR_HEADER_SIZE,
     VIR_LAYER_ENTRY_SIZE, VIR_MAGIC, VIR_PACKET_BLOCK_HEADER_SIZE, VIR_PACKET_BLOCK_MAGIC,
-    VIR_PACKET_CODEC_BYTE_PLANES, VIR_PACKET_PAYLOAD_SIZE, VIR_VPB3_WORD_COUNT, VIR_VERSION,
+    VIR_PACKET_BLOCK_MAGIC_VHK1, VIR_PACKET_CODEC_BYTE_PLANES, VIR_PACKET_CODEC_VHK1,
+    VIR_PACKET_PAYLOAD_SIZE, VIR_VPB3_WORD_COUNT, VIR_VERSION,
 };
 
 #[cfg(test)]

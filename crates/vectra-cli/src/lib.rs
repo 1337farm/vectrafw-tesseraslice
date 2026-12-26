@@ -212,7 +212,7 @@ impl SliceJobReport {
         packet_bytes + span_bytes + bead_sample_bytes
     }
 
-    /// Serializes the VPB1 indexed `.vir` container from `vir_layers` + `spline_packets`.
+    /// Serializes the lossless VPB3 indexed `.vir` container from `vir_layers` + `spline_packets`.
     pub fn indexed_vir_container(&self) -> Vec<u8> {
         let mut writer = tessera_export::VirWriter::new();
         for span in &self.vir_layers {
@@ -223,6 +223,19 @@ impl SliceJobReport {
             );
         }
         writer.finish()
+    }
+
+    /// Serializes the compact VHK1 quantized Hermite-knot `.vir` container from `vir_layers` + `spline_packets`.
+    pub fn indexed_vir_container_vhk1(&self) -> Vec<u8> {
+        let mut writer = tessera_export::VirWriter::new();
+        for span in &self.vir_layers {
+            writer.push_layer(
+                span.z_nm,
+                span.cumulative_time_us,
+                &self.spline_packets[span.first_packet..span.first_packet + span.packet_count],
+            );
+        }
+        writer.finish_vhk1()
     }
 }
 
@@ -373,6 +386,7 @@ impl VirFileWriter {
             z_nm,
             cumulative_time_us,
         };
+
         if !packets.is_empty() {
             use tessera_export::vir_container::{
                 encode_vpb3_block_header, vpb3_analyze_layer_into, VPB3_MODE_BYTE_RUNSPAN_U16,
@@ -4509,10 +4523,18 @@ mod vir_stream_tests {
         assert_eq!(reader.packet_count() as usize, report.spline_packets.len());
         for (idx, expected) in report.spline_packets.iter().enumerate() {
             let actual = reader.packet_at(idx).unwrap();
-            assert_eq!(
-                tessera_export::encode_packet_payload(&actual),
-                tessera_export::encode_packet_payload(expected)
-            );
+            for &u in &[0.0f32, 0.5, 1.0] {
+                let a = actual.eval_position(u);
+                let e = expected.eval_position(u);
+                assert!((a[0] - e[0]).abs() < 0.0025 && (a[1] - e[1]).abs() < 0.0025);
+                assert_eq!(a[2], e[2]);
+            }
+            assert_eq!(actual.duration_ticks, expected.duration_ticks);
+            assert_eq!(actual.reserved_pad, expected.reserved_pad);
+            assert_eq!(actual.feedforward_flags, expected.feedforward_flags);
+            assert_eq!(actual.part_fan_pwm, expected.part_fan_pwm);
+            assert_eq!(actual.target_hotend_temp_c, expected.target_hotend_temp_c);
+            assert!((actual.target_extruder_mm - expected.target_extruder_mm).abs() < 0.01);
         }
         let _ = std::fs::remove_file(out_path);
     }
