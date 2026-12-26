@@ -1406,16 +1406,6 @@ impl<'a> LayerCoverage<'a> {
         (depth[0] & 1 == 1) || (depth[1] & 1 == 1) || (depth[2] & 1 == 1)
     }
 
-    fn add_segment_intersections(
-        &self,
-        a: [f64; 2],
-        b: [f64; 2],
-        out: &mut Vec<f64>,
-        candidates: &mut Vec<u32>,
-    ) {
-        let _ = self.add_segment_intersections_checked(a, b, out, candidates);
-    }
-
     /// Returns:
     /// - `Some(false)` when `cell_oracle` proves zero crossings AND wholly EMPTY (air)
     /// - `Some(true)` when `cell_oracle` proves zero crossings AND wholly SOLID
@@ -1818,9 +1808,14 @@ impl<'a> SolidRegionClassifier<'a> {
 
         if n_top > 0 {
             let above0 = &self.above[0];
-            above0.add_segment_intersections(a, b, breakpoints, candidates);
+            let (_, oracle_solid) =
+                above0.add_segment_intersections_oracle(a, b, breakpoints, candidates);
             if breakpoints.len() == 2 {
-                if !above0.contains_solid(midpoint) {
+                let is_solid = match oracle_solid {
+                    Some(s) => s,
+                    None => above0.contains_solid(midpoint),
+                };
+                if !is_solid {
                     intervals.push((0.0, 1.0, InfillRegionKind::TopSurface));
                     return;
                 }
@@ -1830,16 +1825,23 @@ impl<'a> SolidRegionClassifier<'a> {
             for k in 1..n_top {
                 let layer = &self.above[k];
                 let before = breakpoints.len();
-                layer.add_segment_intersections(a, b, breakpoints, candidates);
+                let (_, oracle_solid) =
+                    layer.add_segment_intersections_oracle(a, b, breakpoints, candidates);
                 if breakpoints.len() == before {
-                    if !const_solid_top && !layer.contains_solid(midpoint) {
-                        if breakpoints.len() == 2 {
-                            intervals.push((0.0, 1.0, InfillRegionKind::SolidTop));
-                            return;
-                        }
-                        const_solid_top = true;
-                        if use_mask {
-                            break;
+                    if !const_solid_top {
+                        let is_solid = match oracle_solid {
+                            Some(s) => s,
+                            None => layer.contains_solid(midpoint),
+                        };
+                        if !is_solid {
+                            if breakpoints.len() == 2 {
+                                intervals.push((0.0, 1.0, InfillRegionKind::SolidTop));
+                                return;
+                            }
+                            const_solid_top = true;
+                            if use_mask {
+                                break;
+                            }
                         }
                     }
                 } else if use_mask {
@@ -1856,16 +1858,23 @@ impl<'a> SolidRegionClassifier<'a> {
             for k in 0..n_bot {
                 let layer = &self.below[k];
                 let before = breakpoints.len();
-                layer.add_segment_intersections(a, b, breakpoints, candidates);
+                let (_, oracle_solid) =
+                    layer.add_segment_intersections_oracle(a, b, breakpoints, candidates);
                 if breakpoints.len() == before {
-                    if !const_solid_top && !const_solid_bottom && !layer.contains_solid(midpoint) {
-                        if breakpoints.len() == 2 {
-                            intervals.push((0.0, 1.0, InfillRegionKind::SolidBottom));
-                            return;
-                        }
-                        const_solid_bottom = true;
-                        if use_mask {
-                            break;
+                    if !const_solid_top && !const_solid_bottom {
+                        let is_solid = match oracle_solid {
+                            Some(s) => s,
+                            None => layer.contains_solid(midpoint),
+                        };
+                        if !is_solid {
+                            if breakpoints.len() == 2 {
+                                intervals.push((0.0, 1.0, InfillRegionKind::SolidBottom));
+                                return;
+                            }
+                            const_solid_bottom = true;
+                            if use_mask {
+                                break;
+                            }
                         }
                     }
                 } else if use_mask {

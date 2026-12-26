@@ -809,6 +809,9 @@ impl WallOffsetScratch {
 }
 
 impl PolygonEdgeBands {
+    /// Only sort a band and binary-search it when it has more than this many edges;
+    /// small bands are faster to scan linearly and avoid sorting + indirect binary searches.
+    const BAND_SORT_THRESHOLD: usize = 24;
     #[cfg(test)]
     fn new(pts: &[[f64; 2]]) -> Self {
         let mut s = Self::default();
@@ -883,24 +886,26 @@ impl PolygonEdgeBands {
                 self.band_min_y = min_y;
                 self.inv_band_h = inv_band_h;
                 self.band_count = band_count;
-                let mut max_dy_per_band = vec![0.0f64; band_count];
+                self.band_max_dy.clear();
+                self.band_max_dy.resize(band_count, 0.0);
                 for b in 0..band_count {
                     let (s, e) = (self.band_off[b] as usize, self.band_off[b + 1] as usize);
                     let slice = &mut self.band_edges[s..e];
-                    slice.sort_by(|&a, &b| {
-                        edge_min_y(pts, n, a as usize)
-                            .total_cmp(&edge_min_y(pts, n, b as usize))
-                    });
-                    let mut m: f64 = 0.0;
-                    for &id in slice.iter() {
-                        let i = id as usize;
-                        let a = pts[i][1];
-                        let c = pts[if i == 0 { n - 1 } else { i - 1 }][1];
-                        m = m.max((a - c).abs());
+                    if slice.len() > Self::BAND_SORT_THRESHOLD {
+                        slice.sort_unstable_by(|&a, &b| {
+                            edge_min_y(pts, n, a as usize)
+                                .total_cmp(&edge_min_y(pts, n, b as usize))
+                        });
+                        let mut m: f64 = 0.0;
+                        for &id in slice.iter() {
+                            let i = id as usize;
+                            let a = pts[i][1];
+                            let c = pts[if i == 0 { n - 1 } else { i - 1 }][1];
+                            m = m.max((a - c).abs());
+                        }
+                        self.band_max_dy[b] = m;
                     }
-                    max_dy_per_band[b] = m;
                 }
-                self.band_max_dy = max_dy_per_band;
                 return;
             }
         }
@@ -926,16 +931,21 @@ impl PolygonEdgeBands {
         let start = self.band_off[b_idx] as usize;
         let end = self.band_off[b_idx + 1] as usize;
         let slice = &self.band_edges[start..end];
-        let d = self.band_max_dy[b_idx];
-        // An edge spans py only if min_y <= py < max_y; with max_y <=
-        // min_y + d, edges with min_y < py - d can never span py and
-        // contribute no crossing, and edges with min_y > py lie entirely
-        // above it. Both bounds are exact, so the scan window is a
-        // binary-searched slice of the min_y-sorted band.
-        let lo = slice.partition_point(|&id| edge_min_y(pts, n, id as usize) < py - d);
-        let hi = slice.partition_point(|&id| edge_min_y(pts, n, id as usize) <= py);
+        let window = if slice.len() > Self::BAND_SORT_THRESHOLD {
+            let d = self.band_max_dy[b_idx];
+            // An edge spans py only if min_y <= py < max_y; with max_y <=
+            // min_y + d, edges with min_y < py - d can never span py and
+            // contribute no crossing, and edges with min_y > py lie entirely
+            // above it. Both bounds are exact, so the scan window is a
+            // binary-searched slice of the min_y-sorted band.
+            let lo = slice.partition_point(|&id| edge_min_y(pts, n, id as usize) < py - d);
+            let hi = lo + slice[lo..].partition_point(|&id| edge_min_y(pts, n, id as usize) <= py);
+            &slice[lo..hi]
+        } else {
+            slice
+        };
         let mut crossings = 0usize;
-        for &idx in &slice[lo..hi] {
+        for &idx in window {
             let i = idx as usize;
             let a = pts[i];
             let b = pts[if i == 0 { n - 1 } else { i - 1 }];
@@ -975,15 +985,21 @@ impl PolygonEdgeBands {
             let start = self.band_off[b_idx] as usize;
             let end = self.band_off[b_idx + 1] as usize;
             let slice = &self.band_edges[start..end];
-            let d = self.band_max_dy[b_idx];
-            // A segment within eps of py needs min_y <= py + eps and
-            // max_y >= py - eps; with max_y <= min_y + d that means
-            // min_y >= py - eps - d. Both bounds are exact.
-            let w_lo =
-                slice.partition_point(|&id| edge_min_y(pts, n, id as usize) < py - eps - d);
-            let w_hi =
-                slice.partition_point(|&id| edge_min_y(pts, n, id as usize) <= py + eps);
-            for &idx in &slice[w_lo..w_hi] {
+            let window = if slice.len() > Self::BAND_SORT_THRESHOLD {
+                let d = self.band_max_dy[b_idx];
+                // A segment within eps of py needs min_y <= py + eps and
+                // max_y >= py - eps; with max_y <= min_y + d that means
+                // min_y >= py - eps - d. Both bounds are exact.
+                let w_lo =
+                    slice.partition_point(|&id| edge_min_y(pts, n, id as usize) < py - eps - d);
+                let w_hi = w_lo
+                    + slice[w_lo..]
+                        .partition_point(|&id| edge_min_y(pts, n, id as usize) <= py + eps);
+                &slice[w_lo..w_hi]
+            } else {
+                slice
+            };
+            for &idx in window {
                 let i = idx as usize;
                 let a = pts[i];
                 let b = pts[if i == 0 { n - 1 } else { i - 1 }];
