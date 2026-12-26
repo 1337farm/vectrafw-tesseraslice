@@ -133,3 +133,59 @@ per layer; page-cache bound) and the slicing-phase .vslab Z-window reads.
 4. Bridge spans (293 ms) + multi-wall offsetting (292 ms).
 5. Layer-pass unwrapped self (270 ms) — sanitizer (~130 ms) is the largest piece.
 6. Skin + sparse merge (206 ms).
+
+---
+
+## Wave 2 — dueling-agent debate (2026-12-26, outcome)
+
+Three analyst personas debated the top-3 candidates (classified infill gen /
+spline encoding / bead clip+veto) with cross-critiques; all consensus points were
+adjudicated with temporary nesting-aware self-time probes (since reverted).
+
+**Evidence gathered:**
+
+| Probe | Finding |
+|-------|---------|
+| Nesting-aware self-time ledger | Exact per-stage self times for all 33 stages (Σ self 3288/3490 ms) |
+| Encoder general-path wrap | 389.7 ms of 399.9 ms Encode (97.5%); fast path ~10 ms — already near-free |
+| Coalesce wrap | 130-134 ms — only 33% of the general path; the other ~260 ms is byte-critical quintic fitting/emission |
+| clip_bead whole-body wrap | 354 ms of BeadClip's ~372-442 ms |
+| bead_inside_solid_styled wrap | 127 ms total, but only ~4 ms runs inside the BeadClip stage (rest hides in caller parent self-times) |
+| Classified infill scanline-loop wrap | 398 ms of 440 ms (90%) |
+| Chord-classification section wrap | **400.8 ms = 94.5% of the scanline loop** — `classifier.solid_intervals_with_kind` per chord, NOT hole masking as originally guessed |
+| Boundary-query hit-rate counters | **1,695,829 calls → only 2,421 hits (0.14%)** |
+
+**Consensus verdict:** Agent C's prefilter won (#1, implemented); Agent A's real
+target is the chord classification (#2, 400 ms); Agent B's fast-path idea was
+rejected (fast path already near-free; general path is byte-critical).
+
+**Implemented (`515216a`):** per-Y-band X-bin CSR sub-index on `ParityIndex` —
+each edge is inserted into every X-bin its closed X interval overlaps, so
+`boundary_parameters_into_checked` examines only the bins covering the segment's
+X range (~1-3 edges vs ~70-100). Exactness: examined set is a superset of the
+plain scan's candidates under the identical per-edge test; duplicate visits are
+safe (every `ts` consumer sorts+dedups; `clean` is order-independent).
+Lookahead `prev_parity_index` builds band-only (`rebuild_bands_only`); queries
+fall back to the plain band scan when the sub-index is absent.
+
+**Measured:** bead clip + veto 372-380 → 226.6 ms (−140 ms); solid-region build
+25.0 → 56.7 ms (+32 ms xbin build cost); release wall 3810 → ~3735 ms; .vir
+byte-identical. All gates green (0 warnings, 45/45 tests, memory audits PASS,
+antt exit 0).
+
+**Revised priority list (post-wave-2):**
+
+1. **Classified infill chord classification — 400 ms** (`classifier.solid_intervals_with_kind`
+   per surviving chord, 111K calls; inside `generate_classified_infill_..._into`,
+   `solid_layers.rs` scanline loop). Largest remaining single item; needs an
+   internal split (breakpoint collection vs interval classification vs emission)
+   before choosing an approach.
+2. Spline encoding general path fitting/emission — ~260 ms, byte-critical
+   arithmetic; coalesce 130 ms has knot-survival divergence risk.
+3. Bead clip remainder — ~226 ms (contains/midpoint queries, exact clip splits,
+   emission); `clearly_outside_solid` (127 ms) could take the same x-bin
+   treatment for its near-boundary part (point query, bins over
+   [px−clearance, px+clearance]).
+4. Bridge spans (293 ms) + multi-wall offsetting (292 ms).
+5. Layer-pass unwrapped self (~270 ms) — sanitizer (~130 ms) largest piece.
+6. Skin + sparse merge (206 ms).
