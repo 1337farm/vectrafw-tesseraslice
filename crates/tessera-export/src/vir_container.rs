@@ -160,23 +160,24 @@ impl VirWriter {
         self.packets.extend_from_slice(packets);
     }
 
-    /// Serializes and seals the VPB1 indexed container with CRCs and footer.
+    /// Serializes and seals the VPB2 indexed container with CRCs and footer.
     pub fn finish(self) -> Vec<u8> {
         let layer_count = self.layers.len() as u32;
         let packet_count = self.packets.len() as u32;
-        let packet_bytes = packet_count as usize * VIR_PACKET_PAYLOAD_SIZE
-            + self
-                .layers
-                .iter()
-                .filter(|layer| layer.packet_count > 0)
-                .count()
-                * VIR_PACKET_BLOCK_HEADER_SIZE;
-        let total_size = VIR_HEADER_SIZE
+        let nonempty_layers = self
+            .layers
+            .iter()
+            .filter(|layer| layer.packet_count > 0)
+            .count();
+        // Estimate VPB2 size (~65% of VPB1) to avoid over-allocation while minimizing reallocs.
+        let est_packet_bytes = (packet_count as usize * VIR_PACKET_PAYLOAD_SIZE) * 2 / 3
+            + nonempty_layers * (VIR_PACKET_BLOCK_HEADER_SIZE + VIR_VPB2_MASK_BYTES + VIR_PACKET_PAYLOAD_SIZE);
+        let est_total = VIR_HEADER_SIZE
             + (layer_count as usize * VIR_LAYER_ENTRY_SIZE)
-            + packet_bytes
+            + est_packet_bytes
             + VIR_FOOTER_SIZE;
 
-        let mut out = Vec::with_capacity(total_size);
+        let mut out = Vec::with_capacity(est_total);
         out.extend_from_slice(&encode_header(layer_count, packet_count));
         assert_eq!(out.len(), VIR_HEADER_SIZE);
 
@@ -189,7 +190,7 @@ impl VirWriter {
             }
             let start = entry.first_packet_idx as usize;
             let end = start + entry.packet_count as usize;
-            out.extend_from_slice(&encode_packet_block(&self.packets[start..end]));
+            out.extend_from_slice(&encode_vpb2_block(&self.packets[start..end]));
         }
 
         out.extend_from_slice(&VIR_FOOTER_MAGIC);
@@ -199,21 +200,30 @@ impl VirWriter {
     }
 }
 
-/// Encodes the 24-byte VPB1 container header (magic, version, counts, CRC32C).
-/// Shared by the in-memory `VirWriter` and the streaming file writer so both
-/// produce byte-identical containers.
-pub fn encode_header(layer_count: u32, packet_count: u32) -> [u8; VIR_HEADER_SIZE] {
+/// Encodes a 24-byte `.vir` container header with an explicit `packet_codec`.
+pub fn encode_header_with_codec(
+    layer_count: u32,
+    packet_count: u32,
+    packet_codec: u16,
+) -> [u8; VIR_HEADER_SIZE] {
     let mut out = [0u8; VIR_HEADER_SIZE];
     let mut header_buf = [0u8; 16];
     header_buf[0..4].copy_from_slice(&VIR_MAGIC);
     header_buf[4..6].copy_from_slice(&VIR_VERSION.to_le_bytes());
-    header_buf[6..8].copy_from_slice(&VIR_PACKET_CODEC_BYTE_PLANES.to_le_bytes());
+    header_buf[6..8].copy_from_slice(&packet_codec.to_le_bytes());
     header_buf[8..12].copy_from_slice(&layer_count.to_le_bytes());
     header_buf[12..16].copy_from_slice(&packet_count.to_le_bytes());
     let header_crc = crc32c(&header_buf);
     out[0..16].copy_from_slice(&header_buf);
     out[16..20].copy_from_slice(&header_crc.to_le_bytes());
     out
+}
+
+/// Encodes the 24-byte VPB2 container header (magic, version, codec=2, counts, CRC32C).
+/// Shared by the in-memory `VirWriter` and the streaming file writer so both
+/// produce byte-identical containers.
+pub fn encode_header(layer_count: u32, packet_count: u32) -> [u8; VIR_HEADER_SIZE] {
+    encode_header_with_codec(layer_count, packet_count, VIR_PACKET_CODEC_CONST_PLANES)
 }
 
 /// Encodes one 32-byte per-layer offset-table entry.
@@ -436,59 +446,127 @@ pub const VIR_VPB2_MASK_BYTES: usize = 14;
 ///
 /// On `Dragon_High_Poly.stl` (1.24M packets, 0.004 mm), 36/108 planes are
 /// constant in every nonempty layer block, cutting payload bytes by **-35.4%**.
-pub fn encode_vpb2_block(packets: &[VectraIrQuinticSplinePacket]) -> Vec<u8> {
+/// Encodes a 16-byte VPB2 packet block header (`[b"VPB2", count, payload_len, payload_crc]`).
+/// Shared by the in-memory `VirWriter` and streaming `VirFileWriter`.
+pub fn encode_vpb2_block_header(
+    packet_count: usize,
+    payload_len: usize,
+    payload_crc: u32,
+) -> [u8; VIR_PACKET_BLOCK_HEADER_SIZE] {
+    let count = u32::try_from(packet_count).unwrap_or(0);
+    let len = u32::try_from(payload_len).unwrap_or(0);
+    let mut out = [0u8; VIR_PACKET_BLOCK_HEADER_SIZE];
+    out[..4].copy_from_slice(&VIR_PACKET_BLOCK_MAGIC_V2);
+    out[4..8].copy_from_slice(&count.to_le_bytes());
+    out[8..12].copy_from_slice(&len.to_le_bytes());
+    out[12..16].copy_from_slice(&payload_crc.to_le_bytes());
+    out
+}
+
+/// Extracts all 27 little-endian `u32` words of a packet's 108-byte wire payload.
+/// Byte `b` (`0..4`) of word `w` (`0..27`) equals `encode_packet_payload(pkt)[w * 4 + b]`.
+#[inline(always)]
+pub fn packet_payload_words(pkt: &VectraIrQuinticSplinePacket) -> [u32; 27] {
+    let flags_word = u32::from_le_bytes([
+        pkt.part_fan_pwm,
+        pkt.reserved_pad,
+        (pkt.feedforward_flags.0 & 0xFF) as u8,
+        (pkt.feedforward_flags.0 >> 8) as u8,
+    ]);
+    [
+        pkt.poly_x[0].to_bits(),
+        pkt.poly_x[1].to_bits(),
+        pkt.poly_x[2].to_bits(),
+        pkt.poly_x[3].to_bits(),
+        pkt.poly_x[4].to_bits(),
+        pkt.poly_x[5].to_bits(),
+        pkt.poly_y[0].to_bits(),
+        pkt.poly_y[1].to_bits(),
+        pkt.poly_y[2].to_bits(),
+        pkt.poly_y[3].to_bits(),
+        pkt.poly_y[4].to_bits(),
+        pkt.poly_y[5].to_bits(),
+        pkt.poly_z[0].to_bits(),
+        pkt.poly_z[1].to_bits(),
+        pkt.poly_z[2].to_bits(),
+        pkt.poly_z[3].to_bits(),
+        pkt.poly_z[4].to_bits(),
+        pkt.poly_z[5].to_bits(),
+        pkt.area_poly[0].to_bits(),
+        pkt.area_poly[1].to_bits(),
+        pkt.area_poly[2].to_bits(),
+        pkt.area_poly[3].to_bits(),
+        pkt.duration_ticks,
+        pkt.target_extruder_mm.to_bits(),
+        pkt.target_hotend_temp_c.to_bits(),
+        flags_word,
+        pkt.crc32c,
+    ]
+}
+
+/// Branchless single-pass constancy scan over `packets`: returns `(first_words, diff_words, mask, payload_len)`.
+/// Byte `b` of word `w` is constant across all packets iff `((diff_words[w] >> (b * 8)) & 0xFF) == 0`.
+pub fn vpb2_scan_constant_planes(
+    packets: &[VectraIrQuinticSplinePacket],
+) -> ([u32; 27], [u32; 27], [u8; VIR_VPB2_MASK_BYTES], usize) {
     let count = packets.len();
-    let Ok(count_u32) = u32::try_from(count) else { return Vec::new(); };
-    if count == 0 {
-        let mut out = Vec::with_capacity(VIR_PACKET_BLOCK_HEADER_SIZE);
-        out.extend_from_slice(&VIR_PACKET_BLOCK_MAGIC_V2);
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&crc32c(&[]).to_le_bytes());
-        return out;
-    }
-
-    let first_payload = encode_packet_payload(&packets[0]);
-    let mut is_const = [true; VIR_PACKET_PAYLOAD_SIZE];
-    // Keep a full temporary transpose only if needed? Check constancy in one pass first.
-    let mut payloads: Vec<[u8; VIR_PACKET_PAYLOAD_SIZE]> = Vec::with_capacity(count);
-    payloads.push(first_payload);
-    for packet in &packets[1..] {
-        let pl = encode_packet_payload(packet);
-        for plane in 0..VIR_PACKET_PAYLOAD_SIZE {
-            if is_const[plane] && pl[plane] != first_payload[plane] {
-                is_const[plane] = false;
-            }
+    let first = packet_payload_words(&packets[0]);
+    let mut diff = [0u32; 27];
+    for pkt in &packets[1..] {
+        let w = packet_payload_words(pkt);
+        for i in 0..27 {
+            diff[i] |= w[i] ^ first[i];
         }
-        payloads.push(pl);
     }
-
     let mut mask = [0u8; VIR_VPB2_MASK_BYTES];
     let mut payload_len = VIR_VPB2_MASK_BYTES;
-    for plane in 0..VIR_PACKET_PAYLOAD_SIZE {
-        if is_const[plane] {
-            mask[plane >> 3] |= 1u8 << (plane & 7);
-            payload_len += 1;
-        } else {
-            payload_len += count;
+    for w in 0..27 {
+        let d = diff[w];
+        for b in 0..4 {
+            let plane = w * 4 + b;
+            if ((d >> (b * 8)) & 0xFF) == 0 {
+                mask[plane >> 3] |= 1u8 << (plane & 7);
+                payload_len += 1;
+            } else {
+                payload_len += count;
+            }
         }
     }
-    let Ok(payload_len_u32) = u32::try_from(payload_len) else {
+    (first, diff, mask, payload_len)
+}
+
+pub fn encode_vpb2_block(packets: &[VectraIrQuinticSplinePacket]) -> Vec<u8> {
+    let count = packets.len();
+    if u32::try_from(count).is_err() {
         return Vec::new();
-    };
+    }
+    if count == 0 {
+        return encode_vpb2_block_header(0, 0, crc32c(&[])).to_vec();
+    }
+
+    let (first, diff, mask, payload_len) = vpb2_scan_constant_planes(packets);
+    if u32::try_from(payload_len).is_err() {
+        return Vec::new();
+    }
 
     let mut out = Vec::with_capacity(VIR_PACKET_BLOCK_HEADER_SIZE + payload_len);
-    out.extend_from_slice(&VIR_PACKET_BLOCK_MAGIC_V2);
-    out.extend_from_slice(&count_u32.to_le_bytes());
-    out.extend_from_slice(&payload_len_u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // CRC placeholder
+    out.extend_from_slice(&encode_vpb2_block_header(count, payload_len, 0));
     out.extend_from_slice(&mask);
-    for plane in 0..VIR_PACKET_PAYLOAD_SIZE {
-        if is_const[plane] {
-            out.push(first_payload[plane]);
-        } else {
-            for pl in &payloads {
-                out.push(pl[plane]);
+    for w in 0..27 {
+        let d = diff[w];
+        if d == 0 {
+            out.extend_from_slice(&first[w].to_le_bytes());
+            continue;
+        }
+        for b in 0..4 {
+            let sh = b * 8;
+            if ((d >> sh) & 0xFF) == 0 {
+                out.push((first[w] >> sh) as u8);
+            } else {
+                let plane = w * 4 + b;
+                for pkt in packets {
+                    out.push(encode_packet_payload_byte(pkt, plane));
+                }
             }
         }
     }
@@ -1654,11 +1732,12 @@ mod tests {
         let compact = writer.finish();
         assert_eq!(
             u16::from_le_bytes([compact[6], compact[7]]),
-            VIR_PACKET_CODEC_BYTE_PLANES
+            VIR_PACKET_CODEC_CONST_PLANES
         );
-        assert_eq!(compact.len(), VIR_HEADER_SIZE + 3 * VIR_LAYER_ENTRY_SIZE
+        let vpb1_len = VIR_HEADER_SIZE + 3 * VIR_LAYER_ENTRY_SIZE
             + packets.len() * VIR_PACKET_PAYLOAD_SIZE + 2 * VIR_PACKET_BLOCK_HEADER_SIZE
-            + VIR_FOOTER_SIZE);
+            + VIR_FOOTER_SIZE;
+        assert!(compact.len() <= vpb1_len + 2 * VIR_VPB2_MASK_BYTES);
 
         let reader = VirReader::open(&compact).expect("VPB1 container");
         assert!(reader.verify());
@@ -1915,8 +1994,9 @@ mod tests {
         assert_eq!(encode_packet_payload(&d4[0]), encode_packet_payload(&p5));
         assert_eq!(p_full.packets_for(5), Err(VirError::Truncated));
 
-        // Truncated mid-way through layer 2's VPB1 block: layers 0 and 1 (empty) remain available
-        let l0_block_len = VIR_PACKET_BLOCK_HEADER_SIZE + 2 * VIR_PACKET_PAYLOAD_SIZE;
+        // Truncated mid-way through layer 2's VPB2 block: layers 0 and 1 (empty) remain available
+        let l0_encoded_len = u32::from_le_bytes(full[table_end + 8..table_end + 12].try_into().unwrap()) as usize;
+        let l0_block_len = VIR_PACKET_BLOCK_HEADER_SIZE + l0_encoded_len;
         let mid_l2 = table_end + l0_block_len + VIR_PACKET_BLOCK_HEADER_SIZE + 10;
         let p_mid = open_prefix(&full[..mid_l2]).expect("partial prefix");
         assert_eq!(p_mid.available_layers(), 2);
@@ -1946,11 +2026,20 @@ mod tests {
         let prefix = open_prefix(&bad_block_crc).expect("open_prefix only validates headers");
         assert_eq!(prefix.packets_for(0), Err(VirError::InvalidPacketBlockCrc));
 
-        // Corrupt packet 1 payload byte (column 0, index 1) and recompute block CRC
+        // Corrupt packet 1 payload byte (first varying plane, local_idx=1) and recompute block CRC
         let mut bad_pkt_crc = full.clone();
         let payload_start = block_off + VIR_PACKET_BLOCK_HEADER_SIZE;
-        let payload_end = payload_start + 2 * VIR_PACKET_PAYLOAD_SIZE;
-        bad_pkt_crc[payload_start + 1] ^= 0x40;
+        let encoded_len = u32::from_le_bytes(bad_pkt_crc[block_off + 8..block_off + 12].try_into().unwrap()) as usize;
+        let payload_end = payload_start + encoded_len;
+        let mask = &bad_pkt_crc[payload_start..payload_start + VIR_VPB2_MASK_BYTES];
+        let mut cursor = payload_start + VIR_VPB2_MASK_BYTES;
+        for plane in 0..VIR_PACKET_PAYLOAD_SIZE {
+            if (mask[plane >> 3] & (1u8 << (plane & 7))) == 0 {
+                bad_pkt_crc[cursor + 1] ^= 0x40;
+                break;
+            }
+            cursor += 1;
+        }
         let new_crc = crc32c(&bad_pkt_crc[payload_start..payload_end]);
         bad_pkt_crc[block_off + 12..block_off + 16].copy_from_slice(&new_crc.to_le_bytes());
         let prefix_pkt = open_prefix(&bad_pkt_crc).expect("prefix opens");
@@ -2049,16 +2138,26 @@ mod tests {
         writer.push_layer(800_000, 5_000, &packets[3..6]);   // layer 3: global 3, 4, 5
         let mut bytes = writer.finish();
 
-        // Find layer 3's VPB1 block offset: table + block0 (2 pkts) + block2 (1 pkt)
+        // Find layer 3's VPB2 block offset by stepping encoded block lengths
         let table_end = VIR_HEADER_SIZE + 4 * VIR_LAYER_ENTRY_SIZE;
-        let b0_len = VIR_PACKET_BLOCK_HEADER_SIZE + 2 * VIR_PACKET_PAYLOAD_SIZE;
-        let b2_len = VIR_PACKET_BLOCK_HEADER_SIZE + 1 * VIR_PACKET_PAYLOAD_SIZE;
-        let b3_off = table_end + b0_len + b2_len;
+        let b0_enc = u32::from_le_bytes(bytes[table_end + 8..table_end + 12].try_into().unwrap()) as usize;
+        let b2_off = table_end + VIR_PACKET_BLOCK_HEADER_SIZE + b0_enc;
+        let b2_enc = u32::from_le_bytes(bytes[b2_off + 8..b2_off + 12].try_into().unwrap()) as usize;
+        let b3_off = b2_off + VIR_PACKET_BLOCK_HEADER_SIZE + b2_enc;
+        let b3_enc = u32::from_le_bytes(bytes[b3_off + 8..b3_off + 12].try_into().unwrap()) as usize;
         let b3_payload_start = b3_off + VIR_PACKET_BLOCK_HEADER_SIZE;
-        let b3_payload_end = b3_payload_start + 3 * VIR_PACKET_PAYLOAD_SIZE;
+        let b3_payload_end = b3_payload_start + b3_enc;
 
-        // Corrupt local_idx = 1 of layer 3 (global packet index 3 + 1 = 4)
-        bytes[b3_payload_start + 1] ^= 0x80;
+        // Corrupt local_idx = 1 of layer 3 in first varying plane (global packet index 3 + 1 = 4)
+        let b3_mask = &bytes[b3_payload_start..b3_payload_start + VIR_VPB2_MASK_BYTES];
+        let mut cursor = b3_payload_start + VIR_VPB2_MASK_BYTES;
+        for plane in 0..VIR_PACKET_PAYLOAD_SIZE {
+            if (b3_mask[plane >> 3] & (1u8 << (plane & 7))) == 0 {
+                bytes[cursor + 1] ^= 0x80;
+                break;
+            }
+            cursor += 1;
+        }
         let block_crc = crc32c(&bytes[b3_payload_start..b3_payload_end]);
         bytes[b3_off + 12..b3_off + 16].copy_from_slice(&block_crc.to_le_bytes());
 

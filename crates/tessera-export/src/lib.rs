@@ -160,15 +160,20 @@ mod tests {
         );
 
         // 6. Packet payload corruption detected via verify() and packet_at().
-        // Keep the VPB1 payload CRC valid so decoding reaches the packet CRC.
+        // Keep the VPB2 payload CRC valid so decoding reaches the packet CRC.
         let mut corrupted_packet = vir_data.clone();
         let block_offset = VIR_HEADER_SIZE + 2 * VIR_LAYER_ENTRY_SIZE;
-        let packet_payload_byte = block_offset + VIR_PACKET_BLOCK_HEADER_SIZE + 10;
+        let encoded_len = u32::from_le_bytes(
+            corrupted_packet[block_offset + 8..block_offset + 12]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let payload_start = block_offset + VIR_PACKET_BLOCK_HEADER_SIZE;
+        let block_payload_end = payload_start + encoded_len;
+        // Corrupt a data byte after the 14-byte VPB2 constant-plane bitmap so packet 0 CRC fails.
+        let packet_payload_byte = payload_start + vir_container::VIR_VPB2_MASK_BYTES;
         corrupted_packet[packet_payload_byte] ^= 0xFF;
-        let block_payload_end = block_offset + VIR_PACKET_BLOCK_HEADER_SIZE + 2 * 108;
-        let block_crc = crc32c(
-            &corrupted_packet[block_offset + VIR_PACKET_BLOCK_HEADER_SIZE..block_payload_end],
-        );
+        let block_crc = crc32c(&corrupted_packet[payload_start..block_payload_end]);
         corrupted_packet[block_offset + 12..block_offset + 16]
             .copy_from_slice(&block_crc.to_le_bytes());
         // Re-seal container footer CRC so container opens but packet CRC fails.

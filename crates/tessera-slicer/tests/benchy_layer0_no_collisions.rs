@@ -346,12 +346,13 @@ fn vir_file_layer0_zero_collisions() {
     let mut data = Vec::new();
     f.read_to_end(&mut data).expect("read benchy.vir");
     assert!(data.len() > 24 && &data[0..4] == b"VIRC");
-    assert_eq!(u16::from_le_bytes(data[6..8].try_into().unwrap()), 1);
+    let codec = u16::from_le_bytes(data[6..8].try_into().unwrap());
+    assert_eq!(codec, 2);
 
     let layer_count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
     assert!(layer_count > 0);
 
-    // Layer 0 is the first VPB1 block after the layer table.
+    // Layer 0 is the first VPB2 block after the layer table.
     let l_idx = u32::from_le_bytes(data[24..28].try_into().unwrap());
     let first_pkt = u32::from_le_bytes(data[28..32].try_into().unwrap()) as usize;
     let pkt_cnt = u32::from_le_bytes(data[32..36].try_into().unwrap()) as usize;
@@ -359,23 +360,41 @@ fn vir_file_layer0_zero_collisions() {
     assert_eq!(first_pkt, 0);
 
     let block_offset = 24 + layer_count * 32;
-    assert_eq!(&data[block_offset..block_offset + 4], b"VPB1");
+    assert_eq!(&data[block_offset..block_offset + 4], b"VPB2");
     assert_eq!(
         u32::from_le_bytes(data[block_offset + 4..block_offset + 8].try_into().unwrap()) as usize,
         pkt_cnt
     );
-    assert_eq!(
-        u32::from_le_bytes(data[block_offset + 8..block_offset + 12].try_into().unwrap()) as usize,
-        pkt_cnt * 108
-    );
+    let encoded_len =
+        u32::from_le_bytes(data[block_offset + 8..block_offset + 12].try_into().unwrap()) as usize;
     let payload_offset = block_offset + 16;
-    assert!(payload_offset + pkt_cnt * 108 <= data.len());
+    assert!(payload_offset + encoded_len <= data.len());
+    let payload = &data[payload_offset..payload_offset + encoded_len];
+    assert!(payload.len() >= 14);
+    let mask = &payload[..14];
+    let mut plane_offsets = [0usize; 108];
+    let mut plane_const = [false; 108];
+    let mut cursor = 14usize;
+    for plane in 0..108 {
+        plane_offsets[plane] = cursor;
+        if (mask[plane >> 3] & (1u8 << (plane & 7))) != 0 {
+            plane_const[plane] = true;
+            cursor += 1;
+        } else {
+            cursor += pkt_cnt;
+        }
+    }
+    assert_eq!(cursor, encoded_len);
     let mut segments = Vec::new();
 
     for p in 0..pkt_cnt {
         let mut packet = [0u8; 108];
         for (byte_index, output) in packet.iter_mut().enumerate() {
-            *output = data[payload_offset + byte_index * pkt_cnt + p];
+            *output = if plane_const[byte_index] {
+                payload[plane_offsets[byte_index]]
+            } else {
+                payload[plane_offsets[byte_index] + p]
+            };
         }
 
         let mut cx = [0.0f32; 6];
