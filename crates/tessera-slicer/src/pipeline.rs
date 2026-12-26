@@ -2170,6 +2170,13 @@ struct SanitizeSegData {
     y1: f64,
     idx: u32,
     role: u8,
+    /// Clean-cache: `true` when the last query against that wall index found no
+    /// effective trim (within tolerance) and the seg geometry has not changed
+    /// since, so later iterations can skip the query. Segments never interact
+    /// with each other — only with the wall indexes — so a clean seg with
+    /// unchanged geometry and unchanged index cannot gain an intersection.
+    outers_clean: bool,
+    holes_clean: bool,
 }
 
 const SANITIZE_WALL_MARGIN: f64 = 0.06;
@@ -6073,6 +6080,8 @@ impl TesseraStreamingPipeline {
                         x1,
                         y1,
                         role,
+                        outers_clean: false,
+                        holes_clean: false,
                     });
                 }
             }
@@ -6114,6 +6123,9 @@ impl TesseraStreamingPipeline {
                 }
                 scratch.holes.rebuild(&mut scratch.counts, &mut scratch.cursor);
                 holes_dirty = false;
+                for s in segs.iter_mut() {
+                    s.holes_clean = false;
+                }
             }
 
             if scratch.outers.segs.is_empty() && scratch.holes.segs.is_empty() {
@@ -6250,16 +6262,42 @@ impl TesseraStreamingPipeline {
 
                 let mut seg_changed = false;
                 if s.role == 3 || s.role == 4 {
-                    seg_changed |= trim_against(s, outers, cands);
-                    seg_changed |= trim_against(s, holes, cands);
-                } else if s.role == 2 || s.role == 12 {
-                    seg_changed |= trim_against(s, holes, cands);
-                    seg_changed |= trim_against(s, outers, cands);
-                } else if s.role == 11 {
-                    seg_changed |= trim_against(s, outers, cands);
-                    if seg_changed {
-                        holes_dirty = true;
+                    if !s.outers_clean {
+                        let changed = trim_against(s, outers, cands);
+                        s.outers_clean = !changed;
+                        seg_changed |= changed;
                     }
+                    if !s.holes_clean {
+                        let changed = trim_against(s, holes, cands);
+                        s.holes_clean = !changed;
+                        seg_changed |= changed;
+                    }
+                } else if s.role == 2 || s.role == 12 {
+                    if !s.holes_clean {
+                        let changed = trim_against(s, holes, cands);
+                        s.holes_clean = !changed;
+                        seg_changed |= changed;
+                    }
+                    if !s.outers_clean {
+                        let changed = trim_against(s, outers, cands);
+                        s.outers_clean = !changed;
+                        seg_changed |= changed;
+                    }
+                } else if s.role == 11 {
+                    if !s.outers_clean {
+                        let changed = trim_against(s, outers, cands);
+                        s.outers_clean = !changed;
+                        seg_changed |= changed;
+                        if changed {
+                            holes_dirty = true;
+                        }
+                    }
+                }
+                if seg_changed {
+                    // Geometry changed at some point during processing, so any
+                    // clean status recorded before the change is stale.
+                    s.outers_clean = false;
+                    s.holes_clean = false;
                 }
                 modified_any |= seg_changed;
             }
