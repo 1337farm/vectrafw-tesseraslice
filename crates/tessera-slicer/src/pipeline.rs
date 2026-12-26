@@ -584,6 +584,18 @@ struct ParityIndex {
     /// `clearance_mm <= pad` are exact on the index (the caller falls back to
     /// the full scan otherwise).
     pad: f64,
+    /// X-bin sub-index per Y-band: bin `g` of band `b` holds edge indices
+    /// `xbin_idx[xbin_off[b*xbin_count+g] .. xbin_off[b*xbin_count+g+1]]`.
+    /// Every edge is inserted into each bin its X interval overlaps, so a
+    /// segment X-range query examines exactly the bins covering that range.
+    /// Empty when built band-only (`rebuild_bands_only`); queries then fall
+    /// back to the plain band-slice scan.
+    xbin_off: Vec<u32>,
+    xbin_idx: Vec<u32>,
+    xbin_min: f64,
+    xbin_max: f64,
+    xbin_w: f64,
+    xbin_count: usize,
 }
 
 impl ParityIndex {
@@ -633,11 +645,22 @@ impl ParityIndex {
             bounds,
             ..Self::default()
         };
-        idx.rebuild_with_band_h(min_y, max_y, band_h, pad);
+        idx.rebuild_with_band_h(min_y, max_y, band_h, pad, true);
         idx
     }
 
     fn rebuild(&mut self, contours: &[PolygonContour2D], pad: f64) {
+        self.rebuild_impl(contours, pad, true);
+    }
+
+    /// Band-only build: no X-bin sub-index. Used by the lookahead previous-slice
+    /// parity index, which never serves `boundary_parameters_into_checked`
+    /// (those queries fall back to the plain band scan when `xbin_off` is empty).
+    fn rebuild_bands_only(&mut self, contours: &[PolygonContour2D], pad: f64) {
+        self.rebuild_impl(contours, pad, false);
+    }
+
+    fn rebuild_impl(&mut self, contours: &[PolygonContour2D], pad: f64, with_xbin: bool) {
         self.bounds.clear();
         self.bounds.reserve(contours.len());
         for c in contours {
@@ -673,6 +696,8 @@ impl ParityIndex {
         if self.verts.is_empty() {
             self.band_off.clear();
             self.band_idx.clear();
+            self.xbin_off.clear();
+            self.xbin_idx.clear();
             self.min_y = 0.0;
             self.band_h = 1.0;
             self.pad = pad;
@@ -695,10 +720,17 @@ impl ParityIndex {
             f64::MAX
         };
         let band_h = (span / 1024.0).max(reg_cap).max(1e-9);
-        self.rebuild_with_band_h(min_y, max_y, band_h, pad);
+        self.rebuild_with_band_h(min_y, max_y, band_h, pad, with_xbin);
     }
 
-    fn rebuild_with_band_h(&mut self, min_y: f64, max_y: f64, band_h: f64, pad: f64) {
+    fn rebuild_with_band_h(
+        &mut self,
+        min_y: f64,
+        max_y: f64,
+        band_h: f64,
+        pad: f64,
+        with_xbin: bool,
+    ) {
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
         // In-place CSR build in band_off with rotate-right (zero csr_cursor, zero temp allocs).
         self.band_off.clear();
@@ -741,6 +773,81 @@ impl ParityIndex {
         self.min_y = min_y;
         self.band_h = band_h;
         self.pad = pad;
+        if with_xbin {
+            self.build_xbin(band_count);
+        } else {
+            self.xbin_off.clear();
+            self.xbin_idx.clear();
+        }
+    }
+
+    /// Builds the per-band X-bin CSR sub-index over the finalized `band_idx`.
+    ///
+    /// Every edge is inserted into each X-bin its closed X interval overlaps,
+    /// so a query over X range [x0, x1] examines exactly the bins covering
+    /// [x0, x1] of each Y-band in the query window — a superset of the edges
+    /// the plain band scan would test, each still filtered by the identical
+    /// per-edge bbox test, hence bit-identical results. Duplicate edge visits
+    /// across bins are safe: every `ts` consumer sorts and dedups, and the
+    /// `clean` flag is order-independent.
+    fn build_xbin(&mut self, band_count: usize) {
+        let (mut x_min, mut x_max) = (f64::MAX, f64::MIN);
+        for &v in &self.verts {
+            x_min = x_min.min(v[0]);
+            x_max = x_max.max(v[0]);
+        }
+        if self.verts.is_empty() || !(x_max > x_min) {
+            self.xbin_off.clear();
+            self.xbin_idx.clear();
+            return;
+        }
+        let x_span = x_max - x_min;
+        let bin_w = (x_span / 64.0).clamp(1.0, 32.0);
+        let g_count = vectra_core::math::ceil_f64(x_span / bin_w) as usize + 1;
+        let cells = band_count * g_count;
+        self.xbin_min = x_min;
+        self.xbin_max = x_max;
+        self.xbin_w = bin_w;
+        self.xbin_count = g_count;
+        // Counting pass (CSR sizes per (band, bin) cell).
+        self.xbin_off.clear();
+        self.xbin_off.resize(cells + 1, 0);
+        for band in 0..band_count {
+            let base = band * g_count;
+            for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
+            {
+                let c = self.edge_at(idx as usize);
+                let g_lo = ((c[0].min(c[2]) - x_min) / bin_w) as usize;
+                let g_hi = (((c[0].max(c[2]) - x_min) / bin_w) as usize).min(g_count - 1);
+                for g in g_lo..=g_hi {
+                    self.xbin_off[base + g + 1] += 1;
+                }
+            }
+        }
+        let mut acc = 0u32;
+        for c in &mut self.xbin_off {
+            acc += *c;
+            *c = acc;
+        }
+        // Fill pass (same iteration order keeps each cell list ascending in k).
+        self.xbin_idx.clear();
+        self.xbin_idx.resize(acc as usize, 0u32);
+        for band in 0..band_count {
+            let base = band * g_count;
+            for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
+            {
+                let c = self.edge_at(idx as usize);
+                let g_lo = ((c[0].min(c[2]) - x_min) / bin_w) as usize;
+                let g_hi = (((c[0].max(c[2]) - x_min) / bin_w) as usize).min(g_count - 1);
+                for g in g_lo..=g_hi {
+                    let at = self.xbin_off[base + g] as usize;
+                    self.xbin_idx[at] = idx;
+                    self.xbin_off[base + g] += 1;
+                }
+            }
+        }
+        self.xbin_off.copy_within(0..cells, 1);
+        self.xbin_off[0] = 0;
     }
 
     /// Bit-identical to the `clearly_outside_solid` closure of
@@ -875,56 +982,109 @@ impl ParityIndex {
         let seg_max_x = a[0].max(b[0]) + 1e-6;
         let seg_min_y = a[1].min(b[1]) - 1e-6;
         let seg_max_y = a[1].max(b[1]) + 1e-6;
-        let slice_start = self.band_off[first as usize] as usize;
-        let slice_end = self.band_off[last as usize + 1] as usize;
         let rx = b[0] - a[0];
         let ry = b[1] - a[1];
         let mut clean = true;
-        for &idx in &self.band_idx[slice_start..slice_end] {
-            let k = idx as usize;
-            if self.ci_counted[k] & 1 == 0 {
-                continue;
+        if self.xbin_off.is_empty() {
+            // Band-only index: plain band-slice scan (fallback).
+            let slice_start = self.band_off[first as usize] as usize;
+            let slice_end = self.band_off[last as usize + 1] as usize;
+            for &idx in &self.band_idx[slice_start..slice_end] {
+                self.test_boundary_edge(
+                    idx, a, rx, ry, seg_min_x, seg_max_x, seg_min_y, seg_max_y, ts, &mut clean,
+                );
             }
-            let [xi, yi, xj, yj] = self.edge_at(k);
-            let p = [xj, yj];
-            let q = [xi, yi];
-            if p[0].max(q[0]) < seg_min_x
-                || p[0].min(q[0]) > seg_max_x
-                || p[1].max(q[1]) < seg_min_y
-                || p[1].min(q[1]) > seg_max_y
-            {
-                continue;
+        } else {
+            // X-bin fast path: examine only the bins covering the segment's
+            // X range in each Y-band of the window. Every edge the plain scan
+            // would test is inserted into a covering bin (build_xbin), so this
+            // examines a superset of the same candidates under the identical
+            // per-edge test — bit-identical results.
+            if seg_max_x < self.xbin_min || seg_min_x > self.xbin_max {
+                return true;
             }
-            let sx = q[0] - p[0];
-            let sy = q[1] - p[1];
-            let denom = rx * sy - ry * sx;
-            if denom.abs() < 1e-15 {
-                clean = false;
-                continue;
-            }
-            let qpx = p[0] - a[0];
-            let qpy = p[1] - a[1];
-            let t_num = qpx * sy - qpy * sx;
-            let u_num = qpx * ry - qpy * rx;
-            let (tn, un, d) = if denom > 0.0 {
-                (t_num, u_num, denom)
-            } else {
-                (-t_num, -u_num, -denom)
-            };
-            let lo = -1e-9 * d;
-            let hi = (1.0 + 1e-9) * d;
-            if tn >= lo && tn <= hi && un >= lo && un <= hi {
-                clean = false;
-            }
-            if un < 0.0 || un > d || tn <= 0.0 || tn >= d {
-                continue;
-            }
-            let t = tn / d;
-            if t > 1e-12 && t < 1.0 - 1e-12 {
-                ts.push(t);
+            let g_count = self.xbin_count;
+            let g_lo = floor_to_isize((seg_min_x - self.xbin_min) / self.xbin_w).max(0) as usize;
+            let g_hi = floor_to_isize((seg_max_x - self.xbin_min) / self.xbin_w)
+                .min(g_count as isize - 1)
+                .max(0) as usize;
+            for band in first as usize..=last as usize {
+                let base = band * g_count;
+                for g in g_lo..=g_hi {
+                    let cell = base + g;
+                    for &idx in &self.xbin_idx
+                        [self.xbin_off[cell] as usize..self.xbin_off[cell + 1] as usize]
+                    {
+                        self.test_boundary_edge(
+                            idx, a, rx, ry, seg_min_x, seg_max_x, seg_min_y, seg_max_y, ts,
+                            &mut clean,
+                        );
+                    }
+                }
             }
         }
         clean && ts.is_empty()
+    }
+
+    /// Tests one candidate edge against segment `a`–`b` (direction `rx`,`ry`
+    /// precomputed), updating `clean` and pushing interior crossing parameters
+    /// into `ts`. Identical per-edge logic in both query paths.
+    #[inline]
+    fn test_boundary_edge(
+        &self,
+        idx: u32,
+        a: [f64; 2],
+        rx: f64,
+        ry: f64,
+        seg_min_x: f64,
+        seg_max_x: f64,
+        seg_min_y: f64,
+        seg_max_y: f64,
+        ts: &mut Vec<f64>,
+        clean: &mut bool,
+    ) {
+        let k = idx as usize;
+        if self.ci_counted[k] & 1 == 0 {
+            return;
+        }
+        let [xi, yi, xj, yj] = self.edge_at(k);
+        let p = [xj, yj];
+        let q = [xi, yi];
+        if p[0].max(q[0]) < seg_min_x
+            || p[0].min(q[0]) > seg_max_x
+            || p[1].max(q[1]) < seg_min_y
+            || p[1].min(q[1]) > seg_max_y
+        {
+            return;
+        }
+        let sx = q[0] - p[0];
+        let sy = q[1] - p[1];
+        let denom = rx * sy - ry * sx;
+        if denom.abs() < 1e-15 {
+            *clean = false;
+            return;
+        }
+        let qpx = p[0] - a[0];
+        let qpy = p[1] - a[1];
+        let t_num = qpx * sy - qpy * sx;
+        let u_num = qpx * ry - qpy * rx;
+        let (tn, un, d) = if denom > 0.0 {
+            (t_num, u_num, denom)
+        } else {
+            (-t_num, -u_num, -denom)
+        };
+        let lo = -1e-9 * d;
+        let hi = (1.0 + 1e-9) * d;
+        if tn >= lo && tn <= hi && un >= lo && un <= hi {
+            *clean = false;
+        }
+        if un < 0.0 || un > d || tn <= 0.0 || tn >= d {
+            return;
+        }
+        let t = tn / d;
+        if t > 1e-12 && t < 1.0 - 1e-12 {
+            ts.push(t);
+        }
     }
 
     /// Odd crossing parity of contour `ci` at `(px, py)` — bit-identical to
@@ -3988,7 +4148,7 @@ impl TesseraStreamingPipeline {
         };
         let hoisted_prev_index: Option<&ParityIndex> = prev_slice_for_layer.map(|prev| {
             ls.prev_parity_index
-                .rebuild(prev, GENERATING_PASS_CLEARANCE_MM);
+                .rebuild_bands_only(prev, GENERATING_PASS_CLEARANCE_MM);
             &ls.prev_parity_index
         });
         let cached_centroid_grid = self.cached_centroid_grid.take();
