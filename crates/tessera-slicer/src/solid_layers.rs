@@ -466,7 +466,7 @@ impl EdgeIndex {
 const POLY_BAND_INV: f64 = 0.5; // 2.0 mm Y bands for LayerCoverage CSR
 const POLY_BAND_MIN_POLYS: usize = 16;
 
-const COV_ORACLE_DIM: usize = 128;
+const COV_ORACLE_DIM: usize = 256;
 const COV_ORACLE_WORDS_PER_ROW: usize = COV_ORACLE_DIM / 32; // 4 u64s/row = 128 2-bit cells
 const COV_ORACLE_EMPTY: u8 = 0;
 const COV_ORACLE_SOLID: u8 = 1;
@@ -505,12 +505,6 @@ impl CoverageCellOracle {
         ((self.bits[w] >> sh) & 3) as u8
     }
 
-    #[inline(always)]
-    fn set(&mut self, cx: usize, cy: usize, val: u8) {
-        let w = cy * COV_ORACLE_WORDS_PER_ROW + (cx >> 5);
-        let sh = (cx & 31) << 1;
-        self.bits[w] = (self.bits[w] & !(3u64 << sh)) | ((val as u64) << sh);
-    }
 
     #[inline(always)]
     fn classify_point(&self, p: [f64; 2]) -> u8 {
@@ -613,7 +607,7 @@ impl CoverageCellOracle {
         // Wave-197: Exact per-row line-strip bitmask traversal for diagonal segments.
         // Instead of testing the entire 2D AABB [cx0..=cx1] x [cy0..=cy1], clip the
         // segment to each grid row [cy, cy+1] and check only the touched columns.
-        if cy1 > cy0 + 1 && cx1 > cx0 + 1 && (cy1 - cy0) * (cx1 - cx0) >= 16 {
+        if cy1 > cy0 + 1 && cx1 > cx0 + 1 {
             let u0 = (a[0] - self.gx_min) * self.inv_cell;
             let v0 = (a[1] - self.gy_min) * self.inv_cell;
             let du = (b[0] - a[0]) * self.inv_cell;
@@ -937,7 +931,7 @@ impl LayerCoverageIndex {
         let gy_min = min_y - (margin + 0.05);
         let span_x = (max_x + (margin + 0.05)) - gx_min;
         let span_y = (max_y + (margin + 0.05)) - gy_min;
-        let cell = (span_x.max(span_y) / (COV_ORACLE_DIM as f64)).max(0.25);
+        let cell = (span_x.max(span_y) / (COV_ORACLE_DIM as f64)).max(0.125);
         let inv_cell = 1.0 / cell;
         self.cell_oracle.gx_min = gx_min;
         self.cell_oracle.gy_min = gy_min;
@@ -946,6 +940,21 @@ impl LayerCoverageIndex {
         self.cell_oracle.inv_cell = inv_cell;
         self.cell_oracle.valid = true;
 
+        // Wave-204: Fused single-pass O(E) boundary raster + prefix-XOR parity fill.
+        // Zero poly_band/EdgeIndex lookups, zero crossing sorts, zero heap allocations.
+        #[inline(always)]
+        fn spread_32_to_64(x: u32) -> u64 {
+            let mut v = x as u64;
+            v = (v | (v << 16)) & 0x0000_FFFF_0000_FFFF;
+            v = (v | (v << 8)) & 0x00FF_00FF_00FF_00FF;
+            v = (v | (v << 4)) & 0x0F0F_0F0F_0F0F_0F0F;
+            v = (v | (v << 2)) & 0x3333_3333_3333_3333;
+            v = (v | (v << 1)) & 0x5555_5555_5555_5555;
+            v
+        }
+
+        const TOGGLE_WORDS_PER_ROW: usize = COV_ORACLE_DIM / 64;
+        let mut toggle = [0u64; COV_ORACLE_DIM * TOGGLE_WORDS_PER_ROW];
         let max_idx = (COV_ORACLE_DIM - 1) as i64;
         for pi in 0..polys.len() {
             let verts = polys.verts(pi);
@@ -956,10 +965,12 @@ impl LayerCoverageIndex {
             for i in 0..n {
                 let p = verts[if i == 0 { n - 1 } else { i - 1 }];
                 let q = verts[i];
-                let cx0 = floor_to_i64((p[0].min(q[0]) - margin - gx_min) * inv_cell).clamp(0, max_idx) as usize;
-                let cx1 = floor_to_i64((p[0].max(q[0]) + margin - gx_min) * inv_cell).clamp(0, max_idx) as usize;
-                let cy0 = floor_to_i64((p[1].min(q[1]) - margin - gy_min) * inv_cell).clamp(0, max_idx) as usize;
-                let cy1 = floor_to_i64((p[1].max(q[1]) + margin - gy_min) * inv_cell).clamp(0, max_idx) as usize;
+                let (xi, yi) = (q[0], q[1]);
+                let (xj, yj) = (p[0], p[1]);
+                let cx0 = floor_to_i64((xi.min(xj) - margin - gx_min) * inv_cell).clamp(0, max_idx) as usize;
+                let cx1 = floor_to_i64((xi.max(xj) + margin - gx_min) * inv_cell).clamp(0, max_idx) as usize;
+                let cy0 = floor_to_i64((yi.min(yj) - margin - gy_min) * inv_cell).clamp(0, max_idx) as usize;
+                let cy1 = floor_to_i64((yi.max(yj) + margin - gy_min) * inv_cell).clamp(0, max_idx) as usize;
                 for cy in cy0..=cy1 {
                     let row_base = cy * COV_ORACLE_WORDS_PER_ROW;
                     let w0 = cx0 >> 5;
@@ -987,183 +998,61 @@ impl LayerCoverageIndex {
                         self.cell_oracle.bits[row_base + w1] |= hi_mask;
                     }
                 }
+                if yi != yj {
+                    let inv_dy = 1.0 / (yj - yi + 1e-12);
+                    let dx = xj - xi;
+                    for cy in cy0..=cy1 {
+                        let y_mid = gy_min + (cy as f64 + 0.5) * cell;
+                        if (yi > y_mid) != (yj > y_mid) {
+                            let x = dx * (y_mid - yi) * inv_dy + xi;
+                            let cx_tog = floor_to_i64((x - gx_min) * inv_cell + 0.5);
+                            if cx_tog <= 0 {
+                                toggle[cy * TOGGLE_WORDS_PER_ROW] ^= 1u64;
+                            } else if (cx_tog as usize) < COV_ORACLE_DIM {
+                                let c = cx_tog as usize;
+                                toggle[cy * TOGGLE_WORDS_PER_ROW + (c >> 6)] ^= 1u64 << (c & 63);
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // Pass 2: skip empty rows, then classify contiguous non-boundary runs per
-        // non-empty row via a single stack-buffered scanline crossing walk (zero
-        // heap allocs, zero build-time Domain0/FpTrans increments).
-        let mut xings = [0.0f64; 128];
+        // Pass 2: branchless 64-bit prefix-XOR per row, setting COV_ORACLE_SOLID
+        // (even bit) on every non-boundary cell with odd crossing parity.
         for cy in 0..COV_ORACLE_DIM {
+            let t_base = cy * TOGGLE_WORDS_PER_ROW;
             let row_base = cy * COV_ORACLE_WORDS_PER_ROW;
-            let mut any_bnd = false;
-            for w in 0..COV_ORACLE_WORDS_PER_ROW {
-                if self.cell_oracle.bits[row_base + w] != 0 {
-                    any_bnd = true;
-                    break;
+            let mut carry = 0u64;
+            for tw in 0..TOGGLE_WORDS_PER_ROW {
+                let mut t = toggle[t_base + tw] ^ carry;
+                if t == 0 {
+                    carry = 0;
+                    continue;
                 }
-            }
-            if !any_bnd {
-                continue;
-            }
-            let y_mid = gy_min + (cy as f64 + 0.5) * cell;
-            let mut n_xings = 0usize;
-            let mut overflowed = false;
-            let mut collect_poly = |pi: usize| -> bool {
-                let b = &self.bounds[pi];
-                if y_mid < b.min_y || y_mid > b.max_y {
-                    return true;
+                t ^= t << 1;
+                t ^= t << 2;
+                t ^= t << 4;
+                t ^= t << 8;
+                t ^= t << 16;
+                t ^= t << 32;
+                carry = t >> 63;
+                let lo_bits = spread_32_to_64(t as u32);
+                if lo_bits != 0 {
+                    let b = self.cell_oracle.bits[row_base + (tw << 1)];
+                    let non_bnd = !((b >> 1) & 0x5555_5555_5555_5555u64);
+                    self.cell_oracle.bits[row_base + (tw << 1)] = b | (lo_bits & non_bnd);
                 }
-                let verts = polys.verts(pi);
-                let n = verts.len();
-                if n < 3 {
-                    return true;
-                }
-                let eidx = &self.edges[pi];
-                if eidx.band_count == 0 {
-                    return true;
-                }
-                let raw = floor_to_i64(y_mid - eidx.origin_y);
-                if raw < 0 || raw as usize >= eidx.band_count {
-                    return true;
-                }
-                let band = raw as usize;
-                let off_base = eidx.off_base as usize;
-                let b_start = self.all_band_off[off_base + band] as usize;
-                let b_end = self.all_band_off[off_base + band + 1] as usize;
-                let edges_base = eidx.edges_base as usize;
-                for &edge_i in &self.all_band_edges[edges_base + b_start..edges_base + b_end] {
-                    let i = edge_i as usize;
-                    let j = if i == 0 { n - 1 } else { i - 1 };
-                    let (xi, yi) = (verts[i][0], verts[i][1]);
-                    let (xj, yj) = (verts[j][0], verts[j][1]);
-                    if (yi > y_mid) != (yj > y_mid) {
-                        let x = (xj - xi) * (y_mid - yi) / (yj - yi + 1e-12) + xi;
-                        if n_xings < xings.len() {
-                            xings[n_xings] = x;
-                            n_xings += 1;
-                        } else {
-                            return false;
-                        }
-                    }
-                }
-                true
-            };
-            if self.poly_band_count != 0 {
-                let raw = floor_to_i64((y_mid - self.poly_origin_y) * POLY_BAND_INV);
-                if raw >= 0 && (raw as usize) < self.poly_band_count {
-                    let band = raw as usize;
-                    let start = self.poly_band_off[band] as usize;
-                    let end = self.poly_band_off[band + 1] as usize;
-                    for &pi_u32 in &self.poly_band_ids[start..end] {
-                        if !collect_poly(pi_u32 as usize) {
-                            overflowed = true;
-                            break;
-                        }
-                    }
-                }
-            } else {
-                for pi in 0..self.bounds.len() {
-                    if !collect_poly(pi) {
-                        overflowed = true;
-                        break;
-                    }
-                }
-            }
-            if !overflowed {
-                for i in 1..n_xings {
-                    let v = xings[i];
-                    let mut j = i;
-                    while j > 0 && xings[j - 1] > v {
-                        xings[j] = xings[j - 1];
-                        j -= 1;
-                    }
-                    xings[j] = v;
-                }
-                let mut ptr = 0usize;
-                let mut run_known = false;
-                let mut run_solid = false;
-                for cx in 0..COV_ORACLE_DIM {
-                    if self.cell_oracle.get(cx, cy) == COV_ORACLE_BOUNDARY {
-                        run_known = false;
-                        continue;
-                    }
-                    if !run_known {
-                        let x_mid = gx_min + (cx as f64 + 0.5) * cell;
-                        while ptr < n_xings && xings[ptr] <= x_mid {
-                            ptr += 1;
-                        }
-                        run_solid = ((n_xings - ptr) & 1) == 1;
-                        run_known = true;
-                    }
-                    if run_solid {
-                        self.cell_oracle.set(cx, cy, COV_ORACLE_SOLID);
-                    }
-                }
-            } else {
-                let mut run_known = false;
-                let mut run_solid = false;
-                for cx in 0..COV_ORACLE_DIM {
-                    if self.cell_oracle.get(cx, cy) == COV_ORACLE_BOUNDARY {
-                        run_known = false;
-                        continue;
-                    }
-                    if !run_known {
-                        let x_mid = gx_min + (cx as f64 + 0.5) * cell;
-                        run_solid = self.contains_solid_exact(polys, [x_mid, y_mid]);
-                        run_known = true;
-                    }
-                    if run_solid {
-                        self.cell_oracle.set(cx, cy, COV_ORACLE_SOLID);
-                    }
+                let hi_bits = spread_32_to_64((t >> 32) as u32);
+                if hi_bits != 0 {
+                    let b = self.cell_oracle.bits[row_base + (tw << 1) + 1];
+                    let non_bnd = !((b >> 1) & 0x5555_5555_5555_5555u64);
+                    self.cell_oracle.bits[row_base + (tw << 1) + 1] = b | (hi_bits & non_bnd);
                 }
             }
         }
     }
 
-    #[inline]
-    fn contains_solid_exact(&self, polys: LayerPolysRef<'_>, pt: [f64; 2]) -> bool {
-        if self.poly_band_count != 0 {
-            let raw = floor_to_i64((pt[1] - self.poly_origin_y) * POLY_BAND_INV);
-            if raw < 0 || raw as usize >= self.poly_band_count {
-                return false;
-            }
-            let band = raw as usize;
-            let start = self.poly_band_off[band] as usize;
-            let end = self.poly_band_off[band + 1] as usize;
-            let mut depth = 0usize;
-            for &id in &self.poly_band_ids[start..end] {
-                let i = id as usize;
-                let b = &self.bounds[i];
-                if b.may_contain(pt)
-                    && self.edges[i].contains(
-                        pt,
-                        polys.verts(i),
-                        &self.all_band_off,
-                        &self.all_band_edges,
-                    )
-                {
-                    depth += 1;
-                }
-            }
-            return depth % 2 == 1;
-        }
-        let mut depth = 0usize;
-        for i in 0..polys.len() {
-            let b = &self.bounds[i];
-            if b.may_contain(pt)
-                && self.edges[i].contains(
-                    pt,
-                    polys.verts(i),
-                    &self.all_band_off,
-                    &self.all_band_edges,
-                )
-            {
-                depth += 1;
-            }
-        }
-        depth % 2 == 1
-    }
 
 }
 
