@@ -308,20 +308,29 @@ impl ContourParityIndex {
 /// set a superset of the crossing set (Lean `toggle_band_covered` — band
 /// membership is monotone in the coordinate, so a scanline that toggles an
 /// edge always lands inside the edge's registration range).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ScanBandEntry {
+    c_lo: f32,
+    c_hi: f32,
+    s_lo: f32,
+    s_hi: f32,
+    idx: u32,
+}
+
 #[derive(Default)]
 struct ScanlineCrossingIndex {
     band_min_c: f64,
-    band_h: f64,
+    inv_band_h: f64,
     /// CSR layout, identical shape to the y-band build in
     /// [`ContourParityIndex::new`]: per-band `(offset, len)` into
-    /// `band_edges`.
+    /// `band_entries`.
     band_slices: Vec<(u32, u32)>,
-    /// Flat edge-index array in band order (CSR values).
-    band_edges: Vec<u32>,
-    /// Compact per-edge `[c_lo, c_hi, s_lo, s_hi]` f32 projection bounds for
-    /// single-pass CSR build and conservative fast-reject / above-parity skip
-    /// without loading `(p0, p1)` on ~95%+ of non-intersecting band edges.
-    /// `c_lo == f32::INFINITY` marks skipped/parallel edges.
+    /// Sequential packed band entries (CSR values) so ~95%+ rejected edges
+    /// stream straight from L1 cache with zero random gathers into `edge_cs`.
+    band_entries: Vec<ScanBandEntry>,
+    /// Compact per-edge `[c_lo, c_hi, s_lo, s_hi]` f32 projection bounds used
+    /// during CSR build. `c_lo == f32::INFINITY` marks skipped/parallel edges.
     edge_cs: Vec<[f32; 4]>,
 }
 
@@ -381,9 +390,9 @@ impl ScanlineCrossingIndex {
         }
         if !any_counted || max_c <= min_c {
             self.band_min_c = 0.0;
-            self.band_h = 1.0;
+            self.inv_band_h = 1.0;
             self.band_slices.clear();
-            self.band_edges.clear();
+            self.band_entries.clear();
             return;
         }
         let band_h = (0.05_f64).max((max_c - min_c) / 1024.0);
@@ -408,22 +417,29 @@ impl ScanlineCrossingIndex {
             total += slot.1;
             slot.1 = 0;
         }
-        self.band_edges.clear();
-        self.band_edges.resize(total as usize, 0u32);
-        for (i, &[c_lo_f, c_hi_f, _, _]) in self.edge_cs.iter().enumerate() {
+        self.band_entries.clear();
+        self.band_entries.resize(total as usize, ScanBandEntry::default());
+        for (i, &[c_lo_f, c_hi_f, s_lo_f, s_hi_f]) in self.edge_cs.iter().enumerate() {
             if !c_lo_f.is_finite() {
                 continue;
             }
             let lo = ((((c_lo_f as f64) - min_c) * inv_band_h) as isize).max(0) as usize;
             let hi = ((((c_hi_f as f64) - min_c) * inv_band_h) as isize).max(0).min(max_band as isize) as usize;
+            let entry = ScanBandEntry {
+                c_lo: c_lo_f,
+                c_hi: c_hi_f,
+                s_lo: s_lo_f,
+                s_hi: s_hi_f,
+                idx: i as u32,
+            };
             for slot in self.band_slices[lo..=hi].iter_mut() {
                 let dst = (slot.0 + slot.1) as usize;
-                self.band_edges[dst] = i as u32;
+                self.band_entries[dst] = entry;
                 slot.1 += 1;
             }
         }
         self.band_min_c = min_c;
-        self.band_h = band_h;
+        self.inv_band_h = inv_band_h;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -442,7 +458,7 @@ impl ScanlineCrossingIndex {
         if self.band_slices.is_empty() {
             return 0;
         }
-        let band = ((c - self.band_min_c) / self.band_h) as isize;
+        let band = ((c - self.band_min_c) * self.inv_band_h) as isize;
         if band < 0 || band as usize >= self.band_slices.len() {
             return 0;
         }
@@ -453,10 +469,9 @@ impl ScanlineCrossingIndex {
         let c_hi_t = c_f + 1e-3f32;
         let s_lo_t = s_lo_range as f32 - 1e-3f32;
         let s_hi_t = s_hi_range as f32 + 1e-3f32;
-        let edge_cs = &self.edge_cs;
-        for &idx in &self.band_edges[off as usize..(off + len) as usize] {
-            let k = idx as usize;
-            let [ec_lo, ec_hi, es_lo_f, es_hi_f] = edge_cs[k];
+        for entry in &self.band_entries[off as usize..(off + len) as usize] {
+            let k = entry.idx as usize;
+            let (ec_lo, ec_hi, es_lo_f, es_hi_f) = (entry.c_lo, entry.c_hi, entry.s_lo, entry.s_hi);
             if c_hi_t < ec_lo || c_lo_t > ec_hi {
                 continue;
             }

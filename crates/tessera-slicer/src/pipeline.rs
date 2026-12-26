@@ -570,6 +570,14 @@ fn pack_ci_counted(ci: usize, counted: bool) -> u32 {
 ///    is more than `pad` away in Y, hence more than `clearance <= pad` away in
 ///    2D, so its `d2 > limit_sq` and it cannot flip the strict `< limit_sq`
 ///    comparison (Lean `banded_any_eq`).
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct ParityBandEntry {
+    x_lo: f32,
+    x_hi: f32,
+    k: u32,
+}
+
 #[derive(Default)]
 struct ParityIndex {
     verts: Vec<[f64; 2]>,
@@ -577,9 +585,10 @@ struct ParityIndex {
     bounds: Vec<ContourBounds>,
     /// CSR band layout: band `b` holds `band_idx[band_off[b]..band_off[b+1]]`.
     band_off: Vec<u32>,
-    band_idx: Vec<u32>,
+    band_idx: Vec<ParityBandEntry>,
     min_y: f64,
     band_h: f64,
+    inv_band_h: f64,
     /// Y-expansion used at band-insertion time; queries with
     /// `clearance_mm <= pad` are exact on the index (the caller falls back to
     /// the full scan otherwise).
@@ -700,6 +709,7 @@ impl ParityIndex {
             self.xbin_idx.clear();
             self.min_y = 0.0;
             self.band_h = 1.0;
+            self.inv_band_h = 1.0;
             self.pad = pad;
             return;
         }
@@ -731,7 +741,8 @@ impl ParityIndex {
         pad: f64,
         with_xbin: bool,
     ) {
-        let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
+        let inv_band_h = 1.0 / band_h;
+        let band_count = (((max_y - min_y) * inv_band_h) as usize).saturating_add(2);
         // In-place CSR build in band_off with rotate-right (zero csr_cursor, zero temp allocs).
         self.band_off.clear();
         self.band_off.resize(band_count + 1, 0);
@@ -740,8 +751,8 @@ impl ParityIndex {
                 continue;
             }
             let c = self.edge_at(k);
-            let lo = floor_to_isize((c[1].min(c[3]) - pad - min_y) / band_h).max(0) as usize;
-            let hi = floor_to_isize((c[1].max(c[3]) + pad - min_y) / band_h).max(0) as usize;
+            let lo = floor_to_isize((c[1].min(c[3]) - pad - min_y) * inv_band_h).max(0) as usize;
+            let hi = floor_to_isize((c[1].max(c[3]) + pad - min_y) * inv_band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
             for c in &mut self.band_off[lo + 1..=hi + 1] {
                 *c += 1;
@@ -753,18 +764,23 @@ impl ParityIndex {
             *c = acc;
         }
         self.band_idx.clear();
-        self.band_idx.resize(acc as usize, 0u32);
+        self.band_idx.resize(acc as usize, ParityBandEntry::default());
         for i in 0..self.verts.len() {
             if self.ci_counted[i] == u32::MAX {
                 continue;
             }
             let c = self.edge_at(i);
-            let lo = floor_to_isize((c[1].min(c[3]) - pad - min_y) / band_h).max(0) as usize;
-            let hi = floor_to_isize((c[1].max(c[3]) + pad - min_y) / band_h).max(0) as usize;
+            let lo = floor_to_isize((c[1].min(c[3]) - pad - min_y) * inv_band_h).max(0) as usize;
+            let hi = floor_to_isize((c[1].max(c[3]) + pad - min_y) * inv_band_h).max(0) as usize;
             let hi = hi.min(band_count - 1);
+            let entry = ParityBandEntry {
+                x_lo: c[0].min(c[2]) as f32,
+                x_hi: c[0].max(c[2]) as f32,
+                k: i as u32,
+            };
             for band in lo..=hi {
                 let at = self.band_off[band] as usize;
-                self.band_idx[at] = i as u32;
+                self.band_idx[at] = entry;
                 self.band_off[band] += 1;
             }
         }
@@ -772,6 +788,7 @@ impl ParityIndex {
         self.band_off[0] = 0;
         self.min_y = min_y;
         self.band_h = band_h;
+        self.inv_band_h = inv_band_h;
         self.pad = pad;
         if with_xbin {
             self.build_xbin(band_count);
@@ -814,9 +831,9 @@ impl ParityIndex {
         self.xbin_off.resize(cells + 1, 0);
         for band in 0..band_count {
             let base = band * g_count;
-            for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
+            for &entry in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
             {
-                let c = self.edge_at(idx as usize);
+                let c = self.edge_at(entry.k as usize);
                 let g_lo = ((c[0].min(c[2]) - x_min) / bin_w) as usize;
                 let g_hi = (((c[0].max(c[2]) - x_min) / bin_w) as usize).min(g_count - 1);
                 for g in g_lo..=g_hi {
@@ -834,14 +851,14 @@ impl ParityIndex {
         self.xbin_idx.resize(acc as usize, 0u32);
         for band in 0..band_count {
             let base = band * g_count;
-            for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
+            for &entry in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
             {
-                let c = self.edge_at(idx as usize);
+                let c = self.edge_at(entry.k as usize);
                 let g_lo = ((c[0].min(c[2]) - x_min) / bin_w) as usize;
                 let g_hi = (((c[0].max(c[2]) - x_min) / bin_w) as usize).min(g_count - 1);
                 for g in g_lo..=g_hi {
                     let at = self.xbin_off[base + g] as usize;
-                    self.xbin_idx[at] = idx;
+                    self.xbin_idx[at] = entry.k;
                     self.xbin_off[base + g] += 1;
                 }
             }
@@ -864,15 +881,15 @@ impl ParityIndex {
             return true;
         }
         let last = self.band_off.len() as isize - 2;
-        let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
+        let band = floor_to_isize((py - self.min_y) * self.inv_band_h).clamp(0, last) as usize;
         let limit_sq = clearance_mm * clearance_mm;
         let mut crossings = 0usize;
         let band_slice =
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         let mut last_ci = u32::MAX;
         let mut last_ci_ok = false;
-        for &idx in band_slice {
-            let k = idx as usize;
+        for &entry in band_slice {
+            let k = entry.k as usize;
             let [xi, yi, xj, yj] = self.edge_at(k);
             let cc = self.ci_counted[k];
             if (cc & 1 != 0) && ((yi > py) != (yj > py)) {
@@ -935,7 +952,7 @@ impl ParityIndex {
         if self.band_off.is_empty() {
             return false;
         }
-        let band = floor_to_isize((p[1] - self.min_y) / self.band_h);
+        let band = floor_to_isize((p[1] - self.min_y) * self.inv_band_h);
         if band < 0 {
             return false;
         }
@@ -943,9 +960,13 @@ impl ParityIndex {
         if band >= self.band_off.len() - 1 {
             return false;
         }
+        let px_lo_f = (p[0] - 1e-3) as f32;
         let mut crossings = 0usize;
-        for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
-            let k = idx as usize;
+        for &entry in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
+            if entry.x_hi < px_lo_f {
+                continue;
+            }
+            let k = entry.k as usize;
             if self.ci_counted[k] & 1 == 0 {
                 continue;
             }
@@ -986,7 +1007,7 @@ impl ParityIndex {
         let lo_y = a[1].min(b[1]);
         let hi_y = a[1].max(b[1]);
         let last_band = self.band_off.len() as isize - 2;
-        let first = floor_to_isize((lo_y - self.min_y) / self.band_h).max(0);
+        let first = floor_to_isize((lo_y - self.min_y) * self.inv_band_h).max(0);
         if first > last_band {
             return true;
         }
@@ -997,13 +1018,15 @@ impl ParityIndex {
         let last = if hi_rel < (first as f64 + 1.0) * self.band_h {
             first
         } else {
-            floor_to_isize(hi_rel / self.band_h).min(last_band)
+            floor_to_isize(hi_rel * self.inv_band_h).min(last_band)
         };
         if first > last {
             return true;
         }
         let seg_min_x = a[0].min(b[0]) - 1e-6;
         let seg_max_x = a[0].max(b[0]) + 1e-6;
+        let seg_min_x_f = (seg_min_x - 1e-3) as f32;
+        let seg_max_x_f = (seg_max_x + 1e-3) as f32;
         let seg_min_y = a[1].min(b[1]) - 1e-6;
         let seg_max_y = a[1].max(b[1]) + 1e-6;
         let rx = b[0] - a[0];
@@ -1013,9 +1036,12 @@ impl ParityIndex {
             // Band-only index: plain band-slice scan (fallback).
             let slice_start = self.band_off[first as usize] as usize;
             let slice_end = self.band_off[last as usize + 1] as usize;
-            for &idx in &self.band_idx[slice_start..slice_end] {
+            for &entry in &self.band_idx[slice_start..slice_end] {
+                if entry.x_hi < seg_min_x_f || entry.x_lo > seg_max_x_f {
+                    continue;
+                }
                 self.test_boundary_edge(
-                    idx, a, rx, ry, seg_min_x, seg_max_x, seg_min_y, seg_max_y, ts, &mut clean,
+                    entry.k, a, rx, ry, seg_min_x, seg_max_x, seg_min_y, seg_max_y, ts, &mut clean,
                 );
             }
         } else {
@@ -1119,10 +1145,10 @@ impl ParityIndex {
             return false;
         }
         let last = self.band_off.len() as isize - 2;
-        let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
+        let band = floor_to_isize((py - self.min_y) * self.inv_band_h).clamp(0, last) as usize;
         let mut crossings = 0usize;
-        for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
-            let k = idx as usize;
+        for &entry in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
+            let k = entry.k as usize;
             let cc = self.ci_counted[k];
             if (cc & 1 == 0) || (cc >> 1) as usize != ci {
                 continue;
@@ -1143,14 +1169,14 @@ impl ParityIndex {
             return false;
         }
         let (px, py) = (pt[0], pt[1]);
-        let band = floor_to_isize((py - self.min_y) / self.band_h);
+        let band = floor_to_isize((py - self.min_y) * self.inv_band_h);
         if band < 0 || band as usize >= self.band_off.len() - 1 {
             return false;
         }
         let b = band as usize;
         let mut crossings = 0usize;
-        for &idx in &self.band_idx[self.band_off[b] as usize..self.band_off[b + 1] as usize] {
-            let k = idx as usize;
+        for &entry in &self.band_idx[self.band_off[b] as usize..self.band_off[b + 1] as usize] {
+            let k = entry.k as usize;
             if self.ci_counted[k] & 1 == 0 {
                 continue;
             }
@@ -1169,13 +1195,13 @@ impl ParityIndex {
         if self.band_off.is_empty() {
             return;
         }
-        let band = floor_to_isize((py - self.min_y) / self.band_h);
+        let band = floor_to_isize((py - self.min_y) * self.inv_band_h);
         if band < 0 || band as usize >= self.band_off.len() - 1 {
             return;
         }
         let b = band as usize;
-        for &idx in &self.band_idx[self.band_off[b] as usize..self.band_off[b + 1] as usize] {
-            let k = idx as usize;
+        for &entry in &self.band_idx[self.band_off[b] as usize..self.band_off[b + 1] as usize] {
+            let k = entry.k as usize;
             if self.ci_counted[k] & 1 == 0 {
                 continue;
             }
@@ -1197,14 +1223,14 @@ impl ParityIndex {
             return 0;
         }
         let last = self.band_off.len() as isize - 2;
-        let band = floor_to_isize((py - self.min_y) / self.band_h);
+        let band = floor_to_isize((py - self.min_y) * self.inv_band_h);
         if band < 0 || band > last {
             return 0;
         }
         let b = band as usize;
         let mut above_parity = 0usize;
-        for &idx in &self.band_idx[self.band_off[b] as usize..self.band_off[b + 1] as usize] {
-            let k = idx as usize;
+        for &entry in &self.band_idx[self.band_off[b] as usize..self.band_off[b + 1] as usize] {
+            let k = entry.k as usize;
             if self.ci_counted[k] & 1 == 0 {
                 continue;
             }
@@ -1249,12 +1275,17 @@ impl ParityIndex {
         }
         let (px, py) = (p[0], p[1]);
         let last = self.band_off.len() as isize - 2;
-        let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
+        let band = floor_to_isize((py - self.min_y) * self.inv_band_h).clamp(0, last) as usize;
         let eps_sq = eps * eps;
+        let x_min_f = (px - eps - 1e-3) as f32;
+        let x_max_f = (px + eps + 1e-3) as f32;
         let band_slice =
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
-        for &idx in band_slice {
-            let k = idx as usize;
+        for &entry in band_slice {
+            if entry.x_hi < x_min_f || entry.x_lo > x_max_f {
+                continue;
+            }
+            let k = entry.k as usize;
             let cc = self.ci_counted[k];
             // `near_void_boundary` only considers contours with >= 3 vertices.
             if cc & 1 == 0 {
@@ -1313,7 +1344,7 @@ impl ParityIndex {
         }
         let (px, py) = (p[0], p[1]);
         let last = self.band_off.len() as isize - 2;
-        let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
+        let band = floor_to_isize((py - self.min_y) * self.inv_band_h).clamp(0, last) as usize;
         // Stack-buffered per-contour parity (zero heap alloc on common bands).
         let mut seen: [(u32, bool); 16] = [(0, false); 16];
         let mut n_seen = 0usize;
@@ -1322,9 +1353,9 @@ impl ParityIndex {
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         let mut last_ci = u32::MAX;
         let mut last_ci_ok = false;
-        for &idx in band_slice {
+        for &entry in band_slice {
             crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain0, 1);
-            let k = idx as usize;
+            let k = entry.k as usize;
             let cc = self.ci_counted[k];
             if cc & 1 == 0 {
                 continue;
@@ -1404,17 +1435,31 @@ impl ParityIndex {
             return f64::MAX;
         }
         let last = self.band_off.len() as isize - 2;
-        let inv_band_h = 1.0 / self.band_h;
+        let inv_band_h = self.inv_band_h;
         let center_band = floor_to_isize((py - self.min_y) * inv_band_h).clamp(0, last) as usize;
+        let px_f = px as f32;
         let mut q = self.pad.max(1e-9);
         let mut min_d2 = f64::MAX;
         let mut prev_range: Option<(usize, usize)> = None;
         let scan_band = |band: usize, min_d2: &mut f64| -> bool {
-            for &idx in
+            for &entry in
                 &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
             {
                 crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain1, 1);
-                let [xi, yi, xj, yj] = self.edge_at(idx as usize);
+                let dx_f = if px_f < entry.x_lo {
+                    entry.x_lo - px_f
+                } else if px_f > entry.x_hi {
+                    px_f - entry.x_hi
+                } else {
+                    0.0
+                };
+                if dx_f > 1e-3 {
+                    let dx_lo = (dx_f - 1e-3) as f64;
+                    if dx_lo * dx_lo >= *min_d2 {
+                        continue;
+                    }
+                }
+                let [xi, yi, xj, yj] = self.edge_at(entry.k as usize);
                 let x_lo = xi.min(xj);
                 let x_hi = xi.max(xj);
                 let dx_box = if px < x_lo {

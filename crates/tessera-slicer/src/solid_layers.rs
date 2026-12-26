@@ -136,6 +136,14 @@ impl PolyBbox {
 /// Horizontal ray-cast containment over a contour whose edges are bucketed by
 /// 1 mm `y` bands. Every edge the full scan would test but reject is absent from
 /// the bucket, so the surviving edges produce the same parity as a full ray cast.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct PolyBandEdge {
+    x_lo: f32,
+    x_hi: f32,
+    edge: u32,
+}
+
 #[derive(Clone, Copy)]
 struct EdgeIndex {
     /// `y` coordinate of bucket 0 (`floor` of the contour's minimum `y`).
@@ -152,7 +160,7 @@ impl EdgeIndex {
     fn push_into(
         poly: &PolygonContour2D,
         all_band_off: &mut Vec<u32>,
-        all_band_edges: &mut Vec<u32>,
+        all_band_edges: &mut Vec<PolyBandEdge>,
     ) -> Self {
         Self::push_into_verts(&poly.vertices, all_band_off, all_band_edges)
     }
@@ -160,7 +168,7 @@ impl EdgeIndex {
     fn push_into_verts(
         verts: &[[f64; 2]],
         all_band_off: &mut Vec<u32>,
-        all_band_edges: &mut Vec<u32>,
+        all_band_edges: &mut Vec<PolyBandEdge>,
     ) -> Self {
         let n = verts.len();
         if n < 3 {
@@ -208,18 +216,24 @@ impl EdgeIndex {
                 total += c;
             }
             band_off[band_count] = total;
-            all_band_edges.resize(edges_base + total as usize, 0);
+            all_band_edges.resize(edges_base + total as usize, PolyBandEdge::default());
             let band_edges = &mut all_band_edges[edges_base..edges_base + total as usize];
             for i in 0..n {
                 // Edge `i` joins vertex `i - 1` to vertex `i`, matching the ray-cast pairing below.
-                let a = verts[if i == 0 { n - 1 } else { i - 1 }][1];
-                let b = verts[i][1];
+                let va = verts[if i == 0 { n - 1 } else { i - 1 }];
+                let vb = verts[i];
+                let a = va[1];
+                let b = vb[1];
                 let first = floor_to_i64(a.min(b) - origin_y).max(0) as usize;
                 let last = (floor_to_i64(a.max(b) - origin_y).max(0) as usize).min(last_band);
                 if first <= last {
-                    let edge_id = i as u32;
+                    let entry = PolyBandEdge {
+                        x_lo: va[0].min(vb[0]) as f32,
+                        x_hi: va[0].max(vb[0]) as f32,
+                        edge: i as u32,
+                    };
                     for c in &mut band_off[first..=last] {
-                        band_edges[*c as usize] = edge_id;
+                        band_edges[*c as usize] = entry;
                         *c += 1;
                     }
                 }
@@ -244,7 +258,7 @@ impl EdgeIndex {
         pt: [f64; 2],
         verts: &[[f64; 2]],
         all_band_off: &[u32],
-        all_band_edges: &[u32],
+        all_band_edges: &[PolyBandEdge],
     ) -> bool {
         let n = verts.len();
         if n < 3 || self.band_count == 0 {
@@ -260,10 +274,14 @@ impl EdgeIndex {
         let end = edges_base + all_band_off[off_base + band + 1] as usize;
 
         let (px, py) = (pt[0], pt[1]);
+        let px_lo_f = (px - 1e-3) as f32;
         let mut inside = false;
-        for &edge in &all_band_edges[start..end] {
+        for &entry in &all_band_edges[start..end] {
             crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain0, 1);
-            let i = edge as usize;
+            if entry.x_hi < px_lo_f {
+                continue;
+            }
+            let i = entry.edge as usize;
             let j = if i == 0 { n - 1 } else { i - 1 };
             let (xi, yi) = (verts[i][0], verts[i][1]);
             let (xj, yj) = (verts[j][0], verts[j][1]);
@@ -294,7 +312,7 @@ impl EdgeIndex {
         py: f64,
         verts: &[[f64; 2]],
         all_band_off: &[u32],
-        all_band_edges: &[u32],
+        all_band_edges: &[PolyBandEdge],
     ) -> [bool; 3] {
         let n = verts.len();
         if n < 3 || self.band_count == 0 {
@@ -311,10 +329,14 @@ impl EdgeIndex {
 
         let x_lo_q = xs[0].min(xs[1]).min(xs[2]);
         let x_hi_q = xs[0].max(xs[1]).max(xs[2]);
+        let x_lo_q_f = (x_lo_q - 1e-3) as f32;
         let mut inside = [false; 3];
-        for &edge in &all_band_edges[start..end] {
+        for &entry in &all_band_edges[start..end] {
             crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain0, 1);
-            let i = edge as usize;
+            if entry.x_hi < x_lo_q_f {
+                continue;
+            }
+            let i = entry.edge as usize;
             let j = if i == 0 { n - 1 } else { i - 1 };
             let (xi, yi) = (verts[i][0], verts[i][1]);
             let (xj, yj) = (verts[j][0], verts[j][1]);
@@ -358,7 +380,7 @@ impl EdgeIndex {
         b: [f64; 2],
         verts: &[[f64; 2]],
         all_band_off: &[u32],
-        all_band_edges: &[u32],
+        all_band_edges: &[PolyBandEdge],
         out: &mut Vec<f64>,
         _candidates: &mut Vec<u32>,
     ) -> bool {
@@ -405,10 +427,15 @@ impl EdgeIndex {
             } else {
                 (path_min_x, path_max_x)
             };
+            let b_min_x_f = (b_min_x - 1e-3) as f32;
+            let b_max_x_f = (b_max_x + 1e-3) as f32;
             let slice_start = edges_base + all_band_off[off_base + band] as usize;
             let slice_end = edges_base + all_band_off[off_base + band + 1] as usize;
-            for &edge in &all_band_edges[slice_start..slice_end] {
-                let i = edge as usize;
+            for &entry in &all_band_edges[slice_start..slice_end] {
+                if entry.x_hi < b_min_x_f || entry.x_lo > b_max_x_f {
+                    continue;
+                }
+                let i = entry.edge as usize;
                 let j = if i == 0 { n - 1 } else { i - 1 };
                 let p = verts[j];
                 let q = verts[i];
@@ -708,7 +735,7 @@ pub struct LayerCoverageIndex {
     bounds: Vec<PolyBbox>,
     edges: Vec<EdgeIndex>,
     all_band_off: Vec<u32>,
-    all_band_edges: Vec<u32>,
+    all_band_edges: Vec<PolyBandEdge>,
     poly_origin_y: f64,
     poly_band_count: usize,
     poly_band_off: Vec<u32>,
