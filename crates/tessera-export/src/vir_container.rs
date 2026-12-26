@@ -160,7 +160,7 @@ impl VirWriter {
         self.packets.extend_from_slice(packets);
     }
 
-    /// Serializes and seals the VPB2 indexed container with CRCs and footer.
+    /// Serializes and seals the VPB3 indexed container with CRCs and footer.
     pub fn finish(self) -> Vec<u8> {
         let layer_count = self.layers.len() as u32;
         let packet_count = self.packets.len() as u32;
@@ -169,9 +169,9 @@ impl VirWriter {
             .iter()
             .filter(|layer| layer.packet_count > 0)
             .count();
-        // Estimate VPB2 size (~65% of VPB1) to avoid over-allocation while minimizing reallocs.
-        let est_packet_bytes = (packet_count as usize * VIR_PACKET_PAYLOAD_SIZE) * 2 / 3
-            + nonempty_layers * (VIR_PACKET_BLOCK_HEADER_SIZE + VIR_VPB2_MASK_BYTES + VIR_PACKET_PAYLOAD_SIZE);
+        // Estimate VPB3 size (~50% of VPB1) to avoid over-allocation while minimizing reallocs.
+        let est_packet_bytes = (packet_count as usize * VIR_PACKET_PAYLOAD_SIZE) / 2
+            + nonempty_layers * (VIR_PACKET_BLOCK_HEADER_SIZE + VIR_VPB3_WORD_COUNT + 64);
         let est_total = VIR_HEADER_SIZE
             + (layer_count as usize * VIR_LAYER_ENTRY_SIZE)
             + est_packet_bytes
@@ -190,7 +190,7 @@ impl VirWriter {
             }
             let start = entry.first_packet_idx as usize;
             let end = start + entry.packet_count as usize;
-            out.extend_from_slice(&encode_vpb2_block(&self.packets[start..end]));
+            out.extend_from_slice(&encode_vpb3_block(&self.packets[start..end]));
         }
 
         out.extend_from_slice(&VIR_FOOTER_MAGIC);
@@ -219,11 +219,11 @@ pub fn encode_header_with_codec(
     out
 }
 
-/// Encodes the 24-byte VPB2 container header (magic, version, codec=2, counts, CRC32C).
+/// Encodes the 24-byte VPB3 container header (magic, version, codec=3, counts, CRC32C).
 /// Shared by the in-memory `VirWriter` and the streaming file writer so both
 /// produce byte-identical containers.
 pub fn encode_header(layer_count: u32, packet_count: u32) -> [u8; VIR_HEADER_SIZE] {
-    encode_header_with_codec(layer_count, packet_count, VIR_PACKET_CODEC_CONST_PLANES)
+    encode_header_with_codec(layer_count, packet_count, VIR_PACKET_CODEC_VPB3)
 }
 
 /// Encodes one 32-byte per-layer offset-table entry.
@@ -703,6 +703,988 @@ pub fn decode_vpb2_block(bytes: &[u8]) -> Result<Vec<VectraIrQuinticSplinePacket
     decode_vpb2_payload(payload, count, 0)
 }
 
+
+/// Magic identifier for lossless VPB3 zero-overhead columnar/palette/runspan blocks.
+pub const VIR_PACKET_BLOCK_MAGIC_V3: [u8; 4] = *b"VPB3";
+/// Codec identifier for lossless VPB3 blocks (`packet_codec = 3`).
+pub const VIR_PACKET_CODEC_VPB3: u16 = 3;
+/// Number of 32-bit wire payload words per `VectraIrQuinticSplinePacket` (108 / 4).
+pub const VIR_VPB3_WORD_COUNT: usize = 27;
+
+pub const VPB3_MODE_CONST_WORD: u8 = 0x00;
+pub const VPB3_MODE_PALETTE_U8: u8 = 0x10;
+pub const VPB3_MODE_RUNSPAN_PAL_U16: u8 = 0x20;
+pub const VPB3_MODE_RUNSPAN_PAL_U32: u8 = 0x21;
+pub const VPB3_MODE_BYTE_RUNSPAN_U16: u8 = 0x30;
+pub const VPB3_MODE_BYTE_RUNSPAN_U32: u8 = 0x31;
+pub const VPB3_MODE_OMITTED_CRC: u8 = 0x40;
+
+/// Encodes a 16-byte VPB3 packet block header (`[b"VPB3", count, payload_len, payload_crc]`).
+pub fn encode_vpb3_block_header(
+    packet_count: usize,
+    payload_len: usize,
+    payload_crc: u32,
+) -> [u8; VIR_PACKET_BLOCK_HEADER_SIZE] {
+    let count = u32::try_from(packet_count).unwrap_or(0);
+    let len = u32::try_from(payload_len).unwrap_or(0);
+    let mut out = [0u8; VIR_PACKET_BLOCK_HEADER_SIZE];
+    out[..4].copy_from_slice(&VIR_PACKET_BLOCK_MAGIC_V3);
+    out[4..8].copy_from_slice(&count.to_le_bytes());
+    out[8..12].copy_from_slice(&len.to_le_bytes());
+    out[12..16].copy_from_slice(&payload_crc.to_le_bytes());
+    out
+}
+
+/// Stack-resident O(1) open-addressed palette table for up to 256 unique `u32` values.
+/// Stores `(key, idx_plus_1)` inline per bucket (`u64`) for a single-load cache-line hit.
+#[derive(Clone)]
+pub struct Vpb3WordPalette {
+    pub entries: [u32; 256],
+    /// Low 32 bits = key (`u32`), high 32 bits = `idx + 1` (`0` = empty slot).
+    ht: [u64; 512],
+    pub len: usize,
+    pub overflow: bool,
+    pub runs: u32,
+    last_val: u32,
+    last_idx: u8,
+}
+
+impl Vpb3WordPalette {
+    #[inline]
+    pub fn new(first: u32) -> Self {
+        let mut p = Self {
+            entries: [0u32; 256],
+            ht: [0u64; 512],
+            len: 1,
+            overflow: false,
+            runs: 1,
+            last_val: first,
+            last_idx: 0,
+        };
+        p.entries[0] = first;
+        let slot = Self::hash(first);
+        p.ht[slot] = (1u64 << 32) | (first as u64);
+        p
+    }
+
+    #[inline(always)]
+    fn hash(v: u32) -> usize {
+        (v.wrapping_mul(0x9E37_79B1) >> 23) as usize & 511
+    }
+
+    #[inline]
+    pub fn reset(&mut self, first: u32) {
+        self.ht.fill(0);
+        self.entries[0] = first;
+        self.len = 1;
+        self.overflow = false;
+        self.runs = 1;
+        self.last_val = first;
+        self.last_idx = 0;
+        let slot = Self::hash(first);
+        self.ht[slot] = (1u64 << 32) | (first as u64);
+    }
+
+    #[inline(always)]
+    pub fn observe_idx(&mut self, v: u32) -> u8 {
+        if v == self.last_val {
+            return self.last_idx;
+        }
+        self.runs = self.runs.saturating_add(1);
+        self.last_val = v;
+        if self.overflow {
+            return 0;
+        }
+        let mut slot = Self::hash(v);
+        loop {
+            let entry = self.ht[slot];
+            let tag = (entry >> 32) as u32;
+            if tag == 0 {
+                if self.len == 256 {
+                    self.overflow = true;
+                    return 0;
+                }
+                let idx = self.len;
+                self.entries[idx] = v;
+                self.ht[slot] = (((idx + 1) as u64) << 32) | (v as u64);
+                self.len = idx + 1;
+                self.last_idx = idx as u8;
+                return idx as u8;
+            }
+            if (entry as u32) == v {
+                let idx = (tag - 1) as u8;
+                self.last_idx = idx;
+                return idx;
+            }
+            slot = (slot + 1) & 511;
+        }
+    }
+
+    #[inline(always)]
+    pub fn observe(&mut self, v: u32) {
+        let _ = self.observe_idx(v);
+    }
+
+    #[inline(always)]
+    pub fn lookup(&self, v: u32) -> u8 {
+        let mut slot = Self::hash(v);
+        loop {
+            let entry = self.ht[slot];
+            let tag = (entry >> 32) as u32;
+            debug_assert!(tag != 0);
+            if (entry as u32) == v {
+                return (tag - 1) as u8;
+            }
+            slot = (slot + 1) & 511;
+        }
+    }
+}
+
+/// Candidate palette word indices (4 high-payoff metadata words: z0, area0, area1, fan_pad_flags).
+pub const VPB3_PAL_WORDS: [usize; 4] = [12, 18, 19, 25];
+
+/// Complete stack-resident encoding plan for one non-empty VPB3 layer block.
+pub struct Vpb3LayerPlan {
+    pub first_words: [u32; VIR_VPB3_WORD_COUNT],
+    pub diff_words: [u32; VIR_VPB3_WORD_COUNT],
+    pub word_modes: [u8; VIR_VPB3_WORD_COUNT],
+    pub palettes: [Vpb3WordPalette; 4],
+    pub ext_sub_mode: u8,
+    pub ext_runs: [u32; 4],
+    pub expected_payload_len: usize,
+}
+
+#[inline(always)]
+fn raw_planes_mode_and_size(diff: u32, count: usize) -> (u8, usize) {
+    if diff == 0 {
+        return (VPB3_MODE_CONST_WORD, 4);
+    }
+    let mut mode = 0u8;
+    let mut sz = 0usize;
+    for b in 0..4 {
+        if ((diff >> (b * 8)) & 0xFF) != 0 {
+            mode |= 1u8 << b;
+            sz += count;
+        } else {
+            sz += 1;
+        }
+    }
+    (mode, sz)
+}
+
+impl Vpb3LayerPlan {
+    pub fn empty() -> Self {
+        Self {
+            first_words: [0u32; VIR_VPB3_WORD_COUNT],
+            diff_words: [0u32; VIR_VPB3_WORD_COUNT],
+            word_modes: [0u8; VIR_VPB3_WORD_COUNT],
+            palettes: [
+                Vpb3WordPalette::new(0),
+                Vpb3WordPalette::new(0),
+                Vpb3WordPalette::new(0),
+                Vpb3WordPalette::new(0),
+            ],
+            ext_sub_mode: 0,
+            ext_runs: [1u32; 4],
+            expected_payload_len: 0,
+        }
+    }
+}
+
+/// Single-pass branchless constancy + stack-palette + byte-runspan analyzer for VPB3.
+/// When `pal_idx_out` is `Some([a0, a1, dur])` with each slice `len >= packets.len()`,
+/// records palette indices for words 18 (`area_poly[0]`), 19 (`area_poly[1]`), and 22 (`duration_ticks`)
+/// directly during the single analysis pass, eliminating second-pass `pal.lookup()` calls during emission.
+pub fn vpb3_analyze_layer_into(
+    packets: &[VectraIrQuinticSplinePacket],
+    plan: &mut Vpb3LayerPlan,
+    pal_idx_out: Option<(&mut [u8], &mut [u8])>,
+) {
+    let count = packets.len();
+    let first = packet_payload_words(&packets[0]);
+    let mut diff = [0u32; VIR_VPB3_WORD_COUNT];
+
+    plan.palettes[0].reset(first[12]);
+    plan.palettes[1].reset(first[18]);
+    plan.palettes[2].reset(first[19]);
+    plan.palettes[3].reset(first[25]);
+
+    let mut prev_ext = first[23];
+    let mut ext_runs = [1u32; 4];
+
+    if let Some((out_a0, out_a1)) = pal_idx_out {
+        out_a0[0] = 0;
+        out_a1[0] = 0;
+        let (p0, rest) = plan.palettes.split_at_mut(1);
+        let (p1, rest) = rest.split_at_mut(1);
+        let (p2, p3) = rest.split_at_mut(1);
+        let (pal_z0, pal_a0, pal_a1, pal_flg) = (&mut p0[0], &mut p1[0], &mut p2[0], &mut p3[0]);
+        for ((pkt, dst_a0), dst_a1) in packets[1..]
+            .iter()
+            .zip(out_a0[1..count].iter_mut())
+            .zip(out_a1[1..count].iter_mut())
+        {
+            let w = packet_payload_words(pkt);
+            for k in 0..26 {
+                diff[k] |= w[k] ^ first[k];
+            }
+            pal_z0.observe(w[12]);
+            *dst_a0 = pal_a0.observe_idx(w[18]);
+            *dst_a1 = pal_a1.observe_idx(w[19]);
+            pal_flg.observe(w[25]);
+
+            let ex = w[23] ^ prev_ext;
+            prev_ext = w[23];
+            ext_runs[0] += u32::from((ex & 0x0000_00FF) != 0);
+            ext_runs[1] += u32::from((ex & 0x0000_FF00) != 0);
+            ext_runs[2] += u32::from((ex & 0x00FF_0000) != 0);
+            ext_runs[3] += u32::from((ex & 0xFF00_0000) != 0);
+        }
+    } else {
+        let (p0, rest) = plan.palettes.split_at_mut(1);
+        let (p1, rest) = rest.split_at_mut(1);
+        let (p2, p3) = rest.split_at_mut(1);
+        let (pal_z0, pal_a0, pal_a1, pal_flg) = (&mut p0[0], &mut p1[0], &mut p2[0], &mut p3[0]);
+        for pkt in &packets[1..] {
+            let w = packet_payload_words(pkt);
+            for k in 0..26 {
+                diff[k] |= w[k] ^ first[k];
+            }
+            pal_z0.observe(w[12]);
+            pal_a0.observe(w[18]);
+            pal_a1.observe(w[19]);
+            pal_flg.observe(w[25]);
+
+            let ex = w[23] ^ prev_ext;
+            prev_ext = w[23];
+            ext_runs[0] += u32::from((ex & 0x0000_00FF) != 0);
+            ext_runs[1] += u32::from((ex & 0x0000_FF00) != 0);
+            ext_runs[2] += u32::from((ex & 0x00FF_0000) != 0);
+            ext_runs[3] += u32::from((ex & 0xFF00_0000) != 0);
+        }
+    }
+
+    let idx_bytes: usize = if count <= 65536 { 2 } else { 4 };
+    let runspan_pal_mode = if count <= 65536 {
+        VPB3_MODE_RUNSPAN_PAL_U16
+    } else {
+        VPB3_MODE_RUNSPAN_PAL_U32
+    };
+    let byte_runspan_mode = if count <= 65536 {
+        VPB3_MODE_BYTE_RUNSPAN_U16
+    } else {
+        VPB3_MODE_BYTE_RUNSPAN_U32
+    };
+
+    let mut word_modes = [0u8; VIR_VPB3_WORD_COUNT];
+    let mut payload_len = VIR_VPB3_WORD_COUNT;
+
+    for w in 0..26 {
+        let (m, sz) = raw_planes_mode_and_size(diff[w], count);
+        word_modes[w] = m;
+        payload_len += sz;
+    }
+
+    for (p_idx, &w) in VPB3_PAL_WORDS.iter().enumerate() {
+        let (_, raw_sz) = raw_planes_mode_and_size(diff[w], count);
+        let pal = &plan.palettes[p_idx];
+        if diff[w] == 0 || pal.overflow {
+            continue;
+        }
+        let pal_u8_sz = 1 + pal.len * 4 + count;
+        let runspan_sz = 1 + 4 + pal.len * 4 + (pal.runs as usize) * (idx_bytes + 1);
+
+        let mut best_sz = raw_sz;
+        let mut best_mode = word_modes[w];
+        if pal_u8_sz < best_sz {
+            best_sz = pal_u8_sz;
+            best_mode = VPB3_MODE_PALETTE_U8;
+        }
+        if runspan_sz < best_sz {
+            best_sz = runspan_sz;
+            best_mode = runspan_pal_mode;
+        }
+        if best_mode != word_modes[w] {
+            payload_len = payload_len - raw_sz + best_sz;
+            word_modes[w] = best_mode;
+        }
+    }
+
+    let mut ext_sub_mode = 0u8;
+    if diff[23] != 0 {
+        let (_, raw_sz) = raw_planes_mode_and_size(diff[23], count);
+        let mut br_sz = 1usize;
+        let mut any_runspan = false;
+        for b in 0..4 {
+            if ((diff[23] >> (b * 8)) & 0xFF) == 0 {
+                ext_sub_mode |= 1u8 << b;
+                br_sz += 1;
+            } else {
+                let rs_cost = 4 + (ext_runs[b] as usize) * (idx_bytes + 1);
+                if rs_cost < count {
+                    ext_sub_mode |= 1u8 << (4 + b);
+                    br_sz += rs_cost;
+                    any_runspan = true;
+                } else {
+                    br_sz += count;
+                }
+            }
+        }
+        if any_runspan && br_sz < raw_sz {
+            payload_len = payload_len - raw_sz + br_sz;
+            word_modes[23] = byte_runspan_mode;
+        }
+    }
+
+    word_modes[26] = VPB3_MODE_OMITTED_CRC;
+
+    plan.first_words = first;
+    plan.diff_words = diff;
+    plan.word_modes = word_modes;
+    plan.ext_sub_mode = ext_sub_mode;
+    plan.ext_runs = ext_runs;
+    plan.expected_payload_len = payload_len;
+}
+
+/// Convenience wrapper returning a freshly constructed `Vpb3LayerPlan`.
+pub fn vpb3_analyze_layer(packets: &[VectraIrQuinticSplinePacket]) -> Vpb3LayerPlan {
+    let mut plan = Vpb3LayerPlan::empty();
+    vpb3_analyze_layer_into(packets, &mut plan, None);
+    plan
+}
+
+/// Encodes one self-checking, 100% bit-exact lossless **VPB3** block.
+pub fn encode_vpb3_block(packets: &[VectraIrQuinticSplinePacket]) -> Vec<u8> {
+    let count = packets.len();
+    if u32::try_from(count).is_err() {
+        return Vec::new();
+    }
+    if count == 0 {
+        return encode_vpb3_block_header(0, 0, crc32c(&[])).to_vec();
+    }
+
+    let plan = vpb3_analyze_layer(packets);
+    if u32::try_from(plan.expected_payload_len).is_err() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(VIR_PACKET_BLOCK_HEADER_SIZE + plan.expected_payload_len);
+    out.extend_from_slice(&encode_vpb3_block_header(count, plan.expected_payload_len, 0));
+    out.extend_from_slice(&plan.word_modes);
+
+    for w in 0..VIR_VPB3_WORD_COUNT {
+        let mode = plan.word_modes[w];
+        match mode {
+            VPB3_MODE_OMITTED_CRC => {}
+            VPB3_MODE_CONST_WORD => {
+                out.extend_from_slice(&plan.first_words[w].to_le_bytes());
+            }
+            0x01..=0x0F => {
+                let first_b = plan.first_words[w].to_le_bytes();
+                for b in 0..4 {
+                    if (mode & (1u8 << b)) == 0 {
+                        out.push(first_b[b]);
+                    } else {
+                        let plane = w * 4 + b;
+                        for pkt in packets {
+                            out.push(encode_packet_payload_byte(pkt, plane));
+                        }
+                    }
+                }
+            }
+            VPB3_MODE_PALETTE_U8 => {
+                let p_idx = VPB3_PAL_WORDS.iter().position(|&pw| pw == w).unwrap();
+                let pal = &plan.palettes[p_idx];
+                out.push((pal.len - 1) as u8);
+                for &entry in &pal.entries[..pal.len] {
+                    out.extend_from_slice(&entry.to_le_bytes());
+                }
+                let mut last_v = plan.first_words[w];
+                let mut last_i = 0u8;
+                out.push(0u8);
+                for pkt in &packets[1..] {
+                    let v = packet_payload_words(pkt)[w];
+                    if v != last_v {
+                        last_v = v;
+                        last_i = pal.lookup(v);
+                    }
+                    out.push(last_i);
+                }
+            }
+            VPB3_MODE_RUNSPAN_PAL_U16 | VPB3_MODE_RUNSPAN_PAL_U32 => {
+                let p_idx = VPB3_PAL_WORDS.iter().position(|&pw| pw == w).unwrap();
+                let pal = &plan.palettes[p_idx];
+                let is_u16 = mode == VPB3_MODE_RUNSPAN_PAL_U16;
+                out.push((pal.len - 1) as u8);
+                out.extend_from_slice(&pal.runs.to_le_bytes());
+                for &entry in &pal.entries[..pal.len] {
+                    out.extend_from_slice(&entry.to_le_bytes());
+                }
+                // Pass 1: run_starts, then run_pal_idx
+                let mut last_v = plan.first_words[w];
+                let mut run_vals = Vec::with_capacity(pal.runs as usize);
+                if is_u16 {
+                    out.extend_from_slice(&0u16.to_le_bytes());
+                } else {
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                }
+                run_vals.push(0u8);
+                for (i, pkt) in packets.iter().enumerate().skip(1) {
+                    let v = packet_payload_words(pkt)[w];
+                    if v != last_v {
+                        last_v = v;
+                        if is_u16 {
+                            out.extend_from_slice(&(i as u16).to_le_bytes());
+                        } else {
+                            out.extend_from_slice(&(i as u32).to_le_bytes());
+                        }
+                        run_vals.push(pal.lookup(v));
+                    }
+                }
+                out.extend_from_slice(&run_vals);
+            }
+            VPB3_MODE_BYTE_RUNSPAN_U16 | VPB3_MODE_BYTE_RUNSPAN_U32 => {
+                let is_u16 = mode == VPB3_MODE_BYTE_RUNSPAN_U16;
+                let sub = plan.ext_sub_mode;
+                out.push(sub);
+                let first_b = plan.first_words[w].to_le_bytes();
+                for b in 0..4 {
+                    if (sub & (1u8 << b)) != 0 {
+                        out.push(first_b[b]);
+                    } else if (sub & (1u8 << (4 + b))) != 0 {
+                        let runs = plan.ext_runs[b];
+                        out.extend_from_slice(&runs.to_le_bytes());
+                        let plane = w * 4 + b;
+                        let mut last_byte = first_b[b];
+                        let mut rvals = Vec::with_capacity(runs as usize);
+                        if is_u16 {
+                            out.extend_from_slice(&0u16.to_le_bytes());
+                        } else {
+                            out.extend_from_slice(&0u32.to_le_bytes());
+                        }
+                        rvals.push(last_byte);
+                        for (i, pkt) in packets.iter().enumerate().skip(1) {
+                            let bv = encode_packet_payload_byte(pkt, plane);
+                            if bv != last_byte {
+                                last_byte = bv;
+                                if is_u16 {
+                                    out.extend_from_slice(&(i as u16).to_le_bytes());
+                                } else {
+                                    out.extend_from_slice(&(i as u32).to_le_bytes());
+                                }
+                                rvals.push(bv);
+                            }
+                        }
+                        out.extend_from_slice(&rvals);
+                    } else {
+                        let plane = w * 4 + b;
+                        for pkt in packets {
+                            out.push(encode_packet_payload_byte(pkt, plane));
+                        }
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    debug_assert_eq!(out.len(), VIR_PACKET_BLOCK_HEADER_SIZE + plan.expected_payload_len);
+    let crc = crc32c(&out[VIR_PACKET_BLOCK_HEADER_SIZE..]);
+    out[12..16].copy_from_slice(&crc.to_le_bytes());
+    out
+}
+
+fn read_u32_le(slice: &[u8], off: usize) -> Result<u32, VirError> {
+    let end = off.checked_add(4).ok_or(VirError::InvalidPacketBlock)?;
+    if end > slice.len() {
+        return Err(VirError::InvalidPacketBlock);
+    }
+    Ok(u32::from_le_bytes([
+        slice[off],
+        slice[off + 1],
+        slice[off + 2],
+        slice[off + 3],
+    ]))
+}
+
+fn validate_run_starts(
+    bytes: &[u8],
+    run_count: usize,
+    is_u16: bool,
+    count: usize,
+) -> Result<(), VirError> {
+    if run_count == 0 || run_count > count {
+        return Err(VirError::InvalidPacketBlock);
+    }
+    let idx_sz = if is_u16 { 2 } else { 4 };
+    if bytes.len() != run_count * idx_sz {
+        return Err(VirError::InvalidPacketBlock);
+    }
+    let first = if is_u16 {
+        u16::from_le_bytes([bytes[0], bytes[1]]) as usize
+    } else {
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize
+    };
+    if first != 0 {
+        return Err(VirError::InvalidPacketBlock);
+    }
+    let mut prev = 0usize;
+    for r in 1..run_count {
+        let cur = if is_u16 {
+            u16::from_le_bytes([bytes[r * 2], bytes[r * 2 + 1]]) as usize
+        } else {
+            u32::from_le_bytes([
+                bytes[r * 4],
+                bytes[r * 4 + 1],
+                bytes[r * 4 + 2],
+                bytes[r * 4 + 3],
+            ]) as usize
+        };
+        if cur <= prev || cur >= count {
+            return Err(VirError::InvalidPacketBlock);
+        }
+        prev = cur;
+    }
+    Ok(())
+}
+
+fn find_run_index(starts: &[u8], run_count: usize, is_u16: bool, local_idx: usize) -> usize {
+    let mut lo = 0usize;
+    let mut hi = run_count;
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        let s = if is_u16 {
+            u16::from_le_bytes([starts[mid * 2], starts[mid * 2 + 1]]) as usize
+        } else {
+            u32::from_le_bytes([
+                starts[mid * 4],
+                starts[mid * 4 + 1],
+                starts[mid * 4 + 2],
+                starts[mid * 4 + 3],
+            ]) as usize
+        };
+        if s <= local_idx {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+fn validate_vpb3_payload_layout(payload: &[u8], count: usize) -> Result<(), VirError> {
+    if count == 0 {
+        return if payload.is_empty() {
+            Ok(())
+        } else {
+            Err(VirError::InvalidPacketBlock)
+        };
+    }
+    if payload.len() < VIR_VPB3_WORD_COUNT {
+        return Err(VirError::InvalidPacketBlock);
+    }
+    let modes = &payload[..VIR_VPB3_WORD_COUNT];
+    let mut cursor = VIR_VPB3_WORD_COUNT;
+    for w in 0..VIR_VPB3_WORD_COUNT {
+        let mode = modes[w];
+        match mode {
+            VPB3_MODE_OMITTED_CRC => {
+                if w != 26 {
+                    return Err(VirError::InvalidPacketBlock);
+                }
+            }
+            VPB3_MODE_CONST_WORD => {
+                cursor = cursor.checked_add(4).ok_or(VirError::InvalidPacketBlock)?;
+            }
+            0x01..=0x0F => {
+                for b in 0..4 {
+                    let add = if (mode & (1u8 << b)) != 0 { count } else { 1 };
+                    cursor = cursor.checked_add(add).ok_or(VirError::InvalidPacketBlock)?;
+                }
+            }
+            VPB3_MODE_PALETTE_U8 => {
+                if cursor >= payload.len() {
+                    return Err(VirError::InvalidPacketBlock);
+                }
+                let pal_len = payload[cursor] as usize + 1;
+                cursor += 1;
+                let pal_bytes = pal_len * 4;
+                let idx_start = cursor.checked_add(pal_bytes).ok_or(VirError::InvalidPacketBlock)?;
+                let idx_end = idx_start.checked_add(count).ok_or(VirError::InvalidPacketBlock)?;
+                if idx_end > payload.len() {
+                    return Err(VirError::InvalidPacketBlock);
+                }
+                if pal_len < 256 {
+                    for &idx in &payload[idx_start..idx_end] {
+                        if (idx as usize) >= pal_len {
+                            return Err(VirError::InvalidPacketBlock);
+                        }
+                    }
+                }
+                cursor = idx_end;
+            }
+            VPB3_MODE_RUNSPAN_PAL_U16 | VPB3_MODE_RUNSPAN_PAL_U32 => {
+                let is_u16 = mode == VPB3_MODE_RUNSPAN_PAL_U16;
+                let idx_sz = if is_u16 { 2 } else { 4 };
+                if cursor + 5 > payload.len() {
+                    return Err(VirError::InvalidPacketBlock);
+                }
+                let pal_len = payload[cursor] as usize + 1;
+                let run_count = read_u32_le(payload, cursor + 1)? as usize;
+                cursor += 5;
+                let pal_end = cursor.checked_add(pal_len * 4).ok_or(VirError::InvalidPacketBlock)?;
+                let starts_bytes = run_count.checked_mul(idx_sz).ok_or(VirError::InvalidPacketBlock)?;
+                let starts_end = pal_end.checked_add(starts_bytes).ok_or(VirError::InvalidPacketBlock)?;
+                let vals_end = starts_end.checked_add(run_count).ok_or(VirError::InvalidPacketBlock)?;
+                if vals_end > payload.len() {
+                    return Err(VirError::InvalidPacketBlock);
+                }
+                validate_run_starts(&payload[pal_end..starts_end], run_count, is_u16, count)?;
+                if pal_len < 256 {
+                    for &idx in &payload[starts_end..vals_end] {
+                        if (idx as usize) >= pal_len {
+                            return Err(VirError::InvalidPacketBlock);
+                        }
+                    }
+                }
+                cursor = vals_end;
+            }
+            VPB3_MODE_BYTE_RUNSPAN_U16 | VPB3_MODE_BYTE_RUNSPAN_U32 => {
+                let is_u16 = mode == VPB3_MODE_BYTE_RUNSPAN_U16;
+                let idx_sz = if is_u16 { 2 } else { 4 };
+                if cursor >= payload.len() {
+                    return Err(VirError::InvalidPacketBlock);
+                }
+                let sub = payload[cursor];
+                cursor += 1;
+                for b in 0..4 {
+                    let is_c = (sub & (1u8 << b)) != 0;
+                    let is_r = (sub & (1u8 << (4 + b))) != 0;
+                    if is_c && is_r {
+                        return Err(VirError::InvalidPacketBlock);
+                    }
+                    if is_c {
+                        cursor = cursor.checked_add(1).ok_or(VirError::InvalidPacketBlock)?;
+                    } else if is_r {
+                        let run_count = read_u32_le(payload, cursor)? as usize;
+                        cursor += 4;
+                        let starts_bytes = run_count.checked_mul(idx_sz).ok_or(VirError::InvalidPacketBlock)?;
+                        let starts_end = cursor.checked_add(starts_bytes).ok_or(VirError::InvalidPacketBlock)?;
+                        let vals_end = starts_end.checked_add(run_count).ok_or(VirError::InvalidPacketBlock)?;
+                        if vals_end > payload.len() {
+                            return Err(VirError::InvalidPacketBlock);
+                        }
+                        validate_run_starts(&payload[cursor..starts_end], run_count, is_u16, count)?;
+                        cursor = vals_end;
+                    } else {
+                        cursor = cursor.checked_add(count).ok_or(VirError::InvalidPacketBlock)?;
+                    }
+                }
+            }
+            _ => return Err(VirError::InvalidPacketBlock),
+        }
+        if cursor > payload.len() {
+            return Err(VirError::InvalidPacketBlock);
+        }
+    }
+    if cursor != payload.len() {
+        return Err(VirError::InvalidPacketBlock);
+    }
+    Ok(())
+}
+
+fn decode_vpb3_packet_at(
+    payload: &[u8],
+    count: usize,
+    local_idx: usize,
+) -> Result<[u8; VIR_PACKET_PAYLOAD_SIZE], VirError> {
+    debug_assert!(local_idx < count);
+    let modes = &payload[..VIR_VPB3_WORD_COUNT];
+    let mut raw = [0u8; VIR_PACKET_PAYLOAD_SIZE];
+    let mut cursor = VIR_VPB3_WORD_COUNT;
+    let mut omitted_crc = false;
+
+    for w in 0..VIR_VPB3_WORD_COUNT {
+        let base_off = w * 4;
+        let mode = modes[w];
+        match mode {
+            VPB3_MODE_OMITTED_CRC => {
+                omitted_crc = true;
+            }
+            VPB3_MODE_CONST_WORD => {
+                raw[base_off..base_off + 4].copy_from_slice(&payload[cursor..cursor + 4]);
+                cursor += 4;
+            }
+            0x01..=0x0F => {
+                for b in 0..4 {
+                    if (mode & (1u8 << b)) != 0 {
+                        raw[base_off + b] = payload[cursor + local_idx];
+                        cursor += count;
+                    } else {
+                        raw[base_off + b] = payload[cursor];
+                        cursor += 1;
+                    }
+                }
+            }
+            VPB3_MODE_PALETTE_U8 => {
+                let pal_len = payload[cursor] as usize + 1;
+                cursor += 1;
+                let pal_start = cursor;
+                cursor += pal_len * 4;
+                let idx = payload[cursor + local_idx] as usize;
+                let entry_off = pal_start + idx * 4;
+                raw[base_off..base_off + 4].copy_from_slice(&payload[entry_off..entry_off + 4]);
+                cursor += count;
+            }
+            VPB3_MODE_RUNSPAN_PAL_U16 | VPB3_MODE_RUNSPAN_PAL_U32 => {
+                let is_u16 = mode == VPB3_MODE_RUNSPAN_PAL_U16;
+                let idx_sz = if is_u16 { 2 } else { 4 };
+                let pal_len = payload[cursor] as usize + 1;
+                let run_count = read_u32_le(payload, cursor + 1)? as usize;
+                cursor += 5;
+                let pal_start = cursor;
+                let starts_start = pal_start + pal_len * 4;
+                let vals_start = starts_start + run_count * idx_sz;
+                let r = find_run_index(&payload[starts_start..vals_start], run_count, is_u16, local_idx);
+                let pal_idx = payload[vals_start + r] as usize;
+                let entry_off = pal_start + pal_idx * 4;
+                raw[base_off..base_off + 4].copy_from_slice(&payload[entry_off..entry_off + 4]);
+                cursor = vals_start + run_count;
+            }
+            VPB3_MODE_BYTE_RUNSPAN_U16 | VPB3_MODE_BYTE_RUNSPAN_U32 => {
+                let is_u16 = mode == VPB3_MODE_BYTE_RUNSPAN_U16;
+                let idx_sz = if is_u16 { 2 } else { 4 };
+                let sub = payload[cursor];
+                cursor += 1;
+                for b in 0..4 {
+                    if (sub & (1u8 << b)) != 0 {
+                        raw[base_off + b] = payload[cursor];
+                        cursor += 1;
+                    } else if (sub & (1u8 << (4 + b))) != 0 {
+                        let run_count = read_u32_le(payload, cursor)? as usize;
+                        cursor += 4;
+                        let starts_end = cursor + run_count * idx_sz;
+                        let r = find_run_index(&payload[cursor..starts_end], run_count, is_u16, local_idx);
+                        raw[base_off + b] = payload[starts_end + r];
+                        cursor = starts_end + run_count;
+                    } else {
+                        raw[base_off + b] = payload[cursor + local_idx];
+                        cursor += count;
+                    }
+                }
+            }
+            _ => return Err(VirError::InvalidPacketBlock),
+        }
+    }
+
+    if omitted_crc {
+        let crc = crc32c(&raw[..104]);
+        raw[104..108].copy_from_slice(&crc.to_le_bytes());
+    }
+    Ok(raw)
+}
+
+fn decode_vpb3_payload(
+    payload: &[u8],
+    count: usize,
+    base_packet_idx: usize,
+) -> Result<Vec<VectraIrQuinticSplinePacket>, VirError> {
+    validate_vpb3_payload_layout(payload, count)?;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut raws = alloc::vec![[0u8; VIR_PACKET_PAYLOAD_SIZE]; count];
+    let modes = &payload[..VIR_VPB3_WORD_COUNT];
+    let mut cursor = VIR_VPB3_WORD_COUNT;
+    let mut omitted_crc = false;
+
+    for w in 0..VIR_VPB3_WORD_COUNT {
+        let base_off = w * 4;
+        let mode = modes[w];
+        match mode {
+            VPB3_MODE_OMITTED_CRC => {
+                omitted_crc = true;
+            }
+            VPB3_MODE_CONST_WORD => {
+                let bytes = &payload[cursor..cursor + 4];
+                for raw in &mut raws {
+                    raw[base_off..base_off + 4].copy_from_slice(bytes);
+                }
+                cursor += 4;
+            }
+            0x01..=0x0F => {
+                for b in 0..4 {
+                    if (mode & (1u8 << b)) != 0 {
+                        let src = &payload[cursor..cursor + count];
+                        for (raw, &v) in raws.iter_mut().zip(src) {
+                            raw[base_off + b] = v;
+                        }
+                        cursor += count;
+                    } else {
+                        let v = payload[cursor];
+                        for raw in &mut raws {
+                            raw[base_off + b] = v;
+                        }
+                        cursor += 1;
+                    }
+                }
+            }
+            VPB3_MODE_PALETTE_U8 => {
+                let pal_len = payload[cursor] as usize + 1;
+                cursor += 1;
+                let pal_start = cursor;
+                cursor += pal_len * 4;
+                let indices = &payload[cursor..cursor + count];
+                for (raw, &idx) in raws.iter_mut().zip(indices) {
+                    let e = pal_start + (idx as usize) * 4;
+                    raw[base_off..base_off + 4].copy_from_slice(&payload[e..e + 4]);
+                }
+                cursor += count;
+            }
+            VPB3_MODE_RUNSPAN_PAL_U16 | VPB3_MODE_RUNSPAN_PAL_U32 => {
+                let is_u16 = mode == VPB3_MODE_RUNSPAN_PAL_U16;
+                let idx_sz = if is_u16 { 2 } else { 4 };
+                let pal_len = payload[cursor] as usize + 1;
+                let run_count = read_u32_le(payload, cursor + 1)? as usize;
+                cursor += 5;
+                let pal_start = cursor;
+                let starts_start = pal_start + pal_len * 4;
+                let vals_start = starts_start + run_count * idx_sz;
+                let starts = &payload[starts_start..vals_start];
+                for r in 0..run_count {
+                    let s = if is_u16 {
+                        u16::from_le_bytes([starts[r * 2], starts[r * 2 + 1]]) as usize
+                    } else {
+                        u32::from_le_bytes([
+                            starts[r * 4],
+                            starts[r * 4 + 1],
+                            starts[r * 4 + 2],
+                            starts[r * 4 + 3],
+                        ]) as usize
+                    };
+                    let end = if r + 1 < run_count {
+                        if is_u16 {
+                            u16::from_le_bytes([starts[(r + 1) * 2], starts[(r + 1) * 2 + 1]])
+                                as usize
+                        } else {
+                            u32::from_le_bytes([
+                                starts[(r + 1) * 4],
+                                starts[(r + 1) * 4 + 1],
+                                starts[(r + 1) * 4 + 2],
+                                starts[(r + 1) * 4 + 3],
+                            ]) as usize
+                        }
+                    } else {
+                        count
+                    };
+                    let e = pal_start + (payload[vals_start + r] as usize) * 4;
+                    let bytes = &payload[e..e + 4];
+                    for raw in &mut raws[s..end] {
+                        raw[base_off..base_off + 4].copy_from_slice(bytes);
+                    }
+                }
+                cursor = vals_start + run_count;
+            }
+            VPB3_MODE_BYTE_RUNSPAN_U16 | VPB3_MODE_BYTE_RUNSPAN_U32 => {
+                let is_u16 = mode == VPB3_MODE_BYTE_RUNSPAN_U16;
+                let idx_sz = if is_u16 { 2 } else { 4 };
+                let sub = payload[cursor];
+                cursor += 1;
+                for b in 0..4 {
+                    if (sub & (1u8 << b)) != 0 {
+                        let v = payload[cursor];
+                        for raw in &mut raws {
+                            raw[base_off + b] = v;
+                        }
+                        cursor += 1;
+                    } else if (sub & (1u8 << (4 + b))) != 0 {
+                        let run_count = read_u32_le(payload, cursor)? as usize;
+                        cursor += 4;
+                        let starts_end = cursor + run_count * idx_sz;
+                        let starts = &payload[cursor..starts_end];
+                        for r in 0..run_count {
+                            let s = if is_u16 {
+                                u16::from_le_bytes([starts[r * 2], starts[r * 2 + 1]]) as usize
+                            } else {
+                                u32::from_le_bytes([
+                                    starts[r * 4],
+                                    starts[r * 4 + 1],
+                                    starts[r * 4 + 2],
+                                    starts[r * 4 + 3],
+                                ]) as usize
+                            };
+                            let end = if r + 1 < run_count {
+                                if is_u16 {
+                                    u16::from_le_bytes([
+                                        starts[(r + 1) * 2],
+                                        starts[(r + 1) * 2 + 1],
+                                    ]) as usize
+                                } else {
+                                    u32::from_le_bytes([
+                                        starts[(r + 1) * 4],
+                                        starts[(r + 1) * 4 + 1],
+                                        starts[(r + 1) * 4 + 2],
+                                        starts[(r + 1) * 4 + 3],
+                                    ]) as usize
+                                }
+                            } else {
+                                count
+                            };
+                            let v = payload[starts_end + r];
+                            for raw in &mut raws[s..end] {
+                                raw[base_off + b] = v;
+                            }
+                        }
+                        cursor = starts_end + run_count;
+                    } else {
+                        let src = &payload[cursor..cursor + count];
+                        for (raw, &v) in raws.iter_mut().zip(src) {
+                            raw[base_off + b] = v;
+                        }
+                        cursor += count;
+                    }
+                }
+            }
+            _ => return Err(VirError::InvalidPacketBlock),
+        }
+    }
+
+    let mut packets = Vec::with_capacity(count);
+    for (k, raw) in raws.iter_mut().enumerate() {
+        if omitted_crc {
+            let crc = crc32c(&raw[..104]);
+            raw[104..108].copy_from_slice(&crc.to_le_bytes());
+        }
+        let pkt = VirReader::decode_packet_payload(raw)?;
+        if !pkt.verify() {
+            return Err(VirError::PacketCorrupted(base_packet_idx + k));
+        }
+        packets.push(pkt);
+    }
+    Ok(packets)
+}
+
+/// Decodes and strictly verifies one complete **VPB3** block.
+pub fn decode_vpb3_block(bytes: &[u8]) -> Result<Vec<VectraIrQuinticSplinePacket>, VirError> {
+    if bytes.len() < VIR_PACKET_BLOCK_HEADER_SIZE {
+        return Err(VirError::Truncated);
+    }
+    if bytes[0..4] != VIR_PACKET_BLOCK_MAGIC_V3 {
+        return Err(VirError::InvalidPacketBlock);
+    }
+    let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let encoded_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    let stored_crc = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+    let payload = &bytes[VIR_PACKET_BLOCK_HEADER_SIZE..];
+    if payload.len() != encoded_len {
+        return Err(VirError::InvalidPacketBlock);
+    }
+    if crc32c(payload) != stored_crc {
+        return Err(VirError::InvalidPacketBlockCrc);
+    }
+    decode_vpb3_payload(payload, count, 0)
+}
+
 pub fn decode_packet_block(bytes: &[u8]) -> Result<Vec<VectraIrQuinticSplinePacket>, VirError> {
     if bytes.len() < VIR_PACKET_BLOCK_HEADER_SIZE {
         return Err(VirError::Truncated);
@@ -780,6 +1762,7 @@ pub fn open_prefix(bytes: &[u8]) -> Result<VirPrefix<'_>, VirError> {
     let packet_codec = u16::from_le_bytes([bytes[6], bytes[7]]);
     if packet_codec != VIR_PACKET_CODEC_BYTE_PLANES
         && packet_codec != VIR_PACKET_CODEC_CONST_PLANES
+        && packet_codec != VIR_PACKET_CODEC_VPB3
     {
         return Err(VirError::UnsupportedPacketCodec(packet_codec));
     }
@@ -823,10 +1806,10 @@ pub fn open_prefix(bytes: &[u8]) -> Result<VirPrefix<'_>, VirError> {
             break;
         }
         let header = &bytes[cursor..header_end];
-        let expected_magic = if packet_codec == VIR_PACKET_CODEC_CONST_PLANES {
-            VIR_PACKET_BLOCK_MAGIC_V2
-        } else {
-            VIR_PACKET_BLOCK_MAGIC
+        let expected_magic = match packet_codec {
+            VIR_PACKET_CODEC_VPB3 => VIR_PACKET_BLOCK_MAGIC_V3,
+            VIR_PACKET_CODEC_CONST_PLANES => VIR_PACKET_BLOCK_MAGIC_V2,
+            _ => VIR_PACKET_BLOCK_MAGIC,
         };
         if header[0..4] != expected_magic {
             return Err(VirError::InvalidPacketBlock);
@@ -841,7 +1824,11 @@ pub fn open_prefix(bytes: &[u8]) -> Result<VirPrefix<'_>, VirError> {
             if encoded_len as u64 != expected_len {
                 return Err(VirError::InvalidPacketBlock);
             }
-        } else if (encoded_len as usize) < VIR_VPB2_MASK_BYTES {
+        } else if packet_codec == VIR_PACKET_CODEC_CONST_PLANES {
+            if (encoded_len as usize) < VIR_VPB2_MASK_BYTES {
+                return Err(VirError::InvalidPacketBlock);
+            }
+        } else if (encoded_len as usize) < VIR_VPB3_WORD_COUNT {
             return Err(VirError::InvalidPacketBlock);
         }
         let Some(block_end) = header_end.checked_add(encoded_len as usize) else {
@@ -852,6 +1839,8 @@ pub fn open_prefix(bytes: &[u8]) -> Result<VirPrefix<'_>, VirError> {
         }
         if packet_codec == VIR_PACKET_CODEC_CONST_PLANES {
             validate_vpb2_payload_layout(&bytes[header_end..block_end], block_count as usize)?;
+        } else if packet_codec == VIR_PACKET_CODEC_VPB3 {
+            validate_vpb3_payload_layout(&bytes[header_end..block_end], block_count as usize)?;
         }
         block_ranges.push((cursor, block_end));
         cursor = block_end;
@@ -905,10 +1894,10 @@ impl<'a> VirPrefix<'a> {
         }
         match self.block_bytes(layer) {
             Some(b) => {
-                if self.packet_codec == VIR_PACKET_CODEC_CONST_PLANES {
-                    decode_vpb2_block(b)
-                } else {
-                    decode_packet_block(b)
+                match self.packet_codec {
+                    VIR_PACKET_CODEC_VPB3 => decode_vpb3_block(b),
+                    VIR_PACKET_CODEC_CONST_PLANES => decode_vpb2_block(b),
+                    _ => decode_packet_block(b),
                 }
             }
             None => {
@@ -954,6 +1943,7 @@ impl<'a> VirReader<'a> {
         let packet_codec = u16::from_le_bytes([bytes[6], bytes[7]]);
         if packet_codec != VIR_PACKET_CODEC_BYTE_PLANES
             && packet_codec != VIR_PACKET_CODEC_CONST_PLANES
+            && packet_codec != VIR_PACKET_CODEC_VPB3
         {
             return Err(VirError::UnsupportedPacketCodec(packet_codec));
         }
@@ -1025,10 +2015,10 @@ impl<'a> VirReader<'a> {
                 return Err(VirError::Truncated);
             }
             let header = &bytes[cursor..header_end];
-            let expected_magic = if packet_codec == VIR_PACKET_CODEC_CONST_PLANES {
-                VIR_PACKET_BLOCK_MAGIC_V2
-            } else {
-                VIR_PACKET_BLOCK_MAGIC
+            let expected_magic = match packet_codec {
+                VIR_PACKET_CODEC_VPB3 => VIR_PACKET_BLOCK_MAGIC_V3,
+                VIR_PACKET_CODEC_CONST_PLANES => VIR_PACKET_BLOCK_MAGIC_V2,
+                _ => VIR_PACKET_BLOCK_MAGIC,
             };
             if header[0..4] != expected_magic {
                 return Err(VirError::InvalidPacketBlock);
@@ -1058,6 +2048,8 @@ impl<'a> VirReader<'a> {
             }
             if packet_codec == VIR_PACKET_CODEC_CONST_PLANES {
                 validate_vpb2_payload_layout(payload, block_count as usize)?;
+            } else if packet_codec == VIR_PACKET_CODEC_VPB3 {
+                validate_vpb3_payload_layout(payload, block_count as usize)?;
             }
             layer_to_block.push(packet_blocks.len() as u32);
             packet_blocks.push(VirPacketBlock {
@@ -1126,15 +2118,22 @@ impl<'a> VirReader<'a> {
         let block = &self.packet_blocks[block_index];
         let local_idx = idx - block.first_packet_idx as usize;
         let count = block.packet_count as usize;
-        let raw = if self.packet_codec == VIR_PACKET_CODEC_CONST_PLANES {
-            let payload = &self.data[block.payload_offset..block.payload_offset + block.encoded_len];
-            decode_vpb2_packet_at(payload, count, local_idx)?
-        } else {
-            let mut raw = [0u8; VIR_PACKET_PAYLOAD_SIZE];
-            for (byte_index, out) in raw.iter_mut().enumerate() {
-                *out = self.data[block.payload_offset + byte_index * count + local_idx];
+        let raw = match self.packet_codec {
+            VIR_PACKET_CODEC_VPB3 => {
+                let payload = &self.data[block.payload_offset..block.payload_offset + block.encoded_len];
+                decode_vpb3_packet_at(payload, count, local_idx)?
             }
-            raw
+            VIR_PACKET_CODEC_CONST_PLANES => {
+                let payload = &self.data[block.payload_offset..block.payload_offset + block.encoded_len];
+                decode_vpb2_packet_at(payload, count, local_idx)?
+            }
+            _ => {
+                let mut raw = [0u8; VIR_PACKET_PAYLOAD_SIZE];
+                for (byte_index, out) in raw.iter_mut().enumerate() {
+                    *out = self.data[block.payload_offset + byte_index * count + local_idx];
+                }
+                raw
+            }
         };
         let pkt = Self::decode_packet_payload(&raw)?;
 
@@ -1158,10 +2157,10 @@ impl<'a> VirReader<'a> {
         let count = block.packet_count as usize;
         let payload_end = block.payload_offset + block.encoded_len;
         let payload = &self.data[block.payload_offset..payload_end];
-        if self.packet_codec == VIR_PACKET_CODEC_CONST_PLANES {
-            decode_vpb2_payload(payload, count, entry.first_packet_idx as usize)
-        } else {
-            decode_vpb1_payload(payload, count, entry.first_packet_idx as usize)
+        match self.packet_codec {
+            VIR_PACKET_CODEC_VPB3 => decode_vpb3_payload(payload, count, entry.first_packet_idx as usize),
+            VIR_PACKET_CODEC_CONST_PLANES => decode_vpb2_payload(payload, count, entry.first_packet_idx as usize),
+            _ => decode_vpb1_payload(payload, count, entry.first_packet_idx as usize),
         }
     }
 
@@ -1732,7 +2731,7 @@ mod tests {
         let compact = writer.finish();
         assert_eq!(
             u16::from_le_bytes([compact[6], compact[7]]),
-            VIR_PACKET_CODEC_CONST_PLANES
+            VIR_PACKET_CODEC_VPB3
         );
         let vpb1_len = VIR_HEADER_SIZE + 3 * VIR_LAYER_ENTRY_SIZE
             + packets.len() * VIR_PACKET_PAYLOAD_SIZE + 2 * VIR_PACKET_BLOCK_HEADER_SIZE
@@ -1898,7 +2897,7 @@ mod tests {
 
     #[test]
     fn open_rejects_every_unsupported_packet_codec() {
-        for codec in [0, 3, 99, u16::MAX] {
+        for codec in [0, 4, 99, u16::MAX] {
             let mut bytes = encode_header(0, 0).to_vec();
             bytes[6..8].copy_from_slice(&codec.to_le_bytes());
             let crc = crc32c(&bytes[..16]);
