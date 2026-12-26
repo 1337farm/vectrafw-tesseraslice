@@ -678,7 +678,7 @@
         // automatic degradation at Tier 1 (full-res 4x MSAA + identical 16-tap PCSS).
         // During manual pointer drag (not playback/inertia), `dt` reflects finger speed
         // rather than GPU lag, so pace against actual frame work (`cpuMs`) when moving slowly.
-        if (!isRenderMode() && !playing && activePointers === 0) {
+        if (!isRenderMode()) {
           perfState.slowStreak = 0;
           perfState.fastStreak = 0;
           if (perfState.tier !== 0) setPerfTier(0);
@@ -3558,12 +3558,12 @@
       document.body.classList.toggle('vp-full-open', id === 'btn-vp-full');
     } catch (_) {}
     // CLAIM-1005/1112: mode switches snap (no height transitions in CSS, so
-    // there is no mid-transition box). Sync now, on the next frame, at any
-    // transition end (older cached stylesheets), and once more past the
-    // phone URL-bar settle so the final box always wins. The
-    // ResizeObserver in wireResize() also converges these independently.
+    // there is no mid-transition box). Sync now, converge poll-until-stable
+    // (covers the next frame and any mid-transition wobble), at any transition
+    // end (older cached stylesheets), and once more past the phone URL-bar
+    // settle so the final box always wins. The ResizeObserver in wireResize()
+    // also converges these independently.
     syncViewportSize();
-    setTimeout(syncViewportSize, 16);
     convergeViewportSize();
     // CLAIM-1013: one guaranteed late sync past the transition AND past the
     // phone URL-bar settle (~300ms+). Routed through the deduped RO path so
