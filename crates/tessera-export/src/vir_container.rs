@@ -324,12 +324,30 @@ pub fn encode_packet_block_header(
 /// byte column `b`, all packet bytes `packet[b]` are contiguous. Every float and
 /// integer bit survives, including non-canonical NaN payloads.
 pub fn encode_packet_block(packets: &[VectraIrQuinticSplinePacket]) -> Vec<u8> {
+    let mut out = Vec::new();
+    if encode_packet_block_into(packets, &mut out).is_err() {
+        return Vec::new();
+    }
+    out
+}
+
+/// Like [`encode_packet_block`] but writes into `out`, clearing it first and
+/// reusing its capacity. The streaming `.vir` file writer uses this so one
+/// reusable scratch buffer serves every layer instead of a fresh allocation
+/// per block. Returns `Err(())` when the packet count or encoded length
+/// overflows the VPB1 `u32` count/length fields (same condition under which
+/// [`encode_packet_block`] returns an empty vec).
+pub fn encode_packet_block_into(
+    packets: &[VectraIrQuinticSplinePacket],
+    out: &mut Vec<u8>,
+) -> Result<(), ()> {
     let count = packets.len();
     let Some((_, encoded_len)) = packet_block_dimensions(count) else {
-        return Vec::new();
+        return Err(());
     };
     let encoded_len = encoded_len as usize;
-    let mut out = Vec::with_capacity(VIR_PACKET_BLOCK_HEADER_SIZE + encoded_len);
+    out.clear();
+    out.reserve(VIR_PACKET_BLOCK_HEADER_SIZE + encoded_len);
     out.extend_from_slice(&encode_packet_block_header(count, 0));
     let payload_offset = out.len();
     out.resize(payload_offset + encoded_len, 0);
@@ -357,7 +375,7 @@ pub fn encode_packet_block(packets: &[VectraIrQuinticSplinePacket]) -> Vec<u8> {
     }
     let crc = crc32c(&out[payload_offset..]);
     out[12..16].copy_from_slice(&crc.to_le_bytes());
-    out
+    Ok(())
 }
 
 fn decode_vpb1_payload(
