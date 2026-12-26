@@ -18,6 +18,7 @@ use tessera_export::vir_container::VIR_PACKET_PAYLOAD_SIZE;
 use tessera_export::{
     VirReader, VirSegmentPacket128, VirStreamContainerReader, VirStreamContainerWriter, VirWriter,
     VIR_FOOTER_SIZE, VIR_HEADER_SIZE, VIR_LAYER_ENTRY_SIZE, VIR_PACKET_BLOCK_HEADER_SIZE,
+    VIR_VPB3_WORD_COUNT,
 };
 use tessera_slicer::adhesion::{AdhesionConfig, AdhesionPass};
 use tessera_slicer::bridging::{
@@ -882,9 +883,12 @@ fn scalar_clamp_pins(pins: &BTreeMap<String, String>) {
 /// container writers (vir_container.rs), `VectraIrQuinticSplinePacket::
 /// eval_position` (vectra_ir.rs) and the bead-width/layer-height clamps. Both
 /// container layouts are exercised end-to-end through the real writers and
-/// re-opened with the real readers, pinning the total sizes Lean computes
-/// (`24 + L·32 + P·108 + N·16 + 8` indexed for `N` nonempty layers,
-/// `64 + P·128 + L·64` stream).
+/// re-opened with the real readers. The indexed format uses the variable-length
+/// VPB3 codec (post `1955fe2`), so the exact total size is data-dependent; the
+/// bridge pins the structural constants and the fixed overhead
+/// (`24 + L·32 + N·(16+27) + 8` for `N` nonempty layers) plus bounds checks
+/// (≥ VPB3 minimum, ≤ VPB1 equivalent), while the stream format pins its exact
+/// total size (`64 + P·128 + L·64`).
 fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
     assert_eq!(
         VIR_HEADER_SIZE as i64,
@@ -899,12 +903,22 @@ fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
     assert_eq!(
         VIR_PACKET_PAYLOAD_SIZE as i64,
         pin_int(pins, "virPacketPayloadSize"),
-        "packet payload size"
+        "raw packet payload size (VPB3 compresses below this)"
     );
     assert_eq!(
         VIR_PACKET_BLOCK_HEADER_SIZE as i64,
         pin_int(pins, "virPacketBlockHeaderSize"),
-        "VPB1 block header size"
+        "VPB3 block header size"
+    );
+    assert_eq!(
+        VIR_VPB3_WORD_COUNT as i64,
+        pin_int(pins, "virVpb3WordCount"),
+        "VPB3 word count per packet"
+    );
+    assert_eq!(
+        (VIR_PACKET_BLOCK_HEADER_SIZE + VIR_VPB3_WORD_COUNT) as i64,
+        pin_int(pins, "vpb3BlockOverhead"),
+        "VPB3 per-block fixed overhead (header + word-mode bytes)"
     );
     assert_eq!(
         VIR_FOOTER_SIZE as i64,
@@ -930,7 +944,9 @@ fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
         p
     };
 
-    // Indexed container end-to-end: 2 nonempty layers / 3 packets → 452 B.
+    // Indexed container end-to-end (VPB3): 2 nonempty layers / 3 packets.
+    // VPB3 is variable-length, so pin the fixed overhead and bounds instead of
+    // an exact total size.
     let mut writer = VirWriter::new();
     writer.push_layer(
         200_000,
@@ -939,11 +955,43 @@ fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
     );
     writer.push_layer(400_000, 1_000_000, &[spline([0.0; 6])]);
     let indexed = writer.finish();
+
+    // Fixed VPB3 overhead: header + 2 layer entries + 2 blocks × (16+27) + footer.
+    let vpb3_overhead = VIR_HEADER_SIZE
+        + 2 * VIR_LAYER_ENTRY_SIZE
+        + 2 * (VIR_PACKET_BLOCK_HEADER_SIZE + VIR_VPB3_WORD_COUNT)
+        + VIR_FOOTER_SIZE;
     assert_eq!(
-        indexed.len(),
-        pin_int(pins, "containerSizeIndexed_2_3") as usize,
-        "indexed .vir total size"
+        vpb3_overhead as i64,
+        pin_int(pins, "containerSizeIndexedOverhead_2_2"),
+        "VPB3 fixed overhead matches Lean"
     );
+    // Minimum: overhead + 2 blocks × 26 words × 4 bytes (all CONST_WORD).
+    let vpb3_min = vpb3_overhead + 2 * 26 * 4;
+    // VPB1-equivalent upper bound: raw 108-byte payloads + 16-byte block headers.
+    let vpb1_equivalent = VIR_HEADER_SIZE
+        + 2 * VIR_LAYER_ENTRY_SIZE
+        + 3 * VIR_PACKET_PAYLOAD_SIZE
+        + 2 * VIR_PACKET_BLOCK_HEADER_SIZE
+        + VIR_FOOTER_SIZE;
+    assert_eq!(
+        vpb1_equivalent as i64,
+        pin_int(pins, "containerSizeIndexedVpb1Equivalent_2_3_2"),
+        "VPB1-equivalent upper bound matches Lean"
+    );
+    assert!(
+        indexed.len() >= vpb3_min,
+        "indexed .vir size {} below VPB3 minimum {}",
+        indexed.len(),
+        vpb3_min
+    );
+    assert!(
+        indexed.len() <= vpb1_equivalent,
+        "indexed .vir size {} exceeds VPB1-equivalent bound {} — VPB3 compression regressed",
+        indexed.len(),
+        vpb1_equivalent
+    );
+
     let reader = VirReader::open(&indexed).expect("indexed .vir container must open");
     assert_eq!(reader.layer_count(), 2);
     assert_eq!(reader.packet_count(), 3);

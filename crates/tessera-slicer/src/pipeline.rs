@@ -2891,6 +2891,20 @@ struct SanitizeWallBandIndex {
     min_y: f64,
     inv_band_h: f64,
     band_count: usize,
+    /// X-bin sub-index per Y-band (same layout contract as `ParityIndex`'s
+    /// xbin): bin `g` of band `b` holds segment indices
+    /// `xbin_idx[xbin_off[b*xbin_count+g] .. xbin_off[b*xbin_count+g+1]]`.
+    /// Each segment is inserted into every X-bin its closed X interval
+    /// overlaps, so `collect_candidates` examines only the bins covering the
+    /// query X range — a superset of the plain band scan's candidates under
+    /// the identical per-segment bbox test. Duplicates across bins are
+    /// normalized by the trailing sort+dedup in `collect_candidates`.
+    xbin_off: Vec<u32>,
+    xbin_idx: Vec<u32>,
+    xbin_min: f64,
+    xbin_max: f64,
+    xbin_w: f64,
+    xbin_count: usize,
 }
 
 impl SanitizeWallBandIndex {
@@ -2898,6 +2912,8 @@ impl SanitizeWallBandIndex {
         if self.segs.is_empty() {
             self.band_off.clear();
             self.band_idx.clear();
+            self.xbin_off.clear();
+            self.xbin_idx.clear();
             self.min_y = 0.0;
             self.inv_band_h = 0.0;
             self.band_count = 0;
@@ -2947,6 +2963,67 @@ impl SanitizeWallBandIndex {
         self.min_y = min_y;
         self.inv_band_h = inv_band_h;
         self.band_count = band_count;
+        self.build_xbin();
+    }
+
+    /// Builds the per-band X-bin CSR sub-index over the finalized `band_idx`
+    /// (see the field docs on `xbin_off` for the exactness contract).
+    fn build_xbin(&mut self) {
+        let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
+        for b in &self.segs {
+            x_min = x_min.min(b.min_x());
+            x_max = x_max.max(b.max_x());
+        }
+        if self.segs.is_empty() || !(x_max > x_min) {
+            self.xbin_off.clear();
+            self.xbin_idx.clear();
+            return;
+        }
+        let x_span = x_max - x_min;
+        let bin_w = (x_span / 64.0).clamp(1.0, 32.0);
+        let g_count = vectra_core::math::ceil_f64(x_span / bin_w) as usize + 1;
+        let cells = self.band_count * g_count;
+        self.xbin_min = x_min;
+        self.xbin_max = x_max;
+        self.xbin_w = bin_w;
+        self.xbin_count = g_count;
+        self.xbin_off.clear();
+        self.xbin_off.resize(cells + 1, 0);
+        for band in 0..self.band_count {
+            let base = band * g_count;
+            for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
+            {
+                let b = &self.segs[idx as usize];
+                let g_lo = ((b.min_x() - x_min) / bin_w) as usize;
+                let g_hi = (((b.max_x() - x_min) / bin_w) as usize).min(g_count - 1);
+                for g in g_lo..=g_hi {
+                    self.xbin_off[base + g + 1] += 1;
+                }
+            }
+        }
+        let mut acc = 0u32;
+        for c in &mut self.xbin_off {
+            acc += *c;
+            *c = acc;
+        }
+        self.xbin_idx.clear();
+        self.xbin_idx.resize(acc as usize, 0u32);
+        for band in 0..self.band_count {
+            let base = band * g_count;
+            for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
+            {
+                let b = &self.segs[idx as usize];
+                let g_lo = ((b.min_x() - x_min) / bin_w) as usize;
+                let g_hi = (((b.max_x() - x_min) / bin_w) as usize).min(g_count - 1);
+                for g in g_lo..=g_hi {
+                    let at = self.xbin_off[base + g] as usize;
+                    self.xbin_idx[at] = idx;
+                    self.xbin_off[base + g] += 1;
+                }
+            }
+        }
+        self.xbin_off.copy_within(0..cells, 1);
+        self.xbin_off[0] = 0;
     }
 
     #[inline]
@@ -2970,17 +3047,50 @@ impl SanitizeWallBandIndex {
         }
         let lo = lo_raw.clamp(0, last) as usize;
         let hi = hi_raw.clamp(0, last) as usize;
-        for band in lo..=hi {
-            let start = self.band_off[band] as usize;
-            let end = self.band_off[band + 1] as usize;
-            for &idx in &self.band_idx[start..end] {
-                let b = &self.segs[idx as usize];
-                if max_x >= b.min_x()
-                    && min_x <= b.max_x()
-                    && max_y >= b.min_y()
-                    && min_y <= b.max_y()
-                {
-                    out.push(idx);
+        if self.xbin_off.is_empty() {
+            // Degenerate build (all segments share one X): plain band scan.
+            for band in lo..=hi {
+                let start = self.band_off[band] as usize;
+                let end = self.band_off[band + 1] as usize;
+                for &idx in &self.band_idx[start..end] {
+                    let b = &self.segs[idx as usize];
+                    if max_x >= b.min_x()
+                        && min_x <= b.max_x()
+                        && max_y >= b.min_y()
+                        && min_y <= b.max_y()
+                    {
+                        out.push(idx);
+                    }
+                }
+            }
+        } else {
+            // X-bin fast path: examine only the bins covering the query X range
+            // in each Y-band of the window (superset of the plain scan's
+            // candidates under the identical per-segment bbox test).
+            if max_x < self.xbin_min || min_x > self.xbin_max {
+                return;
+            }
+            let g_count = self.xbin_count;
+            let g_lo = floor_to_isize((min_x - self.xbin_min) / self.xbin_w).max(0) as usize;
+            let g_hi = floor_to_isize((max_x - self.xbin_min) / self.xbin_w)
+                .min(g_count as isize - 1)
+                .max(0) as usize;
+            for band in lo..=hi {
+                let base = band * g_count;
+                for g in g_lo..=g_hi {
+                    let cell = base + g;
+                    for &idx in &self.xbin_idx
+                        [self.xbin_off[cell] as usize..self.xbin_off[cell + 1] as usize]
+                    {
+                        let b = &self.segs[idx as usize];
+                        if max_x >= b.min_x()
+                            && min_x <= b.max_x()
+                            && max_y >= b.min_y()
+                            && min_y <= b.max_y()
+                        {
+                            out.push(idx);
+                        }
+                    }
                 }
             }
         }

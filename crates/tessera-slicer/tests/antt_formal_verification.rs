@@ -109,7 +109,7 @@ fn test_antt_project_and_modules_complete_zero_holes() {
         "curvature_bounded_feedrate_prevents_centripetal_overshoot",
         "tol_strictly_below_third_microstep",
         "empty_samples_pass_gate",
-        "workop_size_is_96",
+        "workop_size_is_128",
         "workop_dominates_refl",
         "workop_dominates_trans",
         "bowtie_write_le_read_keep",
