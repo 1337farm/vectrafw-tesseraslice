@@ -198,6 +198,62 @@ impl VirWriter {
         out.extend_from_slice(&container_crc.to_le_bytes());
         out
     }
+
+    /// Test helper: serializes as VPB1 (`packet_codec = 1`) for stored-packet-CRC tests.
+    #[cfg(test)]
+    pub(crate) fn finish_vpb1(self) -> Vec<u8> {
+        let layer_count = self.layers.len() as u32;
+        let packet_count = self.packets.len() as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(&encode_header_with_codec(
+            layer_count,
+            packet_count,
+            VIR_PACKET_CODEC_BYTE_PLANES,
+        ));
+        for entry in &self.layers {
+            out.extend_from_slice(&encode_layer_entry(entry));
+        }
+        for entry in &self.layers {
+            if entry.packet_count == 0 {
+                continue;
+            }
+            let start = entry.first_packet_idx as usize;
+            let end = start + entry.packet_count as usize;
+            out.extend_from_slice(&encode_packet_block(&self.packets[start..end]));
+        }
+        out.extend_from_slice(&VIR_FOOTER_MAGIC);
+        let container_crc = crc32c(&out);
+        out.extend_from_slice(&container_crc.to_le_bytes());
+        out
+    }
+
+    /// Test helper: serializes as VPB2 (`packet_codec = 2`) for VPB2 stored-packet-CRC tests.
+    #[cfg(test)]
+    pub(crate) fn finish_vpb2(self) -> Vec<u8> {
+        let layer_count = self.layers.len() as u32;
+        let packet_count = self.packets.len() as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(&encode_header_with_codec(
+            layer_count,
+            packet_count,
+            VIR_PACKET_CODEC_CONST_PLANES,
+        ));
+        for entry in &self.layers {
+            out.extend_from_slice(&encode_layer_entry(entry));
+        }
+        for entry in &self.layers {
+            if entry.packet_count == 0 {
+                continue;
+            }
+            let start = entry.first_packet_idx as usize;
+            let end = start + entry.packet_count as usize;
+            out.extend_from_slice(&encode_vpb2_block(&self.packets[start..end]));
+        }
+        out.extend_from_slice(&VIR_FOOTER_MAGIC);
+        let container_crc = crc32c(&out);
+        out.extend_from_slice(&container_crc.to_le_bytes());
+        out
+    }
 }
 
 /// Encodes a 24-byte `.vir` container header with an explicit `packet_codec`.
@@ -2033,6 +2089,12 @@ impl<'a> VirReader<'a> {
                 if encoded_len as u64 != expected_len || expected_len > usize::MAX as u64 {
                     return Err(VirError::InvalidPacketBlock);
                 }
+            } else if packet_codec == VIR_PACKET_CODEC_CONST_PLANES {
+                if (encoded_len as usize) < VIR_VPB2_MASK_BYTES {
+                    return Err(VirError::InvalidPacketBlock);
+                }
+            } else if (encoded_len as usize) < VIR_VPB3_WORD_COUNT {
+                return Err(VirError::InvalidPacketBlock);
             }
             let payload_end = header_end
                 .checked_add(encoded_len as usize)
@@ -3016,12 +3078,12 @@ mod tests {
         let p1 = sample_packet(11);
         let mut writer = VirWriter::new();
         writer.push_layer(200_000, 10_000, &[p0, p1]);
-        let full = writer.finish();
+        let full = writer.finish_vpb2();
         let block_off = VIR_HEADER_SIZE + VIR_LAYER_ENTRY_SIZE;
 
         // Corrupt VPB1 payload without updating block CRC
         let mut bad_block_crc = full.clone();
-        bad_block_crc[block_off + VIR_PACKET_BLOCK_HEADER_SIZE] ^= 0x01;
+        bad_block_crc[block_off + VIR_PACKET_BLOCK_HEADER_SIZE + VIR_VPB2_MASK_BYTES] ^= 0x01;
         let prefix = open_prefix(&bad_block_crc).expect("open_prefix only validates headers");
         assert_eq!(prefix.packets_for(0), Err(VirError::InvalidPacketBlockCrc));
 
@@ -3135,7 +3197,7 @@ mod tests {
         writer.push_layer(400_000, 1_000, &[]);              // layer 1: empty
         writer.push_layer(600_000, 2_000, &packets[2..3]);   // layer 2: global 2
         writer.push_layer(800_000, 5_000, &packets[3..6]);   // layer 3: global 3, 4, 5
-        let mut bytes = writer.finish();
+        let mut bytes = writer.finish_vpb2();
 
         // Find layer 3's VPB2 block offset by stepping encoded block lengths
         let table_end = VIR_HEADER_SIZE + 4 * VIR_LAYER_ENTRY_SIZE;
@@ -3248,7 +3310,7 @@ mod tests {
         let mut writer = VirWriter::new();
         writer.push_layer(200_000, 1_000, &prefix_pkts);
         writer.push_layer(400_000, 2_000, &packets);
-        let mut bytes = writer.finish();
+        let mut bytes = writer.finish_vpb1();
 
         let reader = VirReader::open(&bytes).expect("open 39-packet container");
         let l1 = reader.packets_from(1).expect("layer 1 decodes");

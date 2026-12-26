@@ -28,7 +28,7 @@ use tessera_export::vir_container::{
 };
 use tessera_export::{VirFileHeader64, VirLayerIndexEntry64, VirSegmentPacket128};
 use tessera_slicer::ingest_vault::QuantizedTriangleMicron;
-use tessera_slicer::lean_profile::WorkOp;
+use tessera_slicer::perf_profile::WorkOp;
 use tessera_slicer::lowmem::{
     LOWMEM_INGEST_CHUNK_BYTES, LOWMEM_MAX_HEAP_BYTES, LOWMEM_OUT_BUF_BYTES,
 };

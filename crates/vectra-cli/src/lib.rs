@@ -359,7 +359,7 @@ impl VirFileWriter {
         cumulative_time_us: u64,
         packets: &[VectraIrQuinticSplinePacket],
     ) -> Result<(), &'static str> {
-        use std::io::Write;
+        use std::io::{Seek, SeekFrom, Write};
         let packet_count =
             u32::try_from(packets.len()).map_err(|_| "Layer exceeds VPB1 packet-count limit")?;
         let next_packet_count = self
@@ -814,13 +814,6 @@ impl VirFileWriter {
         self.layers.push(entry);
         self.packet_count = next_packet_count;
         Ok(())
-    }
-
-    /// The VPB1 block bytes of the most recent `push_layer` call, exactly as
-    /// `tessera_export::encode_packet_block` would encode those packets. Used
-    /// by the streaming SSE callback to avoid a second encode per layer.
-    fn last_block(&self) -> &[u8] {
-        &self.scratch
     }
 
     fn finish(mut self) -> Result<(), &'static str> {
@@ -2413,19 +2406,9 @@ where
             #[cfg(not(target_arch = "wasm32"))]
             {
                 // Every layer, including an empty one, carries exactly one complete
-                // VPB1 block with its count/length/CRC header intact. When the .vir
-                // file writer is active its scratch already holds exactly those
-                // block bytes from push_layer, so reuse them instead of encoding
-                // the layer a second time.
-                let fresh_block;
-                let block: &[u8] = match writer.as_ref() {
-                    Some(w) => w.last_block(),
-                    None => {
-                        fresh_block = tessera_export::encode_packet_block(&layer_packets);
-                        &fresh_block
-                    }
-                };
-                let packets_b64 = base64_encode(block);
+                // VPB1 block with its count/length/CRC header intact.
+                let packets_b64 =
+                    base64_encode(&tessera_export::encode_packet_block(&layer_packets));
                 layer_event.clear();
                 let _ = std::fmt::Write::write_fmt(
                     &mut layer_event,

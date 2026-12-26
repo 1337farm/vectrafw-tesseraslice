@@ -161,7 +161,10 @@ mod tests {
 
         // 6. Packet payload corruption detected via verify() and packet_at().
         // Keep the VPB2 payload CRC valid so decoding reaches the packet CRC.
-        let mut corrupted_packet = vir_data.clone();
+        let mut writer_vpb2 = VirWriter::new();
+        writer_vpb2.push_layer(200_000, 1_500_000, &l0_pkts);
+        writer_vpb2.push_layer(400_000, 3_800_000, &l1_pkts);
+        let mut corrupted_packet = writer_vpb2.finish_vpb2();
         let block_offset = VIR_HEADER_SIZE + 2 * VIR_LAYER_ENTRY_SIZE;
         let encoded_len = u32::from_le_bytes(
             corrupted_packet[block_offset + 8..block_offset + 12]
