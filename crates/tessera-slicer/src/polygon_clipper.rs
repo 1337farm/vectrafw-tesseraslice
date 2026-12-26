@@ -835,7 +835,8 @@ impl PolygonEdgeBands {
                 max_y = max_y.max(a[1]).max(b[1]);
             }
             if has_edge {
-                let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
+                let target_bands = n.clamp(16, 512) as f64;
+                let band_h = ((max_y - min_y) / target_bands).max(0.05);
                 let inv_band_h = 1.0 / band_h;
                 let band_count = (((max_y - min_y) * inv_band_h) as usize).saturating_add(2);
                 let last_band = band_count - 1;

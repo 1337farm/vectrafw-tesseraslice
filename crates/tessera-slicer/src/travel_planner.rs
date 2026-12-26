@@ -583,6 +583,14 @@ impl TravelPlanner {
                     if swp2_sq >= budget_sq {
                         continue;
                     }
+                    let sum_sq = swp1_sq + swp2_sq;
+                    if sum_sq >= budget_sq {
+                        continue;
+                    }
+                    let rem = budget_sq - sum_sq;
+                    if 4.0 * swp1_sq * swp2_sq > rem * rem * (1.0 + 1e-12) {
+                        continue;
+                    }
                     let swp1 = sqrt_f64(swp1_sq);
                     let swp2 = sqrt_f64(swp2_sq);
                     if swp1 + swp2 < budget {
@@ -1180,6 +1188,14 @@ impl TravelPlanner {
                     let entry_j1 = meta[j + 1].0;
                     let swp2_sq = dist_sq(entry_i1, entry_j1);
                     if swp2_sq >= budget_sq {
+                        continue;
+                    }
+                    let sum_sq = swp1_sq + swp2_sq;
+                    if sum_sq >= budget_sq {
+                        continue;
+                    }
+                    let rem = budget_sq - sum_sq;
+                    if 4.0 * swp1_sq * swp2_sq > rem * rem * (1.0 + 1e-12) {
                         continue;
                     }
                     let swp1 = sqrt_f64(swp1_sq);

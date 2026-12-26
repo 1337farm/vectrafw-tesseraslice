@@ -844,39 +844,62 @@ fn stitch_segments_inner_emit(
                 // dist == 0.0 is the strict-argmin best, no later candidate
                 // (distance >= 0) can strictly beat it, so the remaining
                 // cells are skipped without changing the winner.
-                // 1. Search primary 20um grid in 3x3 neighborhood
+                // 1. Search primary 20um grid: check exact center cell (gx20, gy20)
+                // first for a zero-distance vertex match (any dist_sq == 0.0 candidate
+                // has cand_pt == curr_end and must hash to (gx20, gy20), and by
+                // `argmin_zero_is_final` beats every non-zero candidate in the 3x3).
                 let (gx20, gy20) = to_grid_20um(curr_end);
-                'scan20: for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        if best_candidate.map_or(false, |b| b.2 == 0.0) {
-                            break 'scan20;
+                let center_key = (gx20, gy20);
+                g20.for_each_key(center_key, |(cand_idx, cand_end)| {
+                    if best_candidate.is_some() {
+                        return;
+                    }
+                    if !used[cand_idx] {
+                        let cand_pt = if cand_end == 0 {
+                            segments[cand_idx].p0
+                        } else {
+                            segments[cand_idx].p1
+                        };
+                        let d_x = cand_pt[0] - curr_end[0];
+                        let d_y = cand_pt[1] - curr_end[1];
+                        if d_x * d_x + d_y * d_y == 0.0 {
+                            best_candidate = Some((cand_idx, cand_end, 0.0));
                         }
-                        let key20 = (gx20 + dx, gy20 + dy);
-                        g20.for_each_key(key20, |(cand_idx, cand_end)| {
+                    }
+                });
+                if best_candidate.is_none() {
+                    'scan20: for dx in -1..=1 {
+                        for dy in -1..=1 {
                             if best_candidate.map_or(false, |b| b.2 == 0.0) {
-                                return;
+                                break 'scan20;
                             }
-                            if !used[cand_idx] {
-                                let cand_pt = if cand_end == 0 {
-                                    segments[cand_idx].p0
-                                } else {
-                                    segments[cand_idx].p1
-                                };
-                                if to_grid_20um(cand_pt) != key20 {
+                            let key20 = (gx20 + dx, gy20 + dy);
+                            g20.for_each_key(key20, |(cand_idx, cand_end)| {
+                                if best_candidate.map_or(false, |b| b.2 == 0.0) {
                                     return;
                                 }
-                                let d_x = cand_pt[0] - curr_end[0];
-                                let d_y = cand_pt[1] - curr_end[1];
-                                // CLAIM-336: squared-distance selection (sqrt monotone on
-                                // non-negatives; MAX_STITCH_GAP_MM^2 exact in f64).
-                                let dist_sq = d_x * d_x + d_y * d_y;
-                                if dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM
-                                    && (best_candidate.is_none_or(|b| dist_sq < b.2))
-                                {
-                                    best_candidate = Some((cand_idx, cand_end, dist_sq));
+                                if !used[cand_idx] {
+                                    let cand_pt = if cand_end == 0 {
+                                        segments[cand_idx].p0
+                                    } else {
+                                        segments[cand_idx].p1
+                                    };
+                                    if to_grid_20um(cand_pt) != key20 {
+                                        return;
+                                    }
+                                    let d_x = cand_pt[0] - curr_end[0];
+                                    let d_y = cand_pt[1] - curr_end[1];
+                                    // CLAIM-336: squared-distance selection (sqrt monotone on
+                                    // non-negatives; MAX_STITCH_GAP_MM^2 exact in f64).
+                                    let dist_sq = d_x * d_x + d_y * d_y;
+                                    if dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM
+                                        && (best_candidate.is_none_or(|b| dist_sq < b.2))
+                                    {
+                                        best_candidate = Some((cand_idx, cand_end, dist_sq));
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
                     }
                 }
 
@@ -1030,6 +1053,7 @@ pub fn coalesce_bead_knots_adaptive(
     max_span_mm: f32,
 ) -> Vec<usize> {
     let mut seg_lens = Vec::new();
+    let mut seg_dirs = Vec::new();
     let mut tangents = Vec::new();
     let mut knots = Vec::new();
     let empty_styles = crate::ecs_world::UniformBeadStyleTable::default();
@@ -1040,6 +1064,7 @@ pub fn coalesce_bead_knots_adaptive(
         max_span_mm,
         &empty_styles,
         &mut seg_lens,
+        &mut seg_dirs,
         &mut tangents,
         &mut knots,
     );
@@ -1053,6 +1078,7 @@ fn coalesce_bead_knots_adaptive_into(
     max_span_mm: f32,
     styles: &crate::ecs_world::UniformBeadStyleTable,
     seg_lens: &mut Vec<f32>,
+    seg_dirs: &mut Vec<[f32; 3]>,
     tangents: &mut Vec<[f32; 3]>,
     knots: &mut Vec<usize>,
 ) {
@@ -1062,13 +1088,6 @@ fn coalesce_bead_knots_adaptive_into(
         knots.extend(0..n);
         return;
     }
-
-    let dist_pt = |p: [f32; 3], q: [f32; 3]| -> f32 {
-        let dx = q[0] - p[0];
-        let dy = q[1] - p[1];
-        let dz = q[2] - p[2];
-        sqrt_f32(dx * dx + dy * dy + dz * dz)
-    };
 
     let uniform_slice: Option<(&[[f64; 2]], f32)> = match &bead.vertices {
         crate::ecs_world::BeadVertices::Span { start, len, style_idx } => {
@@ -1089,46 +1108,33 @@ fn coalesce_bead_knots_adaptive_into(
             unreachable!()
         }
     };
-    let get_tangent = |idx: usize| -> [f32; 3] {
-        let p_curr = pt3(idx);
-        let p_prev = if idx > 0 {
-            pt3(idx - 1)
-        } else if bead.is_closed_loop && n >= 3 {
-            pt3(n - 2)
+
+    // Wave-206: compute per-segment length and unit direction in a single pass
+    // (1 software `sqrt_f32` + 1 3D division per segment), then build per-vertex
+    // tangents directly from `seg_lens`/`seg_dirs` to eliminate 2*(n-2) redundant
+    // `sqrt_f32` calls and 3D divisions while preserving bit-identical f32 results.
+    let seg_count = n - 1;
+    seg_lens.clear();
+    seg_dirs.clear();
+    seg_lens.reserve(seg_count);
+    seg_dirs.reserve(seg_count);
+    let mut p_a = pt3(0);
+    for i in 0..seg_count {
+        let p_b = pt3(i + 1);
+        let dx = p_b[0] - p_a[0];
+        let dy = p_b[1] - p_a[1];
+        let dz = p_b[2] - p_a[2];
+        let len = sqrt_f32(dx * dx + dy * dy + dz * dz);
+        seg_lens.push(len);
+        if len > 1e-6 {
+            seg_dirs.push([dx / len, dy / len, dz / len]);
         } else {
-            p_curr
-        };
-        let p_next = if idx + 1 < n {
-            pt3(idx + 1)
-        } else if bead.is_closed_loop && n >= 3 {
-            pt3(1)
-        } else {
-            p_curr
-        };
-        let d_prev = [
-            p_curr[0] - p_prev[0],
-            p_curr[1] - p_prev[1],
-            p_curr[2] - p_prev[2],
-        ];
-        let d_next = [
-            p_next[0] - p_curr[0],
-            p_next[1] - p_curr[1],
-            p_next[2] - p_curr[2],
-        ];
-        let l_prev =
-            sqrt_f32(d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2]);
-        let l_next =
-            sqrt_f32(d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2]);
-        let u_prev = if l_prev > 1e-6 {
-            [d_prev[0] / l_prev, d_prev[1] / l_prev, d_prev[2] / l_prev]
-        } else {
-            [0.0, 0.0, 0.0]
-        };
-        let u_next = if l_next > 1e-6 {
-            [d_next[0] / l_next, d_next[1] / l_next, d_next[2] / l_next]
-        } else {
-            [0.0, 0.0, 0.0]
-        };
+            seg_dirs.push([0.0, 0.0, 0.0]);
+        }
+        p_a = p_b;
+    }
+
+    let finish_tangent = |l_prev: f32, u_prev: [f32; 3], l_next: f32, u_next: [f32; 3]| -> [f32; 3] {
         let t = if l_prev > 1e-6 && l_next > 1e-6 {
             [
                 0.5 * (u_prev[0] + u_next[0]),
@@ -1148,17 +1154,45 @@ fn coalesce_bead_knots_adaptive_into(
         }
     };
 
-    // CLAIM-334: precompute the per-vertex tangents and per-segment lengths
-    // once per bead. Both closures are pure functions of `bead`, so indexing
-    // these arrays yields bit-identical f32 values to calling the closures at
-    // each use site; the old code recomputed `get_tangent(start)` for every
-    // candidate and both tangents plus every `dist_pt` per (start, cand)
-    // pair.
-    // pt3 hoisted above with direct Uniform/Varied indexing
-    seg_lens.clear();
-    seg_lens.extend((0..n.saturating_sub(1)).map(|i| dist_pt(pt3(i), pt3(i + 1))));
     tangents.clear();
-    tangents.extend((0..n).map(get_tangent));
+    tangents.reserve(n);
+    // idx = 0
+    {
+        let (l_prev, u_prev) = if bead.is_closed_loop {
+            let p_curr = pt3(0);
+            let p_prev = pt3(n - 2);
+            let d = [p_curr[0] - p_prev[0], p_curr[1] - p_prev[1], p_curr[2] - p_prev[2]];
+            let l = sqrt_f32(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            let u = if l > 1e-6 { [d[0] / l, d[1] / l, d[2] / l] } else { [0.0, 0.0, 0.0] };
+            (l, u)
+        } else {
+            (0.0, [0.0, 0.0, 0.0])
+        };
+        tangents.push(finish_tangent(l_prev, u_prev, seg_lens[0], seg_dirs[0]));
+    }
+    // interior idx = 1..(n - 1)
+    for idx in 1..seg_count {
+        tangents.push(finish_tangent(
+            seg_lens[idx - 1],
+            seg_dirs[idx - 1],
+            seg_lens[idx],
+            seg_dirs[idx],
+        ));
+    }
+    // idx = n - 1
+    {
+        let (l_next, u_next) = if bead.is_closed_loop {
+            let p_curr = pt3(n - 1);
+            let p_next = pt3(1);
+            let d = [p_next[0] - p_curr[0], p_next[1] - p_curr[1], p_next[2] - p_curr[2]];
+            let l = sqrt_f32(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            let u = if l > 1e-6 { [d[0] / l, d[1] / l, d[2] / l] } else { [0.0, 0.0, 0.0] };
+            (l, u)
+        } else {
+            (0.0, [0.0, 0.0, 0.0])
+        };
+        tangents.push(finish_tangent(seg_lens[seg_count - 1], seg_dirs[seg_count - 1], l_next, u_next));
+    }
 
     knots.push(0);
     let mut start = 0;
@@ -1193,7 +1227,6 @@ fn coalesce_bead_knots_adaptive_into(
         let w_start = const_width.unwrap_or_else(|| bead.vertices.vertex(start, styles).width_mm as f32);
 
         for cand in (start + 1)..n {
-            let p_prev = pt3(cand - 1);
             let p_curr = pt3(cand);
             // CLAIM-334: precomputed segment length (identical f32 value to
             // `dist_pt(p_prev, p_curr)`); `cum_arc` keeps the same
@@ -1206,11 +1239,7 @@ fn coalesce_bead_knots_adaptive_into(
             }
 
             if seg_len > 1e-6 {
-                let dir = [
-                    (p_curr[0] - p_prev[0]) / seg_len,
-                    (p_curr[1] - p_prev[1]) / seg_len,
-                    (p_curr[2] - p_prev[2]) / seg_len,
-                ];
+                let dir = seg_dirs[cand - 1];
                 if let Some(pdir) = prev_dir {
                     let dot =
                         (pdir[0] * dir[0] + pdir[1] * dir[1] + pdir[2] * dir[2]).clamp(-1.0, 1.0);
@@ -1968,6 +1997,7 @@ struct KnotSpan {
 #[derive(Default)]
 pub struct SplineEncodeScratch {
     seg_lens: Vec<f32>,
+    seg_dirs: Vec<[f32; 3]>,
     tangents: Vec<[f32; 3]>,
     knots: Vec<usize>,
     knot_tangents: Vec<[f32; 3]>,
@@ -2260,6 +2290,7 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             3.0,
             styles,
             &mut scratch.seg_lens,
+            &mut scratch.seg_dirs,
             &mut scratch.tangents,
             &mut scratch.knots,
         );
@@ -2293,52 +2324,57 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                 }
             };
             for (ki, &idx) in knots.iter().enumerate() {
-                let p_curr = pt3_k(idx);
-                let p_prev = if idx > 0 {
-                    pt3_k(idx - 1)
-                } else if bead.is_closed_loop && n >= 3 {
-                    pt3_k(n - 2)
+                let (l_prev, u_prev) = if n > 2 && idx > 0 {
+                    (scratch.seg_lens[idx - 1], scratch.seg_dirs[idx - 1])
                 } else {
-                    p_curr
+                    let p_curr = pt3_k(idx);
+                    let p_prev = if idx > 0 {
+                        pt3_k(idx - 1)
+                    } else if bead.is_closed_loop && n >= 3 {
+                        pt3_k(n - 2)
+                    } else {
+                        p_curr
+                    };
+                    let d_prev = [
+                        p_curr[0] - p_prev[0],
+                        p_curr[1] - p_prev[1],
+                        p_curr[2] - p_prev[2],
+                    ];
+                    let l = sqrt_f32(
+                        d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2],
+                    );
+                    let u = if l > 1e-6 {
+                        [d_prev[0] / l, d_prev[1] / l, d_prev[2] / l]
+                    } else {
+                        [0.0, 0.0, 0.0]
+                    };
+                    (l, u)
                 };
-                let p_next = if idx + 1 < n {
-                    pt3_k(idx + 1)
-                } else if bead.is_closed_loop && n >= 3 {
-                    pt3_k(1)
+                let (l_next, u_next) = if n > 2 && idx + 1 < n {
+                    (scratch.seg_lens[idx], scratch.seg_dirs[idx])
                 } else {
-                    p_curr
-                };
-
-                let d_prev = [
-                    p_curr[0] - p_prev[0],
-                    p_curr[1] - p_prev[1],
-                    p_curr[2] - p_prev[2],
-                ];
-                let d_next = [
-                    p_next[0] - p_curr[0],
-                    p_next[1] - p_curr[1],
-                    p_next[2] - p_curr[2],
-                ];
-                let l_prev = if n > 2 && idx > 0 {
-                    scratch.seg_lens[idx - 1]
-                } else {
-                    sqrt_f32(d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2])
-                };
-                let l_next = if n > 2 && idx + 1 < n {
-                    scratch.seg_lens[idx]
-                } else {
-                    sqrt_f32(d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2])
-                };
-
-                let u_prev = if l_prev > 1e-6 {
-                    [d_prev[0] / l_prev, d_prev[1] / l_prev, d_prev[2] / l_prev]
-                } else {
-                    [0.0, 0.0, 0.0]
-                };
-                let u_next = if l_next > 1e-6 {
-                    [d_next[0] / l_next, d_next[1] / l_next, d_next[2] / l_next]
-                } else {
-                    [0.0, 0.0, 0.0]
+                    let p_curr = pt3_k(idx);
+                    let p_next = if idx + 1 < n {
+                        pt3_k(idx + 1)
+                    } else if bead.is_closed_loop && n >= 3 {
+                        pt3_k(1)
+                    } else {
+                        p_curr
+                    };
+                    let d_next = [
+                        p_next[0] - p_curr[0],
+                        p_next[1] - p_curr[1],
+                        p_next[2] - p_curr[2],
+                    ];
+                    let l = sqrt_f32(
+                        d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2],
+                    );
+                    let u = if l > 1e-6 {
+                        [d_next[0] / l, d_next[1] / l, d_next[2] / l]
+                    } else {
+                        [0.0, 0.0, 0.0]
+                    };
+                    (l, u)
                 };
 
                 // Wave-198B: reuse bit-identical precomputed tangent for interior knots when

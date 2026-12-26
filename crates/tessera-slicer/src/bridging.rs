@@ -142,14 +142,15 @@ impl ContourParityIndex {
         // Y-band granularity: span/512 keeps the registration cost low while
         // the CSR query visits only the band's edges (measured sweep
         // CLAIM-304: 512 dominates 1024/2048/4096 once the build is CSR).
-        let band_h = (1.0_f64).max((max_y - min_y) / 4096.0);
-        let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
+        let band_h = ((max_y - min_y) / 512.0).max(0.05);
+        let inv_band_h = 1.0 / band_h;
+        let band_count = (((max_y - min_y) * inv_band_h) as usize).saturating_add(2);
         // Two-pass CSR build reusing warm buffers across layers.
         self.band_slices.clear();
         self.band_slices.resize(band_count, (0, 0));
         for (a, b) in self.edges.iter() {
-            let lo = (((a[1].min(b[1]) - min_y) / band_h) as isize).max(0) as usize;
-            let hi = ((((a[1].max(b[1]) - min_y) / band_h) as isize).max(0) as usize)
+            let lo = (((a[1].min(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize;
+            let hi = ((((a[1].max(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize)
                 .min(band_count - 1);
             for slot in self.band_slices[lo..=hi].iter_mut() {
                 slot.1 += 1;
@@ -164,8 +165,8 @@ impl ContourParityIndex {
         self.band_edges.clear();
         self.band_edges.resize(total as usize, 0u32);
         for (i, (a, b)) in self.edges.iter().enumerate() {
-            let lo = (((a[1].min(b[1]) - min_y) / band_h) as isize).max(0) as usize;
-            let hi = ((((a[1].max(b[1]) - min_y) / band_h) as isize).max(0) as usize)
+            let lo = (((a[1].min(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize;
+            let hi = ((((a[1].max(b[1]) - min_y) * inv_band_h) as isize).max(0) as usize)
                 .min(band_count - 1);
             for slot in self.band_slices[lo..=hi].iter_mut() {
                 let dst = (slot.0 + slot.1) as usize;
@@ -385,7 +386,7 @@ impl ScanlineCrossingIndex {
             self.band_edges.clear();
             return;
         }
-        let band_h = (0.25_f64).max((max_c - min_c) / 1024.0);
+        let band_h = (0.05_f64).max((max_c - min_c) / 1024.0);
         let inv_band_h = 1.0 / band_h;
         let band_count = (((max_c - min_c) * inv_band_h) as usize).saturating_add(2);
         let max_band = band_count - 1;

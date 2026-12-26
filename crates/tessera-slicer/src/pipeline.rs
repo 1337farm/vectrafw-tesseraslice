@@ -2878,6 +2878,9 @@ impl SanitizeWallSeg {
     fn max_y(&self) -> f64 { self.by0.max(self.by1) + SANITIZE_WALL_MARGIN }
 }
 
+const SANITIZE_GRID_DIM: usize = 512;
+const SANITIZE_GRID_WORDS_PER_ROW: usize = SANITIZE_GRID_DIM / 64; // 8 u64s/row = 32 KiB 1-bit bitmap
+
 #[derive(Default)]
 struct SanitizeWallBandIndex {
     segs: Vec<SanitizeWallSeg>,
@@ -2900,6 +2903,15 @@ struct SanitizeWallBandIndex {
     xbin_max: f64,
     xbin_w: f64,
     xbin_count: usize,
+    // Wave-206: 512x512 1-bit conservative wall-occupancy bitmap (32 KiB reusable buffer)
+    // for O(diagonal cells) rejection of wall-clear packets before Y-band candidate scans.
+    occ: Vec<u64>,
+    gx_min: f64,
+    gy_min: f64,
+    gx_max: f64,
+    gy_max: f64,
+    inv_cell: f64,
+    occ_valid: bool,
 }
 
 impl SanitizeWallBandIndex {
@@ -2912,17 +2924,22 @@ impl SanitizeWallBandIndex {
             self.min_y = 0.0;
             self.inv_band_h = 0.0;
             self.band_count = 0;
+            self.occ_valid = false;
             return;
         }
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_y = f64::NEG_INFINITY;
         for b in &self.segs {
-            if b.min_y() < min_y {
-                min_y = b.min_y();
-            }
-            if b.max_y() > max_y {
-                max_y = b.max_y();
-            }
+            let b_min_x = b.min_x();
+            let b_max_x = b.max_x();
+            let b_min_y = b.min_y();
+            let b_max_y = b.max_y();
+            if b_min_x < min_x { min_x = b_min_x; }
+            if b_max_x > max_x { max_x = b_max_x; }
+            if b_min_y < min_y { min_y = b_min_y; }
+            if b_max_y > max_y { max_y = b_max_y; }
         }
         let span = (max_y - min_y).max(1e-6);
         let band_count = (self.segs.len() / 8).clamp(1, 256);
@@ -2959,6 +2976,148 @@ impl SanitizeWallBandIndex {
         self.inv_band_h = inv_band_h;
         self.band_count = band_count;
         self.build_xbin();
+
+        // Build 512x512 1-bit wall-occupancy bitmap covering each wall segment's padded AABB.
+        let occ_len = SANITIZE_GRID_DIM * SANITIZE_GRID_WORDS_PER_ROW;
+        if self.occ.len() != occ_len {
+            self.occ.resize(occ_len, 0);
+        } else {
+            self.occ.fill(0);
+        }
+        let gx_min = min_x - 1e-3;
+        let gy_min = min_y - 1e-3;
+        let span_x = (max_x + 1e-3) - gx_min;
+        let span_y = (max_y + 1e-3) - gy_min;
+        let cell = (span_x.max(span_y) / (SANITIZE_GRID_DIM as f64)).max(0.125);
+        let inv_cell = 1.0 / cell;
+        self.gx_min = gx_min;
+        self.gy_min = gy_min;
+        self.gx_max = gx_min + cell * (SANITIZE_GRID_DIM as f64);
+        self.gy_max = gy_min + cell * (SANITIZE_GRID_DIM as f64);
+        self.inv_cell = inv_cell;
+        self.occ_valid = true;
+        let gmax = (SANITIZE_GRID_DIM - 1) as isize;
+        for b in &self.segs {
+            let cx0 = floor_to_isize((b.min_x() - gx_min) * inv_cell).clamp(0, gmax) as usize;
+            let cx1 = floor_to_isize((b.max_x() - gx_min) * inv_cell).clamp(0, gmax) as usize;
+            let cy0 = floor_to_isize((b.min_y() - gy_min) * inv_cell).clamp(0, gmax) as usize;
+            let cy1 = floor_to_isize((b.max_y() - gy_min) * inv_cell).clamp(0, gmax) as usize;
+            let w0 = cx0 >> 6;
+            let w1 = cx1 >> 6;
+            if w0 == w1 {
+                let count = cx1 - cx0 + 1;
+                let mask = if count == 64 { u64::MAX } else { ((1u64 << count) - 1) << (cx0 & 63) };
+                for cy in cy0..=cy1 {
+                    self.occ[cy * SANITIZE_GRID_WORDS_PER_ROW + w0] |= mask;
+                }
+            } else {
+                let lo_mask = u64::MAX << (cx0 & 63);
+                let hi_cnt = (cx1 & 63) + 1;
+                let hi_mask = if hi_cnt == 64 { u64::MAX } else { (1u64 << hi_cnt) - 1 };
+                for cy in cy0..=cy1 {
+                    let row_base = cy * SANITIZE_GRID_WORDS_PER_ROW;
+                    self.occ[row_base + w0] |= lo_mask;
+                    for w in (w0 + 1)..w1 {
+                        self.occ[row_base + w] = u64::MAX;
+                    }
+                    self.occ[row_base + w1] |= hi_mask;
+                }
+            }
+        }
+    }
+
+    /// True iff no cell along segment `(ax, ay) -> (bx, by)` overlaps any padded wall segment AABB.
+    #[inline]
+    fn segment_clear(&self, ax: f64, ay: f64, bx: f64, by: f64) -> bool {
+        if !self.occ_valid {
+            return true;
+        }
+        let s_min_x = ax.min(bx);
+        let s_max_x = ax.max(bx);
+        let s_min_y = ay.min(by);
+        let s_max_y = ay.max(by);
+        if s_max_x < self.gx_min || s_min_x >= self.gx_max || s_max_y < self.gy_min || s_min_y >= self.gy_max {
+            return true;
+        }
+        let gmax = (SANITIZE_GRID_DIM - 1) as isize;
+        let cx0 = floor_to_isize((s_min_x - self.gx_min) * self.inv_cell).clamp(0, gmax) as usize;
+        let cx1 = floor_to_isize((s_max_x - self.gx_min) * self.inv_cell).clamp(0, gmax) as usize;
+        let cy0 = floor_to_isize((s_min_y - self.gy_min) * self.inv_cell).clamp(0, gmax) as usize;
+        let cy1 = floor_to_isize((s_max_y - self.gy_min) * self.inv_cell).clamp(0, gmax) as usize;
+        if cy1 > cy0 + 1 && cx1 > cx0 + 1 {
+            let u0 = (ax - self.gx_min) * self.inv_cell;
+            let v0 = (ay - self.gy_min) * self.inv_cell;
+            let du = (bx - ax) * self.inv_cell;
+            let dv = (by - ay) * self.inv_cell;
+            if dv.abs() > 1e-12 {
+                let inv_dv = 1.0 / dv;
+                let cx0_i = cx0 as isize;
+                let cx1_i = cx1 as isize;
+                for cy in cy0..=cy1 {
+                    let ta = ((cy as f64 - v0) * inv_dv).clamp(0.0, 1.0);
+                    let tb = (((cy + 1) as f64 - v0) * inv_dv).clamp(0.0, 1.0);
+                    let ua = u0 + ta * du;
+                    let ub = u0 + tb * du;
+                    let rx0 = floor_to_isize(ua.min(ub) - 1e-9).clamp(cx0_i, cx1_i) as usize;
+                    let rx1 = floor_to_isize(ua.max(ub) + 1e-9).clamp(cx0_i, cx1_i) as usize;
+                    let rw0 = rx0 >> 6;
+                    let rw1 = rx1 >> 6;
+                    let row_base = cy * SANITIZE_GRID_WORDS_PER_ROW;
+                    if rw0 == rw1 {
+                        let count = rx1 - rx0 + 1;
+                        let mask = if count == 64 { u64::MAX } else { ((1u64 << count) - 1) << (rx0 & 63) };
+                        if (self.occ[row_base + rw0] & mask) != 0 {
+                            return false;
+                        }
+                    } else {
+                        let lo_mask = u64::MAX << (rx0 & 63);
+                        let hi_cnt = (rx1 & 63) + 1;
+                        let hi_mask = if hi_cnt == 64 { u64::MAX } else { (1u64 << hi_cnt) - 1 };
+                        if (self.occ[row_base + rw0] & lo_mask) != 0
+                            || (self.occ[row_base + rw1] & hi_mask) != 0
+                        {
+                            return false;
+                        }
+                        for w in (rw0 + 1)..rw1 {
+                            if self.occ[row_base + w] != 0 {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        let w0 = cx0 >> 6;
+        let w1 = cx1 >> 6;
+        if w0 == w1 {
+            let count = cx1 - cx0 + 1;
+            let mask = if count == 64 { u64::MAX } else { ((1u64 << count) - 1) << (cx0 & 63) };
+            for cy in cy0..=cy1 {
+                if (self.occ[cy * SANITIZE_GRID_WORDS_PER_ROW + w0] & mask) != 0 {
+                    return false;
+                }
+            }
+            true
+        } else {
+            let lo_mask = u64::MAX << (cx0 & 63);
+            let hi_cnt = (cx1 & 63) + 1;
+            let hi_mask = if hi_cnt == 64 { u64::MAX } else { (1u64 << hi_cnt) - 1 };
+            for cy in cy0..=cy1 {
+                let row_base = cy * SANITIZE_GRID_WORDS_PER_ROW;
+                if (self.occ[row_base + w0] & lo_mask) != 0
+                    || (self.occ[row_base + w1] & hi_mask) != 0
+                {
+                    return false;
+                }
+                for w in (w0 + 1)..w1 {
+                    if self.occ[row_base + w] != 0 {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
     }
 
     /// Builds the per-band X-bin CSR sub-index over the finalized `band_idx`
@@ -6964,6 +7123,9 @@ impl TesseraStreamingPipeline {
                         let mut dy = s.y1 - s.y0;
                         let mut dist_sq = dx * dx + dy * dy;
                         if dist_sq < 1e-8 {
+                            return false;
+                        }
+                        if index.segment_clear(s.x0, s.y0, s.x1, s.y1) {
                             return false;
                         }
                         let mut s_min_x = s.x0.min(s.x1);

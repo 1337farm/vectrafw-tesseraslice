@@ -344,6 +344,15 @@ impl VariableWidthWallPass {
             None
         };
 
+        // Wave-206: exact squared thickness bounds for `residual_gap_width`
+        // (`min_t <= best_dist <= max_t`). Any vertex with an edge closer than
+        // `min_t_sq` provably yields `None` and aborts its 3x3 cell scan early;
+        // vertices outside `[min_t_sq, max_t_sq]` skip software `sqrt_f64`.
+        let min_t = (2.0 * self.nominal_width_mm + self.min_width_mm - 1e-6).max(0.0);
+        let max_t = 2.0 * self.nominal_width_mm + self.max_width_mm + 1e-6;
+        let min_t_sq = min_t * min_t;
+        let max_t_sq = max_t * max_t;
+
         for i in 0..n {
             let curr = contour.vertices[i];
             let mut best_dist_sq = f64::MAX;
@@ -358,19 +367,21 @@ impl VariableWidthWallPass {
                 }
                 let a = contour.vertices[j];
                 let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
-                let ab = [b[0] - a[0], b[1] - a[1]];
-                let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
+                let ab0 = b[0] - a[0];
+                let ab1 = b[1] - a[1];
+                let l_sq = ab0 * ab0 + ab1 * ab1;
                 let t = if l_sq > 1e-12 {
-                    let ap = [curr[0] - a[0], curr[1] - a[1]];
-                    (ap[0] * ab[0] + ap[1] * ab[1]) / l_sq
+                    let dot = (curr[0] - a[0]) * ab0 + (curr[1] - a[1]) * ab1;
+                    // Reject projections outside [0, 1] before paying for f64 division.
+                    if dot < 0.0 || dot > l_sq {
+                        return;
+                    }
+                    dot / l_sq
                 } else {
                     0.5
                 };
-                if !(0.0..=1.0).contains(&t) {
-                    return;
-                }
-                let px = a[0] + t * ab[0];
-                let py = a[1] + t * ab[1];
+                let px = a[0] + t * ab0;
+                let py = a[1] + t * ab1;
                 let dx = curr[0] - px;
                 let dy = curr[1] - py;
                 let d_sq = dx * dx + dy * dy;
@@ -391,7 +402,7 @@ impl VariableWidthWallPass {
                 if x1 >= 0 && y1 >= 0 {
                     let x1 = x1 as usize;
                     let y1 = y1 as usize;
-                    for gy in y0..=y1 {
+                    'cell_scan: for gy in y0..=y1 {
                         let row = gy * g.nx;
                         for gx in x0..=x1 {
                             let ci = row + gx;
@@ -399,6 +410,9 @@ impl VariableWidthWallPass {
                             let end = g.off[ci + 1] as usize;
                             for &j in &g.idx[start..end] {
                                 check_edge(j as usize, &mut best_dist_sq, &mut best_mid);
+                                if best_dist_sq < min_t_sq {
+                                    break 'cell_scan;
+                                }
                             }
                         }
                     }
@@ -406,15 +420,18 @@ impl VariableWidthWallPass {
             } else {
                 for j in 0..n {
                     check_edge(j, &mut best_dist_sq, &mut best_mid);
+                    if best_dist_sq < min_t_sq {
+                        break;
+                    }
                 }
             }
-            let best_dist = if best_dist_sq < f64::MAX {
-                sqrt_f64(best_dist_sq)
+            let gap_opt = if best_dist_sq >= min_t_sq && best_dist_sq <= max_t_sq {
+                self.residual_gap_width(sqrt_f64(best_dist_sq))
             } else {
-                f64::MAX
+                None
             };
 
-            if let Some(gap_width) = self.residual_gap_width(best_dist) {
+            if let Some(gap_width) = gap_opt {
                 let new_v = BeadVertex {
                     x: best_mid[0],
                     y: best_mid[1],
