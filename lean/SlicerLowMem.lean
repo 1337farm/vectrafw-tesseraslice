@@ -3,13 +3,16 @@
 
 Formalizes the low-memory slicing contract implemented in
 `crates/tessera-slicer/src/lowmem.rs` (`LOWMEM_*`) and enforced in
-`crates/vectra-cli/src/lib.rs` (`VirFileWriter` 4 KiB plane scratch plus a
+`crates/vectra-cli/src/lib.rs` (`VirFileWriter` one layer-block scratch plus a
 4 KiB `BufWriter`, with flush every 8 layers, ASCII line-streamed ingest, binary 64 KiB chunks,
 contour ring window, bounded bead sample, streamed `.vir` output):
 
 - Heap model: `estimateHeap tris window packets`
-  `= tris*20 + window*4096 + packets*108 + 2*4096`.
-- Staging bound: plane scratch and output buffering use 4096 bytes each.
+  `= tris*20 + window*4096 + packets*108 + packets*108 + 4096`
+  (in-flight packet structs plus one layer-block scratch of the same width,
+  plus the 4 KiB `BufWriter`).
+- Staging bound: one layer-block scratch (108 bytes per in-flight packet)
+  plus the 4096-byte `BufWriter`.
 - Ingest bounds: binary chunks fit 64 KiB, ASCII line reader fits 8 KiB.
 - Window bound: retained contour layers fit `top + bottom + 2`.
 - Bead sample bound: reported layers fit 17 (first 16 plus last).
@@ -47,7 +50,7 @@ def PACKET_BYTES : Nat := 108
 /-- Estimated resident heap for a slice job. -/
 def estimateHeap (triangles windowLayers packetsInFlight : Nat) : Nat :=
   triangles * TRI_BYTES + windowLayers * 4096 + packetsInFlight * PACKET_BYTES
-    + 2 * LOWMEM_OUT_BUF
+    + packetsInFlight * PACKET_BYTES + LOWMEM_OUT_BUF
 
 /-- Calibration cube: 12 tris, window 8, 512 in-flight packets fits 1 MiB. -/
 theorem cube_heap_fits : estimateHeap 12 8 512 < LOWMEM_MAX_HEAP := by

@@ -4,28 +4,28 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
 
 abbrev pub vir_packet_payload_size : ℕ
-vir_packet_payload_size = 88
+vir_packet_payload_size = 108
 
 abbrev pub vir_packet_block_header_size : ℕ
-vir_packet_block_header_size = 8
+vir_packet_block_header_size = 16
 
 abbrev pub vir_indexed_header_size : ℕ
-vir_indexed_header_size = 64
+vir_indexed_header_size = 24
 
 abbrev pub vir_indexed_layer_entry_size : ℕ
 vir_indexed_layer_entry_size = 32
 
 abbrev pub vir_footer_size : ℕ
-vir_footer_size = 32
+vir_footer_size = 8
 
 abbrev pub vir_stream_header_size : ℕ
 vir_stream_header_size = 64
 
 abbrev pub vir_stream_packet_size : ℕ
-vir_stream_packet_size = 88
+vir_stream_packet_size = 128
 
 abbrev pub vir_stream_layer_entry_size : ℕ
-vir_stream_layer_entry_size = 24
+vir_stream_layer_entry_size = 64
 
 abbrev pub layer_table_offset_indexed : ℕ
 layer_table_offset_indexed = vir_indexed_header_size

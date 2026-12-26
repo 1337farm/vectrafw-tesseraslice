@@ -6,11 +6,11 @@ from tessera_slice.SlicerExport use vir_packet_payload_size, vir_indexed_header_
 from tessera_slice.SlicerVerifyBasic use centre_line_tol_nm, ad5m_microstep_nm, outer_wall_width_nm
 from tessera_slice.SlicerOptimizations use workop_size_bytes
 
-pub pin_vir_payload : vir_packet_payload_size ≡ 88
+pub pin_vir_payload : vir_packet_payload_size ≡ 108
 unfolding vir_packet_payload_size
 pin_vir_payload = refl
 
-pub pin_vir_header : vir_indexed_header_size ≡ 64
+pub pin_vir_header : vir_indexed_header_size ≡ 24
 unfolding vir_indexed_header_size
 pin_vir_header = refl
 
@@ -18,7 +18,7 @@ pub pin_vir_layer_entry : vir_indexed_layer_entry_size ≡ 32
 unfolding vir_indexed_layer_entry_size
 pin_vir_layer_entry = refl
 
-pub pin_vir_footer : vir_footer_size ≡ 32
+pub pin_vir_footer : vir_footer_size ≡ 8
 unfolding vir_footer_size
 pin_vir_footer = refl
 

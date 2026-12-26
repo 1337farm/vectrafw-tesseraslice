@@ -1,33 +1,47 @@
 -- Migrated from lean/SlicerLowMem.lean
 -- Out-of-core / low-memory streaming heap budget constants and sizing invariants.
+-- Constant values mirror `crates/tessera-slicer/src/lowmem.rs` (`LOWMEM_*`) and
+-- `MESH_STREAM_CHUNK_BYTES` in `crates/vectra-cli/src/lib.rs`; `estimate_heap`
+-- mirrors `estimate_heap_bytes` (triangle bytes + contour-ring window +
+-- in-flight packet structs + one layer-block scratch of the same width +
+-- BufWriter staging).
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
 
 abbrev pub lowmem_max_heap : ℕ
-lowmem_max_heap = 33554432
+lowmem_max_heap = 1048576
 
 abbrev pub lowmem_out_buf : ℕ
-lowmem_out_buf = 262144
+lowmem_out_buf = 4096
 
 abbrev pub lowmem_ingest_chunk : ℕ
-lowmem_ingest_chunk = 65536
+lowmem_ingest_chunk = 8192
 
 abbrev pub mesh_stream_chunk : ℕ
-mesh_stream_chunk = 4096
+mesh_stream_chunk = 65536
 
 abbrev pub tri_bytes : ℕ
-tri_bytes = 50
+tri_bytes = 20
 
 abbrev pub packet_bytes : ℕ
-packet_bytes = 88
+packet_bytes = 108
 
-abbrev pub estimate_heap : (tris pkts : ℕ) → ℕ
-estimate_heap tris pkts = tris * tri_bytes + pkts * packet_bytes + lowmem_out_buf
+abbrev pub estimate_heap : (tris window pkts : ℕ) → ℕ
+estimate_heap tris window pkts =
+  tris * tri_bytes + window * 4096 + pkts * packet_bytes + pkts * packet_bytes + lowmem_out_buf
 
-pub cube_heap_fits : estimate_heap 12 200 ≤ lowmem_max_heap
+pub cube_heap_fits : estimate_heap 12 8 512 < lowmem_max_heap
 unfolding estimate_heap tri_bytes packet_bytes lowmem_out_buf lowmem_max_heap
 cube_heap_fits = omega
 
-pub tower2k_heap_fits : estimate_heap 2000 10000 ≤ lowmem_max_heap
+pub tower2k_heap_fits : estimate_heap 2000 8 512 < lowmem_max_heap
 unfolding estimate_heap tri_bytes packet_bytes lowmem_out_buf lowmem_max_heap
 tower2k_heap_fits = omega
+
+pub benchy_exceeds_resident : lowmem_max_heap < estimate_heap 214000 8 512
+unfolding estimate_heap tri_bytes packet_bytes lowmem_out_buf lowmem_max_heap
+benchy_exceeds_resident = omega
+
+pub estimate_heap_mono_tris : (t1 t2 w p : ℕ) → t1 ≤ t2 → estimate_heap t1 w p ≤ estimate_heap t2 w p
+unfolding estimate_heap tri_bytes packet_bytes lowmem_out_buf
+estimate_heap_mono_tris t1 t2 w p h = omega h

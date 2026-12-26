@@ -1,6 +1,7 @@
 -- Root module for the TesseraSlice AnTT formal verification library.
--- All 31 verification modules (22 migrated from lean/, 4 from slicer_verify/,
--- plus SlicerOptimizations, SlicerLayerWindow, SlicerShaderContracts, SlicerVertexPools, and SlicerSharedIndex).
+-- All 34 verification modules (22 migrated from lean/, 4 from slicer_verify/,
+-- plus SlicerOptimizations, SlicerLayerWindow, SlicerShaderContracts, SlicerVertexPools,
+-- SlicerSharedIndex, FirmwareTcb, PeripheralsSingleton, and LedgerSafety).
 
 pub mod ContractDump
 pub mod SlicerAdaptive
