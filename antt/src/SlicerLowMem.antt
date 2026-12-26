@@ -31,17 +31,13 @@ estimate_heap tris window pkts =
   tris * tri_bytes + window * 4096 + pkts * packet_bytes + pkts * packet_bytes + lowmem_out_buf
 
 pub cube_heap_fits : estimate_heap 12 8 512 < lowmem_max_heap
-unfolding estimate_heap tri_bytes packet_bytes lowmem_out_buf lowmem_max_heap
 cube_heap_fits = omega
 
 pub tower2k_heap_fits : estimate_heap 2000 8 512 < lowmem_max_heap
-unfolding estimate_heap tri_bytes packet_bytes lowmem_out_buf lowmem_max_heap
 tower2k_heap_fits = omega
 
 pub benchy_exceeds_resident : lowmem_max_heap < estimate_heap 214000 8 512
-unfolding estimate_heap tri_bytes packet_bytes lowmem_out_buf lowmem_max_heap
 benchy_exceeds_resident = omega
 
 pub estimate_heap_mono_tris : (t1 t2 w p : ℕ) → t1 ≤ t2 → estimate_heap t1 w p ≤ estimate_heap t2 w p
-unfolding estimate_heap tri_bytes packet_bytes lowmem_out_buf
 estimate_heap_mono_tris t1 t2 w p h = omega h

@@ -19,9 +19,9 @@ in_envelope x y z env =
   cond (leb x env.max_x_um) (cond (leb y env.max_y_um) (leb z env.max_z_um) false) false
 
 pub origin_in_ad5m : in_envelope 0 0 0 ad5m_envelope ≡ true
-unfolding in_envelope ad5m_envelope
+unfolding in_envelope
 origin_in_ad5m = refl
 
 pub out_of_bounds_rejected : in_envelope 220001 0 0 ad5m_envelope ≡ false
-unfolding in_envelope ad5m_envelope
+unfolding in_envelope
 out_of_bounds_rejected = refl

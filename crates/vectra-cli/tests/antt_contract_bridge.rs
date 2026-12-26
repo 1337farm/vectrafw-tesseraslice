@@ -299,8 +299,10 @@ fn antt_check_is_clean_when_tool_available() {
     }
 
     // 2. `antt report` gives the machine-readable verdict: exactly `accepted`
-    //    (no axioms, no holes) with a clean trust report — nothing admitted on
-    //    trust, no native extensions, nothing reached from cache.
+    //    (no axioms, no holes, nothing refused), nothing admitted on trust, no
+    //    caught panics, and exactly the project-declared `nat` native
+    //    extension (the suite's `Prim.Native.Nat` dependency — `trust.clean`
+    //    is false for any project that enables a native extension, by design).
     let output = Command::new(&antt)
         .args(["report", "--no-cache"])
         .arg(antt_dir())
@@ -319,7 +321,23 @@ fn antt_check_is_clean_when_tool_available() {
         "the AnTT suite must verify with verdict `accepted` (no axioms, no holes)"
     );
     assert_eq!(
-        json["trust"]["clean"], true,
-        "the AnTT trust report must be clean: {json}"
+        json["trust"]["assumed"],
+        serde_json::json!([]),
+        "no declaration may be admitted on trust: {json}"
+    );
+    assert_eq!(
+        json["trust"]["native_extensions"],
+        serde_json::json!(["nat"]),
+        "only the project-declared `nat` native extension may be enabled: {json}"
+    );
+    assert_eq!(
+        json["caught"],
+        serde_json::json!([]),
+        "no antt panic may be caught during the check: {json}"
+    );
+    assert_eq!(
+        json["sums"]["modules_at_a_limit"],
+        serde_json::json!(0),
+        "no module may stop at a limit: {json}"
     );
 }

@@ -1,7 +1,7 @@
 -- Formal AnTT proofs for sliding lookahead windows, LayerCoverageIndex CSR
 -- invariants, precision tolerance chain, and the Passes 44–107c WorkOp ledger.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
 from std.Path use refl, ◌≡◌
 
 -- 1. LayerCoverageIndex CSR band-offset invariants (crates/tessera-slicer/src/solid_layers.rs)
@@ -44,19 +44,15 @@ abbrev pub clamp_tol_um : ℕ
 clamp_tol_um = numerical_tol_um + half_bead_um
 
 pub clamp_tol_is_410_um : clamp_tol_um ≡ 410
-unfolding clamp_tol_um numerical_tol_um half_bead_um
 clamp_tol_is_410_um = refl
 
 pub clamp_tol_covers_numerical : numerical_tol_um ≤ clamp_tol_um
-unfolding clamp_tol_um numerical_tol_um half_bead_um
 clamp_tol_covers_numerical = omega
 
 pub clamp_tol_covers_half_bead : half_bead_um ≤ clamp_tol_um
-unfolding clamp_tol_um numerical_tol_um half_bead_um
 clamp_tol_covers_half_bead = omega
 
 pub clamp_interval_nonempty : (cmin cmax : ℕ) → cmin ≤ cmax → cmin ≤ cmax + clamp_tol_um
-unfolding clamp_tol_um numerical_tol_um half_bead_um
 clamp_interval_nonempty cmin cmax h = omega h
 
 -- 4. Bottom-zone short-circuit soundness
@@ -101,39 +97,30 @@ abbrev pub ops_pass107c : ℕ
 ops_pass107c = 31734
 
 pub ledger_44_gt_100 : ops_pass100 < ops_pass44
-unfolding ops_pass100 ops_pass44
 ledger_44_gt_100 = omega
 
 pub ledger_100_gt_101 : ops_pass101 < ops_pass100
-unfolding ops_pass101 ops_pass100
 ledger_100_gt_101 = omega
 
 pub ledger_101_gt_102 : ops_pass102 < ops_pass101
-unfolding ops_pass102 ops_pass101
 ledger_101_gt_102 = omega
 
 pub ledger_102_gt_103 : ops_pass103 < ops_pass102
-unfolding ops_pass103 ops_pass102
 ledger_102_gt_103 = omega
 
 pub ledger_103_gt_105 : ops_pass105 < ops_pass103
-unfolding ops_pass105 ops_pass103
 ledger_103_gt_105 = omega
 
 pub ledger_105_gt_106 : ops_pass106 < ops_pass105
-unfolding ops_pass106 ops_pass105
 ledger_105_gt_106 = omega
 
 pub ledger_106_gt_107c : ops_pass107c < ops_pass106
-unfolding ops_pass107c ops_pass106
 ledger_106_gt_107c = omega
 
 pub ledger_total_ops_dropped : ops_pass44 - ops_pass107c ≡ 1873066
-unfolding ops_pass44 ops_pass107c
 ledger_total_ops_dropped = refl
 
 pub ledger_reduction_over_98_pct : ops_pass107c * 50 < ops_pass44
-unfolding ops_pass107c ops_pass44
 ledger_reduction_over_98_pct = omega
 
 pub ledger_bytes_over_96_pct : 9233 * 25 < 235073

@@ -36,11 +36,9 @@ abbrev pub numerical_tol_nm : ℕ
 numerical_tol_nm = 1000
 
 pub tol_strictly_below_third_microstep : 3 * centre_line_tol_nm < ad5m_microstep_nm
-unfolding centre_line_tol_nm ad5m_microstep_nm
 tol_strictly_below_third_microstep = omega
 
 pub half_width_exact : 2 * bead_half_width_nm ≡ outer_wall_width_nm
-unfolding bead_half_width_nm outer_wall_width_nm
 half_width_exact = refl
 
 abbrev pub pt_in_bbox_xy : (p : Pt2) → (b : BBox) → Type 0

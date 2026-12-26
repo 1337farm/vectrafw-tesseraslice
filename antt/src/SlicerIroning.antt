@@ -10,11 +10,9 @@ abbrev pub ironing_line_pos : (y0 k spacing : ℕ) → ℕ
 ironing_line_pos y0 k spacing = y0 + k * spacing
 
 pub ironing_lines_strictly_increasing : (y0 s k1 k2 : ℕ) → 0 < s → k1 < k2 → ironing_line_pos y0 k1 s < ironing_line_pos y0 k2 s
-unfolding ironing_line_pos
 ironing_lines_strictly_increasing y0 s k1 k2 hs hlt = grind (hs, hlt)
 
 pub ironing_lines_within_region : (y0 s k y_max : ℕ) → y0 + k * s ≤ y_max → ironing_line_pos y0 k s ≤ y_max
-unfolding ironing_line_pos
 ironing_lines_within_region y0 s k y_max h = omega h
 
 unfoldable pub is_top_layer : ℕ → ℕ → Bool

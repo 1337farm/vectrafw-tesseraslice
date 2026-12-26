@@ -7,9 +7,7 @@ abbrev pub speed_sq_after : (v0_sq two_a dist : ℕ) → ℕ
 speed_sq_after v0_sq two_a dist = v0_sq + two_a * dist
 
 pub speed_sq_after_mono : (v0 two_a d1 d2 : ℕ) → d1 ≤ d2 → speed_sq_after v0 two_a d1 ≤ speed_sq_after v0 two_a d2
-unfolding speed_sq_after
 speed_sq_after_mono v0 two_a d1 d2 hle = grind hle
 
 pub short_segment_caps_speed : (v_entry v_exit two_a d : ℕ) → v_entry ≤ v_exit + two_a * d → v_entry ≤ speed_sq_after v_exit two_a d
-unfolding speed_sq_after
 short_segment_caps_speed v_entry v_exit two_a d h = omega h

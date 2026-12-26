@@ -10,7 +10,6 @@ abbrev pub layer_z : (z0 k h : ℕ) → ℕ
 layer_z z0 k h = z0 + k * h
 
 pub layer_z_strict_mono : (z0 h k1 k2 : ℕ) → 0 < h → k1 < k2 → layer_z z0 k1 h < layer_z z0 k2 h
-unfolding layer_z
 layer_z_strict_mono z0 h k1 k2 hh hlt = grind (hh, hlt)
 
 pub layer_count_pos : (n : ℕ) → 0 < n + 1

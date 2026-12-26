@@ -29,7 +29,6 @@ abbrev pub workop_size_bytes : ℕ
 workop_size_bytes = 12 * 8
 
 pub workop_size_is_96 : workop_size_bytes ≡ 96
-unfolding workop_size_bytes
 workop_size_is_96 = refl
 
 abbrev pub workop_dominates : (a b : WorkOp) → Type 0
