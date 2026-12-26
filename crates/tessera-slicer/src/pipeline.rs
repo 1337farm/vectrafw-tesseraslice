@@ -1175,6 +1175,53 @@ impl ParityIndex {
         }
     }
 
+    fn push_crossings_at_y_in_range(
+        &self,
+        py: f64,
+        x_lo: f64,
+        x_hi: f64,
+        out: &mut Vec<f64>,
+    ) -> usize {
+        if self.band_off.is_empty() {
+            return 0;
+        }
+        let last = self.band_off.len() as isize - 2;
+        let band = floor_to_isize((py - self.min_y) / self.band_h);
+        if band < 0 || band > last {
+            return 0;
+        }
+        let b = band as usize;
+        let mut above_parity = 0usize;
+        for &idx in &self.band_idx[self.band_off[b] as usize..self.band_off[b + 1] as usize] {
+            let k = idx as usize;
+            if self.ci_counted[k] & 1 == 0 {
+                continue;
+            }
+            let [xi, yi, xj, yj] = self.edge_at(k);
+            if (yi > py) != (yj > py) {
+                let dy = yj - yi;
+                if dy.abs() > 1e-5 {
+                    let ex_lo = xi.min(xj);
+                    let ex_hi = xi.max(xj);
+                    if ex_hi < x_lo - 1e-6 {
+                        continue;
+                    }
+                    if ex_lo > x_hi + 1e-6 {
+                        above_parity ^= 1;
+                        continue;
+                    }
+                }
+                let x = (xj - xi) * (py - yi) / (dy + 1e-12) + xi;
+                if x > x_hi {
+                    above_parity ^= 1;
+                } else if x > x_lo {
+                    out.push(x);
+                }
+            }
+        }
+        above_parity
+    }
+
     /// CLAIM-326: bit-identical to `SolidRegion::near_void_boundary`'s per-contour
     /// scan (`c.vertices.len() >= 3 && bounds.contains(p, eps) &&
     /// min_dist_sq_to_polygon_boundary(p, &c.vertices) <= eps*eps`), restricted to
@@ -1536,8 +1583,8 @@ impl CentroidGrid {
 /// the dominant slicing cost. Bounds now reject most contours up front, and the
 /// boundary band is only evaluated for points the even-odd test already placed
 /// outside the solid.
-const CELL_ORACLE_DIM: usize = 128;
-const CELL_ORACLE_WORDS_PER_ROW: usize = CELL_ORACLE_DIM / 32; // 4 u64s/row = 128 2-bit cells
+const CELL_ORACLE_DIM: usize = 256;
+const CELL_ORACLE_WORDS_PER_ROW: usize = CELL_ORACLE_DIM / 32; // 8 u64s/row = 256 2-bit cells (16 KiB inline)
 const CELL_ORACLE_EMPTY: u8 = 0;
 const CELL_ORACLE_SOLID: u8 = 1;
 const CELL_ORACLE_BOUNDARY: u8 = 2;
@@ -1661,23 +1708,94 @@ impl SolidCellOracle {
             }
         }
 
-        // Pass 2: classify contiguous non-boundary runs per row (1 parity query per run).
+        // Pass 2: classify contiguous non-boundary runs per row using a single
+        // stack-buffered scanline crossing walk per non-empty row (zero heap allocs).
+        let mut xings = [0.0f64; 128];
         for cy in 0..CELL_ORACLE_DIM {
+            let row_base = cy * CELL_ORACLE_WORDS_PER_ROW;
+            let mut any_bnd = false;
+            for w in 0..CELL_ORACLE_WORDS_PER_ROW {
+                if self.bits[row_base + w] != 0 {
+                    any_bnd = true;
+                    break;
+                }
+            }
+            if !any_bnd {
+                continue;
+            }
             let y_mid = gy_min + (cy as f64 + 0.5) * cell;
-            let mut run_known = false;
-            let mut run_solid = false;
-            for cx in 0..CELL_ORACLE_DIM {
-                if self.get(cx, cy) == CELL_ORACLE_BOUNDARY {
-                    run_known = false;
-                    continue;
+            let mut n_xings = 0usize;
+            let mut overflowed = false;
+            if !parity.band_off.is_empty() {
+                let last = parity.band_off.len() as isize - 2;
+                let band = floor_to_isize((y_mid - parity.min_y) / parity.band_h);
+                if band >= 0 && band <= last {
+                    let b = band as usize;
+                    for &idx in &parity.band_idx[parity.band_off[b] as usize..parity.band_off[b + 1] as usize] {
+                        let k = idx as usize;
+                        if parity.ci_counted[k] & 1 == 0 {
+                            continue;
+                        }
+                        let [xi, yi, xj, yj] = parity.edge_at(k);
+                        if (yi > y_mid) != (yj > y_mid) {
+                            let x = (xj - xi) * (y_mid - yi) / (yj - yi + 1e-12) + xi;
+                            if n_xings < xings.len() {
+                                xings[n_xings] = x;
+                                n_xings += 1;
+                            } else {
+                                overflowed = true;
+                                break;
+                            }
+                        }
+                    }
                 }
-                if !run_known {
-                    let x_mid = gx_min + (cx as f64 + 0.5) * cell;
-                    run_solid = parity.inside_exact([x_mid, y_mid]);
-                    run_known = true;
+            }
+            if !overflowed {
+                for i in 1..n_xings {
+                    let v = xings[i];
+                    let mut j = i;
+                    while j > 0 && xings[j - 1] > v {
+                        xings[j] = xings[j - 1];
+                        j -= 1;
+                    }
+                    xings[j] = v;
                 }
-                if run_solid {
-                    self.set(cx, cy, CELL_ORACLE_SOLID);
+                let mut ptr = 0usize;
+                let mut run_known = false;
+                let mut run_solid = false;
+                for cx in 0..CELL_ORACLE_DIM {
+                    if self.get(cx, cy) == CELL_ORACLE_BOUNDARY {
+                        run_known = false;
+                        continue;
+                    }
+                    if !run_known {
+                        let x_mid = gx_min + (cx as f64 + 0.5) * cell;
+                        while ptr < n_xings && xings[ptr] <= x_mid {
+                            ptr += 1;
+                        }
+                        run_solid = ((n_xings - ptr) & 1) == 1;
+                        run_known = true;
+                    }
+                    if run_solid {
+                        self.set(cx, cy, CELL_ORACLE_SOLID);
+                    }
+                }
+            } else {
+                let mut run_known = false;
+                let mut run_solid = false;
+                for cx in 0..CELL_ORACLE_DIM {
+                    if self.get(cx, cy) == CELL_ORACLE_BOUNDARY {
+                        run_known = false;
+                        continue;
+                    }
+                    if !run_known {
+                        let x_mid = gx_min + (cx as f64 + 0.5) * cell;
+                        run_solid = parity.inside_exact([x_mid, y_mid]);
+                        run_known = true;
+                    }
+                    if run_solid {
+                        self.set(cx, cy, CELL_ORACLE_SOLID);
+                    }
                 }
             }
         }
@@ -1792,6 +1910,16 @@ impl crate::bridging::BridgeParitySource for ParityIndex {
     #[inline]
     fn push_crossings_at_y(&self, py: f64, out: &mut Vec<f64>) {
         ParityIndex::push_crossings_at_y(self, py, out);
+    }
+    #[inline]
+    fn push_crossings_at_y_in_range(
+        &self,
+        py: f64,
+        x_lo: f64,
+        x_hi: f64,
+        out: &mut Vec<f64>,
+    ) -> usize {
+        ParityIndex::push_crossings_at_y_in_range(self, py, x_lo, x_hi, out)
     }
 }
 
@@ -4432,6 +4560,12 @@ impl TesseraStreamingPipeline {
                 .rebuild_bands_only(prev, GENERATING_PASS_CLEARANCE_MM);
             &ls.prev_parity_index
         });
+        let hoisted_prev_cov: Option<&crate::solid_layers::LayerCoverage<'_>> =
+            if below_stack_slices.and_then(|s| s.first()).is_some() {
+                precomputed_coverages.and_then(|(_, below_cov)| below_cov.first().copied())
+            } else {
+                None
+            };
         let cached_centroid_grid = self.cached_centroid_grid.take();
         let owned_centroid_grid =
             if prev_slice_for_layer.is_some() && cached_centroid_grid.is_none() {
@@ -4803,7 +4937,9 @@ impl TesseraStreamingPipeline {
                                     }
                                 }
 
-                                let inside_prev = prev_index.any_contains([mx, my]);
+                                let inside_prev = hoisted_prev_cov
+                                    .is_some_and(|cov| cov.is_provably_solid([mx, my]))
+                                    || prev_index.any_contains([mx, my]);
                                 if inside_prev {
                                     consecutive_len = 0.0;
                                     continue;

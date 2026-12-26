@@ -43,6 +43,16 @@ pub(crate) trait BridgeParitySource {
     fn edge_at(&self, idx: usize) -> Option<([f64; 2], [f64; 2])>;
     fn point_in_solid_parity(&self, pt: [f64; 2]) -> bool;
     fn push_crossings_at_y(&self, py: f64, out: &mut Vec<f64>);
+    /// Exact range-filtered crossing collector for `angle0` (`ux == 1.0`):
+    /// pushes only crossings in `(x_lo, x_hi]` into `out`, discards crossings
+    /// `<= x_lo`, and returns the parity (`0` or `1`) of crossings `> x_hi`.
+    fn push_crossings_at_y_in_range(
+        &self,
+        py: f64,
+        x_lo: f64,
+        x_hi: f64,
+        out: &mut Vec<f64>,
+    ) -> usize;
 }
 
 impl BridgeParitySource for ContourParityIndex {
@@ -61,6 +71,16 @@ impl BridgeParitySource for ContourParityIndex {
     #[inline]
     fn push_crossings_at_y(&self, py: f64, out: &mut Vec<f64>) {
         ContourParityIndex::push_crossings_at_y(self, py, out);
+    }
+    #[inline]
+    fn push_crossings_at_y_in_range(
+        &self,
+        py: f64,
+        x_lo: f64,
+        x_hi: f64,
+        out: &mut Vec<f64>,
+    ) -> usize {
+        ContourParityIndex::push_crossings_at_y_in_range(self, py, x_lo, x_hi, out)
     }
 }
 
@@ -229,6 +249,50 @@ impl ContourParityIndex {
             }
         }
     }
+
+    pub fn push_crossings_at_y_in_range(
+        &self,
+        py: f64,
+        x_lo: f64,
+        x_hi: f64,
+        out: &mut Vec<f64>,
+    ) -> usize {
+        if self.band_slices.is_empty() {
+            return 0;
+        }
+        let band = ((py - self.band_min_y) / self.band_h) as isize;
+        if band < 0 || band as usize >= self.band_slices.len() {
+            return 0;
+        }
+        let (off, len) = self.band_slices[band as usize];
+        let mut above_parity = 0usize;
+        for &idx in &self.band_edges[off as usize..(off + len) as usize] {
+            let (a, b) = self.edges[idx as usize];
+            let (xi, yi) = (a[0], a[1]);
+            let (xj, yj) = (b[0], b[1]);
+            if (yi > py) != (yj > py) {
+                let dy = yj - yi;
+                if abs_f64(dy) > 1e-5 {
+                    let ex_lo = xi.min(xj);
+                    let ex_hi = xi.max(xj);
+                    if ex_hi < x_lo - 1e-6 {
+                        continue;
+                    }
+                    if ex_lo > x_hi + 1e-6 {
+                        above_parity ^= 1;
+                        continue;
+                    }
+                }
+                let x = (xj - xi) * (py - yi) / (dy + 1e-12) + xi;
+                if x > x_hi {
+                    above_parity ^= 1;
+                } else if x > x_lo {
+                    out.push(x);
+                }
+            }
+        }
+        above_parity
+    }
 }
 
 /// CLAIM-311: per-angle c-band CSR index over a [`ContourParityIndex`]'s
@@ -349,7 +413,8 @@ impl ScanlineCrossingIndex {
     /// intersect and evaluate `s = ix·ux + iy·uy` — the same guarded linear
     /// form the current-contour scan uses, so the crossing values are the
     /// chord parameters of the exact line–edge intersections.
-    fn push_crossings_on_scanline<P: BridgeParitySource>(
+    #[allow(clippy::too_many_arguments)]
+    fn push_crossings_on_scanline_in_range<P: BridgeParitySource>(
         &self,
         prev_parity: &P,
         nx: f64,
@@ -357,16 +422,19 @@ impl ScanlineCrossingIndex {
         c: f64,
         ux: f64,
         uy: f64,
+        s_lo_range: f64,
+        s_hi_range: f64,
         out: &mut Vec<f64>,
-    ) {
+    ) -> usize {
         if self.band_slices.is_empty() {
-            return;
+            return 0;
         }
         let band = ((c - self.band_min_c) / self.band_h) as isize;
         if band < 0 || band as usize >= self.band_slices.len() {
-            return;
+            return 0;
         }
         let (off, len) = self.band_slices[band as usize];
+        let mut above_parity = 0usize;
         for &idx in &self.band_edges[off as usize..(off + len) as usize] {
             let Some((p0, p1)) = prev_parity.edge_at(idx as usize) else {
                 continue;
@@ -377,15 +445,33 @@ impl ScanlineCrossingIndex {
                 continue;
             }
             let denom = c1 - c0;
-            if abs_f64(denom) > 1e-9 {
-                let t = (c - c0) / denom;
-                if (0.0..=1.0).contains(&t) {
-                    let ix = p0[0] + t * (p1[0] - p0[0]);
-                    let iy = p0[1] + t * (p1[1] - p0[1]);
-                    out.push(ix * ux + iy * uy);
+            if abs_f64(denom) <= 1e-9 {
+                continue;
+            }
+            let s0 = p0[0] * ux + p0[1] * uy;
+            let s1 = p1[0] * ux + p1[1] * uy;
+            let es_lo = s0.min(s1);
+            let es_hi = s0.max(s1);
+            if es_hi < s_lo_range - 1e-6 {
+                continue;
+            }
+            if es_lo > s_hi_range + 1e-6 && ((c0 < c && c < c1) || (c1 < c && c < c0)) {
+                above_parity ^= 1;
+                continue;
+            }
+            let t = (c - c0) / denom;
+            if (0.0..=1.0).contains(&t) {
+                let ix = p0[0] + t * (p1[0] - p0[0]);
+                let iy = p0[1] + t * (p1[1] - p0[1]);
+                let s = ix * ux + iy * uy;
+                if s > s_hi_range {
+                    above_parity ^= 1;
+                } else if s > s_lo_range {
+                    out.push(s);
                 }
             }
         }
+        above_parity
     }
 }
 
@@ -1343,17 +1429,42 @@ impl BridgingPass {
             // per-sample band scan (`py` varies along the chord there).
             let angle0 = fast && uy == 0.0 && !base_intervals.is_empty();
             let general_fast = fast && uy != 0.0 && !base_intervals.is_empty();
+            let can_skip_interval = general_fast || (angle0 && ux == 1.0 && c.is_finite());
             crossings.clear();
             let mut m_cross = 0usize;
+            let mut above_parity = 0usize;
             if angle0 {
-                prev_parity.push_crossings_at_y(c, crossings);
-                sort_f64_small(crossings);
+                if can_skip_interval {
+                    let base_lo = base_intervals[0].0;
+                    let base_hi = base_intervals[base_intervals.len() - 1].1;
+                    above_parity =
+                        prev_parity.push_crossings_at_y_in_range(c, base_lo, base_hi, crossings);
+                } else {
+                    prev_parity.push_crossings_at_y(c, crossings);
+                }
                 m_cross = crossings.len();
+                if m_cross >= 2 {
+                    sort_f64_small(crossings);
+                }
             } else if general_fast {
                 if let Some(sx) = scan_xing {
-                    sx.push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, crossings);
-                    sort_f64_small(crossings);
+                    let base_lo = base_intervals[0].0;
+                    let base_hi = base_intervals[base_intervals.len() - 1].1;
+                    above_parity = sx.push_crossings_on_scanline_in_range(
+                        prev_parity,
+                        nx,
+                        ny,
+                        c,
+                        ux,
+                        uy,
+                        base_lo,
+                        base_hi,
+                        crossings,
+                    );
                     m_cross = crossings.len();
+                    if m_cross >= 2 {
+                        sort_f64_small(crossings);
+                    }
                 }
             }
 
@@ -1361,7 +1472,6 @@ impl BridgingPass {
                 c += spacing_mm;
                 continue;
             }
-            let can_skip_interval = general_fast || (angle0 && ux == 1.0 && c.is_finite());
 
             for &(s0, s1) in base_intervals.iter() {
                 let chord_len = s1 - s0;
@@ -1417,7 +1527,7 @@ impl BridgingPass {
                         while ptr < m_cross && crossings[ptr] <= px {
                             ptr += 1;
                         }
-                        (m_cross - ptr) % 2 == 1
+                        ((m_cross - ptr) ^ above_parity) & 1 == 1
                     } else if general_fast {
                         // CLAIM-311: ray along +u from the sample — crossings
                         // of the scanline with s' > s_curr decide the even-odd
@@ -1426,7 +1536,7 @@ impl BridgingPass {
                         while ptr < m_cross && crossings[ptr] <= s_curr {
                             ptr += 1;
                         }
-                        (m_cross - ptr) % 2 == 1
+                        ((m_cross - ptr) ^ above_parity) & 1 == 1
                     } else {
                         prev_parity.point_in_solid_parity(pt)
                     };

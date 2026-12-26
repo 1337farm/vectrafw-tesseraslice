@@ -851,22 +851,132 @@ impl LayerCoverageIndex {
             }
         }
 
+        // Pass 2: skip empty rows, then classify contiguous non-boundary runs per
+        // non-empty row via a single stack-buffered scanline crossing walk (zero
+        // heap allocs, zero build-time Domain0/FpTrans increments).
+        let mut xings = [0.0f64; 128];
         for cy in 0..COV_ORACLE_DIM {
+            let row_base = cy * COV_ORACLE_WORDS_PER_ROW;
+            let mut any_bnd = false;
+            for w in 0..COV_ORACLE_WORDS_PER_ROW {
+                if self.cell_oracle.bits[row_base + w] != 0 {
+                    any_bnd = true;
+                    break;
+                }
+            }
+            if !any_bnd {
+                continue;
+            }
             let y_mid = gy_min + (cy as f64 + 0.5) * cell;
-            let mut run_known = false;
-            let mut run_solid = false;
-            for cx in 0..COV_ORACLE_DIM {
-                if self.cell_oracle.get(cx, cy) == COV_ORACLE_BOUNDARY {
-                    run_known = false;
-                    continue;
+            let mut n_xings = 0usize;
+            let mut overflowed = false;
+            let mut collect_poly = |pi: usize| -> bool {
+                let b = &self.bounds[pi];
+                if y_mid < b.min_y || y_mid > b.max_y {
+                    return true;
                 }
-                if !run_known {
-                    let x_mid = gx_min + (cx as f64 + 0.5) * cell;
-                    run_solid = self.contains_solid_exact(polys, [x_mid, y_mid]);
-                    run_known = true;
+                let verts = polys.verts(pi);
+                let n = verts.len();
+                if n < 3 {
+                    return true;
                 }
-                if run_solid {
-                    self.cell_oracle.set(cx, cy, COV_ORACLE_SOLID);
+                let eidx = &self.edges[pi];
+                if eidx.band_count == 0 {
+                    return true;
+                }
+                let raw = floor_to_i64(y_mid - eidx.origin_y);
+                if raw < 0 || raw as usize >= eidx.band_count {
+                    return true;
+                }
+                let band = raw as usize;
+                let off_base = eidx.off_base as usize;
+                let b_start = self.all_band_off[off_base + band] as usize;
+                let b_end = self.all_band_off[off_base + band + 1] as usize;
+                let edges_base = eidx.edges_base as usize;
+                for &edge_i in &self.all_band_edges[edges_base + b_start..edges_base + b_end] {
+                    let i = edge_i as usize;
+                    let j = if i == 0 { n - 1 } else { i - 1 };
+                    let (xi, yi) = (verts[i][0], verts[i][1]);
+                    let (xj, yj) = (verts[j][0], verts[j][1]);
+                    if (yi > y_mid) != (yj > y_mid) {
+                        let x = (xj - xi) * (y_mid - yi) / (yj - yi + 1e-12) + xi;
+                        if n_xings < xings.len() {
+                            xings[n_xings] = x;
+                            n_xings += 1;
+                        } else {
+                            return false;
+                        }
+                    }
+                }
+                true
+            };
+            if self.poly_band_count != 0 {
+                let raw = floor_to_i64((y_mid - self.poly_origin_y) * POLY_BAND_INV);
+                if raw >= 0 && (raw as usize) < self.poly_band_count {
+                    let band = raw as usize;
+                    let start = self.poly_band_off[band] as usize;
+                    let end = self.poly_band_off[band + 1] as usize;
+                    for &pi_u32 in &self.poly_band_ids[start..end] {
+                        if !collect_poly(pi_u32 as usize) {
+                            overflowed = true;
+                            break;
+                        }
+                    }
+                }
+            } else {
+                for pi in 0..self.bounds.len() {
+                    if !collect_poly(pi) {
+                        overflowed = true;
+                        break;
+                    }
+                }
+            }
+            if !overflowed {
+                for i in 1..n_xings {
+                    let v = xings[i];
+                    let mut j = i;
+                    while j > 0 && xings[j - 1] > v {
+                        xings[j] = xings[j - 1];
+                        j -= 1;
+                    }
+                    xings[j] = v;
+                }
+                let mut ptr = 0usize;
+                let mut run_known = false;
+                let mut run_solid = false;
+                for cx in 0..COV_ORACLE_DIM {
+                    if self.cell_oracle.get(cx, cy) == COV_ORACLE_BOUNDARY {
+                        run_known = false;
+                        continue;
+                    }
+                    if !run_known {
+                        let x_mid = gx_min + (cx as f64 + 0.5) * cell;
+                        while ptr < n_xings && xings[ptr] <= x_mid {
+                            ptr += 1;
+                        }
+                        run_solid = ((n_xings - ptr) & 1) == 1;
+                        run_known = true;
+                    }
+                    if run_solid {
+                        self.cell_oracle.set(cx, cy, COV_ORACLE_SOLID);
+                    }
+                }
+            } else {
+                let mut run_known = false;
+                let mut run_solid = false;
+                for cx in 0..COV_ORACLE_DIM {
+                    if self.cell_oracle.get(cx, cy) == COV_ORACLE_BOUNDARY {
+                        run_known = false;
+                        continue;
+                    }
+                    if !run_known {
+                        let x_mid = gx_min + (cx as f64 + 0.5) * cell;
+                        run_solid = self.contains_solid_exact(polys, [x_mid, y_mid]);
+                        run_known = true;
+                    }
+                    if run_solid {
+                        self.cell_oracle.set(cx, cy, COV_ORACLE_SOLID);
+                    }
                 }
             }
         }
@@ -1021,6 +1131,11 @@ impl<'a> LayerCoverage<'a> {
     /// depth) are subtracted, so a deck point under the cabin outer hull but
     /// inside the open cockpit void reads as air. An empty plane has depth 0
     /// and returns `false` (air), preserving `contains` empty semantics.
+    #[inline(always)]
+    pub(crate) fn is_provably_solid(&self, pt: [f64; 2]) -> bool {
+        self.index.cell_oracle.classify_point(pt) == COV_ORACLE_SOLID
+    }
+
     #[inline]
     fn contains_solid(&self, pt: [f64; 2]) -> bool {
         match self.index.cell_oracle.classify_point(pt) {
