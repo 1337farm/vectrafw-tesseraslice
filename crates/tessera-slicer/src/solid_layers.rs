@@ -542,6 +542,58 @@ impl CoverageCellOracle {
     }
 
     #[inline]
+    fn aabb_clear_of_boundary(&self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> bool {
+        if !self.valid {
+            return false;
+        }
+        if max_x < self.gx_min || min_x >= self.gx_max || max_y < self.gy_min || min_y >= self.gy_max {
+            return true;
+        }
+        let max_idx = (COV_ORACLE_DIM - 1) as i64;
+        let cx0 = floor_to_i64((min_x - self.gx_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let cx1 = floor_to_i64((max_x - self.gx_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let cy0 = floor_to_i64((min_y - self.gy_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let cy1 = floor_to_i64((max_y - self.gy_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        let w0 = cx0 >> 5;
+        let w1 = cx1 >> 5;
+        if w0 == w1 {
+            let count = cx1 - cx0 + 1;
+            let mask = if count == 32 {
+                0xAAAA_AAAA_AAAA_AAAAu64
+            } else {
+                (((1u64 << (count << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64) << ((cx0 & 31) << 1)
+            };
+            for cy in cy0..=cy1 {
+                if (self.bits[cy * COV_ORACLE_WORDS_PER_ROW + w0] & mask) != 0 {
+                    return false;
+                }
+            }
+        } else {
+            let lo_mask = 0xAAAA_AAAA_AAAA_AAAAu64 << ((cx0 & 31) << 1);
+            let hi_cnt = (cx1 & 31) + 1;
+            let hi_mask = if hi_cnt == 32 {
+                0xAAAA_AAAA_AAAA_AAAAu64
+            } else {
+                ((1u64 << (hi_cnt << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64
+            };
+            for cy in cy0..=cy1 {
+                let row_base = cy * COV_ORACLE_WORDS_PER_ROW;
+                if (self.bits[row_base + w0] & lo_mask) != 0
+                    || (self.bits[row_base + w1] & hi_mask) != 0
+                {
+                    return false;
+                }
+                for w in (w0 + 1)..w1 {
+                    if (self.bits[row_base + w] & 0xAAAA_AAAA_AAAA_AAAAu64) != 0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    #[inline]
     fn segment_clear_of_boundary(&self, a: [f64; 2], b: [f64; 2]) -> bool {
         if !self.valid {
             return false;
@@ -1221,6 +1273,16 @@ impl<'a> LayerCoverage<'a> {
     #[inline(always)]
     pub(crate) fn is_provably_solid(&self, pt: [f64; 2]) -> bool {
         self.index.cell_oracle.classify_point(pt) == COV_ORACLE_SOLID
+    }
+
+    #[inline(always)]
+    pub(crate) fn segment_clear_of_boundary(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        self.index.cell_oracle.segment_clear_of_boundary(a, b)
+    }
+
+    #[inline(always)]
+    pub(crate) fn aabb_clear_of_boundary(&self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> bool {
+        self.index.cell_oracle.aabb_clear_of_boundary(min_x, min_y, max_x, max_y)
     }
 
     #[inline]

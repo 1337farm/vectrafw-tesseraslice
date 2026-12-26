@@ -317,26 +317,39 @@ struct ScanlineCrossingIndex {
     band_slices: Vec<(u32, u32)>,
     /// Flat edge-index array in band order (CSR values).
     band_edges: Vec<u32>,
+    /// Compact per-edge `[c_lo, c_hi, s_lo, s_hi]` f32 projection bounds for
+    /// single-pass CSR build and conservative fast-reject / above-parity skip
+    /// without loading `(p0, p1)` on ~95%+ of non-intersecting band edges.
+    /// `c_lo == f32::INFINITY` marks skipped/parallel edges.
+    edge_cs: Vec<[f32; 4]>,
 }
 
 impl ScanlineCrossingIndex {
     /// Builds the c-band CSR over the parity index's edges for the sweep
-    /// angle whose scanline normal is `(nx, ny)` (unit). Edges parallel to
-    /// the scanline (`|c1 - c0| <= 1e-9`) are skipped — the same guard the
-    /// current-contour scan uses, and the same reason: they never cross a
-    /// scanline at a unique point.
-    fn build<P: BridgeParitySource>(prev_parity: &P, nx: f64, ny: f64) -> Self {
+    /// angle whose scanline normal is `(nx, ny)` (unit) and chord axis is `(ux, uy)`.
+    fn build<P: BridgeParitySource>(prev_parity: &P, nx: f64, ny: f64, ux: f64, uy: f64) -> Self {
         let mut idx = Self::default();
-        idx.rebuild_from_source(prev_parity, nx, ny);
+        idx.rebuild_from_source(prev_parity, nx, ny, ux, uy);
         idx
     }
 
-    fn rebuild(&mut self, prev_parity: &ContourParityIndex, nx: f64, ny: f64) {
-        self.rebuild_from_source(prev_parity, nx, ny);
+    fn rebuild(&mut self, prev_parity: &ContourParityIndex, nx: f64, ny: f64, ux: f64, uy: f64) {
+        self.rebuild_from_source(prev_parity, nx, ny, ux, uy);
     }
 
-    fn rebuild_from_source<P: BridgeParitySource>(&mut self, src: &P, nx: f64, ny: f64) {
+    fn rebuild_from_source<P: BridgeParitySource>(
+        &mut self,
+        src: &P,
+        nx: f64,
+        ny: f64,
+        ux: f64,
+        uy: f64,
+    ) {
         let need = src.edge_count();
+        self.edge_cs.clear();
+        if self.edge_cs.capacity() < need {
+            self.edge_cs.reserve(need - self.edge_cs.len());
+        }
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
         let mut any_counted = false;
@@ -345,8 +358,24 @@ impl ScanlineCrossingIndex {
                 any_counted = true;
                 let c0 = a[0] * nx + a[1] * ny;
                 let c1 = b[0] * nx + b[1] * ny;
-                min_c = min_c.min(c0).min(c1);
-                max_c = max_c.max(c0).max(c1);
+                let c_lo = c0.min(c1);
+                let c_hi = c0.max(c1);
+                min_c = min_c.min(c_lo);
+                max_c = max_c.max(c_hi);
+                if abs_f64(c1 - c0) <= 1e-9 {
+                    self.edge_cs.push([f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.0]);
+                } else {
+                    let s0 = a[0] * ux + a[1] * uy;
+                    let s1 = b[0] * ux + b[1] * uy;
+                    self.edge_cs.push([
+                        c_lo as f32,
+                        c_hi as f32,
+                        s0.min(s1) as f32,
+                        s0.max(s1) as f32,
+                    ]);
+                }
+            } else {
+                self.edge_cs.push([f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.0]);
             }
         }
         if !any_counted || max_c <= min_c {
@@ -356,24 +385,18 @@ impl ScanlineCrossingIndex {
             self.band_edges.clear();
             return;
         }
-        // Band height: span/4096 with a 0.10 mm floor.
         let band_h = (0.25_f64).max((max_c - min_c) / 1024.0);
-        let band_count = (((max_c - min_c) / band_h) as usize).saturating_add(2);
-        // Two-pass CSR build (counting sort) reusing warm buffers without storing edge_c.
+        let inv_band_h = 1.0 / band_h;
+        let band_count = (((max_c - min_c) * inv_band_h) as usize).saturating_add(2);
+        let max_band = band_count - 1;
         self.band_slices.clear();
         self.band_slices.resize(band_count, (0, 0));
-        for i in 0..need {
-            let Some((a, b)) = src.edge_at(i) else {
-                continue;
-            };
-            let c0 = a[0] * nx + a[1] * ny;
-            let c1 = b[0] * nx + b[1] * ny;
-            if abs_f64(c1 - c0) <= 1e-9 {
+        for &[c_lo_f, c_hi_f, _, _] in &self.edge_cs {
+            if !c_lo_f.is_finite() {
                 continue;
             }
-            let lo = (((c0.min(c1) - min_c) / band_h) as isize).max(0) as usize;
-            let hi =
-                ((((c0.max(c1) - min_c) / band_h) as isize).max(0) as usize).min(band_count - 1);
+            let lo = ((((c_lo_f as f64) - min_c) * inv_band_h) as isize).max(0) as usize;
+            let hi = ((((c_hi_f as f64) - min_c) * inv_band_h) as isize).max(0).min(max_band as isize) as usize;
             for slot in self.band_slices[lo..=hi].iter_mut() {
                 slot.1 += 1;
             }
@@ -386,18 +409,12 @@ impl ScanlineCrossingIndex {
         }
         self.band_edges.clear();
         self.band_edges.resize(total as usize, 0u32);
-        for i in 0..need {
-            let Some((a, b)) = src.edge_at(i) else {
-                continue;
-            };
-            let c0 = a[0] * nx + a[1] * ny;
-            let c1 = b[0] * nx + b[1] * ny;
-            if abs_f64(c1 - c0) <= 1e-9 {
+        for (i, &[c_lo_f, c_hi_f, _, _]) in self.edge_cs.iter().enumerate() {
+            if !c_lo_f.is_finite() {
                 continue;
             }
-            let lo = (((c0.min(c1) - min_c) / band_h) as isize).max(0) as usize;
-            let hi =
-                ((((c0.max(c1) - min_c) / band_h) as isize).max(0) as usize).min(band_count - 1);
+            let lo = ((((c_lo_f as f64) - min_c) * inv_band_h) as isize).max(0) as usize;
+            let hi = ((((c_hi_f as f64) - min_c) * inv_band_h) as isize).max(0).min(max_band as isize) as usize;
             for slot in self.band_slices[lo..=hi].iter_mut() {
                 let dst = (slot.0 + slot.1) as usize;
                 self.band_edges[dst] = i as u32;
@@ -408,11 +425,6 @@ impl ScanlineCrossingIndex {
         self.band_h = band_h;
     }
 
-    /// Pushes the (unsorted) crossing s-values of scanline `c` with the
-    /// parity index's edges: for every band edge whose c-span covers `c`,
-    /// intersect and evaluate `s = ix·ux + iy·uy` — the same guarded linear
-    /// form the current-contour scan uses, so the crossing values are the
-    /// chord parameters of the exact line–edge intersections.
     #[allow(clippy::too_many_arguments)]
     fn push_crossings_on_scanline_in_range<P: BridgeParitySource>(
         &self,
@@ -435,8 +447,26 @@ impl ScanlineCrossingIndex {
         }
         let (off, len) = self.band_slices[band as usize];
         let mut above_parity = 0usize;
+        let c_f = c as f32;
+        let c_lo_t = c_f - 1e-3f32;
+        let c_hi_t = c_f + 1e-3f32;
+        let s_lo_t = s_lo_range as f32 - 1e-3f32;
+        let s_hi_t = s_hi_range as f32 + 1e-3f32;
+        let edge_cs = &self.edge_cs;
         for &idx in &self.band_edges[off as usize..(off + len) as usize] {
-            let Some((p0, p1)) = prev_parity.edge_at(idx as usize) else {
+            let k = idx as usize;
+            let [ec_lo, ec_hi, es_lo_f, es_hi_f] = edge_cs[k];
+            if c_hi_t < ec_lo || c_lo_t > ec_hi {
+                continue;
+            }
+            if es_hi_f < s_lo_t {
+                continue;
+            }
+            if es_lo_f > s_hi_t && ec_lo < c_lo_t && ec_hi > c_hi_t {
+                above_parity ^= 1;
+                continue;
+            }
+            let Some((p0, p1)) = prev_parity.edge_at(k) else {
                 continue;
             };
             let c0 = p0[0] * nx + p0[1] * ny;
@@ -576,7 +606,7 @@ impl LayerBridgeIndex {
             let nx = -uy;
             let ny = ux;
             if uy != 0.0 {
-                self.scan_xings[idx].rebuild(&self.prev_parity, nx, ny);
+                self.scan_xings[idx].rebuild(&self.prev_parity, nx, ny, ux, uy);
                 self.scan_xings_active[idx] = true;
             } else {
                 self.scan_xings_active[idx] = false;
@@ -592,7 +622,7 @@ impl LayerBridgeIndex {
             let nx = -uy;
             let ny = ux;
             if uy != 0.0 {
-                self.scan_xings[idx].rebuild_from_source(src, nx, ny);
+                self.scan_xings[idx].rebuild_from_source(src, nx, ny, ux, uy);
                 self.scan_xings_active[idx] = true;
             } else {
                 self.scan_xings_active[idx] = false;
@@ -826,6 +856,7 @@ impl BridgingPass {
             holes,
             &layer_idx.prev_parity,
             layer_idx,
+            None,
             width_mm,
             scratch,
         )
@@ -837,9 +868,26 @@ impl BridgingPass {
         holes: &[PolygonContour2D],
         prev_parity: &P,
         layer_idx: &LayerBridgeIndex,
+        prev_cov: Option<&crate::solid_layers::LayerCoverage<'_>>,
         width_mm: f64,
         scratch: &mut BridgeScanScratch,
     ) -> Option<BridgeDirectionEvaluation> {
+        if let Some(cov) = prev_cov {
+            if !current_contour.vertices.is_empty() {
+                let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                    (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                for &v in &current_contour.vertices {
+                    min_x = min_x.min(v[0]);
+                    max_x = max_x.max(v[0]);
+                    min_y = min_y.min(v[1]);
+                    max_y = max_y.max(v[1]);
+                }
+                if cov.aabb_clear_of_boundary(min_x, min_y, max_x, max_y) {
+                    scratch.best_spans.clear();
+                    return None;
+                }
+            }
+        }
         let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
         let mut best: Option<BridgeDirectionEvaluation> = None;
         let mut cand_spans = core::mem::take(&mut scratch.cand_spans);
@@ -855,6 +903,7 @@ impl BridgingPass {
                 width_mm,
                 true,
                 layer_idx.scan_xings_active[ai].then_some(&layer_idx.scan_xings[ai]),
+                prev_cov,
                 scratch,
                 &mut cand_spans,
             );
@@ -1083,6 +1132,7 @@ impl BridgingPass {
             spacing_mm,
             fast,
             prebuilt_scan_xing,
+            None,
             scratch,
             &mut out,
         );
@@ -1099,6 +1149,7 @@ impl BridgingPass {
         spacing_mm: f64,
         fast: bool,
         prebuilt_scan_xing: Option<&ScanlineCrossingIndex>,
+        prev_cov: Option<&crate::solid_layers::LayerCoverage<'_>>,
         scratch: &mut BridgeScanScratch,
         spans: &mut Vec<BridgeSpanSegment>,
     ) {
@@ -1271,7 +1322,7 @@ impl BridgingPass {
         // dedicated path (bit-exact pinned: different crossing arithmetic);
         // `fast = false` keeps the legacy per-sample band scan verbatim.
         let owned_scan_xing = if fast && uy != 0.0 && prebuilt_scan_xing.is_none() {
-            Some(ScanlineCrossingIndex::build(prev_parity, nx, ny))
+            Some(ScanlineCrossingIndex::build(prev_parity, nx, ny, ux, uy))
         } else {
             None
         };
@@ -1346,6 +1397,19 @@ impl BridgingPass {
             if s_hits.len() < 2 || s_hits.len() % 2 != 0 {
                 c += spacing_mm;
                 continue;
+            }
+
+            if fast && (uy == 0.0 || scan_xing.is_some()) {
+                if let Some(cov) = prev_cov {
+                    let s_lo = s_hits[0];
+                    let s_hi = s_hits[s_hits.len() - 1];
+                    let pa = [c * nx + s_lo * ux, c * ny + s_lo * uy];
+                    let pb = [c * nx + s_hi * ux, c * ny + s_hi * uy];
+                    if cov.segment_clear_of_boundary(pa, pb) {
+                        c += spacing_mm;
+                        continue;
+                    }
+                }
             }
 
             base_intervals.clear();
@@ -1758,6 +1822,7 @@ impl BridgingPass {
             holes,
             &layer_idx.prev_parity,
             layer_idx,
+            None,
             z_mm,
             layer_height_mm,
             width_mm,
@@ -1775,6 +1840,7 @@ impl BridgingPass {
         holes: &[PolygonContour2D],
         prev_parity: &P,
         layer_idx: &LayerBridgeIndex,
+        prev_cov: Option<&crate::solid_layers::LayerCoverage<'_>>,
         z_mm: f64,
         layer_height_mm: f64,
         width_mm: f64,
@@ -1789,6 +1855,7 @@ impl BridgingPass {
             holes,
             prev_parity,
             layer_idx,
+            prev_cov,
             width_mm,
             scratch,
         ) else {

@@ -6059,6 +6059,7 @@ impl TesseraStreamingPipeline {
                             island_holes,
                             prev_idx,
                             &ls.layer_bridge_idx,
+                            hoisted_prev_cov,
                             z_mm,
                             h_mm,
                             bridge_width,
