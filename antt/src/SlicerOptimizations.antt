@@ -1,5 +1,5 @@
 -- Formal AnTT proofs for TesseraSlice Passes 40–60 optimization invariants.
--- Covers: 96-byte WorkOp dominance partial order, in-place CSR prefix sums,
+-- Covers: 128-byte WorkOp dominance partial order, in-place CSR prefix sums,
 -- lazy g100 fallback, in-place bowtie compaction (w ≤ i), zero-alloc hairpin
 -- scan, ring-cached LayerCoverageIndex, flat CSR OrderGroups, SpatialCellGrid
 -- touched_slots reset, UnitRange flip involution, and scarf in-place splice.
@@ -8,8 +8,8 @@ from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
 from std.Bool use Bool, false, true
 from std.Path use refl, ◌≡◌
 
--- 1. 96-byte WorkOp clock-free dominance partial order
--- Each WorkOp record carries 12 u64 counters = 96 bytes (12 * 8 = 96).
+-- 1. 128-byte WorkOp clock-free dominance partial order
+-- Each WorkOp record carries 16 u64 counters = 128 bytes (16 * 8 = 128).
 
 pub record WorkOp : Type 0 where
   pub alloc_ops : ℕ
@@ -26,10 +26,10 @@ pub record WorkOp : Type 0 where
   pub reserved : ℕ
 
 abbrev pub workop_size_bytes : ℕ
-workop_size_bytes = 12 * 8
+workop_size_bytes = 16 * 8
 
-pub workop_size_is_96 : workop_size_bytes ≡ 96
-workop_size_is_96 = refl
+pub workop_size_is_128 : workop_size_bytes ≡ 128
+workop_size_is_128 = refl
 
 abbrev pub workop_dominates : (a b : WorkOp) → Type 0
 workop_dominates a b =

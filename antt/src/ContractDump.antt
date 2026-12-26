@@ -27,5 +27,5 @@ pin_ad5m_microstep_nm = refl
 pub pin_outer_wall_width_nm : outer_wall_width_nm ≡ 420000
 pin_outer_wall_width_nm = refl
 
-pub pin_workop_size_bytes : workop_size_bytes ≡ 96
+pub pin_workop_size_bytes : workop_size_bytes ≡ 128
 pin_workop_size_bytes = refl

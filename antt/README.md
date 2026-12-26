@@ -12,7 +12,7 @@ invariants.
 - **`SlicerShaderContracts.antt`** — `SweptVertexHot` (16 B) + `SweptVertexCold` (24 B) = 40 B split layout conservation, 60% hot-shadow bandwidth reduction, active-weight branch-guard soundness, dual-lobe LTC shared-setup savings, 6-step GTAO projection hoist, and `0.004 mm` `SUBDIV_EPS_MM` precision gate.
 - **`SlicerLayerWindow.antt`** — `LayerCoverageIndex` CSR band-offset invariants, sliding lookahead window reuse, `CLAMP_TOL_MM` (`410 µm`) tolerance chain, bottom-zone short-circuit soundness, and Passes 44–107c `WorkOp` allocation ledger.
 - **`SlicerOptimizations.antt`** — Pass 40–60 verified optimization invariants:
-  - 96-byte `WorkOp` clock-free dominance partial order (reflexive, transitive, antisymmetric)
+  - 128-byte `WorkOp` clock-free dominance partial order (reflexive, transitive, antisymmetric)
   - In-place CSR prefix-sum total conservation
   - Lazy `g100` fallback equivalence
   - In-place bowtie compaction write-behind-read safety (`w ≤ i`)
