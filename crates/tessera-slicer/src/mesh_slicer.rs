@@ -2197,35 +2197,18 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             let avg_area = 0.5 * (area_0 + area_1);
             let span_filament_mm = (avg_area * span_arc_mm) / filament_area_mm2;
             let vfa_cfg = crate::tessera_vfa_and_brick::CoreXyNotchConfig::ad5m_default();
-            let eff_feedrate_mm_s = crate::tessera_vfa_and_brick::optimize_corexy_segment_speed(
-                dx,
-                dy,
-                feedrate_mm_s,
-                avg_area,
-                &vfa_cfg,
-            );
+            let eff_feedrate_mm_s =
+                crate::tessera_vfa_and_brick::optimize_corexy_segment_speed_with_dist(
+                    dx,
+                    dy,
+                    span_arc_mm,
+                    feedrate_mm_s,
+                    avg_area,
+                    &vfa_cfg,
+                );
             let p0_x = p0[0] as f32;
             let p0_y = p0[1] as f32;
-            let p1_x = p1[0] as f32;
-            let p1_y = p1[1] as f32;
-            let dfx = p1_x - p0_x;
-            let dfy = p1_y - p0_y;
-            let lf = if dx == dfx && dy == dfy {
-                span_arc_mm
-            } else {
-                sqrt_f32(dfx * dfx + dfy * dfy)
-            };
-            let u = if lf > 1e-6 {
-                [dfx / lf, dfy / lf]
-            } else {
-                [0.0, 0.0]
-            };
-            let lt = sqrt_f32(u[0] * u[0] + u[1] * u[1]);
-            let t = if lt > 1e-4 {
-                [u[0] / lt, u[1] / lt]
-            } else {
-                u
-            };
+            let t = [dx / span_arc_mm, dy / span_arc_mm];
             let junction_speed = if eff_feedrate_mm_s > 0.0 {
                 eff_feedrate_mm_s
             } else {
@@ -2470,14 +2453,24 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                         let area_0 = const_area;
                         let area_1 = const_area;
                         let avg_area = avg_area_const;
-                        let eff_feedrate_mm_s =
+                        let eff_feedrate_mm_s = if k1 == k0 + 1 && dz == 0.0 {
+                            crate::tessera_vfa_and_brick::optimize_corexy_segment_speed_with_dist(
+                                dx,
+                                dy,
+                                span_arc_mm,
+                                feedrate_mm_s,
+                                avg_area,
+                                &vfa_cfg,
+                            )
+                        } else {
                             crate::tessera_vfa_and_brick::optimize_corexy_segment_speed(
                                 dx,
                                 dy,
                                 feedrate_mm_s,
                                 avg_area,
                                 &vfa_cfg,
-                            );
+                            )
+                        };
                         spans.push(KnotSpan {
                             k0,
                             k1,
@@ -2529,14 +2522,24 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                         let area_0 = (v0.width_mm * v0.height_mm) as f32;
                         let area_1 = (v1.width_mm * v1.height_mm) as f32;
                         let avg_area = 0.5 * (area_0 + area_1);
-                        let eff_feedrate_mm_s =
+                        let eff_feedrate_mm_s = if k1 == k0 + 1 && dz == 0.0 {
+                            crate::tessera_vfa_and_brick::optimize_corexy_segment_speed_with_dist(
+                                dx,
+                                dy,
+                                span_arc_mm,
+                                feedrate_mm_s,
+                                avg_area,
+                                &vfa_cfg,
+                            )
+                        } else {
                             crate::tessera_vfa_and_brick::optimize_corexy_segment_speed(
                                 dx,
                                 dy,
                                 feedrate_mm_s,
                                 avg_area,
                                 &vfa_cfg,
-                            );
+                            )
+                        };
 
                         spans.push(KnotSpan {
                             k0,

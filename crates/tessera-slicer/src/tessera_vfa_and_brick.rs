@@ -44,6 +44,7 @@ pub fn optimize_corexy_segment_speed(
     if dist_sq < 1e-8 {
         return requested_speed_mms;
     }
+
     // 1. Enforce volumetric flow ceiling so hotend never starves
     let max_vol_speed = if cross_section_mm2 > 1e-5 {
         cfg.max_volumetric_mm3s / cross_section_mm2
@@ -85,11 +86,39 @@ pub fn optimize_corexy_segment_speed(
     }
 
     crate::perf_profile::count_work(crate::perf_profile::WorkSlot::FpTrans, 1);
-    // 5-iteration Newton-Raphson sqrt
-    let mut dist = dist_sq * 0.5;
-    for _ in 0..5 {
-        dist = 0.5 * (dist + dist_sq / dist);
+    let dist = vectra_core::math::sqrt_f32(dist_sq);
+    optimize_corexy_segment_speed_with_dist(
+        dx_mm,
+        dy_mm,
+        dist,
+        requested_speed_mms,
+        cross_section_mm2,
+        cfg,
+    )
+}
+
+/// Evaluates a candidate XY move using a precomputed XY segment length
+/// `dist = sqrt(dx_mm^2 + dy_mm^2)` to avoid redundant sqrt/division work.
+#[inline]
+pub fn optimize_corexy_segment_speed_with_dist(
+    dx_mm: f32,
+    dy_mm: f32,
+    dist: f32,
+    requested_speed_mms: f32,
+    cross_section_mm2: f32,
+    cfg: &CoreXyNotchConfig,
+) -> f32 {
+    if dist < 1e-4 {
+        return requested_speed_mms;
     }
+
+    // 1. Enforce volumetric flow ceiling so hotend never starves
+    let max_vol_speed = if cross_section_mm2 > 1e-5 {
+        cfg.max_volumetric_mm3s / cross_section_mm2
+    } else {
+        requested_speed_mms
+    };
+    let v_target = requested_speed_mms.min(max_vol_speed);
 
     // 2. Compute unit direction cosines and individual CoreXY belt speeds:
     // v_A = |v_x + v_y|, v_B = |v_x - v_y|
