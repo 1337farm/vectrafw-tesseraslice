@@ -2,8 +2,10 @@
 //! in a void or outside the part's hull?
 //!
 //! Cross-sections are rebuilt from the mesh, so this does not trust the pipeline's
-//! wall classification. Off-part roles (support, brim, skirt/raft, fins) are
-//! reported but never counted as defects — they are generated around the part.
+//! wall classification. Off-part roles (support, bridge, adhesion skirt/brim/raft,
+//! fins, aero, purge) are reported but never counted as defects — they are generated
+//! around the part or across voids by design (same predicate as the generating-pass
+//! veto and the 3D audit).
 //!
 //! Usage:
 //!   cargo run -p vectra-cli --example audit_layer -- <stl> <layer> [intent]

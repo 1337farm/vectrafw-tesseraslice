@@ -2191,16 +2191,11 @@ impl SolidRegion {
 /// follow-up; see the fix sketch section 3).
 const GENERATING_PASS_CLEARANCE_MM: f64 = 0.05;
 
-/// Roles that print off-part by design; the veto passes them through untouched.
-/// Mirrors the clip filter (`clip_layer_beads_to_solid`) plus the 3D-audit
-/// `is_model_role` gate.
+/// Roles that print off-part by design or span voids; the veto passes them through
+/// untouched. One predicate for every gate: this delegates to
+/// `stray_veto::role_prints_off_part_by_design` (also used by the 2D and 3D audits).
 fn generating_pass_role_exempt(role_tag: &str) -> bool {
-    role_tag.starts_with("Adhesion::")
-        || role_tag.starts_with("Support::")
-        || role_tag.starts_with("Bridge::")
-        || role_tag.starts_with("Fin::")
-        || role_tag.starts_with("Purge")
-        || role_tag.starts_with("Raft::")
+    crate::stray_veto::role_prints_off_part_by_design(role_tag)
 }
 
 /// Pure predicate: `true` when the bead may be spawned.

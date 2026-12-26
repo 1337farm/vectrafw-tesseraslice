@@ -51,7 +51,9 @@ check('converge forces a post-class reflow before the first read',
   /void container\.offset(Width|Height)/.test(native));
 check('mode switch resets the RO-dedup so it cannot shadow the new box',
   /lastSentW\s*=\s*0/.test(native));
-check('no lone fixed-delay sync remains', !/setTimeout\(syncViewportSize,\s*\d+\)/.test(native));
+check('no unpaired fixed-delay sync remains',
+  !/setTimeout\(syncViewportSize,\s*\d+\)/.test(native) ||
+  /setTimeout\(syncViewportSize,\s*\d+\)[\s\S]{0,120}convergeViewportSize\(\)/.test(native));
 check('native converges on transitionend', native.includes('transitionend'));
 check('no lone 60ms mid-transition sync remains', !/},\s*60\)/.test(native));
 

@@ -756,8 +756,9 @@ pub struct VizGpu {
     pub tube_bgl: wgpu::BindGroupLayout,
     pub swept_pipeline: wgpu::RenderPipeline,
     /// V2 line-preview pipeline (CLAIM-1154 Volumetric card, off state):
-    /// same instance buffers as the bead pass, LineList centerlines.
-    pub line_pipeline: wgpu::RenderPipeline,
+    /// same instance buffers as the bead pass, LineList centerlines. Built
+    /// lazily on the first RENDER_LINES frame.
+    line_pipeline: Option<wgpu::RenderPipeline>,
     pub plate_vb: wgpu::Buffer,
     pub plate_ib: wgpu::Buffer,
     pub plate_count: u32,
@@ -772,8 +773,9 @@ pub struct VizGpu {
     pub shader_defects_buf: wgpu::Buffer,
     pub shader_defects_bg: wgpu::BindGroup,
     pub shader_defects: tessera_render::defects::DefectUniforms,
-    /// Alpha-blended instanced catenary stringing/ooze pass.
-    pub stringing_pipeline: wgpu::RenderPipeline,
+    /// Alpha-blended instanced catenary stringing/ooze pass. Built lazily on
+    /// the first frame that actually has stringing strands.
+    stringing_pipeline: Option<wgpu::RenderPipeline>,
     pub stringing_mesh_vb: wgpu::Buffer,
     pub stringing_mesh_ib: wgpu::Buffer,
     pub stringing_index_count: u32,
@@ -813,14 +815,18 @@ pub struct VizGpu {
     pub real_bgl: wgpu::BindGroupLayout,
     pub pt_bgl: wgpu::BindGroupLayout,
     pub post_bgl: wgpu::BindGroupLayout,
-    pub real_bg_pipeline: wgpu::RenderPipeline,
-    pub real_plate_pipeline: wgpu::RenderPipeline,
-    pub real_swept_pipeline: wgpu::RenderPipeline,
+    /// Shared `realistic_v2.wgsl` module (parsed once; reused by the eagerly
+    /// built Editor display pipelines and the lazily built Realistic ones).
+    realistic_module: wgpu::ShaderModule,
+    /// Realistic Mode HDR pipelines (bg/plate/swept), created on first use so
+    /// Studio/Editor startup never compiles them.
+    realistic_pipelines: Option<tessera_render::v2::RealisticPipelines>,
     pub editor_bg_pipeline: wgpu::RenderPipeline,
     pub editor_plate_pipeline: wgpu::RenderPipeline,
-    pub pt_pipeline: wgpu::ComputePipeline,
-    pub pt_pipeline_tris: wgpu::ComputePipeline,
-    pub post_pipeline: wgpu::RenderPipeline,
+    /// Path-tracer compute pipelines, created on first PT dispatch.
+    pt_pipelines: Option<tessera_render::v2::PathtracePipelines>,
+    /// HDR post-process pipeline, created on first Realistic Mode frame.
+    post_pipeline: Option<wgpu::RenderPipeline>,
     pub ltc1_view: wgpu::TextureView,
     pub ltc2_view: wgpu::TextureView,
     pub pei_grain_view: wgpu::TextureView,
@@ -1676,12 +1682,6 @@ pub fn init_with_hdr_samples(
         &editor_bgl,
         &shader_defects_bgl,
     );
-    let stringing_pipeline = tessera_render::defects::create_stringing_pipeline(
-        &device,
-        format,
-        cfg.msaa_count(),
-        &tube_bgl,
-    );
     let (s_verts, s_indices) = tessera_render::defects::unit_stringing_ribbon(12);
     let stringing_mesh_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("stringing-mesh-vb"),
@@ -1694,35 +1694,21 @@ pub fn init_with_hdr_samples(
         usage: wgpu::BufferUsages::INDEX,
     });
     let stringing_index_count = s_indices.len() as u32;
-    let line_pipeline = tessera_render::v2::create_line_pipeline(
-        &device,
-        format,
-        cfg.msaa_count(),
-        &tube_bgl,
-    );
     let hdr_samples = if hdr_samples_in >= 4 { 4 } else { 1 };
     let (ltc1_view, ltc2_view) = tessera_render::v2::create_ltc_textures(&device, &queue);
     let real_bgl = tessera_render::v2::create_realistic_bgl(&device);
     let pt_bgl = tessera_render::v2::create_pathtrace_bgl(&device);
     let post_bgl = tessera_render::v2::create_post_bgl(&device);
-    let real_bg_pipeline = tessera_render::v2::create_realistic_bg_pipeline(
-        &device, hdr_samples, &tube_bgl, &shadow_bgl, &real_bgl,
+    // Parse realistic_v2.wgsl once and build only the Editor display
+    // pipelines here; the HDR Realistic pipelines and the path-tracer
+    // compute pipelines are created lazily on first use (see
+    // `ensure_realistic_pipelines` / `ensure_pt_pipelines`).
+    let realistic_module = tessera_render::v2::create_realistic_shader_module(&device);
+    let editor_pipes = tessera_render::v2::EditorPipelines::new(
+        &device, &realistic_module, format, cfg.msaa_count(), &tube_bgl, &shadow_bgl, &real_bgl,
     );
-    let real_plate_pipeline = tessera_render::v2::create_realistic_plate_pipeline(
-        &device, hdr_samples, &tube_bgl, &shadow_bgl, &real_bgl,
-    );
-    let real_swept_pipeline = tessera_render::v2::create_realistic_swept_pipeline(
-        &device, hdr_samples, &tube_bgl, &shadow_bgl, &real_bgl,
-    );
-    let editor_bg_pipeline = tessera_render::v2::create_editor_bg_pipeline(
-        &device, format, cfg.msaa_count(), &tube_bgl, &shadow_bgl, &real_bgl,
-    );
-    let editor_plate_pipeline = tessera_render::v2::create_editor_plate_pipeline(
-        &device, format, cfg.msaa_count(), &tube_bgl, &shadow_bgl, &real_bgl,
-    );
-    let pt_pipeline = tessera_render::v2::create_pathtrace_pipeline_specialized(&device, &pt_bgl, true);
-    let pt_pipeline_tris = tessera_render::v2::create_pathtrace_pipeline_specialized(&device, &pt_bgl, false);
-    let post_pipeline = tessera_render::v2::create_post_pipeline(&device, format, &post_bgl);
+    let editor_bg_pipeline = editor_pipes.bg;
+    let editor_plate_pipeline = editor_pipes.plate;
     let init_real = tessera_render::v2::RealisticUniforms::studio(def_center, 30.0, 0.0, def_he);
     let mut init_real_bytes = [0u8; REAL_UBO_BYTES];
     init_real_bytes.copy_from_slice(bytemuck::bytes_of(&init_real));
@@ -1767,7 +1753,7 @@ pub fn init_with_hdr_samples(
         queue,
         tube_bgl,
         swept_pipeline,
-        line_pipeline,
+        line_pipeline: None,
         plate_vb,
         plate_ib,
         plate_count: plate_indices.len() as u32,
@@ -1777,7 +1763,7 @@ pub fn init_with_hdr_samples(
         shader_defects_buf,
         shader_defects_bg,
         shader_defects,
-        stringing_pipeline,
+        stringing_pipeline: None,
         stringing_mesh_vb,
         stringing_mesh_ib,
         stringing_index_count,
@@ -1813,14 +1799,12 @@ pub fn init_with_hdr_samples(
         real_bgl,
         pt_bgl,
         post_bgl,
-        real_bg_pipeline,
-        real_plate_pipeline,
-        real_swept_pipeline,
+        realistic_module,
+        realistic_pipelines: None,
         editor_bg_pipeline,
         editor_plate_pipeline,
-        pt_pipeline,
-        pt_pipeline_tris,
-        post_pipeline,
+        pt_pipelines: None,
+        post_pipeline: None,
         ltc1_view,
         ltc2_view,
         pei_grain_view,
@@ -3165,30 +3149,95 @@ fn sync_realistic_ubo(g: &mut VizGpu, shadow_half_extent: f32) {
     }
 }
 
+/// Build the HDR Realistic Mode pipelines on first use (one shared shader
+/// module parse instead of one per pipeline at startup).
+fn ensure_realistic_pipelines(g: &mut VizGpu) {
+    if g.realistic_pipelines.is_some() {
+        return;
+    }
+    g.realistic_pipelines = Some(tessera_render::v2::RealisticPipelines::new(
+        &g.device,
+        &g.realistic_module,
+        g.hdr_samples,
+        &g.tube_bgl,
+        &g.shadow_bgl,
+        &g.real_bgl,
+    ));
+}
+
+/// Build both path-tracer compute specializations on first PT dispatch.
+fn ensure_pt_pipelines(g: &mut VizGpu) {
+    if g.pt_pipelines.is_some() {
+        return;
+    }
+    g.pt_pipelines = Some(tessera_render::v2::PathtracePipelines::new(
+        &g.device,
+        &g.pt_bgl,
+    ));
+}
+
+/// Build the 1px line-preview pipeline on the first RENDER_LINES frame.
+fn ensure_line_pipeline(g: &mut VizGpu) {
+    if g.line_pipeline.is_some() {
+        return;
+    }
+    g.line_pipeline = Some(tessera_render::v2::create_line_pipeline(
+        &g.device,
+        g.color_format,
+        g.samples,
+        &g.tube_bgl,
+    ));
+}
+
+/// Build the alpha-blended stringing pass on the first frame with strands.
+fn ensure_stringing_pipeline(g: &mut VizGpu) {
+    if g.stringing_pipeline.is_some() {
+        return;
+    }
+    g.stringing_pipeline = Some(tessera_render::defects::create_stringing_pipeline(
+        &g.device,
+        g.color_format,
+        g.samples,
+        &g.tube_bgl,
+    ));
+}
+
+/// Build the HDR post-process pipeline on first Realistic Mode output.
+fn ensure_post_pipeline(g: &mut VizGpu) {
+    if g.post_pipeline.is_some() {
+        return;
+    }
+    g.post_pipeline = Some(tessera_render::v2::create_post_pipeline(
+        &g.device,
+        g.color_format,
+        &g.post_bgl,
+    ));
+}
+
 fn ensure_fast_pipelines(g: &mut VizGpu) {
     if g.fast_pipelines.is_some() {
         return;
     }
-    let d = &g.device;
+    // One shared realistic_v2.wgsl module builds all five 1x pipelines.
+    let editor = tessera_render::v2::EditorPipelines::new(
+        &g.device, &g.realistic_module, g.color_format, 1,
+        &g.tube_bgl, &g.shadow_bgl, &g.real_bgl,
+    );
+    let real = tessera_render::v2::RealisticPipelines::new(
+        &g.device, &g.realistic_module, 1,
+        &g.tube_bgl, &g.shadow_bgl, &g.real_bgl,
+    );
+    let swept = tessera_render::v2::create_swept_pipeline(
+        &g.device, g.color_format, 1, &g.tube_bgl, &g.shadow_bgl, &g.editor_bgl,
+        &g.shader_defects_bgl,
+    );
     g.fast_pipelines = Some(FastPipelines {
-        editor_bg: tessera_render::v2::create_editor_bg_pipeline(
-            d, g.color_format, 1, &g.tube_bgl, &g.shadow_bgl, &g.real_bgl,
-        ),
-        editor_plate: tessera_render::v2::create_editor_plate_pipeline(
-            d, g.color_format, 1, &g.tube_bgl, &g.shadow_bgl, &g.real_bgl,
-        ),
-        swept: tessera_render::v2::create_swept_pipeline(
-            d, g.color_format, 1, &g.tube_bgl, &g.shadow_bgl, &g.editor_bgl, &g.shader_defects_bgl,
-        ),
-        real_bg: tessera_render::v2::create_realistic_bg_pipeline(
-            d, 1, &g.tube_bgl, &g.shadow_bgl, &g.real_bgl,
-        ),
-        real_plate: tessera_render::v2::create_realistic_plate_pipeline(
-            d, 1, &g.tube_bgl, &g.shadow_bgl, &g.real_bgl,
-        ),
-        real_swept: tessera_render::v2::create_realistic_swept_pipeline(
-            d, 1, &g.tube_bgl, &g.shadow_bgl, &g.real_bgl,
-        ),
+        editor_bg: editor.bg,
+        editor_plate: editor.plate,
+        swept,
+        real_bg: real.bg,
+        real_plate: real.plate,
+        real_swept: real.swept,
     });
 }
 
@@ -3582,6 +3631,7 @@ fn encode_realistic_post_inner(
     record_ts: bool,
 ) {
     ensure_realistic_targets(g, tw, th);
+    ensure_post_pipeline(g);
     let focus = g.pt.focus_distance_mm(g.camera.dist_mm);
     let aperture = g.pt.effective_aperture_mm(focus);
     let scaled = !is_pathtraced && g.perf_tier >= 3;
@@ -3630,6 +3680,9 @@ fn encode_realistic_post_inner(
     let Some(rt) = g.realistic_targets.as_ref() else {
         return;
     };
+    let Some(post_pipeline) = g.post_pipeline.as_ref() else {
+        return;
+    };
     let qs = record_ts.then(|| g.gpu_timer.as_ref().map(|t| &t.query_set)).flatten();
     let read_idx = g.pt.read_idx.min(1);
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3648,7 +3701,7 @@ fn encode_realistic_post_inner(
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    pass.set_pipeline(&g.post_pipeline);
+    pass.set_pipeline(post_pipeline);
     for (i, p) in panels.iter().enumerate() {
         let (x, y, w, h) = p.viewport;
         if w < 1.0 || h < 1.0 {
@@ -3680,6 +3733,7 @@ pub fn encode_pt_step(
     }
     ensure_realistic_targets(g, tw, th);
     ensure_pt_bgs(g);
+    ensure_pt_pipelines(g);
     let has_tris = g.pt_mesh.as_ref().is_some_and(|m| m.has_tris);
     let prim_mode = g.pt_mesh.as_ref().map_or(0u32, |m| m.prim_mode);
     let ts = if tile_size == 0 { tw.max(th) } else { tile_size.max(8) };
@@ -3733,7 +3787,10 @@ pub fn encode_pt_step(
             label: Some("layer-viz-pathtrace"),
             timestamp_writes: cp_ts(qs, 0),
         });
-        let active_pt_pipe = if prim_mode == 1 { &g.pt_pipeline } else { &g.pt_pipeline_tris };
+        let Some(pt) = g.pt_pipelines.as_ref() else {
+            return false;
+        };
+        let active_pt_pipe = if prim_mode == 1 { &pt.beads } else { &pt.tris };
         cp.set_pipeline(active_pt_pipe);
         cp.set_bind_group(0, pt_bg, &[]);
         cp.dispatch_workgroups((tx_end - tx).div_ceil(8), (ty_end - ty).div_ceil(8), 1);
@@ -3835,8 +3892,20 @@ pub fn encode_v2_frame(
             && swept_bufs.get(i).is_some_and(|d| !d.is_empty())
     });
     let run_gtao = tier < 2 && has_swept_geometry;
+    // Lazy-pipeline triggers: one predicate per pipeline, reused at the draw
+    // site so the ensure/create condition cannot drift from the draw check.
+    let lines_on = panels.iter().any(|p| (p.render_flags & Panel::RENDER_LINES) != 0);
+    let stringing_on = g.stringing_count > 0
+        && (g.shader_defects.flags[0] & tessera_render::defects::defect_flags::STRINGING) != 0;
+    if !realistic_on && lines_on {
+        ensure_line_pipeline(g);
+    }
+    if !realistic_on && stringing_on {
+        ensure_stringing_pipeline(g);
+    }
 
     if realistic_on {
+        ensure_realistic_pipelines(g);
         let he0 = shadow_specs
             .first()
             .map(|s| s.half_extent)
@@ -3928,7 +3997,10 @@ pub fn encode_v2_frame(
                 (&fp.real_bg, &fp.real_plate, &fp.real_swept)
             } else {
                 pass.set_viewport(x, y, w, h, 0.0, 1.0);
-                (&g.real_bg_pipeline, &g.real_plate_pipeline, &g.real_swept_pipeline)
+                let Some(rp) = g.realistic_pipelines.as_ref() else {
+                    return;
+                };
+                (&rp.bg, &rp.plate, &rp.swept)
             };
             // Front-to-back (Reversed-Z): opaque beads -> PEI plate -> backdrop (Equal 0.0)
             // so Early-Z skips expensive Voronoi/LTC/PCSS on every print-occluded pixel.
@@ -4123,8 +4195,8 @@ pub fn encode_v2_frame(
         if p.instance_count > 0 {
             let inst_buf = panel_bufs.get(i).and_then(Option::as_ref);
             if (p.render_flags & Panel::RENDER_LINES) != 0 {
-                if let Some(pb) = inst_buf {
-                    pass.set_pipeline(&g.line_pipeline);
+                if let (Some(pb), Some(lp)) = (inst_buf, g.line_pipeline.as_ref()) {
+                    pass.set_pipeline(lp);
                     pass.set_bind_group(0, &globals_bgs[i], &[]);
                     pass.set_vertex_buffer(0, pb.slice(..));
                     pass.draw(0..2, 0..p.instance_count);
@@ -4136,11 +4208,9 @@ pub fn encode_v2_frame(
                 pass.set_bind_group(2, editor_bg, &[]);
                 pass.set_bind_group(3, &g.shader_defects_bg, &[]);
                 draw_swept_list(&mut pass, draws);
-                if g.stringing_count > 0
-                    && (g.shader_defects.flags[0] & tessera_render::defects::defect_flags::STRINGING) != 0
-                {
-                    if let Some(svb) = &g.stringing_vb {
-                        pass.set_pipeline(&g.stringing_pipeline);
+                if stringing_on {
+                    if let (Some(svb), Some(sp)) = (&g.stringing_vb, g.stringing_pipeline.as_ref()) {
+                        pass.set_pipeline(sp);
                         pass.set_bind_group(0, &globals_bgs[i], &[]);
                         pass.set_vertex_buffer(0, g.stringing_mesh_vb.slice(..));
                         pass.set_vertex_buffer(1, svb.slice(..));
@@ -4184,6 +4254,32 @@ pub fn encode_v2_frame(
 mod tests {
     use super::*;
     use crate::model::{Layer, Model, Seg};
+
+    /// Pin the lazy-startup contract: heavy pipelines (Realistic HDR, path
+    /// tracer, post, line preview, stringing) are built by their `ensure_*`
+    /// helpers on first use, never in `init_with_hdr_samples`. Re-adding an
+    /// eager call there restores ~1.35 s of debug/naga startup cost.
+    #[test]
+    fn startup_init_keeps_heavy_pipelines_lazy() {
+        let src = include_str!("viz.rs");
+        let start = src.find("pub fn init_with_hdr_samples").expect("init fn");
+        let end = start + src[start..].find("impl VizGpu").expect("impl VizGpu");
+        let init = &src[start..end];
+        for needle in [
+            "RealisticPipelines::new",
+            "PathtracePipelines::new",
+            "create_pathtrace_shader_module",
+            "create_line_pipeline",
+            "create_stringing_pipeline",
+            "create_post_pipeline",
+        ] {
+            assert!(
+                !init.contains(needle),
+                "init_with_hdr_samples must stay lazy: found {needle}"
+            );
+        }
+        assert!(init.contains("EditorPipelines::new"), "editor display pipes stay eager");
+    }
 
     #[test]
     fn fast_tier_scaling_and_rect_bounds() {

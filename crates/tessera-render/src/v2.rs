@@ -1168,8 +1168,20 @@ pub fn create_realistic_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+/// Shared WGSL module for the five `realistic_v2.wgsl` pipelines (HDR
+/// Realistic Mode bg/plate/swept + display-format Editor bg/plate). The
+/// ~1500-line shader is parsed and validated once; each pipeline creation
+/// reuses the same module handle instead of building its own.
+pub fn create_realistic_shader_module(device: &wgpu::Device) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("realistic-v2"),
+        source: wgpu::ShaderSource::Wgsl(REALISTIC_V2_WGSL.into()),
+    })
+}
+
 fn create_realistic_pipeline(
     device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
     color_format: wgpu::TextureFormat,
     samples: u32,
     globals_bgl: &wgpu::BindGroupLayout,
@@ -1188,21 +1200,17 @@ fn create_realistic_pipeline(
         bind_group_layouts: &[Some(globals_bgl), Some(shadow_bgl), Some(real_bgl)],
         immediate_size: 0,
     });
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("realistic-v2"),
-        source: wgpu::ShaderSource::Wgsl(REALISTIC_V2_WGSL.into()),
-    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
-            module: &module,
+            module,
             entry_point: Some(vs_entry),
             buffers,
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
-            module: &module,
+            module,
             entry_point: Some(fs_entry),
             targets: &[Some(wgpu::ColorTargetState {
                 format: color_format,
@@ -1234,78 +1242,71 @@ fn create_realistic_pipeline(
     })
 }
 
-pub fn create_realistic_bg_pipeline(
-    device: &wgpu::Device,
-    samples: u32,
-    globals_bgl: &wgpu::BindGroupLayout,
-    shadow_bgl: &wgpu::BindGroupLayout,
-    real_bgl: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
-    create_realistic_pipeline(
-        device, V2_HDR_FORMAT, samples, globals_bgl, shadow_bgl, real_bgl,
-        "realistic-bg-v2", "vs_bg", "fs_bg", &[], None, false, wgpu::CompareFunction::Equal,
-    )
+/// Realistic Mode HDR stage pipelines (backdrop, PEI plate, swept beads).
+pub struct RealisticPipelines {
+    pub bg: wgpu::RenderPipeline,
+    pub plate: wgpu::RenderPipeline,
+    pub swept: wgpu::RenderPipeline,
 }
 
-pub fn create_realistic_plate_pipeline(
-    device: &wgpu::Device,
-    samples: u32,
-    globals_bgl: &wgpu::BindGroupLayout,
-    shadow_bgl: &wgpu::BindGroupLayout,
-    real_bgl: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
-    create_realistic_pipeline(
-        device, V2_HDR_FORMAT, samples, globals_bgl, shadow_bgl, real_bgl,
-        "realistic-plate-v2", "vs_plate", "fs_plate", &[Some(plate_buffer_layout())],
-        Some(wgpu::Face::Back), true, wgpu::CompareFunction::Greater,
-    )
+impl RealisticPipelines {
+    /// Build the three HDR pipelines from one shared `realistic_v2.wgsl` module.
+    pub fn new(
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        samples: u32,
+        globals_bgl: &wgpu::BindGroupLayout,
+        shadow_bgl: &wgpu::BindGroupLayout,
+        real_bgl: &wgpu::BindGroupLayout,
+    ) -> Self {
+        Self {
+            bg: create_realistic_pipeline(
+                device, module, V2_HDR_FORMAT, samples, globals_bgl, shadow_bgl, real_bgl,
+                "realistic-bg-v2", "vs_bg", "fs_bg", &[], None, false, wgpu::CompareFunction::Equal,
+            ),
+            plate: create_realistic_pipeline(
+                device, module, V2_HDR_FORMAT, samples, globals_bgl, shadow_bgl, real_bgl,
+                "realistic-plate-v2", "vs_plate", "fs_plate", &[Some(plate_buffer_layout())],
+                Some(wgpu::Face::Back), true, wgpu::CompareFunction::Greater,
+            ),
+            swept: create_realistic_pipeline(
+                device, module, V2_HDR_FORMAT, samples, globals_bgl, shadow_bgl, real_bgl,
+                "realistic-swept-v2", "vs_swept", "fs_swept", &swept_vertex_buffer_layouts(),
+                Some(wgpu::Face::Back), true, wgpu::CompareFunction::Greater,
+            ),
+        }
+    }
 }
 
-pub fn create_realistic_swept_pipeline(
-    device: &wgpu::Device,
-    samples: u32,
-    globals_bgl: &wgpu::BindGroupLayout,
-    shadow_bgl: &wgpu::BindGroupLayout,
-    real_bgl: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
-    create_realistic_pipeline(
-        device, V2_HDR_FORMAT, samples, globals_bgl, shadow_bgl, real_bgl,
-        "realistic-swept-v2", "vs_swept", "fs_swept", &swept_vertex_buffer_layouts(),
-        Some(wgpu::Face::Back), true, wgpu::CompareFunction::Greater,
-    )
+/// CAD/Editor Mode display-output pipelines (backdrop + PEI build plate),
+/// sharing the `realistic_v2.wgsl` module with the Realistic Mode pipelines.
+pub struct EditorPipelines {
+    pub bg: wgpu::RenderPipeline,
+    pub plate: wgpu::RenderPipeline,
 }
 
-/// CAD/Editor Mode display-output backdrop pipeline (shares `realistic_v2.wgsl`
-/// cyclorama + AgX Punchy + vignette directly onto the swapchain format).
-pub fn create_editor_bg_pipeline(
-    device: &wgpu::Device,
-    color_format: wgpu::TextureFormat,
-    samples: u32,
-    globals_bgl: &wgpu::BindGroupLayout,
-    shadow_bgl: &wgpu::BindGroupLayout,
-    real_bgl: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
-    create_realistic_pipeline(
-        device, color_format, samples, globals_bgl, shadow_bgl, real_bgl,
-        "editor-bg-v2", "vs_bg", "fs_bg_display", &[], None, false, wgpu::CompareFunction::Equal,
-    )
-}
-
-/// CAD/Editor Mode display-output PEI build plate pipeline (shares Voronoi PEI
-/// + Tron cyan edge glow + GTAO contact halo without directional cast shadows).
-pub fn create_editor_plate_pipeline(
-    device: &wgpu::Device,
-    color_format: wgpu::TextureFormat,
-    samples: u32,
-    globals_bgl: &wgpu::BindGroupLayout,
-    shadow_bgl: &wgpu::BindGroupLayout,
-    real_bgl: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
-    create_realistic_pipeline(
-        device, color_format, samples, globals_bgl, shadow_bgl, real_bgl,
-        "editor-plate-v2", "vs_plate", "fs_plate_display", &[Some(plate_buffer_layout())],
-        Some(wgpu::Face::Back), true, wgpu::CompareFunction::Greater,
-    )
+impl EditorPipelines {
+    pub fn new(
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        color_format: wgpu::TextureFormat,
+        samples: u32,
+        globals_bgl: &wgpu::BindGroupLayout,
+        shadow_bgl: &wgpu::BindGroupLayout,
+        real_bgl: &wgpu::BindGroupLayout,
+    ) -> Self {
+        Self {
+            bg: create_realistic_pipeline(
+                device, module, color_format, samples, globals_bgl, shadow_bgl, real_bgl,
+                "editor-bg-v2", "vs_bg", "fs_bg_display", &[], None, false, wgpu::CompareFunction::Equal,
+            ),
+            plate: create_realistic_pipeline(
+                device, module, color_format, samples, globals_bgl, shadow_bgl, real_bgl,
+                "editor-plate-v2", "vs_plate", "fs_plate_display", &[Some(plate_buffer_layout())],
+                Some(wgpu::Face::Back), true, wgpu::CompareFunction::Greater,
+            ),
+        }
+    }
 }
 
 /// Bind group layout for Tier 2B progressive compute path tracer (`@group(0)`).
@@ -1369,15 +1370,34 @@ pub fn create_pathtrace_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-pub fn create_pathtrace_pipeline(
-    device: &wgpu::Device,
-    pt_bgl: &wgpu::BindGroupLayout,
-) -> wgpu::ComputePipeline {
-    create_pathtrace_pipeline_specialized(device, pt_bgl, true)
+/// Shared WGSL module for the two `pathtrace_v2.wgsl` specializations.
+fn create_pathtrace_shader_module(device: &wgpu::Device) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("pathtrace-v2"),
+        source: wgpu::ShaderSource::Wgsl(PATHTRACE_V2_WGSL.into()),
+    })
 }
 
-pub fn create_pathtrace_pipeline_specialized(
+/// Path-tracer compute pipelines: analytic elliptic-capsule bead BVH (`beads`)
+/// and triangle BVH (`tris`), built from one shared shader module.
+pub struct PathtracePipelines {
+    pub beads: wgpu::ComputePipeline,
+    pub tris: wgpu::ComputePipeline,
+}
+
+impl PathtracePipelines {
+    pub fn new(device: &wgpu::Device, pt_bgl: &wgpu::BindGroupLayout) -> Self {
+        let module = create_pathtrace_shader_module(device);
+        Self {
+            beads: create_pathtrace_pipeline_with_module(device, &module, pt_bgl, true),
+            tris: create_pathtrace_pipeline_with_module(device, &module, pt_bgl, false),
+        }
+    }
+}
+
+fn create_pathtrace_pipeline_with_module(
     device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
     pt_bgl: &wgpu::BindGroupLayout,
     use_analytic_beads: bool,
 ) -> wgpu::ComputePipeline {
@@ -1385,10 +1405,6 @@ pub fn create_pathtrace_pipeline_specialized(
         label: Some("pathtrace-v2-layout"),
         bind_group_layouts: &[Some(pt_bgl)],
         immediate_size: 0,
-    });
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("pathtrace-v2"),
-        source: wgpu::ShaderSource::Wgsl(PATHTRACE_V2_WGSL.into()),
     });
     let constants = [("USE_ANALYTIC_BEADS", if use_analytic_beads { 1.0 } else { 0.0 })];
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1398,7 +1414,7 @@ pub fn create_pathtrace_pipeline_specialized(
             "pathtrace-v2-tris-pipeline"
         }),
         layout: Some(&layout),
-        module: &module,
+        module,
         entry_point: Some("cs_pathtrace"),
         compilation_options: wgpu::PipelineCompilationOptions {
             constants: &constants,

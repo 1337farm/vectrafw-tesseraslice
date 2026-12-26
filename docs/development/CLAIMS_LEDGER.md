@@ -143,6 +143,17 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 4. **Honest limit**: the original report carried no model file, so this closes the defect against the four fixtures we have with the default intent; a future report with a specific model can be run through the same command in one line.
 **Next step if it ever fails**: the printed first offenders name the layer, role and midpoint, which is enough to open the emitting pass directly.
 
+#### BROKEN-005 gate-alignment addendum (2026-12-26, Buffy): 2D audit now exempts bridge/off-part roles like the other gates
+**Status**: VERIFIED
+**Files**: `crates/vectra-cli/src/layer_audit.rs`, `crates/vectra-cli/examples/audit_layer.rs`, `crates/vectra-cli/examples/audit_segments_vs_mesh.rs`, `crates/tessera-slicer/src/pipeline.rs`
+**Evidence**:
+1. **Symptom**: full audit over all 14 fixture STLs failed 3 fixtures on `Bridge::Line` only — `overhang_test.stl`/`overhang_torture.stl` (45, depth 2 in the bar/slab overlap), `all_in_one_torture.stl` (2, layers 217/218 at (114.00, 90.85), inside a hole of the layer cross-section), `dragon_high_poly.stl` (1). No non-bridge model role failed anywhere.
+2. **Root cause**: the predicate existed four times with three different lists. `layer_audit::is_off_part_role` had only Support/Skirt/Brim/Fin, while `pipeline::generating_pass_role_exempt`, `stray_veto::role_prints_off_part_by_design` and the 3D audit's `is_model_role` all exempted `Bridge::` (bridges span voids by design), so the 2D audit counted legitimate bridge strands as model defects.
+3. **Fix**: `layer_audit::is_off_part_role`, `pipeline::generating_pass_role_exempt` and the 3D audit's `is_model_role` now all delegate to `tessera_slicer::stray_veto::role_prints_off_part_by_design` (one list: Support::, Bridge::, Adhesion::, Fin::, Aero::, Purge, Raft::). Regression test `bridge_lines_spanning_voids_are_not_model_defects` covers the exemption list and the overhang fixture.
+4. **Re-run**: `audit_layer <stl> all "supportless, fast prototype, structural"` over all 14 fixture STLs prints `BROKEN-005-AUDIT PASS`, rc=0 for every one.
+5. **Re-pin after upstream VPB3 merge**: rebasing onto `origin/main` (`3b5b5561`, VPB3 variable-length packet codec + perf waves) changed every `.vir` hash, and upstream's manifest rows were still on the pre-VPB3 values, so `sh tools/fixtures.sh pin` was run for all 13 fixtures (benchy `410d3dcd…`, cube `be374aa6…`, dragon `f8538289…`, overhang `31c60c9b…`, calibration_cube `5412e32e…`, tolerance_gauge `6905315d…`, bridge_torture `1a76e5ca…`, thin_feature_stress `da918278…`, autodesk_kickstarter_fdm `3d317dd7…`, all_in_one_torture `7c3939c1…`, print_in_place_flexi_rex `e9ede5da…`, stanford_bunny `101499e9…`, dragon_high_poly `b9cd8e73…`); old benchy/cube rows demoted to superseded, docs table regenerated.
+6. **Legacy tool readers updated for codec 3**: `tools/vpb1.rs` (used by `tools/print_guardian` and `tools/differential_oracle`) now decodes VPB3 columnar blocks (const word, byte planes, palette, runspan palettes, byte runspans, omitted CRC) back to the canonical 108-byte packets, so the full `sh tools/validate.sh` gate passes on VPB3 containers (print guardian 0 rogue lines, differential oracle PASS, headless pass). `tools/test_serve_slice.py` still asserts codec 1 and was not in the validate gate.
+
 ---
 
 ### CLAIM-280: owner decision — bridge scan proceeds, parallelism dropped (single-core target); exact scanline-skip design contributed

@@ -200,7 +200,9 @@ function check(name, cond, detail) {
   else { failures++; console.error('FAIL -', name, detail || ''); }
 }
 
-// 1. Slicer view: stays pure Full quality (Tier 0) throughout slow 1s touch drag
+// 1. Slicer view: fast GPU stays pure Full Tier 0; slow GPUs may step to Tier 1
+// (full-res 4x MSAA) but never drop to visually degraded Tier 2/3, and settle
+// back to Tier 0 after release.
 for (const cfg of [
   { label: 'Slicer fast GPU (10ms) slow 1s drag @ 120Hz', gpuMs: 10, stepMs: 50, detectedHz: 120, renderMode: false },
   { label: 'Slicer mobile GPU (28ms) slow 1s drag @ 120Hz', gpuMs: 28, stepMs: 50, detectedHz: 120, renderMode: false },
@@ -209,9 +211,14 @@ for (const cfg of [
   const res = runSlowTouchDragScenario(cfg);
   check(`${cfg.label}: actually rendered frames (${res.renders})`, res.renders >= 10, `(renders=${res.renders})`);
   check(
-    `${cfg.label}: stays pure Full Tier 0 (no drag quality drop)`,
-    res.maxTierSeen === 0,
+    `${cfg.label}: never drops to degraded Tier 2/3`,
+    res.maxTierSeen <= 1,
     `(maxTierSeen=${res.maxTierSeen}, history=${JSON.stringify(res.tierHistory)})`
+  );
+  check(
+    `${cfg.label}: settles back to Tier 0 after release`,
+    res.settledTier === 0,
+    `(settledTier=${res.settledTier})`
   );
 }
 

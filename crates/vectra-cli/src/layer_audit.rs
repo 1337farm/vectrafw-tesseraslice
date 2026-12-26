@@ -6,9 +6,13 @@
 //! midpoint against even-odd parity: odd depth = solid, even depth = void, and "outside
 //! every depth-0 contour" = outside the part.
 //!
-//! Off-part roles (support, brim, skirt/raft, fins) are generated *around* the part by
-//! design — `pipeline.rs`'s BROKEN-004 clamp and the out-of-bounds gate both exempt them —
-//! so they are reported separately and never counted as defects.
+//! Off-part roles (support, bridge, adhesion skirt/brim/raft, fins, aero, purge) are
+//! generated around the part or across voids by design. The flag comes from the same
+//! predicate as `pipeline.rs`'s generating-pass veto and the 3D audit's `is_model_role`
+//! (`tessera_slicer::stray_veto::role_prints_off_part_by_design`), so those beads are
+//! reported separately and never counted as defects. `Bridge::` spans voids by design:
+//! a bridging strand crosses air between two solid anchors, so its midpoint can sit in a
+//! hole.
 //!
 //! Used by `examples/audit_layer.rs` (CLI, `all` walks every layer) and by the regression
 //! test at the bottom of this file.
@@ -20,12 +24,12 @@ use tessera_slicer::mesh_slicer::{
 };
 use tessera_slicer::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 
-/// Role tags whose geometry legitimately sits outside the part silhouette.
-const OFF_PART_PREFIXES: [&str; 4] = ["Support::", "Adhesion::Skirt", "Adhesion::Brim", "Fin::"];
-
-/// True when a role is expected to be outside the part outline.
+/// True when a role prints off-part by design or spans a void (support, bridge,
+/// adhesion skirt/brim/raft, fins, aero, purge). One predicate for every gate: this
+/// delegates to `stray_veto::role_prints_off_part_by_design`, which the generating-pass
+/// veto and the 3D audit use too.
 pub fn is_off_part_role(role: &str) -> bool {
-    OFF_PART_PREFIXES.iter().any(|p| role.starts_with(p))
+    tessera_slicer::stray_veto::role_prints_off_part_by_design(role)
 }
 
 /// Aggregate result of auditing one or more layers.
@@ -229,6 +233,51 @@ mod tests {
             "expected every layer, got {}",
             summary.layers_audited
         );
+        let (in_void, outside) = summary.model_totals();
+        assert_eq!(
+            (in_void, outside),
+            (0, 0),
+            "model-role midpoints in void={in_void} outside hull={outside}; first offenders: {:?}",
+            summary.examples
+        );
+    }
+
+    /// Bridge strands span voids by design; the audit must report them but never count
+    /// them as model defects. The overhang fixture is the small regression case (bar +
+    /// deck slab: the overlapping solids make bridge midpoints depth-2 by parity).
+    #[test]
+    fn bridge_lines_spanning_voids_are_not_model_defects() {
+        for role in [
+            "Bridge::Line",
+            "Support::OrganicTree",
+            "Adhesion::Skirt",
+            "Adhesion::Brim",
+            "Adhesion::Raft",
+            "Fin::AntiWarpMouseEar",
+            "Aero::Windbreak",
+            "Purge::FrontStrip",
+            "Raft::Base",
+        ] {
+            assert!(is_off_part_role(role), "{role} must be off-part");
+        }
+        for role in [
+            "Perimeter::Outer",
+            "Perimeter::HoleOuter",
+            "Infill::Sparse",
+            "Infill::Gyroid",
+            "Skin::SolidBottom",
+            "Skin::SolidTop",
+            "Skin::TopSurface",
+            "Ironing::Pass",
+        ] {
+            assert!(!is_off_part_role(role), "{role} must stay a model role");
+        }
+        let summary = audit_stl(
+            &fixture("generated/overhang_test.stl"),
+            "supportless, fast prototype, structural",
+            None,
+        )
+        .expect("slice + audit");
         let (in_void, outside) = summary.model_totals();
         assert_eq!(
             (in_void, outside),

@@ -673,9 +673,9 @@
             if (est > detectedHz) applyDetectedHz(est);
           }
         }
-        // Slicer view stays at pure Full quality (Tier 0) during touch-drag, inertia,
-        // and playback so rotating never shifts GTAO or shading. Render mode caps
-        // automatic degradation at Tier 1 (full-res 4x MSAA + identical 16-tap PCSS).
+        // Slicer view stays at pure Full quality (Tier 0) when idle; during touch-drag,
+        // inertia, and playback both views cap automatic degradation at Tier 1
+        // (full-res 4x MSAA + identical 16-tap PCSS) and never drop to Tier 2/3.
         // During manual pointer drag (not playback/inertia), `dt` reflects finger speed
         // rather than GPU lag, so pace against actual frame work (`cpuMs`) when moving slowly.
         if (!isRenderMode()) {

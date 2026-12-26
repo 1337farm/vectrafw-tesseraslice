@@ -30,9 +30,47 @@ fn periodic_grad2(ix: i32, iy: i32, period: i32, seed: u32) -> [f32; 2] {
     [gx * inv, gy * inv]
 }
 
+/// Precomputed unit gradients for one periodic octave (`period * period`
+/// entries). The bake samples every pixel against the same tiny lattice, so
+/// hashing and normalizing each corner once here replaces 16 hashes + 16
+/// square roots per pixel in the inner loop (identical values, bit-for-bit).
+struct GradLattice {
+    period: i32,
+    grads: Vec<[f32; 2]>,
+}
+
+impl GradLattice {
+    fn new(period: i32, seed: u32) -> Self {
+        let p = period.max(1) as usize;
+        let mut grads = Vec::with_capacity(p * p);
+        for iy in 0..p {
+            for ix in 0..p {
+                grads.push(periodic_grad2(ix as i32, iy as i32, period, seed));
+            }
+        }
+        Self { period, grads }
+    }
+
+    #[inline]
+    fn at(&self, ix: i32, iy: i32) -> [f32; 2] {
+        let p = self.period;
+        let wx = ix.rem_euclid(p) as usize;
+        let wy = iy.rem_euclid(p) as usize;
+        self.grads[wy * p as usize + wx]
+    }
+}
+
 /// Periodic quintic-interpolated gradient noise in `[0, 1]` with exact
 /// analytic derivatives `(val, dval/du, dval/dv)` over a `[0, period)` lattice.
+/// Test-only convenience wrapper; the bake uses [`periodic_noise_lattice`]
+/// directly with its precomputed lattices.
+#[cfg(test)]
 fn periodic_noise(u: f32, v: f32, period: i32, seed: u32) -> [f32; 3] {
+    periodic_noise_lattice(u, v, &GradLattice::new(period, seed))
+}
+
+fn periodic_noise_lattice(u: f32, v: f32, lattice: &GradLattice) -> [f32; 3] {
+    let period = lattice.period;
     let pf = period as f32;
     let px = u * pf;
     let py = v * pf;
@@ -47,10 +85,10 @@ fn periodic_noise(u: f32, v: f32, period: i32, seed: u32) -> [f32; 3] {
     let dsx = 30.0 * fx * fx * (fx * (fx - 2.0) + 1.0);
     let dsy = 30.0 * fy * fy * (fy * (fy - 2.0) + 1.0);
 
-    let g00 = periodic_grad2(ix, iy, period, seed);
-    let g10 = periodic_grad2(ix + 1, iy, period, seed);
-    let g01 = periodic_grad2(ix, iy + 1, period, seed);
-    let g11 = periodic_grad2(ix + 1, iy + 1, period, seed);
+    let g00 = lattice.at(ix, iy);
+    let g10 = lattice.at(ix + 1, iy);
+    let g01 = lattice.at(ix, iy + 1);
+    let g11 = lattice.at(ix + 1, iy + 1);
 
     let n00 = g00[0] * fx + g00[1] * fy;
     let n10 = g10[0] * (fx - 1.0) + g10[1] * fy;
@@ -109,18 +147,24 @@ pub fn build_pei_grain_mipmaps() -> Vec<Vec<u8>> {
     // Slope scaling converts d(h)/du (over 20 mm tile) to physical dh/dx_mm.
     let slope_scale = 1.0 / PEI_BAKE_TILE_MM;
 
+    // Incommensurate periodic octaves over 20 mm tile:
+    //   1a: 1.25 mm (period 16) + 1b: 1.05 mm (period 19)
+    //   2 : 0.54 mm (period 37)
+    //   3 : 0.25 mm (period 79)
+    // Build the four gradient lattices once, then reuse them for all 262,144 pixels.
+    let l1a = GradLattice::new(16, 0x11A3_2791);
+    let l1b = GradLattice::new(19, 0x4371_71B5);
+    let l2 = GradLattice::new(37, 0x7133_97C7);
+    let l3 = GradLattice::new(79, 0xA976_31DF);
+
     for y in 0..n {
         let v = (y as f32 + 0.5) * inv_n;
         for x in 0..n {
             let u = (x as f32 + 0.5) * inv_n;
-            // Incommensurate periodic octaves over 20 mm tile:
-            //   1a: 1.25 mm (period 16) + 1b: 1.05 mm (period 19)
-            //   2 : 0.54 mm (period 37)
-            //   3 : 0.25 mm (period 79)
-            let g1a = shape_grain(periodic_noise(u, v, 16, 0x11A3_2791), 0.50);
-            let g1b = shape_grain(periodic_noise(u, v, 19, 0x4371_71B5), 0.50);
-            let g2 = shape_grain(periodic_noise(u, v, 37, 0x7133_97C7), 0.54);
-            let g3 = shape_grain(periodic_noise(u, v, 79, 0xA976_31DF), 0.46);
+            let g1a = shape_grain(periodic_noise_lattice(u, v, &l1a), 0.50);
+            let g1b = shape_grain(periodic_noise_lattice(u, v, &l1b), 0.50);
+            let g2 = shape_grain(periodic_noise_lattice(u, v, &l2), 0.54);
+            let g3 = shape_grain(periodic_noise_lattice(u, v, &l3), 0.46);
 
             let h1 = g1a[0] * 0.56 + g1b[0] * 0.44;
             let h_comb = h1 * 0.56 + g2[0] * 0.30 + g3[0] * 0.14;
@@ -239,6 +283,21 @@ pub fn create_pei_grain_resources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pins every byte of the baked mip chain so the gradient-lattice
+    /// precompute stays bit-identical to the per-pixel hash bake it replaced.
+    #[test]
+    fn pei_bake_mip_bytes_pinned() {
+        let mips = build_pei_grain_mipmaps();
+        let mut h = 0xcbf29ce484222325u64;
+        for m in &mips {
+            for &b in m {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        assert_eq!(h, 0xf1a787d2a9952fe9, "PEI bake bytes changed");
+    }
 
     #[test]
     fn pei_bake_mip_chain_dimensions_and_toksvig_decay() {

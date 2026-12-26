@@ -298,10 +298,7 @@ struct Violation {
 /// (around it, in air under overhangs, or spanning voids), so they are not
 /// expected to be inside the mesh.
 fn is_model_role(role: &str) -> bool {
-    !(role.starts_with("Adhesion::")
-        || role.starts_with("Support::")
-        || role.starts_with("Bridge::")
-        || role.starts_with("Fin::"))
+    !tessera_slicer::stray_veto::role_prints_off_part_by_design(role)
 }
 
 /// Number of consecutive vertex pairs (segments) of a bead; closed loops wrap.

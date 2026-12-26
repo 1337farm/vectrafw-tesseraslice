@@ -72,11 +72,13 @@ cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_ben
 
 **Benchy slice identity.** `sh tools/slice_benchy.sh` prints the md5 of the slice
 it produces; that is the only canonical benchy `.vir`, and
-the probe rejects a `.vir` hashed any other way. The pin has moved twice, both times with the slicer:
+the probe rejects a `.vir` hashed any other way. The pin has moved several times, each time with the slicer:
 
 | fixture | md5 | era |
 | --- | --- | --- |
-| benchy | `79e68528129d1ccf03bd826b540f1e73` | current — since 2026-12-15 (analytic continuous-wave 1:1 Gyroid infill) |
+| benchy | `410d3dcd126878bdb367d01256d6af48` | current — since 2026-12-26 (VPB3 variable-length packet codec, up-ported perf waves, BROKEN-005 gate alignment) |
+| benchy | `4fbd3391…` | 2026-12-26 (out-of-core `.vslab`, BeadVertices enum migration, collision/clipper passes) |
+| benchy | `79e68528…` | 2026-12-15 → 2026-12-26 (analytic continuous-wave 1:1 Gyroid infill) |
 | benchy | `b8a8c4d5…` | 2026-12-15 Marching Squares 0.5mm / 3x Z-stretch Gyroid infill | <!-- md5-note: benchy -->
 | benchy | `fe57c9bb…` | 2026-12-15 sparse infill hole-clipping fix |
 | benchy | `5b1323c7…` | CLAIM-924 (`0682718`, 2026-11-26) → 2026-12-15 |
@@ -84,7 +86,8 @@ the probe rejects a `.vir` hashed any other way. The pin has moved twice, both t
 | benchy | `24ca14d8…` | before CLAIM-304 |
 | benchy | `0572c7dd…` | VPB1-only delivery (`b9580a9`, 2026-11-22) → CLAIM-924 |
 | benchy | `20a9bb6f…` | quoted for 2026-11-23; reproducible from neither the 11-22 nor 11-23 tree under this intent, so non-canonical or local |
-| cube | `36c00514f35d7e0d3b1c2b41f5aae575` | current — since 2026-12-15 (analytic continuous-wave 1:1 Gyroid infill) |
+| cube | `be374aa674e2827495484fe4f3f1036d` | current — since 2026-12-26 (VPB3 variable-length packet codec, up-ported perf waves, BROKEN-005 gate alignment) |
+| cube | `36c00514…` | 2026-12-15 → 2026-12-26 (analytic continuous-wave 1:1 Gyroid infill) |
 | cube | `66c316ca…` | 2026-12-15 Marching Squares 0.5mm / 3x Z-stretch Gyroid infill | <!-- md5-note: cube -->
 | cube | `a2aaffb9…` | 2026-11-19 → 2026-12-15 |
 | cube | `8ae1d47b…` | the 2026-11-09…14 pin |
@@ -99,9 +102,9 @@ after that date was already wrong before CLAIM-924 touched the skin spans.
 
 No doc pins a numeric md5 for the other benchmark fixtures, so they cannot drift
 the way the cube did — the 2026-11-12 design note only says "dragon unchanged".
-For the record, at HEAD: `dragon.stl` → `8cf06eb3…`, and
+For the record, at HEAD: `dragon.stl` → `f8538289…`, and
 `generated/overhang_test.stl` (byte-identical STL to
-`benchmark_models/overhang_torture.stl`) → `2a4ceb7c…`.
+`benchmark_models/overhang_torture.stl`) → `31c60c9b…`.
 
 Every hash above lives in `tools/fixtures.md5`, the one machine-readable source:
 
@@ -114,7 +117,7 @@ need an `md5-note: <fixture>` tag wherever they are quoted, `recorded` rows are
 measurements: the verifier slices them, but no doc has to quote them. `tier`
 decides when a pin is re-derived: the `fast` row (cube — ~2s a slice on a
 USB-backed target dir, measured 1895ms for the tier 2026-12-13) is checked by
-the **fast** gate, everything else (benchy, dragon, overhang and the eight
+the **fast** gate, everything else (benchy, dragon, overhang and the ten
 catalog models) only by the full one, so a stale cheap pin fails at
 commit time instead of at the next full run. The catalog rows stay `full` on
 purpose: `tools/slice_fixture.sh` re-stamps the slicer fingerprint per slice, so
@@ -151,19 +154,19 @@ Superseded history stays in the chain table above, so there is one place per fac
 <!-- fixtures-table:start -->
 | fixture | pin | status | tier |
 | --- | --- | --- | --- |
-| benchy | `79e68528129d1ccf03bd826b540f1e73` | current | full |
-| cube | `36c00514f35d7e0d3b1c2b41f5aae575` | current | fast |
-| dragon | `713fc225e1277c0c4cfaafdfc28d6fec` | recorded | full |
-| overhang | `a45cfde37312ae0d16616149ba0235df` | recorded | full |
-| calibration_cube | `32e5483d63ead2e08c7019f0b10d5301` | recorded | full |
-| tolerance_gauge | `b951b67ccaf8d74d9a4e8e59727c35b3` | recorded | full |
-| bridge_torture | `0ce8d2d9ab5fa80d8d95c73ac7cf2a68` | recorded | full |
-| thin_feature_stress | `7bf83dad82818813f8e1b57e3a468f09` | recorded | full |
-| autodesk_kickstarter_fdm | `aa6f871328f5186d83f3ca024f992a10` | recorded | full |
-| all_in_one_torture | `d34f11fdbb6d986e40739bb4fda8fafe` | recorded | full |
-| print_in_place_flexi_rex | `d200405485b44e1155a74123e6e2f3a0` | recorded | full |
-| stanford_bunny | `ae9a5a7f95e0ac787342aed2a448b023` | recorded | full |
-| dragon_high_poly | `623a5bd66f35c5e5f0e05457cdc10913` | recorded | full |
+| benchy | `410d3dcd126878bdb367d01256d6af48` | current | full |
+| cube | `be374aa674e2827495484fe4f3f1036d` | current | fast |
+| dragon | `f85382892bf34c31f5969cc8aa49217e` | recorded | full |
+| overhang | `31c60c9b0f5d7561341312de60de3aea` | recorded | full |
+| calibration_cube | `5412e32ebe4b43c5adbbc2dccdf87c95` | recorded | full |
+| tolerance_gauge | `6905315dc60ed896dc1a665411813796` | recorded | full |
+| bridge_torture | `1a76e5ca16d0e7706c10693f174a7379` | recorded | full |
+| thin_feature_stress | `da9182784f07d51df02c49625f78da3f` | recorded | full |
+| autodesk_kickstarter_fdm | `3d317dd70845a0433096ca34e411ca62` | recorded | full |
+| all_in_one_torture | `7c3939c188c9cd954c39512ba0e7b1ea` | recorded | full |
+| print_in_place_flexi_rex | `e9ede5daa79bda10ee36f17b247de6b7` | recorded | full |
+| stanford_bunny | `101499e9bf271f7c72c408dba6398eb0` | recorded | full |
+| dragon_high_poly | `b9cd8e73b88be92dc275b3945326b355` | recorded | full |
 <!-- fixtures-table:end -->
 
 `stl-md5` is the fixture file's own md5. A re-exported or swapped model is then
