@@ -66,7 +66,7 @@ use tessera_slicer::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use tessera_slicer::intent_solver::{
     IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile,
 };
-use tessera_slicer::lean_profile::{begin_layer, begin_run, end_layer, finish_run, stage, Stage};
+use tessera_slicer::perf_profile::{begin_layer, begin_run, end_layer, finish_run, stage, Stage};
 use tessera_slicer::mesh_slicer::{
     ActiveSweepPlaneHorizon, PolygonContour2D,
 };
@@ -2471,13 +2471,13 @@ where
     #[cfg(target_arch = "wasm32")]
     let perf_elapsed_s = 0.0f64;
     if let Some(artifact) = finish_run(total_layers, perf_elapsed_s) {
-        if let Some(target) = tessera_slicer::lean_profile::artifact_target() {
+        if let Some(target) = tessera_slicer::perf_profile::artifact_target() {
             match std::fs::write(&target, &artifact.text) {
                 Ok(()) => eprintln!(
                     "perf: wrote {} ({} bytes, cap {}, truncated {})",
                     target,
                     artifact.artifact_bytes,
-                    tessera_slicer::lean_profile::ARTIFACT_CAP_BYTES,
+                    tessera_slicer::perf_profile::ARTIFACT_CAP_BYTES,
                     artifact.truncated
                 ),
                 Err(err) => eprintln!("perf: cannot write {target}: {err}"),

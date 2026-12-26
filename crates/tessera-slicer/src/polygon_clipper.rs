@@ -733,7 +733,7 @@ fn is_valid_offset_contour(
 /// `contain_ring_vertices` asks "is this vertex inside the base contour?" for every
 /// vertex of every ring, which is O(ring verts x base verts) with the plain
 /// [`point_in_polygon_vertices`] call — measured at exponent 1.89 (quadratic) by
-/// `audit_lean_algorithms`. Bucketing edges by their Y span makes each query cost
+/// `audit_perf_algorithms`. Bucketing edges by their Y span makes each query cost
 /// only the edges that span the query's Y.
 ///
 /// The answer is identical to [`point_in_polygon_vertices`]: edges are stored in the

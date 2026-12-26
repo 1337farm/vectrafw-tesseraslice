@@ -83,7 +83,7 @@ tools/esbuild/
 tools/binaryen/
 tools/vulkan/
 
-# Isolated cargo target dir for the lean-profile perf gate build (CLAIM-301)
+# Isolated cargo target dir for the perf-profile perf gate build (CLAIM-301)
 target-perf/
 target-perf/
 tools/claims_cli

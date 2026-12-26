@@ -1,5 +1,5 @@
 //! Perf regression baseline: committed stage/wall budgets derived from a
-//! `lean-profile` artifact, compared against a fresh run.
+//! `perf-profile` artifact, compared against a fresh run.
 //!
 //! The baseline is the committed "no slower than this" contract for one fixture.
 //! Comparison is tolerant by design: stage and wall limits are `baseline + slack`,

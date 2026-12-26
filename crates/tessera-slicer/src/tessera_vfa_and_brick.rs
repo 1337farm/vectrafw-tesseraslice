@@ -84,7 +84,7 @@ pub fn optimize_corexy_segment_speed(
         }
     }
 
-    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
+    crate::perf_profile::count_work(crate::perf_profile::WorkSlot::FpTrans, 1);
     // 5-iteration Newton-Raphson sqrt
     let mut dist = dist_sq * 0.5;
     for _ in 0..5 {

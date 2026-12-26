@@ -1370,7 +1370,7 @@ impl SliceWorld {
         meta: PerimeterLoopComponent,
         bead: ExtrusionBeadComponent,
     ) -> EntityId {
-        crate::lean_profile::stage(crate::lean_profile::Stage::Spawn, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::Spawn, || {
             let id = EntityId(self.next_id);
             self.next_id += 1;
             let footprint = core::mem::size_of::<PerimeterLoopComponent>()

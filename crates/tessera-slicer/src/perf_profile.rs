@@ -1,16 +1,16 @@
-//! LEAN stage ledger — opt-in per-stage accounting for the slicing pipeline.
+//! Perf stage ledger — opt-in per-stage accounting for the slicing pipeline.
 //!
-//! `stage()` is the only entry point. Without the `lean-profile` feature it is a
+//! `stage()` is the only entry point. Without the `perf-profile` feature it is a
 //! bare call: no clock read, no atomics, and the wrapper compiles away, so ship
 //! builds (`no_std`, firmware, wasm) are unchanged. With the feature (host builds
 //! only — it links `std` for `Instant`) every wrapped pass adds its wall time and
 //! call count to a fixed-size table that the audit tool reads back:
 //!
 //! ```text
-//! cargo run -p vectra-cli --example audit_lean_algorithms --features lean-profile
+//! cargo run -p vectra-cli --example audit_perf_algorithms --features perf-profile
 //! ```
 //!
-//! The table answers the LEAN question the checklist asks for: which pass of
+//! The table answers the performance question the checklist asks for: which pass of
 //! `execute_full_layer_with_infill_supports_and_lookahead` actually spends the
 //! slice's wall clock, and how much of it is repeated work (call count).
 //!
@@ -21,7 +21,7 @@
 //! row of per-stage deltas, and `finish_run` renders a **size-capped** JSON
 //! artifact. Two guarantees are enforced by construction, not by convention:
 //!
-//! * **No cost when off.** The whole module is behind `lean-profile`; without it
+//! * **No cost when off.** The whole module is behind `perf-profile`; without it
 //!   `stage()` is `f()`, `begin_layer()` is a zero-sized no-op and `finish_run()`
 //!   returns `None`, so a ship build carries no clock read, no atomic and no
 //!   buffer.
@@ -242,7 +242,7 @@ pub const OVERHEAD_BUDGET_PCT: f64 = 1.0;
 pub const OVERHEAD_FLOOR_MS: f64 = 5.0;
 
 /// Spans timed when pricing one `stage()` call (2048 spans ~0.2 ms per run).
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 const PROBE_SPANS: u32 = 2048;
 
 /// One stage's totals for a run.
@@ -271,7 +271,7 @@ pub struct LayerRow {
     pub alloc_bytes: u64,
 }
 
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 impl LayerRow {
     #[inline]
     fn total_ns(&self) -> u64 {
@@ -401,7 +401,7 @@ pub struct RunArtifact {
     pub text: String,
 }
 
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 mod ledger {
     extern crate std;
     use core::cell::Cell;
@@ -587,8 +587,8 @@ mod ledger {
     }
 }
 
-/// Times `f` into `st`'s bucket. Compiles to `f()` when `lean-profile` is off.
-#[cfg(feature = "lean-profile")]
+/// Times `f` into `st`'s bucket. Compiles to `f()` when `perf-profile` is off.
+#[cfg(feature = "perf-profile")]
 #[inline]
 pub fn stage<T>(st: Stage, f: impl FnOnce() -> T) -> T {
     let prev_children = ledger::child_alloc_take();
@@ -608,44 +608,44 @@ pub fn stage<T>(st: Stage, f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// Times `f` into `st`'s bucket. Compiles to `f()` when `lean-profile` is off.
-#[cfg(not(feature = "lean-profile"))]
+/// Times `f` into `st`'s bucket. Compiles to `f()` when `perf-profile` is off.
+#[cfg(not(feature = "perf-profile"))]
 #[inline(always)]
 pub fn stage<T>(_st: Stage, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Adds `delta` to a deterministic [`WorkOp`] counter. Compiles away when `lean-profile` is off.
-#[cfg(feature = "lean-profile")]
+/// Adds `delta` to a deterministic [`WorkOp`] counter. Compiles away when `perf-profile` is off.
+#[cfg(feature = "perf-profile")]
 #[inline(always)]
 pub fn count_work(slot: WorkSlot, delta: u64) {
     ledger::add_work(slot as usize, delta);
 }
 
-#[cfg(not(feature = "lean-profile"))]
+#[cfg(not(feature = "perf-profile"))]
 #[inline(always)]
 pub fn count_work(_slot: WorkSlot, _delta: u64) {}
 
 /// Records one heap allocation in `WorkOp::{alloc_ops, alloc_bytes}`. Compiles away when off.
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 #[inline(always)]
 pub fn record_alloc(bytes: u64) {
     ledger::add_work(WorkSlot::AllocOps as usize, 1);
     ledger::add_work(WorkSlot::AllocBytes as usize, bytes);
 }
 
-#[cfg(not(feature = "lean-profile"))]
+#[cfg(not(feature = "perf-profile"))]
 #[inline(always)]
 pub fn record_alloc(_bytes: u64) {}
 
 /// True while profiler housekeeping is running so `GlobalAlloc` skips self-allocations.
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 #[inline(always)]
 pub fn is_profiler_active() -> bool {
     ledger::PROFILER_DEPTH.load(core::sync::atomic::Ordering::Relaxed) != 0
 }
 
-#[cfg(not(feature = "lean-profile"))]
+#[cfg(not(feature = "perf-profile"))]
 #[inline(always)]
 pub fn is_profiler_active() -> bool {
     false
@@ -653,11 +653,11 @@ pub fn is_profiler_active() -> bool {
 
 /// Returns the current deterministic [`WorkOp`] snapshot (`WorkOp::default()` when off).
 pub fn work_snapshot() -> WorkOp {
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     {
         ledger::work_snapshot()
     }
-    #[cfg(not(feature = "lean-profile"))]
+    #[cfg(not(feature = "perf-profile"))]
     {
         WorkOp::default()
     }
@@ -665,12 +665,12 @@ pub fn work_snapshot() -> WorkOp {
 
 /// True when this build actually records stage timings.
 pub const fn enabled() -> bool {
-    cfg!(feature = "lean-profile")
+    cfg!(feature = "perf-profile")
 }
 
 /// Clears every bucket, the layer rows and the run label. No-op in ship builds.
 pub fn reset() {
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     {
         ledger::clear();
         *ledger::LABEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -679,7 +679,7 @@ pub fn reset() {
 
 /// `(stage, elapsed_ns, calls)` for every bucket. Empty in ship builds.
 pub fn snapshot() -> Vec<(Stage, u64, u64)> {
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     {
         Stage::ALL
             .iter()
@@ -689,7 +689,7 @@ pub fn snapshot() -> Vec<(Stage, u64, u64)> {
             })
             .collect()
     }
-    #[cfg(not(feature = "lean-profile"))]
+    #[cfg(not(feature = "perf-profile"))]
     {
         Vec::new()
     }
@@ -697,7 +697,7 @@ pub fn snapshot() -> Vec<(Stage, u64, u64)> {
 
 /// `(stage, elapsed_ns, calls, max_ns)` for every bucket. Empty in ship builds.
 pub fn stage_rows() -> Vec<StageRow> {
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     {
         Stage::ALL
             .iter()
@@ -718,7 +718,7 @@ pub fn stage_rows() -> Vec<StageRow> {
             })
             .collect()
     }
-    #[cfg(not(feature = "lean-profile"))]
+    #[cfg(not(feature = "perf-profile"))]
     {
         Vec::new()
     }
@@ -727,7 +727,7 @@ pub fn stage_rows() -> Vec<StageRow> {
 /// Opens a run: clears the table and remembers the label for the artifact.
 pub fn begin_run(label: &str) {
     reset();
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     {
         let _pause = ledger::PauseGuard::enter();
         // Sanitized at the boundary so `RunArtifact::label` is exactly what the
@@ -744,14 +744,14 @@ pub fn begin_run(label: &str) {
             .collect();
         *ledger::LABEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(clean);
     }
-    #[cfg(not(feature = "lean-profile"))]
+    #[cfg(not(feature = "perf-profile"))]
     {
         let _ = label;
     }
 }
 
 /// Start-of-layer marker. Zero-sized when the feature is off.
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 pub struct LayerCursor {
     layer: u32,
     base: [u64; Stage::COUNT],
@@ -759,13 +759,13 @@ pub struct LayerCursor {
 }
 
 /// Start-of-layer marker. Zero-sized when the feature is off.
-#[cfg(not(feature = "lean-profile"))]
+#[cfg(not(feature = "perf-profile"))]
 pub struct LayerCursor;
 
 /// Snapshots the stage table so [`end_layer`] can attribute this layer's delta.
 /// 72 relaxed loads per layer — the whole per-layer split costs under a
 /// microsecond per layer, which is why it is always on in an instrumented build.
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 #[inline]
 pub fn begin_layer(layer_index: u32) -> LayerCursor {
     LayerCursor {
@@ -776,14 +776,14 @@ pub fn begin_layer(layer_index: u32) -> LayerCursor {
 }
 
 /// Snapshots the stage table so [`end_layer`] can attribute this layer's delta.
-#[cfg(not(feature = "lean-profile"))]
+#[cfg(not(feature = "perf-profile"))]
 #[inline(always)]
 pub fn begin_layer(_layer_index: u32) -> LayerCursor {
     LayerCursor
 }
 
 /// Records one layer row from the delta since its [`begin_layer`].
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 pub fn end_layer(cursor: LayerCursor) {
     let _pause = ledger::PauseGuard::enter();
     let (a1, b1) = ledger::alloc_now();
@@ -806,13 +806,13 @@ pub fn end_layer(cursor: LayerCursor) {
 }
 
 /// Records one layer row from the delta since its [`begin_layer`].
-#[cfg(not(feature = "lean-profile"))]
+#[cfg(not(feature = "perf-profile"))]
 #[inline(always)]
 pub fn end_layer(_cursor: LayerCursor) {}
 
 /// Prices one `stage()` call in this process: the instrumented loop minus the
 /// identical bare loop, per span. Used to turn a span count into milliseconds.
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 fn price_one_span() -> f64 {
     extern crate std;
     use std::hint::black_box;
@@ -835,7 +835,7 @@ fn price_one_span() -> f64 {
 /// Closes the run and renders the size-capped artifact. `None` in ship builds,
 /// so no caller can accidentally produce a profile file from a release binary.
 pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     {
         let _pause = ledger::PauseGuard::enter();
         // Snapshot WorkOp FIRST so profiler housekeeping allocations never leak in.
@@ -882,7 +882,7 @@ pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
             text,
         })
     }
-    #[cfg(not(feature = "lean-profile"))]
+    #[cfg(not(feature = "perf-profile"))]
     {
         let _ = (layers, wall_s);
         None
@@ -891,7 +891,7 @@ pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
 
 /// Renders the artifact, doubling the layer stride until the text fits
 /// [`ARTIFACT_CAP_BYTES`]. Returns `(text, stride, truncated)`.
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 fn render_capped(
     label: &str,
     layers: u32,
@@ -931,7 +931,7 @@ fn render_capped(
 
 /// Hand-rolled JSON: no serde dependency, and the exact bytes are what the size
 /// gate measures, so the cap cannot drift from what is written.
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 fn render(
     label: &str,
     layers: u32,
@@ -1056,7 +1056,7 @@ impl RunArtifact {
 /// Artifact destination from `VECTRA_PERF_LOG`. `None` (no file written, ever)
 /// unless it is set, so an instrumented build is silent by default.
 pub fn artifact_target() -> Option<String> {
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     {
         extern crate std;
         use alloc::format;
@@ -1069,7 +1069,7 @@ pub fn artifact_target() -> Option<String> {
         }
         Some(raw)
     }
-    #[cfg(not(feature = "lean-profile"))]
+    #[cfg(not(feature = "perf-profile"))]
     {
         None
     }
@@ -1108,7 +1108,7 @@ mod tests {
         assert!(artifact_target().is_none());
     }
 
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     #[test]
     fn layer_rows_attribute_exactly_the_stage_deltas() {
         begin_run("unit");
@@ -1146,7 +1146,7 @@ mod tests {
         assert!(artifact.ns_per_span.is_finite() && artifact.ns_per_span > 0.0);
     }
 
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     #[test]
     fn artifact_is_capped_and_sub_sampled_for_huge_prints() {
         // 40k layers x 36 stages would be ~13 MB of rows; the cap must hold.
@@ -1188,13 +1188,13 @@ mod tests {
         assert!(text.starts_with('{') && text.trim_end().ends_with("]}"));
     }
 
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     fn bare_black_box<T>(value: T) -> T {
         extern crate std;
         std::hint::black_box(value)
     }
 
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     #[test]
     fn max_span_is_the_single_slowest_span() {
         begin_run("max");
@@ -1209,7 +1209,7 @@ mod tests {
         bare_black_box(heavy);
         let rows = stage_rows();
         let clip = rows.iter().find(|r| r.stage == Stage::Clip).expect("clip");
-        let (_, ns, calls) = snapshot()[Stage::Clip.index()];
+        let (_, ns, _calls) = snapshot()[Stage::Clip.index()];
         assert!(ns > 0);
         let _ = before;
         assert_eq!(clip.max_ns, ns, "one span: max must equal the total");
@@ -1225,7 +1225,7 @@ mod tests {
         assert_eq!(OVERHEAD_BUDGET_PCT, 1.0);
     }
 
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     #[test]
     fn labels_are_sanitized_in_the_artifact() {
         begin_run("a\"b\nc");
@@ -1273,7 +1273,7 @@ mod tests {
         assert!(!b.dominates(&a));
     }
 
-    #[cfg(feature = "lean-profile")]
+    #[cfg(feature = "perf-profile")]
     #[test]
     fn nested_stage_tracks_exclusive_allocs_without_double_count() {
         begin_run("excl");

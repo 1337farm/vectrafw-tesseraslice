@@ -29,7 +29,7 @@
 //! exit 1 otherwise. The per-layer RSS trace is advisory (informational).
 //!
 //! Overhead: one `/proc/self/status` read per sampled layer (~30-50 µs) plus
-//! the `retained_bytes()` accounting. Does NOT enable the `lean-profile` stage
+//! the `retained_bytes()` accounting. Does NOT enable the `perf-profile` stage
 //! ledger — that is a separate, independent instrumentation.
 //!
 //! Per-layer retained-bytes requires the report's `layer_beads` to carry every

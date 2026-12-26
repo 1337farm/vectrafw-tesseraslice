@@ -240,7 +240,7 @@ fn main() {
     println!("=== VECTRA TOKEN-MINIMAL VERIFICATION SUITE ===");
     let suite_start = Instant::now();
 
-    // Step 4d worker (CLAIM-301): the lean-profile perf-gate build runs in an
+    // Step 4d worker (CLAIM-301): the perf-profile perf-gate build runs in an
     // ISOLATED cargo target dir (`target-perf/`) so its feature-unification graph
     // never thrashes the plain-feature cache used by the test steps. It builds on
     // its own cargo lock concurrently with everything below, then the audit binary
@@ -266,13 +266,13 @@ fn main() {
                     "-p",
                     "vectra-cli",
                     "--example",
-                    "audit_lean_algorithms",
+                    "audit_perf_algorithms",
                     "--features",
-                    "lean-profile",
+                    "perf-profile",
                 ],
                 &[("CARGO_TARGET_DIR", "target-perf")],
                 &log,
-                "cargo build --release -p vectra-cli --example audit_lean_algorithms --features lean-profile (isolated target-perf dir, overlaps other steps)",
+                "cargo build --release -p vectra-cli --example audit_perf_algorithms --features perf-profile (isolated target-perf dir, overlaps other steps)",
             );
             if let Ok(out) = &build_res {
                 if !out.success {
@@ -281,12 +281,12 @@ fn main() {
             } else if let Err(e) = &build_res {
                 handle_failure("perf_regression_baseline_build", "", &e.to_string());
             }
-            let audit_bin = "target-perf/release/examples/audit_lean_algorithms";
+            let audit_bin = "target-perf/release/examples/audit_perf_algorithms";
             let run_res = run_command(
                 audit_bin,
                 &[perf_fixture, "supportless, fast prototype, structural"],
                 &log,
-                "target-perf/release/examples/audit_lean_algorithms (perf baseline gate exec)",
+                "target-perf/release/examples/audit_perf_algorithms (perf baseline gate exec)",
             );
             match run_res {
                 Ok(out) if out.success => {

@@ -262,7 +262,7 @@ impl EdgeIndex {
         let (px, py) = (pt[0], pt[1]);
         let mut inside = false;
         for &edge in &all_band_edges[start..end] {
-            crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain0, 1);
+            crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain0, 1);
             let i = edge as usize;
             let j = if i == 0 { n - 1 } else { i - 1 };
             let (xi, yi) = (verts[i][0], verts[i][1]);
@@ -274,7 +274,7 @@ impl EdgeIndex {
                 if px < xi.min(xj) {
                     inside = !inside;
                 } else {
-                    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
+                    crate::perf_profile::count_work(crate::perf_profile::WorkSlot::FpTrans, 1);
                     if px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi {
                         inside = !inside;
                     }
@@ -313,7 +313,7 @@ impl EdgeIndex {
         let x_hi_q = xs[0].max(xs[1]).max(xs[2]);
         let mut inside = [false; 3];
         for &edge in &all_band_edges[start..end] {
-            crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain0, 1);
+            crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain0, 1);
             let i = edge as usize;
             let j = if i == 0 { n - 1 } else { i - 1 };
             let (xi, yi) = (verts[i][0], verts[i][1]);
@@ -329,7 +329,7 @@ impl EdgeIndex {
                     inside[1] = !inside[1];
                     inside[2] = !inside[2];
                 } else {
-                    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
+                    crate::perf_profile::count_work(crate::perf_profile::WorkSlot::FpTrans, 1);
                     let x_hit = (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi;
                     if xs[0] < x_hit {
                         inside[0] = !inside[0];
@@ -3460,7 +3460,7 @@ impl SolidLayersPass {
             }
         }
 
-        crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain7, scanline_edge_ops);
+        crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain7, scanline_edge_ops);
     }
 
     /// Backward-compatible single-slice entry point delegating to `generate_classified_infill_multilayer`.

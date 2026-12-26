@@ -8,13 +8,13 @@ Between Pass 114 (`3d86ca7`) and Pass 120 (`9ea5d6a`) on `dragon_high_poly.stl`:
 - `alloc_excl_ops`: `29,493 → 27,906` (**−1,587 ops, −5.38%**)
 - `alloc_excl_bytes`: `82.62 → 83.62 MB` (**+1.01 MB, +1.22%**)
 
-`audit_lean_algorithms.rs` and `perf_baseline.rs` currently guard wall-time regressions, complexity exponents, and output waste, but **do not compare `alloc_excl_ops`, `alloc_excl_bytes`, or `avg_bytes = bytes / ops` across two runs**. Because each wall/clip buffer miss costs **~14× more bytes** than a `640 B` skin/infill hit saves, just **+351** extra misses in `wall ring loop`, `bead clip + veto`, and `brick/fins/scarf` (**+1.93 MB**) erased **−1,914** ops (**−1.22 MB**) saved in `classified infill gen`.
+`audit_perf_algorithms.rs` and `perf_baseline.rs` currently guard wall-time regressions, complexity exponents, and output waste, but **do not compare `alloc_excl_ops`, `alloc_excl_bytes`, or `avg_bytes = bytes / ops` across two runs**. Because each wall/clip buffer miss costs **~14× more bytes** than a `640 B` skin/infill hit saves, just **+351** extra misses in `wall ring loop`, `bead clip + veto`, and `brick/fins/scarf` (**+1.93 MB**) erased **−1,914** ops (**−1.22 MB**) saved in `classified infill gen`.
 
 ## 1. Detection Workflow
 
 1. Build with allocation profiling enabled:
    ```sh
-   cargo build --release --features vectra-cli/lean-profile --bin vectra-cli
+   cargo build --release --features vectra-cli/perf-profile --bin vectra-cli
    ```
 2. Capture two `VECTRA_PERF_LOG` JSONs on the same fixture:
    ```sh

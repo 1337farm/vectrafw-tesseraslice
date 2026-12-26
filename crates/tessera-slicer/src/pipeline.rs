@@ -1323,7 +1323,7 @@ impl ParityIndex {
         let mut last_ci = u32::MAX;
         let mut last_ci_ok = false;
         for &idx in band_slice {
-            crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain0, 1);
+            crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain0, 1);
             let k = idx as usize;
             let cc = self.ci_counted[k];
             if cc & 1 == 0 {
@@ -1350,11 +1350,11 @@ impl ParityIndex {
                 } else if px < x_lo - 1e-6 {
                     true
                 } else {
-                    crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
+                    crate::perf_profile::count_work(crate::perf_profile::WorkSlot::FpTrans, 1);
                     px < (xj - xi) * (py - yi) / (dy_e + 1e-12) + xi
                 }
             } else {
-                crate::lean_profile::count_work(crate::lean_profile::WorkSlot::FpTrans, 1);
+                crate::perf_profile::count_work(crate::perf_profile::WorkSlot::FpTrans, 1);
                 px < (xj - xi) * (py - yi) / (dy_e + 1e-12) + xi
             };
             if hit {
@@ -1401,7 +1401,7 @@ impl ParityIndex {
             for &idx in
                 &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
             {
-                crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain1, 1);
+                crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain1, 1);
                 let [xi, yi, xj, yj] = self.edge_at(idx as usize);
                 let x_lo = xi.min(xj);
                 let x_hi = xi.max(xj);
@@ -3103,9 +3103,9 @@ impl TesseraStreamingPipeline {
     /// On failure the last accepted shadow is retained, matching downstream
     /// gatekeeper rejection rather than simulating execution of a rejected move.
     fn audit_zwave_packets_before_emission(&mut self, packets: &[VectraIrQuinticSplinePacket]) {
-        // LEAN-STAGE: per-layer horizon rasterize timed under ZWave
+        // PERF-STAGE: per-layer horizon rasterize timed under ZWave
         // (previously unattributed inside the layer pass).
-        crate::lean_profile::stage(crate::lean_profile::Stage::ZWaveValidate, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::ZWaveValidate, || {
         if let Err(violation) = self
             .zwave_overhang_validator
             .validate_layer_packets(packets)
@@ -3273,7 +3273,7 @@ impl TesseraStreamingPipeline {
         region: &SolidRegion,
         contours: &[PolygonContour2D],
     ) -> bool {
-        crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::BeadClip, || {
             if region.bead_inside_solid_styled(&bead, contours, GENERATING_PASS_CLEARANCE_MM, &world.bead_styles) {
                 world.spawn_perimeter(meta, bead);
                 true
@@ -3322,13 +3322,13 @@ impl TesseraStreamingPipeline {
         clipped_ids: Option<&mut SortedEntitySet>,
         scratch: &mut ClipBeadScratch,
     ) -> bool {
-        crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::BeadClip, || {
             if generating_pass_role_exempt(bead.role_tag) {
                 world.spawn_perimeter(meta, bead);
                 return true;
             }
             if !clip_bead_if_changed_into_styled(&bead, region, &world.bead_styles, scratch) {
-                crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain3, 1);
+                crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain3, 1);
                 let id = world.spawn_perimeter(meta, bead);
                 if let Some(ids) = clipped_ids {
                     ids.insert(id);
@@ -3505,7 +3505,7 @@ impl TesseraStreamingPipeline {
         // Collect all entities on `layer_index` and order them via Kahn's DAG topological sort
         // over `PrintOrderConstraint` edges (with ascending Z elevation tie-breaking).
         let layer_entities =
-            crate::lean_profile::stage(crate::lean_profile::Stage::PrintOrder, || {
+            crate::perf_profile::stage(crate::perf_profile::Stage::PrintOrder, || {
                 let raw_layer_entities: Vec<EntityId> = self
                     .world
                     .perimeters
@@ -3521,7 +3521,7 @@ impl TesseraStreamingPipeline {
         if self.profile.enable_travel_opt {
             let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
             let groups: [Vec<EntityId>; 12] =
-                crate::lean_profile::stage(crate::lean_profile::Stage::OrderGroups, || {
+                crate::perf_profile::stage(crate::perf_profile::Stage::OrderGroups, || {
                     let mut groups: [Vec<EntityId>; 12] = [const { Vec::new() }; 12];
                     for id in layer_entities {
                         if let Some(bead) = self.world.beads.get(&id) {
@@ -3548,7 +3548,7 @@ impl TesseraStreamingPipeline {
                 if group.is_empty() {
                     continue;
                 }
-                let report = crate::lean_profile::stage(crate::lean_profile::Stage::Travel, || {
+                let report = crate::perf_profile::stage(crate::perf_profile::Stage::Travel, || {
                     planner.plan_layer_travel_owned_from(group, &[], self.last_layer_exit_xy)
                 });
                 for bead in report.ordered_beads {
@@ -3556,7 +3556,7 @@ impl TesseraStreamingPipeline {
                         self.last_layer_exit_xy = Some(last_xy);
                     }
                     let mut seg_pkts =
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                        crate::perf_profile::stage(crate::perf_profile::Stage::Encode, || {
                             encode_bead_to_vectra_ir_splines(
                                 &bead,
                                 feedrate_mm_s,
@@ -3575,7 +3575,7 @@ impl TesseraStreamingPipeline {
             }
         } else {
             let groups: [Vec<EntityId>; 12] =
-                crate::lean_profile::stage(crate::lean_profile::Stage::OrderGroups, || {
+                crate::perf_profile::stage(crate::perf_profile::Stage::OrderGroups, || {
                     let mut groups: [Vec<EntityId>; 12] = [const { Vec::new() }; 12];
                     for id in layer_entities {
                         if let Some(bead) = self.world.beads.get(&id) {
@@ -3595,7 +3595,7 @@ impl TesseraStreamingPipeline {
                         self.last_layer_exit_xy = Some(last_xy);
                     }
                     let mut seg_pkts =
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                        crate::perf_profile::stage(crate::perf_profile::Stage::Encode, || {
                             encode_bead_to_vectra_ir_splines(
                                 bead,
                                 feedrate_mm_s,
@@ -4386,8 +4386,8 @@ impl TesseraStreamingPipeline {
         };
         {
             let mut waves = core::mem::take(&mut self.last_layer_zwave_overhangs);
-            crate::lean_profile::stage(
-                crate::lean_profile::Stage::ZWaveObserve,
+            crate::perf_profile::stage(
+                crate::perf_profile::Stage::ZWaveObserve,
                 || {
                     self.zwave_overhang_detector.observe_layer_into(
                         layer_index,
@@ -4417,13 +4417,13 @@ impl TesseraStreamingPipeline {
         // (Hoisted above the adhesion block: BROKEN-002 needs the depths to feed
         // the skirt pass outer depth-0 contours only.)
         let mut ls = core::mem::take(&mut self.layer_scratch);
-        crate::lean_profile::stage(crate::lean_profile::Stage::Nesting, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::Nesting, || {
             classify_contour_nesting_into(contours, &mut ls.nesting_scratch);
         });
         let depths = &ls.nesting_scratch.depths;
         let parents = &ls.nesting_scratch.parents;
         let holes_for_contour = &ls.nesting_scratch.holes_for_contour;
-        crate::lean_profile::stage(crate::lean_profile::Stage::Regions, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::Regions, || {
             ls.wall_clip_region.rebuild_with_nesting(contours, &depths);
         });
         let wall_clip_region = &ls.wall_clip_region;
@@ -4481,7 +4481,7 @@ impl TesseraStreamingPipeline {
                 } else {
                     contours
                 };
-            crate::lean_profile::stage(crate::lean_profile::Stage::Adhesion, || {
+            crate::perf_profile::stage(crate::perf_profile::Stage::Adhesion, || {
                 adhesion_pass.run_pass(
                     &mut self.world,
                     adhesion_contours,
@@ -4519,8 +4519,8 @@ impl TesseraStreamingPipeline {
             && !is_top_layer_hoisted
             && self.profile.enable_solid_skin_detection
         {
-            Some(crate::lean_profile::stage(
-                crate::lean_profile::Stage::SolidPassCtor,
+            Some(crate::perf_profile::stage(
+                crate::perf_profile::Stage::SolidPassCtor,
                 || {
                     SolidLayersPass::new(SolidLayersConfig::new(
                         self.profile.solid_layers_top as usize,
@@ -4540,8 +4540,8 @@ impl TesseraStreamingPipeline {
                 {
                     self.fallback_lookahead_used = true;
                 }
-                Some(crate::lean_profile::stage(
-                    crate::lean_profile::Stage::SolidClassifierBuild,
+                Some(crate::perf_profile::stage(
+                    crate::perf_profile::Stage::SolidClassifierBuild,
                     || {
                         crate::solid_layers::SolidRegionClassifier::new_from_coverages(
                             above_cov,
@@ -4560,8 +4560,8 @@ impl TesseraStreamingPipeline {
                 {
                     self.fallback_lookahead_used = true;
                 }
-                Some(crate::lean_profile::stage(
-                    crate::lean_profile::Stage::SolidClassifierBuild,
+                Some(crate::perf_profile::stage(
+                    crate::perf_profile::Stage::SolidClassifierBuild,
                     || solid_pass.build_classifier_from_slices(above_s, below_s, layer_index),
                 ))
             } else {
@@ -4679,7 +4679,7 @@ impl TesseraStreamingPipeline {
                     }
                 };
             let mut infill_boundary =
-                crate::lean_profile::stage(crate::lean_profile::Stage::Walls, || {
+                crate::perf_profile::stage(crate::perf_profile::Stage::Walls, || {
                     gen_walls(eff_contour, perimeters)
                 });
             if perimeters.is_empty() && efc_shrink_mm > 1e-4 && !is_hole {
@@ -4815,7 +4815,7 @@ impl TesseraStreamingPipeline {
             // them to fragments, so no duplicate family appears.
             main_wall_rings[island_idx] = ring_count;
 
-            crate::lean_profile::stage(crate::lean_profile::Stage::WallRings, || {
+            crate::perf_profile::stage(crate::perf_profile::Stage::WallRings, || {
                 // CLAIM-339: hoist the per-ring-0 index builds out of the ring
                 // loop. `ParityIndex::build(prev_slice)` and
                 // `CentroidGrid::build(centroids)` are pure functions of the
@@ -5010,8 +5010,8 @@ impl TesseraStreamingPipeline {
                                     consecutive_len = 0.0;
                                 }
                             }
-                            crate::lean_profile::count_work(
-                                crate::lean_profile::WorkSlot::Domain4,
+                            crate::perf_profile::count_work(
+                                crate::perf_profile::WorkSlot::Domain4,
                                 ring_edge_ops,
                             );
 
@@ -5073,8 +5073,8 @@ impl TesseraStreamingPipeline {
                                     for bw in 0..bead.vertices.len().saturating_sub(1) {
                                         let b0 = bead.vertices.xy_styled(bw, &self.world.bead_styles);
                                         let b1 = bead.vertices.xy_styled(bw + 1, &self.world.bead_styles);
-                                        crate::lean_profile::count_work(
-                                            crate::lean_profile::WorkSlot::Domain2,
+                                        crate::perf_profile::count_work(
+                                            crate::perf_profile::WorkSlot::Domain2,
                                             1,
                                         );
                                         if crate::polygon_clipper::segments_intersect_proper(
@@ -5210,7 +5210,7 @@ impl TesseraStreamingPipeline {
                     wall_offset_scratch.recycle_pts(poly.vertices);
                 }
             });
-            crate::lean_profile::stage(crate::lean_profile::Stage::SkinWalls, || {
+            crate::perf_profile::stage(crate::perf_profile::Stage::SkinWalls, || {
                 // PreInfill plugin hook
                 self.plugin_manager.execute_stage(
                     SlicerHookStage::PreInfill,
@@ -5230,8 +5230,8 @@ impl TesseraStreamingPipeline {
                         // with or overwrite hole perimeter walls (CLAIM-221).
                         let expanded_holes = &mut ls.expanded_holes_buf;
                         let mut expanded_holes_len = 0usize;
-                        crate::lean_profile::stage(
-                            crate::lean_profile::Stage::HoleExpand,
+                        crate::perf_profile::stage(
+                            crate::perf_profile::Stage::HoleExpand,
                             || {
                                 for &hi in island_hole_indices.iter() {
                                     let h = &contours[hi];
@@ -5264,8 +5264,8 @@ impl TesseraStreamingPipeline {
                             &expanded_holes[..expanded_holes_len];
 
                         let mut reused_classified_buf = false;
-                        let mut infill_beads = crate::lean_profile::stage(
-                            crate::lean_profile::Stage::SkinGen,
+                        let mut infill_beads = crate::perf_profile::stage(
+                            crate::perf_profile::Stage::SkinGen,
                             || {
                                 if is_bottom_layer {
                                     // Use adaptive skin width for bottom layer
@@ -5275,8 +5275,8 @@ impl TesseraStreamingPipeline {
                                         crate::ecs_world::UniformBeadStyle::plain(z_mm, skin_width, h_mm),
                                     );
                                     reused_classified_buf = true;
-                                    crate::lean_profile::stage(
-                                        crate::lean_profile::Stage::Infill,
+                                    crate::perf_profile::stage(
+                                        crate::perf_profile::Stage::Infill,
                                         || {
                                             MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_styled_into(
                                 &infill_poly,
@@ -5310,8 +5310,8 @@ impl TesseraStreamingPipeline {
                                         crate::ecs_world::UniformBeadStyle::plain(z_mm, skin_width, h_mm),
                                     );
                                     reused_classified_buf = true;
-                                    crate::lean_profile::stage(
-                                        crate::lean_profile::Stage::Infill,
+                                    crate::perf_profile::stage(
+                                        crate::perf_profile::Stage::Infill,
                                         || {
                                             MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_styled_into(
                                 &infill_poly,
@@ -5332,8 +5332,8 @@ impl TesseraStreamingPipeline {
                                 } else if let Some(solid_pass) = cached_solid_pass.as_ref().filter(|_| self.profile.enable_solid_skin_detection) {
 
                                     let fallback_classifier = if cached_classifier.is_none() {
-                                        Some(crate::lean_profile::stage(
-                                            crate::lean_profile::Stage::SolidClassifierBuild,
+                                        Some(crate::perf_profile::stage(
+                                            crate::perf_profile::Stage::SolidClassifierBuild,
                                             || {
                                                 let above_stack: &[Vec<PolygonContour2D>] =
                                                     if !self.next_contours_stack.is_empty() {
@@ -5392,8 +5392,8 @@ impl TesseraStreamingPipeline {
                                             h_mm,
                                         ),
                                     );
-                                    crate::lean_profile::stage(
-                                        crate::lean_profile::Stage::SolidClassifiedGen,
+                                    crate::perf_profile::stage(
+                                        crate::perf_profile::Stage::SolidClassifiedGen,
                                         || {
                                             solid_pass
                                                 .generate_classified_infill_multilayer_with_holes_and_parity_into(
@@ -5437,8 +5437,8 @@ impl TesseraStreamingPipeline {
                                                 h_mm,
                                             ),
                                         );
-                                        crate::lean_profile::stage(
-                                            crate::lean_profile::Stage::Infill,
+                                        crate::perf_profile::stage(
+                                            crate::perf_profile::Stage::Infill,
                                             || {
                                                 MultiPatternInfillGenerator::generate_sparse_infill_with_mode_and_parity_with_scanline_scratch_into(
                                                     infill_pattern,
@@ -5457,8 +5457,8 @@ impl TesseraStreamingPipeline {
                                                 );
                                             },
                                         );
-                                        crate::lean_profile::stage(
-                                            crate::lean_profile::Stage::SkinMerge,
+                                        crate::perf_profile::stage(
+                                            crate::perf_profile::Stage::SkinMerge,
                                             || {
                                                 crate::solid_layers::mask_solid_regions_iter_with_pool_into(
                                                     sparse_beads_buf.drain(..),
@@ -5478,8 +5478,8 @@ impl TesseraStreamingPipeline {
                                         core::mem::take(classified_beads_buf)
                                     }
                                 } else {
-                                    crate::lean_profile::stage(
-                                        crate::lean_profile::Stage::Infill,
+                                    crate::perf_profile::stage(
+                                        crate::perf_profile::Stage::Infill,
                                         || {
                                             MultiPatternInfillGenerator::generate_sparse_infill_with_mode(
                                                 infill_pattern,
@@ -5610,8 +5610,8 @@ impl TesseraStreamingPipeline {
                         // The 2 anchor rings + skin span ~2-3 layer widths.
                         if is_top_layer {
                             let skin_width = self.effective_width_for_role("Skin::SolidTop");
-                            let (anchor_rings, anchor_infill) = crate::lean_profile::stage(
-                                crate::lean_profile::Stage::AnchorRings,
+                            let (anchor_rings, anchor_infill) = crate::perf_profile::stage(
+                                crate::perf_profile::Stage::AnchorRings,
                                 || {
                                     crate::polygon_clipper::generate_multiwall_perimeters_scratch(
                                         eff_contour,
@@ -5674,8 +5674,8 @@ impl TesseraStreamingPipeline {
                                     h_mm,
                                 ),
                             );
-                            crate::lean_profile::stage(
-                                crate::lean_profile::Stage::Infill,
+                            crate::perf_profile::stage(
+                                crate::perf_profile::Stage::Infill,
                                 || {
                                     MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes_scratch_styled_into(
                                         &infill_poly,
@@ -5717,8 +5717,8 @@ impl TesseraStreamingPipeline {
                         // touch at an edge share no volume, so they never fuse.
                         let anchor_overlap =
                             self.effective_width_for_role("Infill::Sparse") * ANCHOR_OVERLAP_FRACTION;
-                        crate::lean_profile::stage(
-                            crate::lean_profile::Stage::InfillAnchor,
+                        crate::perf_profile::stage(
+                            crate::perf_profile::Stage::InfillAnchor,
                             || {
                                 crate::infill_anchoring::anchor_infill_ends_styled(
                                     &mut infill_beads,
@@ -5839,7 +5839,7 @@ impl TesseraStreamingPipeline {
 
         // 2. Variable-width wall pass
         let vw_pass = VariableWidthWallPass::with_layer(layer_index);
-        crate::lean_profile::stage(crate::lean_profile::Stage::Walls, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::Walls, || {
             vw_pass.run_pass(&mut self.world)
         });
         for (island_idx, contour) in contours.iter().enumerate() {
@@ -5849,7 +5849,7 @@ impl TesseraStreamingPipeline {
             if contour.signed_area_mm2 < 0.0 || depths[island_idx] % 2 == 1 {
                 continue;
             }
-            crate::lean_profile::stage(crate::lean_profile::Stage::MedialFill, || {
+            crate::perf_profile::stage(crate::perf_profile::Stage::MedialFill, || {
                 vw_pass.generate_medial_axis_variable_beads_with_bead_pool_into(
                     contour,
                     z_mm,
@@ -5886,7 +5886,7 @@ impl TesseraStreamingPipeline {
         if !triangles.is_empty() && self.intent.support_free < 0.80 {
             let support_pass = OverhangSupportPass::new_default();
             if let Some(ref centroids) = self.overhang_centroids {
-                let beads = crate::lean_profile::stage(crate::lean_profile::Stage::Support, || {
+                let beads = crate::perf_profile::stage(crate::perf_profile::Stage::Support, || {
                     support_pass.generate_organic_tree_support_branches_from_seeds(
                         centroids,
                         z_mm as f32,
@@ -5969,7 +5969,7 @@ impl TesseraStreamingPipeline {
                 .and_then(|s| s.first().copied())
                 .or(self.previous_contours.as_deref())
                 .unwrap_or(&[]);
-            crate::lean_profile::stage(crate::lean_profile::Stage::BridgeIndex, || {
+            crate::perf_profile::stage(crate::perf_profile::Stage::BridgeIndex, || {
                 if let Some(prev_idx) = hoisted_prev_index {
                     ls.layer_bridge_idx.rebuild_scan_xings_from(prev_idx);
                 } else {
@@ -5999,7 +5999,7 @@ impl TesseraStreamingPipeline {
                 // Use adaptive bridge width multiplier for better cooling and sag resistance
                 let bridge_width = (self.profile.inner_wall_width_mm as f64)
                     * (self.profile.adaptive_width.bridge_width_multiplier as f64);
-                crate::lean_profile::stage(crate::lean_profile::Stage::Bridging, || {
+                crate::perf_profile::stage(crate::perf_profile::Stage::Bridging, || {
                     if let Some(prev_idx) = hoisted_prev_index {
                         bridge_pass.generate_bridge_lines_with_holes_from_parity_pooled_into(
                             contour,
@@ -6049,7 +6049,7 @@ impl TesseraStreamingPipeline {
         }
 
         // 4. Brick-stacking staggered perimeters & interlocking keyways
-        crate::lean_profile::stage(crate::lean_profile::Stage::PostWall, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::PostWall, || {
             if self.profile.enable_brick_stacking && total_layers > 1 {
                 let brick_pass = BrickStackTopologyPlugin::with_layer(
                     self.profile.brick_stagger_ratio,
@@ -6127,7 +6127,7 @@ impl TesseraStreamingPipeline {
             &mut ctx,
         );
         let purge_pass = PurgeAndAntiOozePass::new_default();
-        crate::lean_profile::stage(crate::lean_profile::Stage::Coasting, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::Coasting, || {
             purge_pass.apply_viscoelastic_coasting_and_wipe_for_layer(&mut self.world, layer_index)
         });
 
@@ -6181,7 +6181,7 @@ impl TesseraStreamingPipeline {
 
         // Clamp every extrusion path to the actual solid cross-section before DAG
         // ordering and spline encoding.
-        crate::lean_profile::stage(crate::lean_profile::Stage::Clip, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::Clip, || {
             self.clip_layer_beads_to_solid_with_scratch(
                 layer_index,
                 contours,
@@ -6211,7 +6211,7 @@ impl TesseraStreamingPipeline {
         const BBOX_EPS_MM: f64 = 1e-4;
 
         // 10. DAG Topological Sort & Spline Encoding
-        crate::lean_profile::stage(crate::lean_profile::Stage::PrintOrder, || {
+        crate::perf_profile::stage(crate::perf_profile::Stage::PrintOrder, || {
             ls.raw_layer_entities.clear();
             ls.raw_layer_entities.extend(
                 self.world
@@ -6233,8 +6233,8 @@ impl TesseraStreamingPipeline {
         // `layer0_global_prewall_drain`, `island_major_changes_le_islands`).
         // Flat CSR grouping by `(key, phase, seq)` eliminates per-island BTreeMap nodes
         // and per-phase Vec allocations while preserving exact per-group entity order.
-        let (grouped, total_verts) = crate::lean_profile::stage(
-            crate::lean_profile::Stage::OrderGroups,
+        let (grouped, total_verts) = crate::perf_profile::stage(
+            crate::perf_profile::Stage::OrderGroups,
             || {
                 let entries = &mut ls.order_entries;
                 entries.clear();
@@ -6377,10 +6377,10 @@ impl TesseraStreamingPipeline {
                 } else {
                     travel_group.extend(ids.iter().filter_map(|id| self.world.beads.get(id).cloned()));
                 }
-                // LEAN-STAGE: per-group NN + 2-opt travel plan timed under Travel
+                // PERF-STAGE: per-group NN + 2-opt travel plan timed under Travel
                 // (previously unattributed inside the layer pass).
-                let travel_time_s = crate::lean_profile::stage(
-                    crate::lean_profile::Stage::Travel,
+                let travel_time_s = crate::perf_profile::stage(
+                    crate::perf_profile::Stage::Travel,
                     || {
                         planner.plan_layer_travel_into(
                             travel_group,
@@ -6399,7 +6399,7 @@ impl TesseraStreamingPipeline {
                         self.last_layer_exit_xy = Some(last_xy);
                     }
                     let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
-                    crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                    crate::perf_profile::stage(crate::perf_profile::Stage::Encode, || {
                         let pkt_before = packets.len();
                         crate::mesh_slicer::encode_bead_to_vectra_ir_splines_into(
                             &bead,
@@ -6411,8 +6411,8 @@ impl TesseraStreamingPipeline {
                             spline_scratch,
                             packets,
                         );
-                        crate::lean_profile::count_work(
-                            crate::lean_profile::WorkSlot::Domain5,
+                        crate::perf_profile::count_work(
+                            crate::perf_profile::WorkSlot::Domain5,
                             (packets.len() - pkt_before) as u64,
                         );
                     });
@@ -6444,7 +6444,7 @@ impl TesseraStreamingPipeline {
                             self.last_layer_exit_xy = Some(last_xy);
                         }
                         let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                        crate::perf_profile::stage(crate::perf_profile::Stage::Encode, || {
                             let pkt_before = packets.len();
                             crate::mesh_slicer::encode_bead_to_vectra_ir_splines_into(
                                 &bead,
@@ -6456,8 +6456,8 @@ impl TesseraStreamingPipeline {
                                 spline_scratch,
                                 packets,
                             );
-                            crate::lean_profile::count_work(
-                                crate::lean_profile::WorkSlot::Domain5,
+                            crate::perf_profile::count_work(
+                                crate::perf_profile::WorkSlot::Domain5,
                                 (packets.len() - pkt_before) as u64,
                             );
                         });
@@ -7428,8 +7428,8 @@ impl TesseraStreamingPipeline {
                 &mut win_contours[slot],
             );
             if use_cov {
-                crate::lean_profile::stage(
-                    crate::lean_profile::Stage::SolidClassifierBuild,
+                crate::perf_profile::stage(
+                    crate::perf_profile::Stage::SolidClassifierBuild,
                     || {
                         win_indices[slot].rebuild_from_polys(win_contours[slot].as_slice());
                     },

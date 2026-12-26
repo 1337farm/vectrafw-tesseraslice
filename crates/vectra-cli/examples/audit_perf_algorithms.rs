@@ -1,9 +1,9 @@
-//! LEAN algorithm audit for the slicing pipeline.
+//! Perf algorithm audit for the slicing pipeline.
 //!
 //! Three gates, all measured (no constants guessed, no prose claims):
 //!
 //! 1. **Stage ledger** — which pass of `execute_full_layer_with_infill_supports_and_lookahead`
-//!    spends the slice's wall clock. Requires the `lean-profile` feature; without it the
+//!    spends the slice's wall clock. Requires the `perf-profile` feature; without it the
 //!    section reports how to enable it and the gate is skipped.
 //! 2. **Empirical complexity** — doubling experiments on the real primitives (nesting
 //!    classification, multi-wall offsetting, contour offsetting, scanline infill, travel
@@ -13,7 +13,7 @@
 //!    consecutive vertices (zero-length extrusion segments) and beads too short to be a
 //!    bead.
 //!
-//! 4. **Perf regression** (needs `lean-profile`) — the run's perf artifact is
+//! 4. **Perf regression** (needs `perf-profile`) — the run's perf artifact is
 //!    compared against a committed baseline (`tests/perf_baselines/<fixture>.
 //!    perf_baseline.json`): the whole-slice wall time and every pinned stage must
 //!    stay inside `baseline + max(absolute_ms, baseline * pct)`. A stage or the
@@ -22,7 +22,7 @@
 //!
 //! Usage:
 //! ```text
-//! cargo run -p vectra-cli --example audit_lean_algorithms --features lean-profile -- \
+//! cargo run -p vectra-cli --example audit_perf_algorithms --features perf-profile -- \
 //!     [fixture.stl] [intent] [--baseline <path>] [--write-baseline <path>] [--no-baseline]
 //! ```
 //! Exit code 1 when any gate fails.
@@ -34,7 +34,7 @@ use std::time::Instant;
 
 use tessera_slicer::ecs_world::{BeadVertex, BeadVertices, ExtrusionBeadComponent};
 use tessera_slicer::infill_patterns::{MultiPatternInfillGenerator, ScanlineSpec};
-use tessera_slicer::lean_profile;
+use tessera_slicer::perf_profile;
 use tessera_slicer::mesh_slicer::PolygonContour2D;
 use tessera_slicer::pipeline::classify_contour_nesting;
 use tessera_slicer::polygon_clipper::{generate_multiwall_perimeters, offset_polygon_contour};
@@ -95,10 +95,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse_args();
 
     println!(
-        "LEAN-ALGO-AUDIT fixture={} intent={:?} features::lean_profile={}",
+        "PERF-ALGO-AUDIT fixture={} intent={:?} features::perf_profile={}",
         args.fixture.display(),
         args.intent,
-        lean_profile::enabled()
+        perf_profile::enabled()
     );
 
     let mut failures = 0usize;
@@ -107,9 +107,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     audit_output_waste(&args.fixture, &args.intent, wall_s, &mut failures);
 
     if failures == 0 {
-        println!("LEAN-ALGO-AUDIT PASS (0 violations)");
+        println!("PERF-ALGO-AUDIT PASS (0 violations)");
     } else {
-        println!("LEAN-ALGO-AUDIT FAIL ({failures} violations)");
+        println!("PERF-ALGO-AUDIT FAIL ({failures} violations)");
         std::process::exit(1);
     }
     Ok(())
@@ -123,20 +123,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Returns the measured end-to-end slice wall time in seconds.
 fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
     let Ok(bytes) = fs::read(&args.fixture) else { eprintln!("read STL: {}", args.fixture.display()); *failures += 1; return 0.0; };
-    lean_profile::reset();
+    perf_profile::reset();
 
     let started = Instant::now();
     let Ok(report) = vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, &args.intent) else { eprintln!("slice failed"); *failures += 1; return 0.0; };
     let wall_s = started.elapsed().as_secs_f64();
 
-    let snap = lean_profile::snapshot();
+    let snap = perf_profile::snapshot();
     println!(
-        "LEAN-STAGE fixture={} wall_ms={:.1}",
+        "PERF-STAGE fixture={} wall_ms={:.1}",
         args.fixture.display(),
         wall_s * 1e3
     );
     if snap.is_empty() {
-        println!("LEAN-STAGE-SKIPPED reason=feature-off (rerun with --features lean-profile)");
+        println!("PERF-STAGE-SKIPPED reason=feature-off (rerun with --features perf-profile)");
         return wall_s;
     }
 
@@ -155,7 +155,7 @@ fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
             0.0
         };
         println!(
-            "LEAN-STAGE-ROW pass={:<22} calls={:<8} ms={:<9.2} share={:>5.1}%{}",
+            "PERF-STAGE-ROW pass={:<22} calls={:<8} ms={:<9.2} share={:>5.1}%{}",
             name,
             calls,
             *ns as f64 / 1e6,
@@ -169,7 +169,7 @@ fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
     }
     let unattributed_ms = (wall_s * 1e9 - total_ns as f64).max(0.0) / 1e6;
     println!(
-        "LEAN-STAGE-TOTAL instrumented_ms={:.2} unattributed_ms={:.2} (DAG sort, supports, streaming drive)",
+        "PERF-STAGE-TOTAL instrumented_ms={:.2} unattributed_ms={:.2} (DAG sort, supports, streaming drive)",
         total_ns as f64 / 1e6,
         unattributed_ms
     );
@@ -177,7 +177,7 @@ fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
     // System perf log gates: the artifact must stay inside its byte cap and the
     // metering itself inside its overhead budget. Both are printed, so a run that
     // reports them is also the proof that produced them.
-    match lean_profile::finish_run(report.layer_count, wall_s) {
+    match perf_profile::finish_run(report.layer_count, wall_s) {
         Some(artifact) => {
             let layer_sum: u64 = artifact
                 .layer_rows
@@ -186,37 +186,37 @@ fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
                 .sum();
             let all_stage_ns: u64 = artifact.stages.iter().map(|row| row.ns).sum();
             println!(
-                "LEAN-PERF-LOG spans={} ns_per_span={:.1} overhead_ms={:.2} overhead_budget_ms={:.2} overhead_pct={:.3} artifact_bytes={} cap_bytes={} layer_stride={} truncated={}",
+                "PERF-LOG spans={} ns_per_span={:.1} overhead_ms={:.2} overhead_budget_ms={:.2} overhead_pct={:.3} artifact_bytes={} cap_bytes={} layer_stride={} truncated={}",
                 artifact.span_count,
                 artifact.ns_per_span,
                 artifact.overhead_ms,
-                lean_profile::overhead_budget_ms(artifact.wall_s),
+                perf_profile::overhead_budget_ms(artifact.wall_s),
                 artifact.overhead_pct,
                 artifact.artifact_bytes,
-                lean_profile::ARTIFACT_CAP_BYTES,
+                perf_profile::ARTIFACT_CAP_BYTES,
                 artifact.layer_stride,
                 artifact.truncated
             );
             println!(
-                "LEAN-PERF-LAYERS rows={} max_rows={} covered_ms={:.2} all_stage_ms={:.2}",
+                "PERF-LAYERS rows={} max_rows={} covered_ms={:.2} all_stage_ms={:.2}",
                 artifact.layer_rows.len(),
-                lean_profile::MAX_LAYER_ROWS,
+                perf_profile::MAX_LAYER_ROWS,
                 layer_sum as f64 / 1e6,
                 all_stage_ns as f64 / 1e6
             );
-            if artifact.artifact_bytes > lean_profile::ARTIFACT_CAP_BYTES {
+            if artifact.artifact_bytes > perf_profile::ARTIFACT_CAP_BYTES {
                 println!(
-                    "LEAN-PERF-FAIL artifact_bytes={} exceeds cap {}",
+                    "PERF-FAIL artifact_bytes={} exceeds cap {}",
                     artifact.artifact_bytes,
-                    lean_profile::ARTIFACT_CAP_BYTES
+                    perf_profile::ARTIFACT_CAP_BYTES
                 );
                 *failures += 1;
             }
-            if artifact.layer_rows.len() > lean_profile::MAX_LAYER_ROWS {
+            if artifact.layer_rows.len() > perf_profile::MAX_LAYER_ROWS {
                 println!(
-                    "LEAN-PERF-FAIL layer_rows={} exceeds cap {}",
+                    "PERF-FAIL layer_rows={} exceeds cap {}",
                     artifact.layer_rows.len(),
-                    lean_profile::MAX_LAYER_ROWS
+                    perf_profile::MAX_LAYER_ROWS
                 );
                 *failures += 1;
             }
@@ -224,35 +224,35 @@ fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
             // judged by a percentage of a duration shorter than the process.
             if !artifact.within_overhead_budget() {
                 println!(
-                    "LEAN-PERF-FAIL overhead_ms={:.2} exceeds budget {:.2} ms ({:.3}% of wall)",
+                    "PERF-FAIL overhead_ms={:.2} exceeds budget {:.2} ms ({:.3}% of wall)",
                     artifact.overhead_ms,
-                    lean_profile::overhead_budget_ms(artifact.wall_s),
+                    perf_profile::overhead_budget_ms(artifact.wall_s),
                     artifact.overhead_pct
                 );
                 *failures += 1;
             }
             if layer_sum > all_stage_ns {
                 println!(
-                    "LEAN-PERF-FAIL per-layer rows ({layer_sum} ns) exceed the stage table ({all_stage_ns} ns); the split is double counting"
+                    "PERF-FAIL per-layer rows ({layer_sum} ns) exceed the stage table ({all_stage_ns} ns); the split is double counting"
                 );
                 *failures += 1;
             }
 
             audit_perf_regression(args, &artifact, failures);
         }
-        None => println!("LEAN-PERF-LOG skipped reason=feature-off"),
+        None => println!("PERF-LOG skipped reason=feature-off"),
     }
 
     // Waste invariant: the ledger must actually attribute work on a real slice,
     // otherwise the instrumentation has rotted away from the call sites.
     let instrumented_calls: u64 = rows.iter().map(|(_, _, c, _)| *c).sum();
     if instrumented_calls == 0 {
-        println!("LEAN-STAGE-FAIL no instrumented call ran during the slice");
+        println!("PERF-STAGE-FAIL no instrumented call ran during the slice");
         *failures += 1;
     } else if total_ns as f64 / 1e9 > wall_s * 1.05 {
         // Nested stages would double-count; catching that here keeps the shares honest.
         println!(
-            "LEAN-STAGE-FAIL instrumented {:.3}s exceeds wall {:.3}s (nested buckets)",
+            "PERF-STAGE-FAIL instrumented {:.3}s exceeds wall {:.3}s (nested buckets)",
             total_ns as f64 / 1e9,
             wall_s
         );
@@ -273,7 +273,7 @@ fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
 /// Compares the measured perf artifact against a committed baseline (and, when
 /// asked, writes one). Wall time and every pinned stage are checked, because a
 /// stage can regress while the noisy whole-slice total still looks flat.
-fn audit_perf_regression(args: &Args, artifact: &lean_profile::RunArtifact, failures: &mut usize) {
+fn audit_perf_regression(args: &Args, artifact: &perf_profile::RunArtifact, failures: &mut usize) {
     let actual_wall_ms = artifact.wall_s * 1e3;
     let mut actual_stages: BTreeMap<String, u64> = BTreeMap::new();
     let mut measured: Vec<(String, u64)> = Vec::new();
@@ -281,7 +281,7 @@ fn audit_perf_regression(args: &Args, artifact: &lean_profile::RunArtifact, fail
         actual_stages.insert(row.stage.name().to_owned(), row.ns);
         // Only stages that ran are pinned: a zero-call bucket has no signal, and
         // the perf probe is the meter measuring itself, not slice work.
-        if row.calls > 0 && row.stage != lean_profile::Stage::PerfProbe {
+        if row.calls > 0 && row.stage != perf_profile::Stage::PerfProbe {
             measured.push((row.stage.name().to_owned(), row.ns));
         }
     }
@@ -295,20 +295,20 @@ fn audit_perf_regression(args: &Args, artifact: &lean_profile::RunArtifact, fail
         );
         match baseline.write_to(path) {
             Ok(()) => println!(
-                "LEAN-PERF-BASELINE-WRITE path={} wall_ms={:.1} stages={}",
+                "PERF-BASELINE-WRITE path={} wall_ms={:.1} stages={}",
                 path.display(),
                 actual_wall_ms,
                 baseline.stages.len()
             ),
             Err(e) => {
-                println!("LEAN-PERF-BASELINE-FAIL {e}");
+                println!("PERF-BASELINE-FAIL {e}");
                 *failures += 1;
             }
         }
     }
 
     if args.no_baseline {
-        println!("LEAN-PERF-REGRESSION skipped reason=--no-baseline");
+        println!("PERF-REGRESSION skipped reason=--no-baseline");
         return;
     }
 
@@ -323,13 +323,13 @@ fn audit_perf_regression(args: &Args, artifact: &lean_profile::RunArtifact, fail
     if !baseline_path.exists() {
         if explicit {
             println!(
-                "LEAN-PERF-REGRESSION-FAIL baseline={} missing",
+                "PERF-REGRESSION-FAIL baseline={} missing",
                 baseline_path.display()
             );
             *failures += 1;
         } else {
             println!(
-                "LEAN-PERF-REGRESSION skipped reason=no-baseline path={} (record one with --write-baseline)",
+                "PERF-REGRESSION skipped reason=no-baseline path={} (record one with --write-baseline)",
                 baseline_path.display()
             );
         }
@@ -339,7 +339,7 @@ fn audit_perf_regression(args: &Args, artifact: &lean_profile::RunArtifact, fail
     let baseline = match perf_baseline::PerfBaseline::read_from(&baseline_path) {
         Ok(b) => b,
         Err(e) => {
-            println!("LEAN-PERF-REGRESSION-FAIL {e}");
+            println!("PERF-REGRESSION-FAIL {e}");
             *failures += 1;
             return;
         }
@@ -347,7 +347,7 @@ fn audit_perf_regression(args: &Args, artifact: &lean_profile::RunArtifact, fail
 
     let cmp = perf_baseline::compare(&baseline, actual_wall_ms, &actual_stages);
     println!(
-        "LEAN-PERF-REGRESSION wall actual_ms={:.1} baseline_ms={:.1} limit_ms={:.1} status={} baseline={}",
+        "PERF-REGRESSION wall actual_ms={:.1} baseline_ms={:.1} limit_ms={:.1} status={} baseline={}",
         actual_wall_ms,
         baseline.wall_ms,
         baseline.wall_limit_ms(),
@@ -358,7 +358,7 @@ fn audit_perf_regression(args: &Args, artifact: &lean_profile::RunArtifact, fail
         let actual_ms = actual_stages.get(name).copied().unwrap_or(0) as f64 / 1e6;
         let limit_ms = baseline.stage_limit_ms(stage_base);
         println!(
-            "LEAN-PERF-REGRESSION-STAGE pass={:<30} actual_ms={:<9.2} baseline_ms={:<9.2} limit_ms={:<9.2} status={}",
+            "PERF-REGRESSION-STAGE pass={:<30} actual_ms={:<9.2} baseline_ms={:<9.2} limit_ms={:<9.2} status={}",
             name,
             actual_ms,
             stage_base.ns as f64 / 1e6,
@@ -368,13 +368,13 @@ fn audit_perf_regression(args: &Args, artifact: &lean_profile::RunArtifact, fail
     }
     if cmp.is_ok() {
         println!(
-            "LEAN-PERF-REGRESSION PASS checked_stages={} wall=ok",
+            "PERF-REGRESSION PASS checked_stages={} wall=ok",
             cmp.checked_stages
         );
     } else {
         for r in &cmp.regressions {
             println!(
-                "LEAN-PERF-REGRESSION-FAIL kind={} name={} actual_ms={:.2} baseline_ms={:.2} limit_ms={:.2} over_ms={:.2}",
+                "PERF-REGRESSION-FAIL kind={} name={} actual_ms={:.2} baseline_ms={:.2} limit_ms={:.2} over_ms={:.2}",
                 r.kind,
                 r.name,
                 r.actual_ms,

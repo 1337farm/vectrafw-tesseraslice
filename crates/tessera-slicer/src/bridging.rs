@@ -787,7 +787,7 @@ impl BridgingPass {
         // LEAN: one Y-band parity index for all four probes. It only depends on
         // the previous layer, so rebuilding it per probe was pure waste.
         let prev_parity =
-            crate::lean_profile::stage(crate::lean_profile::Stage::BridgeIndex, || {
+            crate::perf_profile::stage(crate::perf_profile::Stage::BridgeIndex, || {
                 ContourParityIndex::new(previous_contours)
             });
 
@@ -1621,7 +1621,7 @@ impl BridgingPass {
 
             c += spacing_mm;
         }
-        crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain6, bridge_edge_ops);
+        crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain6, bridge_edge_ops);
     }
 
     /// Detects unsupported bridge spans, chooses the shortest span axis, and emits
@@ -1657,7 +1657,7 @@ impl BridgingPass {
         width_mm: f64,
     ) -> Vec<ExtrusionBeadComponent> {
         let prev_parity =
-            crate::lean_profile::stage(crate::lean_profile::Stage::BridgeIndex, || {
+            crate::perf_profile::stage(crate::perf_profile::Stage::BridgeIndex, || {
                 ContourParityIndex::new(previous_contours)
             });
         self.generate_bridge_lines_with_holes_indexed(

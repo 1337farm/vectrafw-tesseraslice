@@ -25,7 +25,7 @@ pub mod ingest_vault;
 pub mod intent_solver;
 pub mod ironing;
 pub mod island_schedule;
-pub mod lean_profile;
+pub mod perf_profile;
 pub mod lowmem;
 pub mod mesh_slicer;
 pub mod overhang_support;

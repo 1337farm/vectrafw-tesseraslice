@@ -1042,7 +1042,7 @@ impl MultiPatternInfillGenerator {
                 role_tag,
             });
         }
-        crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain7, scanline_edge_ops);
+        crate::perf_profile::count_work(crate::perf_profile::WorkSlot::Domain7, scanline_edge_ops);
     }
 
     /// Helper that sweeps parallel scanlines at `angle_rad` across `contour`, clips them against

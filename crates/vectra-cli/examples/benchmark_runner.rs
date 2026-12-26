@@ -14,14 +14,14 @@
 //! parameters) is printed and stored with the machine-readable outputs.
 //!
 //! Instrumentation only wraps existing calls with timers and RSS reads, so
-//! sliced output is unchanged; rebuilding *without* `--features lean-profile`
+//! sliced output is unchanged; rebuilding *without* `--features perf-profile`
 //! removes the in-pipeline stage ledger entirely (zero overhead), and
 //! `--no-stages` / `--no-mem` suppress stage rows and RSS reads at runtime.
 //!
 //! Usage:
 //!   cargo run -q -p vectra-cli --example benchmark_runner
 //!   cargo run -q -p vectra-cli --example benchmark_runner -- tests/fixtures/calibration_cube.stl
-//!   cargo run -q -p vectra-cli --example benchmark_runner --features lean-profile -- <model>
+//!   cargo run -q -p vectra-cli --example benchmark_runner --features perf-profile -- <model>
 //!   cargo run -q -p vectra-cli --example benchmark_runner -- --vir-dir ./tmp/bench-vir --no-stages
 //!
 //! Outputs (all paths relative to the invocation CWD unless overridden):
@@ -38,7 +38,7 @@ use std::time::Instant;
 
 use tessera_slicer::{
     gyroid_infill::point_in_polygon,
-    lean_profile,
+    perf_profile,
     mesh_slicer::{stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon},
 };
 use vectra_cli::ingest_and_autocenter_mesh_from_path;
@@ -227,7 +227,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Found {} test models", entries.len());
     println!(
         "intent={INTENT:?} stages_detail={} mem_snapshots={} vir_dir={}",
-        want_stages && lean_profile::enabled(),
+        want_stages && perf_profile::enabled(),
         want_mem,
         vir_dir.display()
     );
@@ -414,7 +414,7 @@ fn bench_one(
     // 3-5. Slicing + toolpath + infill/support + encoding: the production
     //    entry point (packets retained in memory for the quality analysis
     //    below; the shipped `.vir` path streams them to disk instead).
-    lean_profile::reset();
+    perf_profile::reset();
     let (sliced, wall_ms) = timed(|| -> Result<_, String> {
         vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(stl_path, INTENT)
             .map_err(|e| e.to_string())
@@ -440,11 +440,11 @@ fn bench_one(
     );
 
     // 3b. Fine-grained in-pipeline stages (only when built with the
-    //     `lean-profile` feature; otherwise this block records zero rows and
+    //     `perf-profile` feature; otherwise this block records zero rows and
     //     the outer slicing row above remains the authoritative timing).
-    if want_stages && lean_profile::enabled() {
+    if want_stages && perf_profile::enabled() {
         let cum = t_model_start.elapsed().as_secs_f64() * 1000.0;
-        for (stage, ns, calls) in lean_profile::snapshot() {
+        for (stage, ns, calls) in perf_profile::snapshot() {
             if stage.is_parent() || calls == 0 {
                 continue;
             }
@@ -1044,7 +1044,7 @@ mod tests {
 
     #[test]
     fn parent_stage_rule_covers_every_bucket() {
-        use tessera_slicer::lean_profile::Stage;
+        use tessera_slicer::perf_profile::Stage;
         let parents = [
             Stage::LayerPass,
             Stage::Spawn,
@@ -1230,7 +1230,7 @@ mod tests {
                 assert!(row.cum_ms >= rep.timeline[i - 1].cum_ms, "cum monotonic");
             }
         }
-        // Authoritative non-detail stage order; detail rows (lean-profile
+        // Authoritative non-detail stage order; detail rows (perf-profile
         // builds only) are marked non-additive and never enter the overhead
         // sum, by the same filter the parent-stage rule pins above.
         let stages: Vec<&str> =
@@ -1250,7 +1250,7 @@ mod tests {
             assert!(row.stage.starts_with("  stage: "), "detail prefix: {}", row.stage);
             assert!(row.notes.contains("not additive"), "detail note: {}", row.notes);
         }
-        if !lean_profile::enabled() {
+        if !perf_profile::enabled() {
             assert!(rep.timeline.iter().all(|r| !r.detail), "no stage rows without the feature");
         }
         let measured: f64 =

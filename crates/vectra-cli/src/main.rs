@@ -1,21 +1,21 @@
-#![cfg_attr(not(feature = "lean-profile"), forbid(unsafe_code))]
-#[cfg(feature = "lean-profile")]
+#![cfg_attr(not(feature = "perf-profile"), forbid(unsafe_code))]
+#[cfg(feature = "perf-profile")]
 struct CountingAlloc;
 
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         let ptr = std::alloc::System.alloc(layout);
-        if !ptr.is_null() && !tessera_slicer::lean_profile::is_profiler_active() {
-            tessera_slicer::lean_profile::record_alloc(layout.size() as u64);
+        if !ptr.is_null() && !tessera_slicer::perf_profile::is_profiler_active() {
+            tessera_slicer::perf_profile::record_alloc(layout.size() as u64);
         }
         ptr
     }
 
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
         let ptr = std::alloc::System.alloc_zeroed(layout);
-        if !ptr.is_null() && !tessera_slicer::lean_profile::is_profiler_active() {
-            tessera_slicer::lean_profile::record_alloc(layout.size() as u64);
+        if !ptr.is_null() && !tessera_slicer::perf_profile::is_profiler_active() {
+            tessera_slicer::perf_profile::record_alloc(layout.size() as u64);
         }
         ptr
     }
@@ -26,17 +26,17 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
         let new_ptr = std::alloc::System.realloc(ptr, layout, new_size);
-        if !new_ptr.is_null() && !tessera_slicer::lean_profile::is_profiler_active() {
+        if !new_ptr.is_null() && !tessera_slicer::perf_profile::is_profiler_active() {
             let growth = new_size.saturating_sub(layout.size());
             if growth > 0 {
-                tessera_slicer::lean_profile::record_alloc(growth as u64);
+                tessera_slicer::perf_profile::record_alloc(growth as u64);
             }
         }
         new_ptr
     }
 }
 
-#[cfg(feature = "lean-profile")]
+#[cfg(feature = "perf-profile")]
 #[global_allocator]
 static GLOBAL_ALLOC: CountingAlloc = CountingAlloc;
 
