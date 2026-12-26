@@ -2649,6 +2649,7 @@ impl SolidLayersPass {
         let split = &mut scratch.split;
         let surviving_chords = &mut scratch.surviving_chords;
         let line_segments = &mut scratch.line_segments;
+        let mut scanline_edge_ops = 0u64;
 
         while c < max_c {
             s_hits.clear();
@@ -2660,6 +2661,7 @@ impl SolidLayersPass {
             let bk = line_idx.min(n_scan - 1);
             let b_start = outer_band_off[bk] as usize;
             let b_end = outer_band_off[bk + 1] as usize;
+            scanline_edge_ops += (b_end - b_start) as u64;
             for &i_u32 in &outer_band_edges[b_start..b_end] {
                 let i = i_u32 as usize;
                 let j = if i + 1 == n_verts { 0 } else { i + 1 };
@@ -3186,6 +3188,7 @@ impl SolidLayersPass {
             }
         }
 
+        crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain7, scanline_edge_ops);
     }
 
     /// Backward-compatible single-slice entry point delegating to `generate_classified_infill_multilayer`.

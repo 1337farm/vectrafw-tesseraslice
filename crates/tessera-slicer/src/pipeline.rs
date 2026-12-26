@@ -4770,8 +4770,10 @@ impl TesseraStreamingPipeline {
                             let mut max_overhang_tier = 0usize;
                             let mut consecutive_len = 0.0f32;
                             let mut max_consecutive_len = 0.0f32;
+                            let mut ring_edge_ops = 0u64;
 
                             for i in 0..n_pts {
+                                ring_edge_ops += 1;
                                 let p0 = poly.vertices[i];
                                 let p1 = poly.vertices[if i + 1 == n_pts { 0 } else { i + 1 }];
                                 let mx = 0.5 * (p0[0] + p1[0]);
@@ -4845,6 +4847,10 @@ impl TesseraStreamingPipeline {
                                     consecutive_len = 0.0;
                                 }
                             }
+                            crate::lean_profile::count_work(
+                                crate::lean_profile::WorkSlot::Domain4,
+                                ring_edge_ops,
+                            );
 
                             if max_overhang_tier > 0 {
                                 if max_consecutive_len >= cfg.min_overhang_segment_length_mm {
@@ -6231,6 +6237,7 @@ impl TesseraStreamingPipeline {
                     }
                     let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
                     crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                        let pkt_before = packets.len();
                         crate::mesh_slicer::encode_bead_to_vectra_ir_splines_into(
                             &bead,
                             bead_speed,
@@ -6240,6 +6247,10 @@ impl TesseraStreamingPipeline {
                             &self.world.bead_styles,
                             spline_scratch,
                             packets,
+                        );
+                        crate::lean_profile::count_work(
+                            crate::lean_profile::WorkSlot::Domain5,
+                            (packets.len() - pkt_before) as u64,
                         );
                     });
                     if self.retain_ordered_layer_beads {
@@ -6271,6 +6282,7 @@ impl TesseraStreamingPipeline {
                         }
                         let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
                         crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                            let pkt_before = packets.len();
                             crate::mesh_slicer::encode_bead_to_vectra_ir_splines_into(
                                 &bead,
                                 bead_speed,
@@ -6280,6 +6292,10 @@ impl TesseraStreamingPipeline {
                                 &self.world.bead_styles,
                                 spline_scratch,
                                 packets,
+                            );
+                            crate::lean_profile::count_work(
+                                crate::lean_profile::WorkSlot::Domain5,
+                                (packets.len() - pkt_before) as u64,
                             );
                         });
                         if self.retain_ordered_layer_beads {

@@ -283,7 +283,7 @@ impl LayerRow {
 // Copyright (c) 2026 Daniel White (1337farm)
 // SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
 /// Clock-free, deterministic work ledger shared across native, no_std, and WASM
-/// (`rattle_wasm_opt`). 96 bytes total, `#[repr(C)]`, zero allocations, zero strings.
+/// (`rattle_wasm_opt`). 128 bytes total (2 cache lines), `#[repr(C)]`, zero allocations, zero strings.
 /// `alloc_ops` / `alloc_bytes` measure **gross successful** allocation calls and
 /// requested bytes (including `realloc`'s `new_size`; `dealloc` is uncounted).
 /// On native `tessera-slicer`, `branches`, `mem_ops`, `int_divs`, `fp_ops`, and
@@ -292,7 +292,7 @@ impl LayerRow {
 /// ray-cast divisions in `ParityIndex::any_contains` (`pipeline.rs`) and
 /// `EdgeIndex::contains` (`solid_layers.rs`), plus each 5-iteration
 /// Newton-Raphson sqrt in `optimize_corexy_segment_speed` (`tessera_vfa_and_brick.rs`).
-/// Domain slots: `[ParityEdgeTests, DistEdgeTests, SegIntersectTests, ClipBeadUnchanged]`,
+/// Domain slots: `[ParityEdgeTests, DistEdgeTests, SegIntersectTests, ClipBeadUnchanged, WallRingEdgeOps, SplineChordOps, BridgeEdgeOps, ScanlineEdgeOps]`,
 /// where `ParityEdgeTests` covers both `ParityIndex::any_contains` and `EdgeIndex::contains`.
 /// `domain[2]` (`SegIntersectTests`) is `0` on `Dragon_High_Poly.stl` when proper-
 /// intersection collision repair does not trigger.
@@ -308,13 +308,13 @@ pub struct WorkOp {
     pub calls: u64,
     pub alloc_ops: u64,
     pub alloc_bytes: u64,
-    // 4 caller-defined domain slots (32 B)
-    pub domain: [u64; 4],
+    // 8 caller-defined domain slots (64 B — second cache line)
+    pub domain: [u64; 8],
 }
 
 impl WorkOp {
-    pub const SLOT_COUNT: usize = 12;
-    pub const BYTE_SIZE: usize = 96;
+    pub const SLOT_COUNT: usize = 16;
+    pub const BYTE_SIZE: usize = 128;
     pub const NATIVE_INSTRUMENTED: &'static [&'static str] = &[
         "fp_trans",
         "alloc_ops",
@@ -323,6 +323,10 @@ impl WorkOp {
         "domain1",
         "domain2",
         "domain3",
+        "domain4",
+        "domain5",
+        "domain6",
+        "domain7",
     ];
 
     /// Componentwise cost-dominance check: true when every bucket of `self` is `<= other`.
@@ -340,6 +344,10 @@ impl WorkOp {
             && self.domain[1] <= other.domain[1]
             && self.domain[2] <= other.domain[2]
             && self.domain[3] <= other.domain[3]
+            && self.domain[4] <= other.domain[4]
+            && self.domain[5] <= other.domain[5]
+            && self.domain[6] <= other.domain[6]
+            && self.domain[7] <= other.domain[7]
     }
 }
 
@@ -348,7 +356,7 @@ const _: () = {
     assert!(core::mem::align_of::<WorkOp>() == core::mem::align_of::<u64>());
 };
 
-/// Slot index into the 12-word [`WorkOp`] atomic table.
+/// Slot index into the 16-word [`WorkOp`] atomic table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum WorkSlot {
@@ -364,6 +372,10 @@ pub enum WorkSlot {
     Domain1 = 9,
     Domain2 = 10,
     Domain3 = 11,
+    Domain4 = 12,
+    Domain5 = 13,
+    Domain6 = 14,
+    Domain7 = 15,
 }
 
 /// A finished run: the per-stage table, the per-layer split, the rendered
@@ -474,6 +486,10 @@ mod ledger {
                 WORK.0[9].load(Ordering::Relaxed),
                 WORK.0[10].load(Ordering::Relaxed),
                 WORK.0[11].load(Ordering::Relaxed),
+                WORK.0[12].load(Ordering::Relaxed),
+                WORK.0[13].load(Ordering::Relaxed),
+                WORK.0[14].load(Ordering::Relaxed),
+                WORK.0[15].load(Ordering::Relaxed),
             ],
         }
     }
@@ -947,7 +963,7 @@ fn render(
     };
     let _ = write!(
         out,
-        "{{\"schema\":1,\"label\":\"{}\",\"layers\":{},\"wall_ms\":{:.1},\"spans\":{},\"ns_per_span\":{:.1},\"overhead_ms\":{:.3},\"overhead_pct\":{:.3},\"overhead_floor_ms\":{},\"cap_bytes\":{},\"layer_stride\":{},\"layer_rows\":{},\"work_op\":{{\"branches\":{},\"mem_ops\":{},\"int_divs\":{},\"fp_ops\":{},\"fp_trans\":{},\"calls\":{},\"alloc_ops\":{},\"alloc_bytes\":{},\"domain\":[{},{},{},{}]}},\"work_op_instrumented\":[\"fp_trans\",\"alloc_ops\",\"alloc_bytes\",\"domain0\",\"domain1\",\"domain2\",\"domain3\"],\"alloc_scope\":\"inclusive\",\"stages\":[",
+        "{{\"schema\":1,\"label\":\"{}\",\"layers\":{},\"wall_ms\":{:.1},\"spans\":{},\"ns_per_span\":{:.1},\"overhead_ms\":{:.3},\"overhead_pct\":{:.3},\"overhead_floor_ms\":{},\"cap_bytes\":{},\"layer_stride\":{},\"layer_rows\":{},\"work_op\":{{\"branches\":{},\"mem_ops\":{},\"int_divs\":{},\"fp_ops\":{},\"fp_trans\":{},\"calls\":{},\"alloc_ops\":{},\"alloc_bytes\":{},\"domain\":[{},{},{},{},{},{},{},{}]}},\"work_op_instrumented\":[\"fp_trans\",\"alloc_ops\",\"alloc_bytes\",\"domain0\",\"domain1\",\"domain2\",\"domain3\",\"domain4\",\"domain5\",\"domain6\",\"domain7\"],\"alloc_scope\":\"inclusive\",\"stages\":[",
         safe_label,
         layers,
         wall_s * 1e3,
@@ -971,6 +987,10 @@ fn render(
         work_op.domain[1],
         work_op.domain[2],
         work_op.domain[3],
+        work_op.domain[4],
+        work_op.domain[5],
+        work_op.domain[6],
+        work_op.domain[7],
     );
     let mut first = true;
     for row in stages.iter().filter(|r| r.calls > 0) {
@@ -1232,21 +1252,21 @@ mod tests {
 
     #[test]
     fn work_op_layout_and_dominates() {
-        assert_eq!(core::mem::size_of::<WorkOp>(), 96);
+        assert_eq!(core::mem::size_of::<WorkOp>(), 128);
         assert_eq!(core::mem::align_of::<WorkOp>(), 8);
-        assert_eq!(WorkOp::BYTE_SIZE, 96);
+        assert_eq!(WorkOp::BYTE_SIZE, 128);
         let a = WorkOp {
             alloc_ops: 10,
             alloc_bytes: 100,
             fp_trans: 5,
-            domain: [1, 2, 0, 4],
+            domain: [1, 2, 0, 4, 0, 0, 0, 0],
             ..WorkOp::default()
         };
         let b = WorkOp {
             alloc_ops: 10,
             alloc_bytes: 120,
             fp_trans: 5,
-            domain: [1, 2, 0, 5],
+            domain: [1, 2, 0, 5, 0, 0, 0, 0],
             ..WorkOp::default()
         };
         assert!(a.dominates(&b));

@@ -609,6 +609,7 @@ impl MultiPatternInfillGenerator {
         let current_sub = &mut scratch.current_sub;
         let split = &mut scratch.split;
         let line_segs = &mut scratch.line_segs;
+        let mut scanline_edge_ops = 0u64;
 
         while c < max_c {
             // Find all intersections of line (x*nx + y*ny = c) with polygon edges
@@ -617,7 +618,9 @@ impl MultiPatternInfillGenerator {
             line_segs.clear();
 
             let k_outer = line_idx.min(n_scan - 1);
-            for &i in &edge_idx[edge_off[k_outer] as usize..edge_off[k_outer + 1] as usize] {
+            let outer_band = &edge_idx[edge_off[k_outer] as usize..edge_off[k_outer + 1] as usize];
+            scanline_edge_ops += outer_band.len() as u64;
+            for &i in outer_band {
                 let i = i as usize;
                 let j = if i + 1 == n_verts { 0 } else { i + 1 };
                 let p0 = contour.vertices[i];
@@ -1039,6 +1042,7 @@ impl MultiPatternInfillGenerator {
                 role_tag,
             });
         }
+        crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain7, scanline_edge_ops);
     }
 
     /// Helper that sweeps parallel scanlines at `angle_rad` across `contour`, clips them against

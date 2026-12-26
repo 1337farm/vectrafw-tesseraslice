@@ -1167,6 +1167,7 @@ impl BridgingPass {
         let current_sub = &mut scratch.current_sub;
         let split = &mut scratch.split;
         let crossings = &mut scratch.crossings;
+        let mut bridge_edge_ops = 0u64;
 
         while c < max_c {
             s_hits.clear();
@@ -1175,7 +1176,9 @@ impl BridgingPass {
             crossings.clear();
 
             let band = (((c - min_c) / band_w) as usize).min(n_bands - 1);
-            for &ei in &band_edges[band_off[band] as usize..band_off[band + 1] as usize] {
+            let b_slice = &band_edges[band_off[band] as usize..band_off[band + 1] as usize];
+            bridge_edge_ops += b_slice.len() as u64;
+            for &ei in b_slice {
                 let i = ei as usize;
                 let j = if i + 1 == n_verts { 0 } else { i + 1 };
                 let p0 = current_contour.vertices[i];
@@ -1241,6 +1244,7 @@ impl BridgingPass {
                         continue;
                     }
                     hole_s_hits.clear();
+                    bridge_edge_ops += (h_end - h_start) as u64;
                     for &ei in &h_bands.1[h_start..h_end] {
                         let i = ei as usize;
                         let j = if i + 1 == h_verts { 0 } else { i + 1 };
@@ -1459,6 +1463,7 @@ impl BridgingPass {
 
             c += spacing_mm;
         }
+        crate::lean_profile::count_work(crate::lean_profile::WorkSlot::Domain6, bridge_edge_ops);
     }
 
     /// Detects unsupported bridge spans, chooses the shortest span axis, and emits
