@@ -6,6 +6,14 @@
 //! water mark. Unlike the end-of-job `audit_memory_ceiling` probe, this one
 //! also surfaces the peak RSS *during* the job, not just at the end.
 //!
+//! The job runs through the out-of-core path (`..._streaming_to` with a `.vir`
+//! output file): packets stream to disk as each layer finishes, so
+//! `retained_bytes()` measures the layer index + bounded bead sample the
+//! engine still holds — the quantity the 16 MB out-of-core budget constrains.
+//! The in-memory job path (`vir_out = None`) retains the whole packet stream,
+//! so its retained bytes equal the toolpath size and cannot fit a fixed arena
+//! for large models.
+//!
 //! Usage (release, low overhead):
 //!     cargo run --release -p vectra-cli --example audit_streaming_memory -- \
 //!         [model.stl] [intent]
@@ -25,10 +33,11 @@
 //! ledger — that is a separate, independent instrumentation.
 //!
 //! Per-layer retained-bytes requires the report's `layer_beads` to carry every
-//! layer; by default that vec is bounded to first-16 + last. Set
-//! VECTRA_FULL_LAYER_BEADS=1 for the full per-layer trace, or accept that the
-//! per-layer retained column reflects the final report total (the same for
-//! every layer) while the per-layer RSS column is still meaningful.
+//! layer; by default that vec is bounded to first-16 + last, which keeps
+//! `retained_bytes` at the engine's default bounded retention (the quantity the
+//! out-of-core budget gates on). Set VECTRA_FULL_LAYER_BEADS=1 for the full
+//! per-layer trace — that opt-in mode retains every bead, so the retained
+//! column then reflects full toolpath geometry rather than the budget.
 
 use std::fs;
 use std::path::Path;
@@ -69,14 +78,23 @@ fn main() -> ExitCode {
         mb(model_bytes)
     );
 
-    // VECTRA_FULL_LAYER_BEADS=1 so the report's layer_beads carries every layer
-    // (otherwise the per-layer retained-bytes column is identical across layers).
-    if std::env::var_os("VECTRA_FULL_LAYER_BEADS").is_none() {
-        std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
-    }
+    // Per-layer retained-bytes needs the report's `layer_beads` to carry every
+    // layer; by default that vec is bounded to first-16 + last, which keeps
+    // retained_bytes at the engine's default bounded retention (the quantity
+    // the out-of-core budget constrains). Set VECTRA_FULL_LAYER_BEADS=1 for the
+    // full per-layer trace — that opt-in mode retains every bead and its
+    // retained column then reflects full toolpath geometry, not the budget.
+    let full_trace = std::env::var_os("VECTRA_FULL_LAYER_BEADS").is_some();
 
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(Path::new(&model), &intent)
-        .unwrap_or_else(|e| { eprintln!("slice model failed: {e}"); std::process::exit(1); });
+    let vir_out = std::env::temp_dir().join(format!("audit_streaming_memory_{}.vir", std::process::id()));
+    let report = vectra_cli::run_stl_to_vectra_ir_slice_job_from_path_streaming_to(
+        Path::new(&model),
+        &intent,
+        None::<fn(&str)>,
+        Some(&vir_out),
+    )
+    .unwrap_or_else(|e| { eprintln!("slice model failed: {e}"); std::process::exit(1); });
+    let _ = fs::remove_file(&vir_out);
 
     let final_retained = report.retained_bytes() as u64;
     let final_rss = rss_bytes();
@@ -118,7 +136,7 @@ fn main() -> ExitCode {
 
     eprintln!(
         "streaming-memory: peak retained {:.2} MB / ceiling {:.2} MB ({:.2}x)  |  \
-         peak RSS {:.2} MB  |  layers {layer_count}  |  result {result}",
+         peak RSS {:.2} MB  |  layers {layer_count}  |  full_trace {full_trace}  |  result {result}",
         mb(peak_retained),
         mb(CEILING_BYTES),
         peak_retained as f64 / CEILING_BYTES as f64,
