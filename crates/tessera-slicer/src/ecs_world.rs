@@ -522,6 +522,15 @@ impl BeadVertices {
         }
     }
 
+    /// Materializes into a self-contained vertex vector, resolving `Span`/
+    /// `Uniform` entries through `styles`. Panics when a non-`Varied` bead
+    /// references a style index outside `styles` (e.g. an empty default table).
+    pub fn materialized(&self, styles: &UniformBeadStyleTable) -> Vec<BeadVertex> {
+        (0..self.len())
+            .map(|i| self.get(i, styles).expect("index in range"))
+            .collect()
+    }
+
     #[inline]
     pub fn byte_len(&self) -> usize {
         match self {

@@ -26,7 +26,7 @@ fn test_brick_stacking_z_elevation_and_dag_constraints() {
                 z: h_layer,
                 width_mm: 0.42,
                 height_mm: h_layer,
-            }],
+            }].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
         },
@@ -46,7 +46,7 @@ fn test_brick_stacking_z_elevation_and_dag_constraints() {
                 z: h_layer,
                 width_mm: 0.42,
                 height_mm: h_layer,
-            }],
+            }].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Inner",
         },
@@ -68,7 +68,7 @@ fn test_brick_stacking_z_elevation_and_dag_constraints() {
                 z: h_layer,
                 width_mm: 0.42,
                 height_mm: h_layer,
-            }],
+            }].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
         },
@@ -88,7 +88,7 @@ fn test_brick_stacking_z_elevation_and_dag_constraints() {
                 z: h_layer,
                 width_mm: 0.42,
                 height_mm: h_layer,
-            }],
+            }].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Inner",
         },
@@ -110,7 +110,7 @@ fn test_brick_stacking_z_elevation_and_dag_constraints() {
                 z: 3.0 * h_layer,
                 width_mm: 0.42,
                 height_mm: h_layer,
-            }],
+            }].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
         },
@@ -130,7 +130,7 @@ fn test_brick_stacking_z_elevation_and_dag_constraints() {
                 z: 3.0 * h_layer,
                 width_mm: 0.42,
                 height_mm: h_layer,
-            }],
+            }].into(),
             is_closed_loop: false,
             role_tag: "Perimeter::Inner",
         },
@@ -147,7 +147,7 @@ fn test_brick_stacking_z_elevation_and_dag_constraints() {
     let l1_odd_bead = world.beads.get(&l1_odd).unwrap();
     assert_eq!(l1_odd_bead.role_tag, "Perimeter::BrickStaggeredFull");
     assert!(
-        (l1_odd_bead.vertices[0].z - (0.5 * h_layer)).abs() < 1e-6,
+        (l1_odd_bead.vertices.materialized(&Default::default())[0].z - (0.5 * h_layer)).abs() < 1e-6,
         "Expected middle odd-ring Z to be 0.5 * h_layer"
     );
 }

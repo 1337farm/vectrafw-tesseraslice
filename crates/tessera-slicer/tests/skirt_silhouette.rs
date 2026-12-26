@@ -78,9 +78,10 @@ fn assert_no_skirt_midpoint_inside_contours(
         assert!(bead.is_closed_loop);
         let n = bead.vertices.len();
         assert!(n >= 4, "closed loop needs >= 3 distinct vertices");
+        let vertices = bead.vertices.materialized(&Default::default());
         for i in 0..n - 1 {
-            let a = bead.vertices[i];
-            let b = bead.vertices[i + 1];
+            let a = vertices[i];
+            let b = vertices[i + 1];
             let mid = [0.5 * (a.x + b.x), 0.5 * (a.y + b.y)];
             for c in contours {
                 assert!(
@@ -106,7 +107,7 @@ fn assert_no_skirt_midpoint_inside_contours(
 /// Bbox over all vertices of a bead, as `[min_x, min_y, max_x, max_y]`.
 fn bead_bbox(bead: &ExtrusionBeadComponent) -> [f64; 4] {
     contour_bbox_mm(&PolygonContour2D {
-        vertices: bead.vertices.iter().map(|v| [v.x, v.y]).collect(),
+        vertices: bead.vertices.materialized(&Default::default()).iter().map(|v| [v.x, v.y]).collect(),
         signed_area_mm2: 0.0,
     })
     .unwrap()
@@ -149,7 +150,7 @@ fn two_separated_boxes_get_single_skirt_around_both() {
         );
     }
     let innermost = &beads[0];
-    let loop_pts: Vec<[f64; 2]> = innermost.vertices.iter().map(|v| [v.x, v.y]).collect();
+    let loop_pts: Vec<[f64; 2]> = innermost.vertices.materialized(&Default::default()).iter().map(|v| [v.x, v.y]).collect();
     assert!(
         point_in_polygon_vertices(11.0, 5.0, &loop_pts),
         "innermost skirt loop must wrap the gap between the two boxes"
@@ -201,9 +202,10 @@ fn box_with_hole_gets_no_skirt_around_hole() {
     // Explicitly: no skirt segment midpoint inside the hole void.
     for bead in &beads {
         let n = bead.vertices.len();
+        let vertices = bead.vertices.materialized(&Default::default());
         for i in 0..n - 1 {
-            let a = bead.vertices[i];
-            let b = bead.vertices[i + 1];
+            let a = vertices[i];
+            let b = vertices[i + 1];
             let mid = [0.5 * (a.x + b.x), 0.5 * (a.y + b.y)];
             assert!(
                 !point_in_polygon(mid, &hole),
@@ -220,7 +222,7 @@ fn box_with_hole_gets_no_skirt_around_hole() {
     // the outer contour but inside the void — must be enclosed by the
     // innermost skirt loop (it is outside every solid footprint, the skirt
     // goes around the OUTER hull, not around the hole).
-    let loop_pts: Vec<[f64; 2]> = beads[0].vertices.iter().map(|v| [v.x, v.y]).collect();
+    let loop_pts: Vec<[f64; 2]> = beads[0].vertices.materialized(&Default::default()).iter().map(|v| [v.x, v.y]).collect();
     assert!(point_in_polygon_vertices(10.0, 10.0, &loop_pts));
     // Sanity: the hole center is inside the outer contour (fixture check).
     assert!(point_in_polygon([10.0, 10.0], &outer));

@@ -92,7 +92,7 @@ fn contour_perimeter_mm(contour: &PolygonContour2D) -> f64 {
 /// Path length of an extrusion bead (mm). Closed loops carry a duplicated
 /// closing vertex, so summing consecutive vertex pairs covers the whole loop.
 fn bead_path_length_mm(bead: &ExtrusionBeadComponent) -> f64 {
-    let v = &bead.vertices;
+    let v = bead.vertices.materialized(&Default::default());
     let mut len = 0.0;
     for i in 0..v.len().saturating_sub(1) {
         len += ((v[i + 1].x - v[i].x).powi(2) + (v[i + 1].y - v[i].y).powi(2)).sqrt();
@@ -140,6 +140,10 @@ fn layer_beads(pipe: &TesseraStreamingPipeline, layer_idx: u32) -> Vec<Extrusion
     sorted_ids
         .iter()
         .filter_map(|id| pipe.world.beads.get(id).cloned())
+        .map(|mut b| {
+            b.vertices.make_varied_mut(&pipe.world.bead_styles);
+            b
+        })
         .collect()
 }
 

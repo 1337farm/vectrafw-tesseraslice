@@ -239,7 +239,8 @@ fn main() {
             let mut wsum = 0.0;
             let mut hsum = 0.0;
             let mut pts = Vec::with_capacity(b.vertices.len());
-            for v in &b.vertices {
+            let vertices = vectra_cli::materialize_bead_vertices(b);
+            for v in &vertices {
                 if v.z > top {
                     top = v.z;
                 }

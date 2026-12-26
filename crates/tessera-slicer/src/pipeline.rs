@@ -2963,7 +2963,11 @@ impl TesseraStreamingPipeline {
                             )
                         });
                     packets.append(&mut seg_pkts);
-                    self.last_ordered_layer_beads.push(bead);
+                    let mut saved = bead;
+                    saved
+                        .vertices
+                        .make_varied_mut(&self.world.bead_styles);
+                    self.last_ordered_layer_beads.push(saved);
                 }
             }
         } else {
@@ -2979,7 +2983,11 @@ impl TesseraStreamingPipeline {
                 });
             for id in groups.into_iter().flatten() {
                 if let Some(bead) = self.world.beads.get(&id) {
-                    self.last_ordered_layer_beads.push(bead.clone());
+                    let mut saved = bead.clone();
+                    saved
+                        .vertices
+                        .make_varied_mut(&self.world.bead_styles);
+                    self.last_ordered_layer_beads.push(saved);
                     if let Some(last_xy) = bead.vertices.last_xy() {
                         self.last_layer_exit_xy = Some(last_xy);
                     }
@@ -5788,12 +5796,14 @@ impl TesseraStreamingPipeline {
                     });
                     if self.retain_ordered_layer_beads {
                         let mut saved = bead;
-                        if let crate::ecs_world::BeadVertices::Span { start, len, style_idx } = saved.vertices {
-                            saved.vertices = crate::ecs_world::BeadVertices::Uniform {
-                                xy: self.world.bead_styles.span_slice(start, len).to_vec(),
-                                style_idx,
-                            };
-                        }
+                        // Reports must be self-contained: materialize
+                        // arena-backed vertices (Span/Uniform) into inline
+                        // `Varied` vertices carrying full attributes, resolved
+                        // against the world's style table. Runs after
+                        // encoding, so the .vir packet stream is unaffected.
+                        saved
+                            .vertices
+                            .make_varied_mut(&self.world.bead_styles);
                         self.last_ordered_layer_beads.push(saved);
                     } else {
                         wall_clip_scratch.recycle_bead_vertices(bead.vertices);
@@ -5826,12 +5836,14 @@ impl TesseraStreamingPipeline {
                         });
                         if self.retain_ordered_layer_beads {
                             let mut saved = bead;
-                            if let crate::ecs_world::BeadVertices::Span { start, len, style_idx } = saved.vertices {
-                                saved.vertices = crate::ecs_world::BeadVertices::Uniform {
-                                    xy: self.world.bead_styles.span_slice(start, len).to_vec(),
-                                    style_idx,
-                                };
-                            }
+                            // Reports must be self-contained: materialize
+                            // arena-backed vertices (Span/Uniform) into inline
+                            // `Varied` vertices carrying full attributes, resolved
+                            // against the world's style table. Runs after
+                            // encoding, so the .vir packet stream is unaffected.
+                            saved
+                                .vertices
+                                .make_varied_mut(&self.world.bead_styles);
                             self.last_ordered_layer_beads.push(saved);
                         }
                         emitted += 1;

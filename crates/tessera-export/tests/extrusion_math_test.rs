@@ -7,7 +7,9 @@
 //! computation the pipeline's `encode_bead_to_vectra_ir_splines` performs).
 
 use tessera_export::PrintEstimator;
-use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
+use tessera_slicer::ecs_world::{
+    BeadVertex, BeadVertices, ExtrusionBeadComponent, UniformBeadStyleTable,
+};
 
 fn filament_area_mm2() -> f64 {
     PrintEstimator::new().filament_cross_section_mm2()
@@ -19,18 +21,28 @@ fn vertex(x: f64, y: f64, width_mm: f64, height_mm: f64) -> BeadVertex {
 
 fn open_bead(vertices: Vec<BeadVertex>) -> ExtrusionBeadComponent {
     ExtrusionBeadComponent {
-        vertices,
+        vertices: BeadVertices::Varied(vertices),
         is_closed_loop: false,
         role_tag: "Infill::Gyroid",
     }
+}
+
+/// Materializes a bead's vertices into an owned vec. The tests construct
+/// `Varied` beads, so the default style table is never consulted.
+fn materialize(bead: &ExtrusionBeadComponent) -> Vec<BeadVertex> {
+    let styles = UniformBeadStyleTable::default();
+    (0..bead.vertices.len())
+        .map(|i| bead.vertices.get(i, &styles).expect("index in range"))
+        .collect()
 }
 
 /// Compute filament consumption from bead geometry, matching the pipeline's
 /// `encode_bead_to_vectra_ir_splines` formula: for each span, filament +=
 /// avg_area * dist / fil_area, skipping degenerate segments.
 fn bead_filament_mm(bead: &ExtrusionBeadComponent) -> f64 {
+    let vertices = materialize(bead);
     let mut filament = 0.0;
-    for w in bead.vertices.windows(2) {
+    for w in vertices.windows(2) {
         let dx = w[1].x - w[0].x;
         let dy = w[1].y - w[0].y;
         let dist = (dx * dx + dy * dy).sqrt();
@@ -41,8 +53,8 @@ fn bead_filament_mm(bead: &ExtrusionBeadComponent) -> f64 {
         filament += avg_area * dist / filament_area_mm2();
     }
     if bead.is_closed_loop && bead.vertices.len() > 2 {
-        let last = bead.vertices.last().unwrap();
-        let first = bead.vertices.first().unwrap();
+        let last = vertices.last().unwrap();
+        let first = vertices.first().unwrap();
         let dx = first.x - last.x;
         let dy = first.y - last.y;
         let close_dist = (dx * dx + dy * dy).sqrt();
@@ -99,7 +111,7 @@ fn closed_loop_charges_the_closing_segment_exactly_once() {
     ];
     vertices.dedup_by(|a, b| a.x == b.x && a.y == b.y);
     let bead = ExtrusionBeadComponent {
-        vertices,
+        vertices: BeadVertices::Varied(vertices),
         is_closed_loop: true,
         role_tag: "Perimeter::Outer",
     };

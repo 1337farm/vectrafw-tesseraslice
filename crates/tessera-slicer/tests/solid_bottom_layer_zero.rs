@@ -52,7 +52,8 @@ fn bead_len(
         }
         n += 1;
         let mut l = 0.0;
-        for w in b.vertices.windows(2) {
+        let vertices = b.vertices.materialized(&world.bead_styles);
+        for w in vertices.windows(2) {
             let dx = w[1].x - w[0].x;
             let dy = w[1].y - w[0].y;
             l += (dx * dx + dy * dy).sqrt();

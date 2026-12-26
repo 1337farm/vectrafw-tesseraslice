@@ -115,8 +115,9 @@ fn main() {
         let mut len_mm = 0.0;
         let mut ends: Vec<([f64; 3], [f64; 3])> = Vec::with_capacity(count);
         for b in &bridges {
-            len_mm += chord_len_mm(&b.vertices);
-            if let Some(e) = endpoints(&b.vertices) {
+            let vertices = vectra_cli::materialize_bead_vertices(b);
+            len_mm += chord_len_mm(&vertices);
+            if let Some(e) = endpoints(&vertices) {
                 ends.push(e);
             }
         }

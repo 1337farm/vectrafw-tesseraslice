@@ -13,6 +13,18 @@ pub mod virtual_twin;
 /// far below one screen pixel at normal preview zoom).
 pub const PREVIEW_CHORD_FLATNESS_MM: f32 = 0.045;
 
+/// Materializes a bead's vertices into an owned vec for audit/dump tooling.
+/// Slice reports carry fully materialized `Varied` vertices (the retention
+/// path resolves arena-backed `Span`/`Uniform` storage against the world's
+/// style table), so the default style table is never consulted and every
+/// vertex attribute (x, y, z, width, height) is available inline.
+pub fn materialize_bead_vertices(
+    bead: &tessera_slicer::ecs_world::ExtrusionBeadComponent,
+) -> Vec<tessera_slicer::ecs_world::BeadVertex> {
+    bead.vertices
+        .materialized(&tessera_slicer::ecs_world::UniformBeadStyleTable::default())
+}
+
 /// Dependency-free RFC 4648 base64 for VPB1 packet-block transport.
 fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

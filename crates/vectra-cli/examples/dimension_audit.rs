@@ -87,7 +87,7 @@ fn main() {
         let h = lb
             .beads
             .iter()
-            .flat_map(|b| b.vertices.iter())
+            .flat_map(|b| vectra_cli::materialize_bead_vertices(b))
             .map(|v| v.height_mm)
             .fold(0.0f64, f64::max)
             .max(0.1);
@@ -103,7 +103,8 @@ fn main() {
             if !b.role_tag.starts_with("Perimeter::Outer") {
                 continue;
             }
-            for v in &b.vertices {
+            let vertices = vectra_cli::materialize_bead_vertices(b);
+            for v in &vertices {
                 let s = signed_distance(v.x, v.y, &contours);
                 let off = s + 0.5 * v.width_mm;
                 offsets.push(off);

@@ -46,7 +46,8 @@ fn test_case_a_synthetic_hole_no_bridge_in_hole_interior() {
 
     // Any bridge bead emitted must NOT have vertices inside the hole interior (5.0..35.0 x 5.0..35.0)
     for bead in &beads {
-        for v in &bead.vertices {
+        let vertices = bead.vertices.materialized(&Default::default());
+        for v in &vertices {
             let in_hole = v.x > 5.05 && v.x < 34.95 && v.y > 5.05 && v.y < 34.95;
             assert!(
                 !in_hole,
@@ -80,8 +81,9 @@ fn test_case_b_synthetic_slab_over_cavity_bridged_and_anchored() {
     for bead in &beads {
         assert_eq!(bead.role_tag, "Bridge::Line");
         assert_eq!(bead.vertices.len(), 2);
-        let x0 = bead.vertices[0].x;
-        let x1 = bead.vertices[1].x;
+        let vertices = bead.vertices.materialized(&Default::default());
+        let x0 = vertices[0].x;
+        let x1 = vertices[1].x;
         let (min_x, max_x) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
 
         // One endpoint anchored in pillar 1 (X <= 10.0)
@@ -191,7 +193,7 @@ fn test_case_c_thermal_order_9_lines_and_packet_order() {
                         width_mm: 0.42,
                         height_mm: 0.2,
                     },
-                ],
+                ].into(),
                 is_closed_loop: false,
                 role_tag: "Bridge::Line",
             }
@@ -205,7 +207,7 @@ fn test_case_c_thermal_order_9_lines_and_packet_order() {
     let planned_c: Vec<f64> = report
         .ordered_beads
         .iter()
-        .map(|b| b.vertices[0].x)
+        .map(|b| b.vertices.materialized(&Default::default())[0].x)
         .collect();
     assert_eq!(
         planned_c,
@@ -318,7 +320,8 @@ fn test_case_d_benchy_roof_bridging_and_floor_thickness() {
         .filter(|b| b.role_tag == "Bridge::Line")
         .collect();
     for bead in &l149_bridge_lines {
-        for v in &bead.vertices {
+        let vertices = bead.vertices.materialized(&Default::default());
+        for v in &vertices {
             let inside = tessera_slicer::gyroid_infill::point_in_polygon([v.x, v.y], &cabin_hole);
             assert!(
                 !inside,
@@ -355,7 +358,8 @@ fn test_case_d_benchy_roof_bridging_and_floor_thickness() {
     // Assertion 2c: Bridge lines have slight nozzle lift (+0.05 mm) to prevent droop
     let expected_bridge_z = (160.0 + 1.0) * h + 0.05;
     for bead in l160_beads.iter().filter(|b| b.role_tag == "Bridge::Line") {
-        for v in &bead.vertices {
+        let vertices = bead.vertices.materialized(&Default::default());
+        for v in &vertices {
             assert!(
                 (v.z - expected_bridge_z).abs() < 1e-4,
                 "Bridge line vertex z={:.3} must have +0.05 mm nozzle lift (expected {:.3})",

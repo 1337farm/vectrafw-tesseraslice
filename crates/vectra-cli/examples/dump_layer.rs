@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 b.is_closed_loop,
                 b.vertices.len()
             );
-            for (vi, v) in b.vertices.iter().enumerate() {
+            for (vi, v) in vectra_cli::materialize_bead_vertices(b).iter().enumerate() {
                 if vi > 0 {
                     print!(" ");
                 }

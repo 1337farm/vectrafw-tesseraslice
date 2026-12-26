@@ -128,9 +128,10 @@ fn audit_layer_zero_production_voids(
             continue;
         }
         let segment_count = if bead.is_closed_loop { n } else { n - 1 };
+        let vertices = vectra_cli::materialize_bead_vertices(bead);
         for i in 0..segment_count {
-            let a = &bead.vertices[i];
-            let b = &bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
+            let a = &vertices[i];
+            let b = &vertices[if i + 1 == n { 0 } else { i + 1 }];
             let mx = 0.5 * (a.x + b.x);
             let my = 0.5 * (a.y + b.y);
 
@@ -744,7 +745,7 @@ fn benchy_bottom_solid_consistency() {
                 continue;
             }
             n += 1;
-            let v = &b.vertices;
+            let v = vectra_cli::materialize_bead_vertices(b);
             for w in v.windows(2) {
                 let dx = w[1].x - w[0].x;
                 let dy = w[1].y - w[0].y;

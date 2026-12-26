@@ -149,9 +149,10 @@ fn test_benchy_layer0_all_hole_perimeters_exist() {
             if meta.layer_index == 0 {
                 if let Some(existing) = pipeline.world.beads.get(id) {
                     if existing.role_tag.starts_with("Perimeter::Hole") {
-                        for sw in 0..existing.vertices.len().saturating_sub(1) {
-                            let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
-                            let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
+                        let existing_v = existing.vertices.materialized(&pipeline.world.bead_styles);
+                        for sw in 0..existing_v.len().saturating_sub(1) {
+                            let s0 = [existing_v[sw].x, existing_v[sw].y];
+                            let s1 = [existing_v[sw + 1].x, existing_v[sw + 1].y];
                             for bw in 0..r8.vertices.len().saturating_sub(1) {
                                 let b0 = r8.vertices[bw];
                                 let b1 = r8.vertices[bw + 1];
@@ -175,9 +176,10 @@ fn test_benchy_layer0_all_hole_perimeters_exist() {
         if meta.layer_index == 0 {
             if let Some(existing) = pipeline.world.beads.get(id) {
                 if existing.role_tag.starts_with("Perimeter::Hole") {
-                    for sw in 0..existing.vertices.len().saturating_sub(1) {
-                        let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
-                        let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
+                    let existing_v = existing.vertices.materialized(&pipeline.world.bead_styles);
+                    for sw in 0..existing_v.len().saturating_sub(1) {
+                        let s0 = [existing_v[sw].x, existing_v[sw].y];
+                        let s1 = [existing_v[sw + 1].x, existing_v[sw + 1].y];
                         for bw in 0..contours[8].vertices.len().saturating_sub(1) {
                             let b0 = contours[8].vertices[bw];
                             let b1 = contours[8].vertices[bw + 1];
@@ -203,7 +205,7 @@ fn test_benchy_layer0_all_hole_perimeters_exist() {
                         meta.island_id,
                         bead.role_tag,
                         bead.vertices.len(),
-                        bead.vertices[0],
+                        bead.vertices.materialized(&pipeline.world.bead_styles)[0],
                     ));
                 }
             }
@@ -256,7 +258,8 @@ fn layer0_benchy_hull_and_engraved_text_zero_collisions() {
         if bead.vertices.len() < 2 {
             continue;
         }
-        for w in bead.vertices.windows(2) {
+        let vertices = bead.vertices.materialized(&pipeline.world.bead_styles);
+        for w in vertices.windows(2) {
             let seg = ExtrusionSegment {
                 x0: w[0].x,
                 y0: w[0].y,

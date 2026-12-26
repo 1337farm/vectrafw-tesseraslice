@@ -197,7 +197,8 @@ fn cube_slice_beads_obey_one_or_two_layer_projection() {
             }
             let mut top = f64::NEG_INFINITY;
             let mut bot = f64::INFINITY;
-            for v in &b.vertices {
+            let vertices = vectra_cli::materialize_bead_vertices(b);
+            for v in &vertices {
                 if v.z > top {
                     top = v.z;
                 }

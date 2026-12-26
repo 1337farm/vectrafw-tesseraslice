@@ -7,7 +7,9 @@
 
 use super::estimator::{PrintEstimator, PrintEstimatorConfig};
 use alloc::vec::Vec;
-use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
+use tessera_slicer::ecs_world::{
+    BeadVertex, BeadVertices, ExtrusionBeadComponent, UniformBeadStyleTable,
+};
 use vectra_core::math::abs_f64;
 
 // ------------------------------------------------------------------ config
@@ -188,10 +190,19 @@ fn vertex(x: f64, y: f64, width_mm: f64, height_mm: f64) -> BeadVertex {
 
 fn open_bead(vertices: Vec<BeadVertex>) -> ExtrusionBeadComponent {
     ExtrusionBeadComponent {
-        vertices,
+        vertices: BeadVertices::Varied(vertices),
         is_closed_loop: false,
         role_tag: "Infill::Gyroid",
     }
+}
+
+/// Materializes a bead's vertices into an owned vec. The tests construct
+/// `Varied` beads, so the default style table is never consulted.
+fn materialize(bead: &ExtrusionBeadComponent) -> Vec<BeadVertex> {
+    let styles = UniformBeadStyleTable::default();
+    (0..bead.vertices.len())
+        .map(|i| bead.vertices.get(i, &styles).expect("index in range"))
+        .collect()
 }
 
 fn filament_area_mm2() -> f64 {
@@ -208,7 +219,7 @@ fn straight_bead_filament_matches_deposited_volume() {
     let expected = 0.42 * 0.20 * length_mm / filament_area_mm2();
     // Verify the geometric formula (same as encode_bead_to_vectra_ir_splines)
     let mut filament = 0.0;
-    for w in bead.vertices.windows(2) {
+    for w in materialize(&bead).windows(2) {
         let dx = w[1].x - w[0].x;
         let dy = w[1].y - w[0].y;
         let dist = (dx * dx + dy * dy).sqrt();
@@ -229,7 +240,7 @@ fn tapered_span_is_charged_the_mean_cross_section() {
     let bead = open_bead(vec![vertex(0.0, 0.0, w0, h), vertex(length_mm, 0.0, w1, h)]);
     let expected = length_mm * h * (w0 + w1) * 0.5 / filament_area_mm2();
     let mut filament = 0.0;
-    for w in bead.vertices.windows(2) {
+    for w in materialize(&bead).windows(2) {
         let dx = w[1].x - w[0].x;
         let dy = w[1].y - w[0].y;
         let dist = (dx * dx + dy * dy).sqrt();
@@ -255,7 +266,7 @@ fn closed_loop_charges_the_closing_segment_exactly_once() {
     ];
     vertices.dedup_by(|a, b| a.x == b.x && a.y == b.y);
     let bead = ExtrusionBeadComponent {
-        vertices,
+        vertices: BeadVertices::Varied(vertices),
         is_closed_loop: true,
         role_tag: "Perimeter::Outer",
     };
@@ -264,7 +275,7 @@ fn closed_loop_charges_the_closing_segment_exactly_once() {
     // The pipeline's encode function handles closure; here we verify the
     // open-path portion plus the explicit closing segment.
     let mut filament = 0.0;
-    for w in bead.vertices.windows(2) {
+    for w in materialize(&bead).windows(2) {
         let dx = w[1].x - w[0].x;
         let dy = w[1].y - w[0].y;
         let dist = (dx * dx + dy * dy).sqrt();
@@ -272,7 +283,8 @@ fn closed_loop_charges_the_closing_segment_exactly_once() {
         filament += avg_area * dist / filament_area_mm2();
     }
     // Closing segment: last vertex → first vertex
-    let (Some(last), Some(first)) = (bead.vertices.last(), bead.vertices.first()) else {
+    let vertices = materialize(&bead);
+    let (Some(last), Some(first)) = (vertices.last(), vertices.first()) else {
         return;
     };
     let dx = first.x - last.x;
@@ -299,7 +311,7 @@ fn duplicate_and_degenerate_vertices_do_not_extrude() {
     ]);
     let expected = 0.42 * 0.20 * 10.0 / filament_area_mm2();
     let mut filament = 0.0;
-    for w in bead.vertices.windows(2) {
+    for w in materialize(&bead).windows(2) {
         let dx = w[1].x - w[0].x;
         let dy = w[1].y - w[0].y;
         let dist = (dx * dx + dy * dy).sqrt();
@@ -320,7 +332,7 @@ fn duplicate_and_degenerate_vertices_do_not_extrude() {
 fn single_vertex_and_empty_beads_consume_nothing() {
     let bead = open_bead(vec![]);
     let mut filament = 0.0;
-    for w in bead.vertices.windows(2) {
+    for w in materialize(&bead).windows(2) {
         let dx = w[1].x - w[0].x;
         let dy = w[1].y - w[0].y;
         let dist = (dx * dx + dy * dy).sqrt();
@@ -332,7 +344,7 @@ fn single_vertex_and_empty_beads_consume_nothing() {
 
     let bead = open_bead(vec![vertex(3.0, 3.0, 0.42, 0.20)]);
     let mut filament = 0.0;
-    for w in bead.vertices.windows(2) {
+    for w in materialize(&bead).windows(2) {
         let dx = w[1].x - w[0].x;
         let dy = w[1].y - w[0].y;
         let dist = (dx * dx + dy * dy).sqrt();

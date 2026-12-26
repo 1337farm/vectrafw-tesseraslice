@@ -89,7 +89,7 @@ fn run(travel_opt: bool) {
         let mut has_wall = vec![false; contours.len()];
         let mut has_fill = vec![false; contours.len()];
         for b in &pipe.last_ordered_layer_beads {
-            let Some(v) = b.vertices.get(b.vertices.len() / 2) else {
+            let Some(v) = b.vertices.get(b.vertices.len() / 2, &Default::default()) else {
                 continue;
             };
             let Some(i) = island_of(v.x, v.y) else {

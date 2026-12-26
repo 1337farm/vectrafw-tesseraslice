@@ -423,9 +423,10 @@ fn main() -> ExitCode {
             }
             let segs = if bead.is_closed_loop { n } else { n - 1 };
             bead_segments += segs;
+            let vertices = vectra_cli::materialize_bead_vertices(bead);
             for i in 0..segs {
-                let a = &bead.vertices[i];
-                let b = &bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
+                let a = &vertices[i];
+                let b = &vertices[if i + 1 == n { 0 } else { i + 1 }];
                 let mid = [0.5 * (a.x + b.x), 0.5 * (a.y + b.y)];
                 let region_solid = classifier.is_solid(mid);
                 if bead_matches_classifier(skin, region_solid) {
@@ -498,7 +499,8 @@ fn main() -> ExitCode {
             }
         } else {
             for bead in &layer.beads {
-                for v in &bead.vertices {
+                let vertices = vectra_cli::materialize_bead_vertices(bead);
+                for v in &vertices {
                     if v.x < min_x {
                         min_x = v.x;
                     }
@@ -608,9 +610,10 @@ fn main() -> ExitCode {
                 || rt.starts_with("Aero::")
                 || rt.starts_with("Perimeter::Overhang");
             let seg_count = if bead.is_closed_loop { n } else { n - 1 };
+            let vertices = vectra_cli::materialize_bead_vertices(bead);
             for i in 0..seg_count {
-                let a = &bead.vertices[i];
-                let b = &bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
+                let a = &vertices[i];
+                let b = &vertices[if i + 1 == n { 0 } else { i + 1 }];
                 segs.push(SegEnv {
                     ax: a.x,
                     ay: a.y,

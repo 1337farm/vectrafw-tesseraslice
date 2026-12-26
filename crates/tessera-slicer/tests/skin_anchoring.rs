@@ -80,7 +80,8 @@ fn test_synthetic_slab_with_hole_below_merges_across_role_boundaries() {
             2,
             "skin beads on a convex contour must be single continuous lines"
         );
-        let (p0, p1) = (&bead.vertices[0], &bead.vertices[1]);
+        let vertices = bead.vertices.materialized(&Default::default());
+        let (p0, p1) = (&vertices[0], &vertices[1]);
         let len = sqrt_f64((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y));
 
         // If the bead crosses the void [15, 35], both ends must be outside the hole [15, 35]
@@ -139,7 +140,8 @@ fn test_skin_end_next_to_hole_not_retracted_into_air() {
     );
 
     for bead in &beads {
-        for v in &bead.vertices {
+        let vertices = bead.vertices.materialized(&Default::default());
+        for v in &vertices {
             // No vertex should land inside the void [20.05, 29.95]
             let in_void = v.x > 20.05 && v.x < 29.95 && v.y > 20.05 && v.y < 29.95;
             assert!(
@@ -246,7 +248,8 @@ fn test_benchy_layer160_anchored_solid_skin_runs() {
         if !bead.role_tag.starts_with("Skin::") || bead.is_closed_loop || bead.vertices.len() < 2 {
             continue;
         }
-        let (p0, p1) = (&bead.vertices[0], &bead.vertices[bead.vertices.len() - 1]);
+        let vertices = bead.vertices.materialized(&Default::default());
+        let (p0, p1) = (&vertices[0], &vertices[vertices.len() - 1]);
         let len = sqrt_f64((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y));
         if len < 1.0 {
             let start_air = !parity.is_supported([p0.x, p0.y]);
@@ -290,11 +293,12 @@ fn test_benchy_layer0_solid_skin_connects_to_walls() {
         if bead.role_tag.starts_with("Perimeter::") && bead.vertices.len() >= 2 {
             let n = bead.vertices.len();
             let seg_count = if bead.is_closed_loop { n } else { n - 1 };
+            let vertices = bead.vertices.materialized(&Default::default());
             for i in 0..seg_count {
-                let p0 = [bead.vertices[i].x, bead.vertices[i].y];
+                let p0 = [vertices[i].x, vertices[i].y];
                 let p1 = [
-                    bead.vertices[if i + 1 == n { 0 } else { i + 1 }].x,
-                    bead.vertices[if i + 1 == n { 0 } else { i + 1 }].y,
+                    vertices[if i + 1 == n { 0 } else { i + 1 }].x,
+                    vertices[if i + 1 == n { 0 } else { i + 1 }].y,
                 ];
                 wall_segments.push((p0, p1, bead.role_tag));
             }
@@ -325,10 +329,11 @@ fn test_benchy_layer0_solid_skin_connects_to_walls() {
             continue;
         }
         solid_skin_count += 1;
-        let p_start = [bead.vertices[0].x, bead.vertices[0].y];
+        let vertices = bead.vertices.materialized(&Default::default());
+        let p_start = [vertices[0].x, vertices[0].y];
         let p_end = [
-            bead.vertices[bead.vertices.len() - 1].x,
-            bead.vertices[bead.vertices.len() - 1].y,
+            vertices[vertices.len() - 1].x,
+            vertices[vertices.len() - 1].y,
         ];
 
         let min_d_start = wall_segments

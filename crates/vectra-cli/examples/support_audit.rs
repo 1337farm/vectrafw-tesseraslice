@@ -67,7 +67,7 @@ fn main() {
         let h = lb
             .beads
             .iter()
-            .flat_map(|b| b.vertices.iter())
+            .flat_map(|b| vectra_cli::materialize_bead_vertices(b))
             .map(|v| v.height_mm)
             .fold(0.0f64, f64::max)
             .max(0.1);
@@ -108,14 +108,15 @@ fn main() {
             if n == 0 {
                 continue;
             }
+            let vertices = vectra_cli::materialize_bead_vertices(b);
             let segs_n = if b.is_closed_loop {
                 n
             } else {
                 n.saturating_sub(1).max(1)
             };
             for i in 0..segs_n {
-                let a = &b.vertices[i];
-                let c = &b.vertices[if i + 1 == n { 0 } else { i + 1 }];
+                let a = &vertices[i];
+                let c = &vertices[if i + 1 == n { 0 } else { i + 1 }];
                 if !b.is_closed_loop && i + 1 >= n {
                     break;
                 }

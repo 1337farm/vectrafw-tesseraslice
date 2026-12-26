@@ -32,7 +32,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
+use tessera_slicer::ecs_world::{BeadVertex, BeadVertices, ExtrusionBeadComponent};
 use tessera_slicer::infill_patterns::{MultiPatternInfillGenerator, ScanlineSpec};
 use tessera_slicer::lean_profile;
 use tessera_slicer::mesh_slicer::PolygonContour2D;
@@ -538,7 +538,7 @@ fn work_travel(n: usize) -> usize {
             let gy = (i / 15) as f64 * 12.0;
             let jitter = ((i * 37) % 11) as f64 * 0.4;
             ExtrusionBeadComponent {
-                vertices: vec![
+                vertices: BeadVertices::Varied(vec![
                     BeadVertex {
                         x: gx + jitter,
                         y: gy,
@@ -553,7 +553,7 @@ fn work_travel(n: usize) -> usize {
                         width_mm: 0.45,
                         height_mm: 0.2,
                     },
-                ],
+                ]),
                 is_closed_loop: false,
                 role_tag: "Infill::Sparse",
             }
@@ -621,7 +621,7 @@ fn audit_output_waste(fixture: &PathBuf, intent: &str, wall_s: f64, failures: &m
                 short_beads += 1;
             }
             let mut bead_zero = 0usize;
-            for w in bead.vertices.windows(2) {
+            for w in vectra_cli::materialize_bead_vertices(bead).windows(2) {
                 if (w[0].x - w[1].x).abs() < 1e-9 && (w[0].y - w[1].y).abs() < 1e-9 {
                     bead_zero += 1;
                 }

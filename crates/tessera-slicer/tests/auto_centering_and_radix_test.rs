@@ -119,7 +119,7 @@ fn test_sliding_window_scoping_guards() {
                     width_mm: 0.45,
                     height_mm: 0.20,
                 },
-            ],
+            ].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Inner",
         },
@@ -149,7 +149,7 @@ fn test_sliding_window_scoping_guards() {
                     width_mm: 0.45,
                     height_mm: 0.20,
                 },
-            ],
+            ].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Inner",
         },
@@ -166,8 +166,9 @@ fn test_sliding_window_scoping_guards() {
         b_l0.role_tag, "Perimeter::Inner",
         "Layer 0 bead must not be mutated"
     );
-    assert_eq!(b_l0.vertices[0].z, 0.20);
-    assert_eq!(b_l0.vertices[0].width_mm, 0.45);
+    let b_l0v = b_l0.vertices.materialized(&Default::default());
+    assert_eq!(b_l0v[0].z, 0.20);
+    assert_eq!(b_l0v[0].width_mm, 0.45);
 
     // Verify: Layer 1 bead WAS mutated
     let b_l1 = world.beads.get(&e_l1).unwrap();
@@ -176,7 +177,7 @@ fn test_sliding_window_scoping_guards() {
     // odd course below ([0.2,0.4] -> [0.1,0.3]), chaining the half-bond
     // column with no unbonded pocket (wall_solid_bond). The old upward
     // stagger landed a full slab too high and left odd columns void.
-    assert!((b_l1.vertices[0].z - 0.30).abs() < 1e-4);
+    assert!((b_l1.vertices.materialized(&Default::default())[0].z - 0.30).abs() < 1e-4);
 
     // Test AeroThermal draft shield layer scoping and distinct ring index
     let _e_outer_l0 = world.spawn_perimeter(
@@ -203,7 +204,7 @@ fn test_sliding_window_scoping_guards() {
                     width_mm: 0.42,
                     height_mm: 0.20,
                 },
-            ],
+            ].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
         },
@@ -233,7 +234,7 @@ fn test_sliding_window_scoping_guards() {
                     width_mm: 0.42,
                     height_mm: 0.20,
                 },
-            ],
+            ].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
         },
@@ -322,7 +323,7 @@ fn test_scarf_seam_continuous_ramps() {
                     width_mm: 0.42,
                     height_mm: 0.20,
                 },
-            ],
+            ].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
         },
@@ -337,11 +338,12 @@ fn test_scarf_seam_continuous_ramps() {
     assert!(bead.vertices.len() >= 8);
 
     // Verify start ramp height increases from near-zero
-    assert!(bead.vertices[0].height_mm < 0.05);
-    assert!(bead.vertices[4].height_mm > 0.18);
+    let vertices = bead.vertices.materialized(&Default::default());
+    assert!(vertices[0].height_mm < 0.05);
+    assert!(vertices[4].height_mm > 0.18);
 
     // Verify end ramp height decreases to near-zero
-    let last = bead.vertices.last().unwrap();
+    let last = bead.vertices.last(&Default::default()).unwrap();
     assert!(last.height_mm < 0.05);
 }
 
@@ -359,7 +361,8 @@ fn test_variable_width_medial_axis_integration() {
     let b = bead.unwrap();
     assert_eq!(b.role_tag, "Perimeter::VariableWidth");
     assert!(b.vertices.len() >= 2);
-    for v in &b.vertices {
+    let vertices = b.vertices.materialized(&Default::default());
+    for v in &vertices {
         assert!(v.width_mm >= 0.25 && v.width_mm <= 0.65);
         assert!(
             (v.width_mm - 0.4).abs() < 1e-6,

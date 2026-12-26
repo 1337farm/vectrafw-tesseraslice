@@ -57,10 +57,11 @@ fn skirt_smooth_rubber_band_ignores_concave_angles() {
 
         // Invariant 1: Smooth rubber band (strictly convex hull)
         // All adjacent edge turns must have non-negative 2D cross product.
+        let vertices = bead.vertices.materialized(&Default::default());
         for i in 0..(n - 2) {
-            let p0 = bead.vertices[i];
-            let p1 = bead.vertices[i + 1];
-            let p2 = bead.vertices[i + 2];
+            let p0 = vertices[i];
+            let p1 = vertices[i + 1];
+            let p2 = vertices[i + 2];
             let cp = cross_2d(p0.x, p0.y, p1.x, p1.y, p2.x, p2.y);
             assert!(
                 cp >= -1e-4,
@@ -72,7 +73,8 @@ fn skirt_smooth_rubber_band_ignores_concave_angles() {
         }
 
         // Invariant 2: Does not enter the concave valley (y >= 20 in the slot x in [30, 70])
-        for v in &bead.vertices {
+        let vertices = bead.vertices.materialized(&Default::default());
+        for v in &vertices {
             if v.x > 32.0 && v.x < 68.0 {
                 // In the valley region, the skirt must NOT dip down into the slot
                 assert!(
@@ -86,7 +88,8 @@ fn skirt_smooth_rubber_band_ignores_concave_angles() {
         }
 
         // Invariant 3: Clearance >= skirt_distance_mm (4.0 mm) from all contour points
-        for v in &bead.vertices {
+        let vertices = bead.vertices.materialized(&Default::default());
+        for v in &vertices {
             let dist_sq = min_dist_sq_to_polygon_boundary(v.x, v.y, &u_contour.vertices);
             let dist = dist_sq.sqrt();
             assert!(
@@ -131,10 +134,11 @@ fn skirt_star_shape_convexity() {
     let n = bead.vertices.len();
 
     // Convexity check: skirt around the star must be a smooth convex envelope
+    let vertices = bead.vertices.materialized(&Default::default());
     for i in 0..(n - 2) {
-        let p0 = bead.vertices[i];
-        let p1 = bead.vertices[i + 1];
-        let p2 = bead.vertices[i + 2];
+        let p0 = vertices[i];
+        let p1 = vertices[i + 1];
+        let p2 = vertices[i + 2];
         let cp = cross_2d(p0.x, p0.y, p1.x, p1.y, p2.x, p2.y);
         assert!(cp >= -1e-4, "star skirt must be convex at v{}", i + 1);
     }

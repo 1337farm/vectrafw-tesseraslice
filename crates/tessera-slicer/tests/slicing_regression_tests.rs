@@ -175,7 +175,7 @@ fn test_layer_3_cabin_step_has_complete_walls_and_solid_surface() {
     // closed-loop outer wall to width 0 (a clean start/stop taper), so we allow
     // the *last* vertex of closed loops to have zero width.
     for bead in world.beads.values() {
-        for (i, v) in bead.vertices.iter().enumerate() {
+        for (i, v) in bead.vertices.materialized(&world.bead_styles).iter().enumerate() {
             assert!(
                 v.x.is_finite() && v.y.is_finite() && v.z.is_finite(),
                 "Layer 3: bead {:?} vertex {} has non-finite coordinates",
@@ -266,7 +266,7 @@ fn test_no_odd_travel_moves_between_islands() {
                 width_mm: 0.42,
                 height_mm: 0.20,
             },
-        ],
+        ].into(),
         is_closed_loop: false,
         role_tag: "Infill::Sparse",
     };
@@ -286,7 +286,7 @@ fn test_no_odd_travel_moves_between_islands() {
                 width_mm: 0.42,
                 height_mm: 0.20,
             },
-        ],
+        ].into(),
         is_closed_loop: false,
         role_tag: "Infill::Sparse",
     };
@@ -348,7 +348,7 @@ fn test_travel_moves_stay_within_island_when_combing() {
                 width_mm: 0.42,
                 height_mm: 0.20,
             },
-        ],
+        ].into(),
         is_closed_loop: false,
         role_tag: "Skin::SolidTop",
     };
@@ -368,7 +368,7 @@ fn test_travel_moves_stay_within_island_when_combing() {
                 width_mm: 0.42,
                 height_mm: 0.20,
             },
-        ],
+        ].into(),
         is_closed_loop: false,
         role_tag: "Skin::SolidTop",
     };
@@ -388,7 +388,7 @@ fn test_travel_moves_stay_within_island_when_combing() {
                 width_mm: 0.42,
                 height_mm: 0.20,
             },
-        ],
+        ].into(),
         is_closed_loop: false,
         role_tag: "Skin::SolidTop",
     };
@@ -477,9 +477,10 @@ fn test_cooling_fins_do_not_overlap_part_geometry() {
     use tessera_slicer::gyroid_infill::point_in_polygon;
 
     for ear in &ears {
+        let ear_v = ear.vertices.materialized(&Default::default());
         // The pad center should lie outside the part polygon
-        let cx = ear.vertices.iter().map(|v| v.x).sum::<f64>() / ear.vertices.len() as f64;
-        let cy = ear.vertices.iter().map(|v| v.y).sum::<f64>() / ear.vertices.len() as f64;
+        let cx = ear_v.iter().map(|v| v.x).sum::<f64>() / ear_v.len() as f64;
+        let cy = ear_v.iter().map(|v| v.y).sum::<f64>() / ear_v.len() as f64;
         assert!(
             !point_in_polygon([cx, cy], &tri),
             "Mouse-ear pad center ({:.2}, {:.2}) must not lie inside part contour",
@@ -487,7 +488,7 @@ fn test_cooling_fins_do_not_overlap_part_geometry() {
             cy
         );
         // All pad vertices must be outside the part (no collision)
-        for v in &ear.vertices {
+        for v in &ear_v {
             assert!(
                 !point_in_polygon([v.x, v.y], &tri),
                 "Mouse-ear vertex ({:.2}, {:.2}) must not collide with part geometry",
@@ -548,10 +549,14 @@ fn test_layer_zero_travel_moves_sanity() {
                 continue;
             }
             let phase = print_order_rank_for_test(bead.role_tag) as usize;
+            let mut saved = bead.clone();
+            // The unstyled planner entry points cannot resolve arena-backed
+            // (Span) vertices; materialize against the world's style table.
+            saved.vertices.make_varied_mut(&world.bead_styles);
             island_phase_groups
                 .entry((meta.island_id, phase))
                 .or_default()
-                .push(bead.clone());
+                .push(saved);
         }
     }
 
@@ -617,7 +622,7 @@ fn test_layer_zero_travel_moves_sanity() {
 
         // Update last_exit from the last bead in this group
         if let Some(last_b) = report.ordered_beads.last() {
-            if let Some(last_v) = last_b.vertices.last() {
+            if let Some(last_v) = last_b.vertices.last(&world.bead_styles) {
                 last_exit = Some([last_v.x, last_v.y]);
             }
         }
@@ -701,7 +706,7 @@ fn test_benchy_layer_three_has_walls_and_travel_sanity() {
             "Layer 3: bead {:?} has fewer than 2 vertices",
             bead.role_tag
         );
-        for (i, v) in bead.vertices.iter().enumerate() {
+        for (i, v) in bead.vertices.materialized(&world.bead_styles).iter().enumerate() {
             assert!(
                 v.x.is_finite() && v.y.is_finite() && v.z.is_finite(),
                 "Layer 3: bead {:?} vertex {} has non-finite coordinates",

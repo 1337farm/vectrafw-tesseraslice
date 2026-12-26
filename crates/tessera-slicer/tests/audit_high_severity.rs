@@ -174,7 +174,7 @@ fn new02_full_pipeline_bounds_quintic_between_guard_samples() {
             audit_bead_vertex(1.0, 0.65),
             audit_bead_vertex(0.9, 0.05),
             audit_bead_vertex(1.0, 0.0),
-        ],
+        ].into(),
         is_closed_loop: false,
         role_tag: "Audit::QuinticBounds",
     };

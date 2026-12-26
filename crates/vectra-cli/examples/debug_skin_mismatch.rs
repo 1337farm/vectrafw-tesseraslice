@@ -214,9 +214,10 @@ fn main() -> ExitCode {
             continue;
         }
         let segs = if bead.is_closed_loop { n } else { n - 1 };
+        let vertices = vectra_cli::materialize_bead_vertices(bead);
         for i in 0..segs {
-            let a = &bead.vertices[i];
-            let b = &bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
+            let a = &vertices[i];
+            let b = &vertices[if i + 1 == n { 0 } else { i + 1 }];
             let mid = [0.5 * (a.x + b.x), 0.5 * (a.y + b.y)];
             let ka = clf_audit.kind_at(mid);
             let kp = clf_pipe.kind_at(mid);
@@ -342,9 +343,10 @@ fn main() -> ExitCode {
             emitted += 1;
             let n = bead.vertices.len();
             let segs = if bead.is_closed_loop { n } else { n - 1 };
+            let vertices = vectra_cli::materialize_bead_vertices(bead);
             for i in 0..segs {
-                let a = &bead.vertices[i];
-                let b = &bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
+                let a = &vertices[i];
+                let b = &vertices[if i + 1 == n { 0 } else { i + 1 }];
                 let mid = [0.5 * (a.x + b.x), 0.5 * (a.y + b.y)];
                 if clf_pipe.kind_at(mid) == InfillRegionKind::SparseInternal {
                     emitted_mismatch += 1;

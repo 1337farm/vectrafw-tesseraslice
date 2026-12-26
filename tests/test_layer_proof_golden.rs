@@ -176,7 +176,8 @@ fn cube_slice_bead_spans_touch_one_or_two_slabs() {
             }
             let mut top = f64::NEG_INFINITY;
             let mut bot = f64::INFINITY;
-            for v in &bead.vertices {
+            let vertices = vectra_cli::materialize_bead_vertices(bead);
+            for v in &vertices {
                 if v.z > top {
                     top = v.z;
                 }

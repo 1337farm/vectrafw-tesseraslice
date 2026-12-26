@@ -23,7 +23,7 @@ use tessera_slicer::adhesion::{AdhesionConfig, AdhesionPass};
 use tessera_slicer::bridging::{
     point_in_solid_parity, BridgeConfig, BridgingPass, ContourParityIndex,
 };
-use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
+use tessera_slicer::ecs_world::{BeadVertex, BeadVertices, ExtrusionBeadComponent};
 use tessera_slicer::ingest_vault::QuantizedTriangleMicron;
 use tessera_slicer::ironing::{IroningConfig, IroningPass};
 use tessera_slicer::mesh_slicer::PolygonContour2D;
@@ -1155,8 +1155,7 @@ fn adhesion_offset_pins(pins: &BTreeMap<String, String>) {
     ];
     for (i, bead) in skirt.iter().enumerate() {
         assert_eq!(bead.role_tag, "Adhesion::Skirt");
-        let xmin = bead
-            .vertices
+        let xmin = vectra_cli::materialize_bead_vertices(bead)
             .iter()
             .map(|v| v.x)
             .fold(f64::INFINITY, f64::min);
@@ -1176,8 +1175,7 @@ fn adhesion_offset_pins(pins: &BTreeMap<String, String>) {
         pin_int(pins, "brimOffset_420_210_2"),
     ];
     for (i, bead) in brim.iter().enumerate() {
-        let xmin = bead
-            .vertices
+        let xmin = vectra_cli::materialize_bead_vertices(bead)
             .iter()
             .map(|v| v.x)
             .fold(f64::INFINITY, f64::min);
@@ -1249,7 +1247,8 @@ fn raft_pins(pins: &BTreeMap<String, String>) {
         let tier: Vec<_> = beads.iter().filter(|b| b.role_tag == tag).collect();
         assert!(!tier.is_empty());
         for b in &tier {
-            for v in &b.vertices {
+            let vertices = vectra_cli::materialize_bead_vertices(b);
+            for v in &vertices {
                 assert!((v.z - um(zk)).abs() < 1e-9, "{tag} z {} vs {}", v.z, um(zk));
                 assert!((v.width_mm - um(wk)).abs() < 1e-9, "{tag} width");
                 assert!((v.height_mm - um(hk)).abs() < 1e-9, "{tag} height");
@@ -1262,21 +1261,18 @@ fn raft_pins(pins: &BTreeMap<String, String>) {
         .iter()
         .filter(|b| b.role_tag == "Raft::Base")
         .collect();
-    assert!(
-        base[0].vertices[0].x < base[0].vertices[1].x,
-        "base line 0 +x"
-    );
-    assert!(
-        base[1].vertices[0].x > base[1].vertices[1].x,
-        "base line 1 −x"
-    );
+    let base0v = vectra_cli::materialize_bead_vertices(base[0]);
+    let base1v = vectra_cli::materialize_bead_vertices(base[1]);
+    assert!(base0v[0].x < base0v[1].x, "base line 0 +x");
+    assert!(base1v[0].x > base1v[1].x, "base line 1 −x");
     assert_eq!(pin_int(pins, "raftSerp0"), 1);
     assert_eq!(pin_int(pins, "raftSerp1"), -1);
 
     // Last counted line positions (inclusive bound: line 7 at 12900 µm; the
     // next would be 15400 > 15000).
+    let base7v = vectra_cli::materialize_bead_vertices(base[7]);
     assert_eq!(
-        (base[7].vertices[0].y * 1000.0).round() as i64,
+        (base7v[0].y * 1000.0).round() as i64,
         pin_int(pins, "raftBaseLast"),
         "base last line y (µm)"
     );
@@ -1284,8 +1280,9 @@ fn raft_pins(pins: &BTreeMap<String, String>) {
         .iter()
         .filter(|b| b.role_tag == "Raft::Interface")
         .collect();
+    let iface19v = vectra_cli::materialize_bead_vertices(iface[19]);
     assert_eq!(
-        (iface[19].vertices[0].x * 1000.0).round() as i64,
+        (iface19v[0].x * 1000.0).round() as i64,
         pin_int(pins, "raftIfaceLast"),
         "interface last line x (µm)"
     );
@@ -1293,8 +1290,9 @@ fn raft_pins(pins: &BTreeMap<String, String>) {
         .iter()
         .filter(|b| b.role_tag == "Raft::Surface")
         .collect();
+    let surf52v = vectra_cli::materialize_bead_vertices(surf[52]);
     assert_eq!(
-        (surf[52].vertices[0].y * 1000.0).round() as i64,
+        (surf52v[0].y * 1000.0).round() as i64,
         pin_int(pins, "raftSurfLast"),
         "surface last line y (µm)"
     );
@@ -1559,7 +1557,8 @@ fn mouse_ear_pins(pins: &BTreeMap<String, String>) {
         assert_eq!(bead.vertices.len(), 5, "loop {loop_idx} vertex count");
         assert_eq!(bead.role_tag, "Adhesion::Brim");
 
-        for v in &bead.vertices[0..4] {
+        let vertices = vectra_cli::materialize_bead_vertices(bead);
+        for v in &vertices[0..4] {
             // Every corner vertex sits inside exactly one ear circle and was
             // deflected radially to exactly `outward_r` from that center.
             let near = ear_centers
@@ -1593,7 +1592,8 @@ fn mouse_ear_pins(pins: &BTreeMap<String, String>) {
     // (−0.21, −0.21), d = 3.852 < 4 → deflected to radius 4.21 → lands at
     // (+0.0428, +0.0428), i.e. INSIDE the part footprint [0,10]² — the
     // inside-part cull runs BEFORE deflection, so the deflected vertex is kept.
-    let v00 = &brim[0].vertices[0];
+    let brim0v = vectra_cli::materialize_bead_vertices(&brim[0]);
+    let v00 = &brim0v[0];
     assert!(
         v00.x > 0.0 && v00.y > 0.0,
         "quirk: deflected into footprint"
@@ -1602,7 +1602,8 @@ fn mouse_ear_pins(pins: &BTreeMap<String, String>) {
     // Loop 2 (offset 1.05): d = (2.9341 − 1.05)·√2 ≈ 2.664 < 4 → radius 5.05 →
     // (+0.6368, +0.6368), also inside the footprint. Boundary stays strict:
     // a vertex exactly ON r would be untouched (earDeflects_1600_1600 = false).
-    let v20 = &brim[2].vertices[0];
+    let brim2v = vectra_cli::materialize_bead_vertices(&brim[2]);
+    let v20 = &brim2v[0];
     assert!((v20.x - 0.6368).abs() < 1e-3, "loop-2 corner at {}", v20.x);
 }
 
@@ -1655,19 +1656,20 @@ fn variable_width_pins(pins: &BTreeMap<String, String>) {
     ] {
         let contour = rect(0.0, 0.0, slot_mm, 100.0);
         let mut bead = ExtrusionBeadComponent {
-            vertices: vec![BeadVertex {
+            vertices: BeadVertices::Varied(vec![BeadVertex {
                 x: slot_mm / 2.0,
                 y: 50.0,
                 z: 0.2,
                 width_mm: 999.0,
                 height_mm: 0.2,
-            }],
+            }]),
             is_closed_loop: false,
             role_tag: "VariableWidth::Medial",
         };
         pass.modulate_bead_widths(&mut bead, &contour);
+        let mv = vectra_cli::materialize_bead_vertices(&bead);
         assert_eq!(
-            (bead.vertices[0].width_mm * 1000.0).round() as i64,
+            (mv[0].width_mm * 1000.0).round() as i64,
             pin_int(pins, key),
             "modulate_bead_widths in a {slot_mm} mm slot"
         );
@@ -1677,18 +1679,19 @@ fn variable_width_pins(pins: &BTreeMap<String, String>) {
     // leaves the anomalous width untouched: the gate is real.
     let contour = rect(0.0, 0.0, 3.0, 100.0);
     let mut bead = ExtrusionBeadComponent {
-        vertices: vec![BeadVertex {
+        vertices: BeadVertices::Varied(vec![BeadVertex {
             x: 1.5,
             y: 50.0,
             z: 0.2,
             width_mm: 999.0,
             height_mm: 0.2,
-        }],
+        }]),
         is_closed_loop: false,
         role_tag: "VariableWidth::Medial",
     };
     pass.modulate_bead_widths(&mut bead, &contour);
-    assert_eq!(bead.vertices[0].width_mm, 999.0, "not thin → untouched");
+    let mv = vectra_cli::materialize_bead_vertices(&bead);
+    assert_eq!(mv[0].width_mm, 999.0, "not thin → untouched");
     assert_eq!(
         pass.is_thin_region(1.5),
         pin_bool(pins, "thinRegion_250_650_1500"),
@@ -1749,29 +1752,26 @@ fn ironing_pins(pins: &BTreeMap<String, String>) {
     // region edge: that is the half-spacing offset the old model missed.
     for (i, bead) in beads.iter().enumerate() {
         let expected = 100.0 + (0.5 + i as f64) * 0.1;
+        let vertices = vectra_cli::materialize_bead_vertices(bead);
         assert!(
-            (bead.vertices[0].y - expected).abs() < 2e-3,
+            (vertices[0].y - expected).abs() < 2e-3,
             "line {i} at y={} expected {expected}",
-            bead.vertices[0].y
+            vertices[0].y
         );
-        assert_eq!(bead.vertices[0].z, 10.0, "ironing z is the layer z");
-        assert_eq!(bead.vertices[0].width_mm, 0.10, "bead width = spacing");
+        assert_eq!(vertices[0].z, 10.0, "ironing z is the layer z");
+        assert_eq!(vertices[0].width_mm, 0.10, "bead width = spacing");
         assert!(
-            (bead.vertices[0].height_mm - 0.02).abs() < 1e-9,
+            (vertices[0].height_mm - 0.02).abs() < 1e-9,
             "bead height = layer_height · flow_ratio"
         );
         assert_eq!(bead.role_tag, "Ironing::Pass");
     }
 
     // Serpentine: line 0 runs +x, line 1 runs −x.
-    assert!(
-        beads[0].vertices[0].x < beads[0].vertices[1].x,
-        "line 0 runs +x"
-    );
-    assert!(
-        beads[1].vertices[0].x > beads[1].vertices[1].x,
-        "line 1 runs −x (flip)"
-    );
+    let iron0v = vectra_cli::materialize_bead_vertices(&beads[0]);
+    let iron1v = vectra_cli::materialize_bead_vertices(&beads[1]);
+    assert!(iron0v[0].x < iron0v[1].x, "line 0 runs +x");
+    assert!(iron1v[0].x > iron1v[1].x, "line 1 runs −x (flip)");
 
     // Time budget: full raster = 100 lines × 10 mm = 1000 mm. With the exact
     // model segment (10 mm) and budget L = v·cap·A = 20·15 = 300 mm, the kept
@@ -1782,8 +1782,9 @@ fn ironing_pins(pins: &BTreeMap<String, String>) {
     // budget A = 101 mm² (L = 303 mm → 30 kept in both models) and assert the
     // A = 100 boundary behavior explicitly.
     let seg_len = |b: &ExtrusionBeadComponent| {
-        let dx = b.vertices[1].x - b.vertices[0].x;
-        let dy = b.vertices[1].y - b.vertices[0].y;
+        let v = vectra_cli::materialize_bead_vertices(b);
+        let dx = v[1].x - v[0].x;
+        let dy = v[1].y - v[0].y;
         (dx * dx + dy * dy).sqrt()
     };
     let kept = pass.apply_time_budget(beads.clone(), 101.0);
@@ -1842,7 +1843,7 @@ fn ironing_pins(pins: &BTreeMap<String, String>) {
 /// restated to the real prefix families (`Skin::`/`Perimeter::`/`Bridge::`).
 fn travel_planner_pins(pins: &BTreeMap<String, String>) {
     let bead = |x0: f64, y0: f64, x1: f64, y1: f64, tag: &'static str| ExtrusionBeadComponent {
-        vertices: vec![
+        vertices: BeadVertices::Varied(vec![
             BeadVertex {
                 x: x0,
                 y: y0,
@@ -1857,7 +1858,7 @@ fn travel_planner_pins(pins: &BTreeMap<String, String>) {
                 width_mm: 0.42,
                 height_mm: 0.2,
             },
-        ],
+        ]),
         is_closed_loop: false,
         role_tag: tag,
     };
@@ -1900,17 +1901,18 @@ fn travel_planner_pins(pins: &BTreeMap<String, String>) {
         ([10.0, 120.0], [0.0, 120.0]),
     ];
     for (i, ((ex0, ex1), b)) in expect.iter().zip(report.ordered_beads.iter()).enumerate() {
+        let bv = vectra_cli::materialize_bead_vertices(b);
         assert!(
-            (b.vertices[0].x - ex0[0]).abs() < 1e-9 && (b.vertices[0].y - ex0[1]).abs() < 1e-9,
+            (bv[0].x - ex0[0]).abs() < 1e-9 && (bv[0].y - ex0[1]).abs() < 1e-9,
             "bead {i} entry at ({}, {}), expected {ex0:?}",
-            b.vertices[0].x,
-            b.vertices[0].y
+            bv[0].x,
+            bv[0].y
         );
         assert!(
-            (b.vertices[1].x - ex1[0]).abs() < 1e-9 && (b.vertices[1].y - ex1[1]).abs() < 1e-9,
+            (bv[1].x - ex1[0]).abs() < 1e-9 && (bv[1].y - ex1[1]).abs() < 1e-9,
             "bead {i} exit at ({}, {}), expected {ex1:?}",
-            b.vertices[1].x,
-            b.vertices[1].y
+            bv[1].x,
+            bv[1].y
         );
     }
     // Input order enters each subsequent bead from its far end (3 × √1700);
@@ -1939,8 +1941,9 @@ fn travel_planner_pins(pins: &BTreeMap<String, String>) {
     for (i, y) in [0.0f64, 5.0, 10.0].iter().enumerate() {
         let b = &report.ordered_beads[i];
         assert_eq!(b.role_tag, "Skin::Monotonic");
+        let bv = vectra_cli::materialize_bead_vertices(b);
         assert!(
-            (b.vertices[0].x - 0.0).abs() < 1e-9 && (b.vertices[0].y - y).abs() < 1e-9,
+            (bv[0].x - 0.0).abs() < 1e-9 && (bv[0].y - y).abs() < 1e-9,
             "skin bead {i} keeps its internal orientation"
         );
     }

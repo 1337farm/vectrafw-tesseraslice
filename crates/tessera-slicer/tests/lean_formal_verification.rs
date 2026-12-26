@@ -183,7 +183,7 @@ fn test_lean_gap_l1_terminal_layer_brick_column_partition() {
                         z,
                         width_mm: 0.45,
                         height_mm: h,
-                    }],
+                    }].into(),
                     is_closed_loop: true,
                     role_tag: "Perimeter::Outer",
                 },
@@ -204,7 +204,7 @@ fn test_lean_gap_l1_terminal_layer_brick_column_partition() {
                         z,
                         width_mm: 0.45,
                         height_mm: h,
-                    }],
+                    }].into(),
                     is_closed_loop: true,
                     role_tag: "Perimeter::Inner",
                 },
@@ -220,7 +220,8 @@ fn test_lean_gap_l1_terminal_layer_brick_column_partition() {
         for (id, meta) in &world.perimeters {
             if meta.concentric_ring_index == 1 {
                 if let Some(bead) = world.beads.get(id) {
-                    for v in &bead.vertices {
+                    let vertices = bead.vertices.materialized(&Default::default());
+                    for v in &vertices {
                         spans.push((v.z - v.height_mm, v.z, bead.role_tag.to_string()));
                         if meta.layer_index == n_layers - 1 {
                             if bead.role_tag == "Perimeter::BrickStaggeredFull" {
@@ -300,7 +301,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
                 z: 0.20,
                 width_mm: 0.45,
                 height_mm: 0.20,
-            }],
+            }].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
         },
@@ -320,7 +321,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
                 z: 0.20,
                 width_mm: 0.45,
                 height_mm: 0.20,
-            }],
+            }].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Inner",
         },
@@ -340,7 +341,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
                 z: 0.20,
                 width_mm: 0.45,
                 height_mm: 0.20,
-            }],
+            }].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Inner",
         },
@@ -377,7 +378,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
                 z: 0.40,
                 width_mm: 0.45,
                 height_mm: 0.20,
-            }],
+            }].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Inner",
         },
@@ -397,7 +398,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
                 z: 0.40,
                 width_mm: 0.45,
                 height_mm: 0.20,
-            }],
+            }].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Inner",
         },
@@ -417,7 +418,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
                 z: 0.40,
                 width_mm: 0.45,
                 height_mm: 0.20,
-            }],
+            }].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
         },
@@ -454,7 +455,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
                 z: 1.60,
                 width_mm: 0.45,
                 height_mm: 0.20,
-            }],
+            }].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Inner",
         },
@@ -474,7 +475,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
                 z: 1.60,
                 width_mm: 0.45,
                 height_mm: 0.20,
-            }],
+            }].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Inner",
         },
@@ -494,7 +495,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
                 z: 1.60,
                 width_mm: 0.45,
                 height_mm: 0.20,
-            }],
+            }].into(),
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
         },
