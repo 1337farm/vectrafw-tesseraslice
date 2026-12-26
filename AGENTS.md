@@ -171,3 +171,19 @@ Our slicer slices at the STL's **own min-Z**; Cura/PrusaSlicer drop the model on
 ## WASM / Linear Memory Packing (Cross-Project Standard Invariant #8)
 - Any bare-metal JS-to-WASM linear memory bridge (e.g., `tools/hil/`, `viewer/` custom WASM shims) MUST pack linear memory dynamically via a two-zone bump arena (`PersistentZone` + 64-byte `0xDEADBEEF` canary redzone + `TransientFrameZone`, 16-byte SIMD128 alignment, single upfront `memory.grow()` outside loops, `TypedArray` views materialized strictly after growth, and `finally { frame.end(); }` canary verification; reference: `1337farm/rattle` `plugins/wasm-backend/runtime/arena_packer.mjs`).
 - Never use hardcoded scratch offset gaps (e.g., `scratchBase + 65536`) or raw `scratchBase` reuse. Static RSAB v1 layouts MUST validate pairwise non-overlap and fail closed on out-of-bounds slot indices.
+
+## Benchmarking & Output Table Protocol
+- Always build two separate binaries (`A` = previous best, `B` = candidate) and run **10 interleaved `A, B` pairs** (`A, B, A, B, ...` = 20 runs total) back-to-back in the same window to cancel shared-host CPU bursts, OS writeback spikes, and load drift.
+- Never compare a single new run against an older saved run from a different load window.
+- Throw out outliers (e.g., trim top/bottom outliers / IQR filter) and report the trimmed mean alongside the exact sample count kept.
+- Always present **one** summary table with **runs as rows** and **details as columns**, with a dedicated `Winner` column, important columns **first** in exact order, and remaining metrics after:
+  1. `total ms` (external/process trimmed mean ms)
+  2. `total memory` (Peak RSS / total memory MB)
+  3. `total ops` (total work ops / alloc ops)
+  4. `total file size` (output `.vir` file size)
+  5. `total file disk writes bytes` (total bytes written to disk during run, e.g., from `/proc/<pid>/io` `write_bytes` or `strace` when measured; mark `n/a` if not captured)
+  6. Remaining details (e.g., `lean ms`, `alloc_bytes`, `domain[0]`, `domain[1]`, `fp_trans`, MD5, tests)
+- Cell markers (after value; do not rely on bold):
+  - `🏆` = overall winner (in the `Winner` column)
+  - `🔸` = best cell in that column (a losing row still gets `🔸` for any column it won)
+  - `▪` = tie cell
