@@ -1205,11 +1205,19 @@ impl OutOfCoreVslab {
             .map_err(|_| "Failed rewinding binary STL for pass 3")?;
         let mut parser3 = BinaryStlStreamParser::new();
         parser3.set_translation_offset(offset);
-        const STAGE_TRIS: usize = 64;
-        const STAGE_BYTES: usize = STAGE_TRIS * 20;
+        // LEAN I/O: stage per-bucket triangles and flush in large contiguous
+        // writes. The former one-pwrite-per-64-triangles scatter issued ~11.5K
+        // small random-offset pwrites, which stall hard on disk-backed
+        // filesystems (~30-300x slower than sequential writes). Large flushes
+        // keep the scatter cheap while staging RAM stays bounded by
+        // TOTAL_CAP_BYTES plus one bucket. Bytes land at identical offsets in
+        // arrival order, so the .vslab content is unchanged.
+        const FLUSH_BYTES: usize = 256 * 1024;
+        const TOTAL_CAP_BYTES: usize = 4 * 1024 * 1024;
         let mut stage_bufs: Vec<Vec<u8>> = (0..Z_SLAB_BUCKET_COUNT).map(|_| Vec::new()).collect();
         let mut write_pos: [u64; Z_SLAB_BUCKET_COUNT] =
             core::array::from_fn(|b| (bucket_offsets[b] as u64) * 20);
+        let mut stage_bytes_total = 0usize;
         let mut io_err: Option<&'static str> = None;
         loop {
             let n = stl_file
@@ -1225,18 +1233,42 @@ impl OutOfCoreVslab {
                     }
                     let b = ((t.z_min_um() / Z_SLAB_BIN_MICRONS) as usize)
                         .min(Z_SLAB_BUCKET_COUNT - 1);
-                    let buf = &mut stage_bufs[b];
-                    if buf.capacity() == 0 {
-                        buf.reserve(STAGE_BYTES);
-                    }
-                    buf.extend_from_slice(&t.to_bytes());
-                    if buf.len() == STAGE_BYTES {
-                        if vslab_file.write_all_at(buf, write_pos[b]).is_err() {
-                            io_err = Some("Failed writing .vslab scatter chunk");
-                            return;
+                    {
+                        let buf = &mut stage_bufs[b];
+                        if buf.capacity() == 0 {
+                            buf.reserve(8 * 1024);
                         }
-                        write_pos[b] += STAGE_BYTES as u64;
-                        buf.clear();
+                        buf.extend_from_slice(&t.to_bytes());
+                    }
+                    stage_bytes_total += 20;
+                    let cur_len = stage_bufs[b].len();
+                    if cur_len >= FLUSH_BYTES || stage_bytes_total >= TOTAL_CAP_BYTES {
+                        let target = if cur_len >= FLUSH_BYTES {
+                            b
+                        } else {
+                            let mut best = 0usize;
+                            let mut best_len = 0usize;
+                            for (i, s) in stage_bufs.iter().enumerate() {
+                                if s.len() > best_len {
+                                    best_len = s.len();
+                                    best = i;
+                                }
+                            }
+                            best
+                        };
+                        let len = stage_bufs[target].len();
+                        if len > 0 {
+                            if vslab_file
+                                .write_all_at(&stage_bufs[target], write_pos[target])
+                                .is_err()
+                            {
+                                io_err = Some("Failed writing .vslab scatter chunk");
+                                return;
+                            }
+                            write_pos[target] += len as u64;
+                            stage_bufs[target].clear();
+                            stage_bytes_total -= len;
+                        }
                     }
                 })
                 .map_err(|_| "Failed parsing binary STL in pass 3")?;
