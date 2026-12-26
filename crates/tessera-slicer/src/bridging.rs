@@ -1304,10 +1304,7 @@ impl BridgingPass {
             for &ei in b_slice {
                 let i = ei as usize;
                 let j = if i + 1 == n_verts { 0 } else { i + 1 };
-                let p0 = current_contour.vertices[i];
-                let p1 = current_contour.vertices[j];
-
-                // CLAIM-337: hoisted per-vertex projection.
+                // CLAIM-337: hoisted per-vertex projection; skip before loading vertices.
                 let c0 = cvals[i];
                 let c1 = cvals[j];
                 if (c < c0 && c < c1) || (c > c0 && c > c1) {
@@ -1318,6 +1315,8 @@ impl BridgingPass {
                 if abs_f64(denom) > 1e-9 {
                     let t = (c - c0) / denom;
                     if (0.0..=1.0).contains(&t) {
+                        let p0 = current_contour.vertices[i];
+                        let p1 = current_contour.vertices[j];
                         let ix = p0[0] + t * (p1[0] - p0[0]);
                         let iy = p0[1] + t * (p1[1] - p0[1]);
                         s_hits.push(ix * ux + iy * uy);
@@ -1376,9 +1375,7 @@ impl BridgingPass {
                     for &ei in &h_bands.2[h_start..h_end] {
                         let i = ei as usize;
                         let j = if i + 1 == h_verts { 0 } else { i + 1 };
-                        let hp0 = hole.vertices[i];
-                        let hp1 = hole.vertices[j];
-                        // CLAIM-337: hoisted per-vertex projection.
+                        // CLAIM-337: hoisted per-vertex projection; skip before loading vertices.
                         let hc0 = hcv[i];
                         let hc1 = hcv[j];
                         if (c < hc0 && c < hc1) || (c > hc0 && c > hc1) {
@@ -1388,6 +1385,8 @@ impl BridgingPass {
                         if abs_f64(hdenom) > 1e-9 {
                             let ht = (c - hc0) / hdenom;
                             if (0.0..=1.0).contains(&ht) {
+                                let hp0 = hole.vertices[i];
+                                let hp1 = hole.vertices[j];
                                 let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
                                 let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
                                 hole_s_hits.push(hix * ux + hiy * uy);

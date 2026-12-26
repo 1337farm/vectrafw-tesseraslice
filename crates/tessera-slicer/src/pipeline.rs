@@ -1388,16 +1388,28 @@ impl ParityIndex {
     /// m equals the full-scan min — `min` under `<` comparisons is exact, so the
     /// subset min is bit-identical. q starts at `pad` and doubles up to the full
     /// Y span, where the clamped range covers every band.
+    #[cfg(test)]
+    #[inline]
     fn exact_min_dist_sq(&self, p: [f64; 2]) -> f64 {
+        self.exact_min_dist_sq_or_le(p, -1.0)
+    }
+
+    /// Like `exact_min_dist_sq`, but returns immediately with a value `<= stop_sq`
+    /// as soon as any edge is proved within `stop_sq` (exact when return > `stop_sq`).
+    /// Scans the query's own Y band first so close edges tighten `min_d2` or trigger
+    /// the early exit before outer bands are visited.
+    fn exact_min_dist_sq_or_le(&self, p: [f64; 2], stop_sq: f64) -> f64 {
         let (px, py) = (p[0], p[1]);
         if self.band_off.is_empty() {
             return f64::MAX;
         }
         let last = self.band_off.len() as isize - 2;
+        let inv_band_h = 1.0 / self.band_h;
+        let center_band = floor_to_isize((py - self.min_y) * inv_band_h).clamp(0, last) as usize;
         let mut q = self.pad.max(1e-9);
         let mut min_d2 = f64::MAX;
         let mut prev_range: Option<(usize, usize)> = None;
-        let scan_band = |band: usize, min_d2: &mut f64| {
+        let scan_band = |band: usize, min_d2: &mut f64| -> bool {
             for &idx in
                 &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
             {
@@ -1412,7 +1424,20 @@ impl ParityIndex {
                 } else {
                     0.0
                 };
-                if dx_box * dx_box >= *min_d2 {
+                let dx_box_sq = dx_box * dx_box;
+                if dx_box_sq >= *min_d2 {
+                    continue;
+                }
+                let y_lo = yi.min(yj);
+                let y_hi = yi.max(yj);
+                let dy_box = if py < y_lo {
+                    y_lo - py
+                } else if py > y_hi {
+                    py - y_hi
+                } else {
+                    0.0
+                };
+                if dx_box_sq + dy_box * dy_box >= *min_d2 {
                     continue;
                 }
                 // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
@@ -1430,24 +1455,50 @@ impl ParityIndex {
                 };
                 if d2 < *min_d2 {
                     *min_d2 = d2;
+                    if d2 <= stop_sq {
+                        return true;
+                    }
                 }
             }
+            false
         };
         loop {
             let lo = floor_to_isize((py - q - self.min_y) / self.band_h).clamp(0, last) as usize;
             let hi = floor_to_isize((py + q - self.min_y) / self.band_h).clamp(0, last) as usize;
             match prev_range {
                 None => {
-                    for band in lo..=hi {
-                        scan_band(band, &mut min_d2);
+                    if center_band >= lo && center_band <= hi {
+                        if scan_band(center_band, &mut min_d2) {
+                            return min_d2;
+                        }
+                        for band in (lo..center_band).rev() {
+                            if scan_band(band, &mut min_d2) {
+                                return min_d2;
+                            }
+                        }
+                        for band in (center_band + 1)..=hi {
+                            if scan_band(band, &mut min_d2) {
+                                return min_d2;
+                            }
+                        }
+                    } else {
+                        for band in lo..=hi {
+                            if scan_band(band, &mut min_d2) {
+                                return min_d2;
+                            }
+                        }
                     }
                 }
                 Some((plo, phi)) => {
-                    for band in lo..plo {
-                        scan_band(band, &mut min_d2);
+                    for band in (lo..plo).rev() {
+                        if scan_band(band, &mut min_d2) {
+                            return min_d2;
+                        }
                     }
                     for band in (phi + 1)..=hi {
-                        scan_band(band, &mut min_d2);
+                        if scan_band(band, &mut min_d2) {
+                            return min_d2;
+                        }
                     }
                 }
             }
@@ -4972,12 +5023,14 @@ impl TesseraStreamingPipeline {
                                     continue;
                                 }
 
-                                let cantilever_d_sq = prev_index.exact_min_dist_sq([mx, my]);
                                 let half_w = 0.5 * wall_w;
+                                let half_w_sq = half_w * half_w;
+                                let cantilever_d_sq =
+                                    prev_index.exact_min_dist_sq_or_le([mx, my], half_w_sq);
 
                                 // Less than half overhanging is not treated as overhang
                                 // (skip sqrt on the supported/short-cantilever fast path).
-                                if cantilever_d_sq <= half_w * half_w {
+                                if cantilever_d_sq <= half_w_sq {
                                     consecutive_len = 0.0;
                                     continue;
                                 }
