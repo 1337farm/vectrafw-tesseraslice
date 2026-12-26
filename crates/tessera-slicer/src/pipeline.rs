@@ -1645,18 +1645,20 @@ impl CentroidGrid {
 /// the dominant slicing cost. Bounds now reject most contours up front, and the
 /// boundary band is only evaluated for points the even-odd test already placed
 /// outside the solid.
-const CELL_ORACLE_DIM: usize = 256;
-const CELL_ORACLE_WORDS_PER_ROW: usize = CELL_ORACLE_DIM / 32; // 8 u64s/row = 256 2-bit cells (16 KiB inline)
+const CELL_ORACLE_DIM: usize = 512;
+const CELL_ORACLE_WORDS_PER_ROW: usize = CELL_ORACLE_DIM / 32; // 16 u64s/row = 512 2-bit cells (64 KiB)
+const CELL_ORACLE_TOGGLE_WORDS_PER_ROW: usize = CELL_ORACLE_DIM / 64; // 8 u64s/row = 512 1-bit toggles (32 KiB)
 const CELL_ORACLE_EMPTY: u8 = 0;
 const CELL_ORACLE_SOLID: u8 = 1;
 const CELL_ORACLE_BOUNDARY: u8 = 2;
 
-/// Exact 2-bit conservative spatial cell oracle (`4 KiB` inline, zero heap allocs).
+/// Exact 2-bit conservative spatial cell oracle (`64 KiB` reusable buffer).
 /// Every cell within `pad + 1e-3` of any contour edge is tagged `BOUNDARY` and
 /// falls back to exact `ParityIndex`; non-boundary cells are provably constant
 /// (`ALL_SOLID` or `ALL_EMPTY`) by the Jordan Curve Theorem.
 struct SolidCellOracle {
-    bits: [u64; CELL_ORACLE_DIM * CELL_ORACLE_WORDS_PER_ROW],
+    bits: Vec<u64>,
+    toggle: Vec<u64>,
     gx_min: f64,
     gy_min: f64,
     gx_max: f64,
@@ -1668,7 +1670,8 @@ struct SolidCellOracle {
 impl Default for SolidCellOracle {
     fn default() -> Self {
         Self {
-            bits: [0u64; CELL_ORACLE_DIM * CELL_ORACLE_WORDS_PER_ROW],
+            bits: Vec::new(),
+            toggle: Vec::new(),
             gx_min: 0.0,
             gy_min: 0.0,
             gx_max: 0.0,
@@ -1687,18 +1690,22 @@ impl SolidCellOracle {
         ((self.bits[w] >> sh) & 3) as u8
     }
 
-    #[inline(always)]
-    fn set(&mut self, cx: usize, cy: usize, val: u8) {
-        let w = cy * CELL_ORACLE_WORDS_PER_ROW + (cx >> 5);
-        let sh = (cx & 31) << 1;
-        self.bits[w] = (self.bits[w] & !(3u64 << sh)) | ((val as u64) << sh);
-    }
-
     fn rebuild(&mut self, parity: &ParityIndex) {
-        self.bits.fill(0);
         if parity.bounds.is_empty() || parity.verts.is_empty() {
             self.valid = false;
             return;
+        }
+        let bits_len = CELL_ORACLE_DIM * CELL_ORACLE_WORDS_PER_ROW;
+        if self.bits.len() != bits_len {
+            self.bits.resize(bits_len, 0);
+        } else {
+            self.bits.fill(0);
+        }
+        let toggle_len = CELL_ORACLE_DIM * CELL_ORACLE_TOGGLE_WORDS_PER_ROW;
+        if self.toggle.len() != toggle_len {
+            self.toggle.resize(toggle_len, 0);
+        } else {
+            self.toggle.fill(0);
         }
         let mut min_x = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
@@ -1721,7 +1728,7 @@ impl SolidCellOracle {
         let gy_min = min_y - (margin + 0.05);
         let span_x = (max_x + (margin + 0.05)) - gx_min;
         let span_y = (max_y + (margin + 0.05)) - gy_min;
-        let cell = (span_x.max(span_y) / (CELL_ORACLE_DIM as f64)).max(0.25);
+        let cell = (span_x.max(span_y) / (CELL_ORACLE_DIM as f64)).max(0.125);
         let inv_cell = 1.0 / cell;
         self.gx_min = gx_min;
         self.gy_min = gy_min;
@@ -1730,10 +1737,25 @@ impl SolidCellOracle {
         self.inv_cell = inv_cell;
         self.valid = true;
 
-        // Pass 1: conservatively mark every cell overlapping any edge bbox +/- margin.
+        // Wave-205: Fused single-pass O(E) boundary raster + branchless 64-bit
+        // prefix-XOR parity fill (zero band queries, zero crossing sorts, zero allocs).
+        #[inline(always)]
+        fn spread_32_to_64(x: u32) -> u64 {
+            let mut v = x as u64;
+            v = (v | (v << 16)) & 0x0000_FFFF_0000_FFFF;
+            v = (v | (v << 8)) & 0x00FF_00FF_00FF_00FF;
+            v = (v | (v << 4)) & 0x0F0F_0F0F_0F0F_0F0F;
+            v = (v | (v << 2)) & 0x3333_3333_3333_3333;
+            v = (v | (v << 1)) & 0x5555_5555_5555_5555;
+            v
+        }
+
+        const TOGGLE_WORDS_PER_ROW: usize = CELL_ORACLE_TOGGLE_WORDS_PER_ROW;
+        let toggle = &mut self.toggle;
         let max_idx = (CELL_ORACLE_DIM - 1) as isize;
         for k in 0..parity.verts.len() {
-            if parity.ci_counted[k] == u32::MAX {
+            let cc = parity.ci_counted[k];
+            if cc == u32::MAX {
                 continue;
             }
             let [xi, yi, xj, yj] = parity.edge_at(k);
@@ -1768,96 +1790,55 @@ impl SolidCellOracle {
                     self.bits[row_base + w1] |= hi_mask;
                 }
             }
+            if (cc & 1) != 0 && yi != yj {
+                let inv_dy = 1.0 / (yj - yi + 1e-12);
+                let dx = xj - xi;
+                for cy in cy0..=cy1 {
+                    let y_mid = gy_min + (cy as f64 + 0.5) * cell;
+                    if (yi > y_mid) != (yj > y_mid) {
+                        let x = dx * (y_mid - yi) * inv_dy + xi;
+                        let cx_tog = floor_to_isize((x - gx_min) * inv_cell + 0.5);
+                        if cx_tog <= 0 {
+                            toggle[cy * TOGGLE_WORDS_PER_ROW] ^= 1u64;
+                        } else if (cx_tog as usize) < CELL_ORACLE_DIM {
+                            let c = cx_tog as usize;
+                            toggle[cy * TOGGLE_WORDS_PER_ROW + (c >> 6)] ^= 1u64 << (c & 63);
+                        }
+                    }
+                }
+            }
         }
 
-        // Pass 2: classify contiguous non-boundary runs per row using a single
-        // stack-buffered scanline crossing walk per non-empty row (zero heap allocs).
-        let mut xings = [0.0f64; 128];
+        // Pass 2: branchless 64-bit prefix-XOR per row, setting CELL_ORACLE_SOLID
+        // (even bit) on every non-boundary cell with odd crossing parity.
         for cy in 0..CELL_ORACLE_DIM {
+            let t_base = cy * TOGGLE_WORDS_PER_ROW;
             let row_base = cy * CELL_ORACLE_WORDS_PER_ROW;
-            let mut any_bnd = false;
-            for w in 0..CELL_ORACLE_WORDS_PER_ROW {
-                if self.bits[row_base + w] != 0 {
-                    any_bnd = true;
-                    break;
+            let mut carry = 0u64;
+            for tw in 0..TOGGLE_WORDS_PER_ROW {
+                let mut t = toggle[t_base + tw] ^ carry;
+                if t == 0 {
+                    carry = 0;
+                    continue;
                 }
-            }
-            if !any_bnd {
-                continue;
-            }
-            let y_mid = gy_min + (cy as f64 + 0.5) * cell;
-            let mut n_xings = 0usize;
-            let mut overflowed = false;
-            if !parity.band_off.is_empty() {
-                let last = parity.band_off.len() as isize - 2;
-                let band = floor_to_isize((y_mid - parity.min_y) / parity.band_h);
-                if band >= 0 && band <= last {
-                    let b = band as usize;
-                    for &idx in &parity.band_idx[parity.band_off[b] as usize..parity.band_off[b + 1] as usize] {
-                        let k = idx as usize;
-                        if parity.ci_counted[k] & 1 == 0 {
-                            continue;
-                        }
-                        let [xi, yi, xj, yj] = parity.edge_at(k);
-                        if (yi > y_mid) != (yj > y_mid) {
-                            let x = (xj - xi) * (y_mid - yi) / (yj - yi + 1e-12) + xi;
-                            if n_xings < xings.len() {
-                                xings[n_xings] = x;
-                                n_xings += 1;
-                            } else {
-                                overflowed = true;
-                                break;
-                            }
-                        }
-                    }
+                t ^= t << 1;
+                t ^= t << 2;
+                t ^= t << 4;
+                t ^= t << 8;
+                t ^= t << 16;
+                t ^= t << 32;
+                carry = t >> 63;
+                let lo_bits = spread_32_to_64(t as u32);
+                if lo_bits != 0 {
+                    let b = self.bits[row_base + (tw << 1)];
+                    let non_bnd = !((b >> 1) & 0x5555_5555_5555_5555u64);
+                    self.bits[row_base + (tw << 1)] = b | (lo_bits & non_bnd);
                 }
-            }
-            if !overflowed {
-                for i in 1..n_xings {
-                    let v = xings[i];
-                    let mut j = i;
-                    while j > 0 && xings[j - 1] > v {
-                        xings[j] = xings[j - 1];
-                        j -= 1;
-                    }
-                    xings[j] = v;
-                }
-                let mut ptr = 0usize;
-                let mut run_known = false;
-                let mut run_solid = false;
-                for cx in 0..CELL_ORACLE_DIM {
-                    if self.get(cx, cy) == CELL_ORACLE_BOUNDARY {
-                        run_known = false;
-                        continue;
-                    }
-                    if !run_known {
-                        let x_mid = gx_min + (cx as f64 + 0.5) * cell;
-                        while ptr < n_xings && xings[ptr] <= x_mid {
-                            ptr += 1;
-                        }
-                        run_solid = ((n_xings - ptr) & 1) == 1;
-                        run_known = true;
-                    }
-                    if run_solid {
-                        self.set(cx, cy, CELL_ORACLE_SOLID);
-                    }
-                }
-            } else {
-                let mut run_known = false;
-                let mut run_solid = false;
-                for cx in 0..CELL_ORACLE_DIM {
-                    if self.get(cx, cy) == CELL_ORACLE_BOUNDARY {
-                        run_known = false;
-                        continue;
-                    }
-                    if !run_known {
-                        let x_mid = gx_min + (cx as f64 + 0.5) * cell;
-                        run_solid = parity.inside_exact([x_mid, y_mid]);
-                        run_known = true;
-                    }
-                    if run_solid {
-                        self.set(cx, cy, CELL_ORACLE_SOLID);
-                    }
+                let hi_bits = spread_32_to_64((t >> 32) as u32);
+                if hi_bits != 0 {
+                    let b = self.bits[row_base + (tw << 1) + 1];
+                    let non_bnd = !((b >> 1) & 0x5555_5555_5555_5555u64);
+                    self.bits[row_base + (tw << 1) + 1] = b | (hi_bits & non_bnd);
                 }
             }
         }
@@ -1896,6 +1877,62 @@ impl SolidCellOracle {
         let cx1 = floor_to_isize((ax1 - self.gx_min) * self.inv_cell).clamp(0, max_idx) as usize;
         let cy0 = floor_to_isize((ay0 - self.gy_min) * self.inv_cell).clamp(0, max_idx) as usize;
         let cy1 = floor_to_isize((ay1 - self.gy_min) * self.inv_cell).clamp(0, max_idx) as usize;
+        // Wave-205: Exact per-row line-strip bitmask traversal for diagonal segments.
+        if cy1 > cy0 + 1 && cx1 > cx0 + 1 {
+            let u0 = (a[0] - self.gx_min) * self.inv_cell;
+            let v0 = (a[1] - self.gy_min) * self.inv_cell;
+            let du = (b[0] - a[0]) * self.inv_cell;
+            let dv = (b[1] - a[1]) * self.inv_cell;
+            if dv.abs() > 1e-12 {
+                let inv_dv = 1.0 / dv;
+                let cx0_i = cx0 as isize;
+                let cx1_i = cx1 as isize;
+                for cy in cy0..=cy1 {
+                    let y0 = cy as f64;
+                    let y1 = (cy + 1) as f64;
+                    let ta = ((y0 - v0) * inv_dv).clamp(0.0, 1.0);
+                    let tb = ((y1 - v0) * inv_dv).clamp(0.0, 1.0);
+                    let ua = u0 + ta * du;
+                    let ub = u0 + tb * du;
+                    let rx0 = floor_to_isize(ua.min(ub) - 1e-9).clamp(cx0_i, cx1_i) as usize;
+                    let rx1 = floor_to_isize(ua.max(ub) + 1e-9).clamp(cx0_i, cx1_i) as usize;
+                    let rw0 = rx0 >> 5;
+                    let rw1 = rx1 >> 5;
+                    let row_base = cy * CELL_ORACLE_WORDS_PER_ROW;
+                    if rw0 == rw1 {
+                        let count = rx1 - rx0 + 1;
+                        let mask = if count == 32 {
+                            0xAAAA_AAAA_AAAA_AAAAu64
+                        } else {
+                            (((1u64 << (count << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64)
+                                << ((rx0 & 31) << 1)
+                        };
+                        if (self.bits[row_base + rw0] & mask) != 0 {
+                            return false;
+                        }
+                    } else {
+                        let lo_mask = 0xAAAA_AAAA_AAAA_AAAAu64 << ((rx0 & 31) << 1);
+                        let hi_cnt = (rx1 & 31) + 1;
+                        let hi_mask = if hi_cnt == 32 {
+                            0xAAAA_AAAA_AAAA_AAAAu64
+                        } else {
+                            ((1u64 << (hi_cnt << 1)) - 1) & 0xAAAA_AAAA_AAAA_AAAAu64
+                        };
+                        if (self.bits[row_base + rw0] & lo_mask) != 0
+                            || (self.bits[row_base + rw1] & hi_mask) != 0
+                        {
+                            return false;
+                        }
+                        for w in (rw0 + 1)..rw1 {
+                            if (self.bits[row_base + w] & 0xAAAA_AAAA_AAAA_AAAAu64) != 0 {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+        }
         let w0 = cx0 >> 5;
         let w1 = cx1 >> 5;
         if w0 == w1 {
